@@ -77,7 +77,10 @@ export default function LoginPage() {
           aria-label={_ui("拾光家忆")}
         >
           <div className="shiguang-login-brand text-center">
-            <h1 className="shiguang-login-title">{_ui("拾光")}</h1>
+            <div className="shiguang-login-logo">
+              <img src="/shiguang/landing/bird.png" alt="" />
+              <span className="shiguang-login-title">拾光Ai</span>
+            </div>
           </div>
         </header>
 

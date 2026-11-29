@@ -3,14 +3,21 @@ import React, { useEffect, useRef, useState } from "react";
 import WuxingDrinkIcon from "@/features/nayin/views/WuxingDrinkIcon";
 import type { NayinElement } from "@/features/nayin/nayin";
 import "./ShiguangLandingPage.css";
-import { WechatEntry } from "@/features/shiguang/WechatEntry";
 
-const MOBILE_MAKER_URL = "https://www.drinkingtime.top/m";
-const DESKTOP_MAKER_URL = "https://www.drinkingtime.top/editing";
+const MOBILE_MAKER_URL = "/m";
+const DESKTOP_MAKER_URL = "/editing";
 const NAYIN_ENTRY = "?visualTheme=nayin";
+const WORDMARK_SRC = "/shiguang/landing/bird.png";
+const PRODUCT_FILM_ZH_SRC = "/shiguang/landing/product-film.mp4";
+const PRODUCT_FILM_ZH_POSTER_SRC = "/shiguang/landing/product-film-poster.jpg";
+const PRODUCT_FILM_EN_SRC = "/shiguang/landing/product-film-en-square.mp4";
+const PRODUCT_FILM_EN_POSTER_SRC = "/shiguang/landing/product-film-en-square-poster.jpg";
+const WECHAT_MINICODE_SRC = "/shiguang/landing/shiguang-wechat-minicode-official.png";
+
 export function makerEntryUrl(baseUrl: string, english: boolean) {
   return english ? `${baseUrl}${NAYIN_ENTRY}` : baseUrl;
 }
+
 const ELEMENTS: { key: NayinElement; label: string }[] = [
   { key: "metal", label: "Metal" },
   { key: "wood", label: "Wood" },
@@ -27,11 +34,20 @@ function ArrowIcon() {
   );
 }
 
-function PhoneIcon() {
+function AppleAppIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="6.5" y="2.5" width="11" height="19" rx="2.5" />
-      <path d="M10 5h4M11 18.5h2" />
+      <rect x="7" y="5" width="10" height="14" rx="2.5" />
+      <path d="M10 2.5h4M10 21.5h4" />
+    </svg>
+  );
+}
+
+function MiniProgramIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="4.5" y="4.5" width="15" height="15" rx="3.5" />
+      <path d="M8 10h8M8 14h5" />
     </svg>
   );
 }
@@ -42,6 +58,15 @@ function DesktopIcon() {
       <rect x="2.5" y="3.5" width="19" height="13" rx="2" />
       <path d="M8 20h8M12 16.5V20" />
     </svg>
+  );
+}
+
+function Wordmark({ english, href = "#top" }: { english: boolean; href?: string }) {
+  return (
+    <a className="shiguang-wordmark" href={href} aria-label={english ? "Shiguang home" : "拾光首页"}>
+      <img src={WORDMARK_SRC} alt="" />
+      <span>拾光Ai</span>
+    </a>
   );
 }
 
@@ -73,7 +98,94 @@ function ScreenRecording({ kind, english = false }: { kind: "mobile" | "desktop"
   );
 }
 
+function ProductFilm({ english }: { english: boolean }) {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  const start = () => {
+    const stage = stageRef.current;
+    const video = videoRef.current;
+    if (!stage || !video) return;
+    stage.classList.add("is-playing");
+    video.setAttribute("controls", "");
+    void video.play().catch(() => {});
+  };
+
+  return (
+    <section className="shiguang-film" id="film" aria-labelledby="film-title">
+      <div className="shiguang-film-copy">
+        <h2 className="shiguang-film-title" id="film-title">{english ? "A look at Shiguang" : "看看拾光"}</h2>
+        <p>
+          {english
+            ? "Watch how a feeling becomes a film."
+            : "用三分钟，看它如何把一段感受做成影像。"}
+        </p>
+      </div>
+      <div className={`shiguang-film-stage${english ? " shiguang-film-stage--square" : ""}`} ref={stageRef}>
+        <video
+          ref={videoRef}
+          className="shiguang-film-video"
+          poster={english ? PRODUCT_FILM_EN_POSTER_SRC : PRODUCT_FILM_ZH_POSTER_SRC}
+          preload="metadata"
+          playsInline
+          width={1080}
+          height={english ? 1080 : 1920}
+          aria-label={english ? "Shiguang product film" : "拾光产品片"}
+        >
+          <source src={english ? PRODUCT_FILM_EN_SRC : PRODUCT_FILM_ZH_SRC} type="video/mp4" />
+        </video>
+        <button className="shiguang-film-play" type="button" aria-label={english ? "Play product film" : "播放产品片"} onClick={start}>
+          <span className="shiguang-film-play-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M9 7.2v9.6L18 12z" /></svg>
+          </span>
+        </button>
+      </div>
+    </section>
+  );
+}
+
+
+export function MakerChoiceLinks({ english }: { english: boolean }) {
+  return (
+    <div className="shiguang-choice-links">
+      <div className="shiguang-choice-soon" aria-disabled="true">
+        <AppleAppIcon />
+        <span>
+          <strong>{english ? "Apple App" : "苹果 App"}<span className="shiguang-choice-badge">{english ? "Coming soon" : "正在制作"}</span></strong>
+          <small>
+            {english
+              ? "Pair with Apple Watch to record what happens each day. Record throughout the day, mark a moment, and we'll help you gather the day's context."
+              : "关联苹果手表录音，记下每天的事；全天录音，一键标注，帮你把一天的上下文整理起来。"}
+          </small>
+        </span>
+      </div>
+      <a href={makerEntryUrl(DESKTOP_MAKER_URL, english)} className="shiguang-choice-web">
+        <DesktopIcon />
+        <span><strong>{english ? "Web" : "网页"}</strong><small>{english ? "Make a beautiful personal film." : "制作美丽的私人影像"}</small></span>
+        <ArrowIcon />
+      </a>
+      <section className="shiguang-choice-wechat" aria-label={english ? "WeChat mini program" : "微信小程序"}>
+        <div>
+          <strong>{english ? "WeChat mini program" : "微信小程序"}</strong>
+          <p>{english ? "Scan with WeChat to start" : "微信扫一扫，即可使用"}</p>
+        </div>
+        <img
+          className="shiguang-choice-minicode"
+          src={WECHAT_MINICODE_SRC}
+          width={132}
+          height={132}
+          alt={english ? "Scan with WeChat to open the Shiguang mini program" : "微信扫一扫，进入拾光小程序"}
+        />
+      </section>
+    </div>
+  );
+}
+
 export default function ShiguangLandingPage() {
+  const languagePath =
+    typeof window !== "undefined" && window.location.pathname
+      ? window.location.pathname
+      : "/welcome";
   const english = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("lang") === "en";
   const [makerChoiceOpen, setMakerChoiceOpen] = useState(false);
   const lastTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -85,9 +197,7 @@ export default function ShiguangLandingPage() {
 
   useEffect(() => {
     const previousTitle = document.title;
-    document.title = english
-      ? "Drinking Time | Nature changes. So do we."
-      : "拾光｜让细微的情绪，成为自己的小短篇";
+    document.title = english ? "Shiguang Ai" : "拾光Ai";
     return () => {
       document.title = previousTitle;
     };
@@ -97,15 +207,13 @@ export default function ShiguangLandingPage() {
     <Dialog.Root open={makerChoiceOpen} onOpenChange={setMakerChoiceOpen}>
     <div className={`shiguang-landing${english ? " shiguang-landing--en" : ""}`} lang={english ? "en" : "zh-CN"}>
       <header className="shiguang-nav">
-        <a className="shiguang-wordmark" href="#top" aria-label={english ? "Drinking Time home" : "拾光首页"}>
-          <span>{english ? "Drinking Time" : "拾光"}</span>
-        </a>
+        <Wordmark english={english} />
         <nav aria-label={english ? "Page navigation" : "页面导航"}>
           <a href="#story">{english ? "Our idea" : "我们的想法"}</a>
           <a href="#flow">{english ? "How it works" : "怎么使用"}</a>
           <div className="shiguang-language-switch" role="group" aria-label={english ? "Page language" : "页面语言"}>
-            <a className={!english ? "shiguang-language-current" : ""} href="/shiguang" lang="zh-CN" aria-current={!english ? "page" : undefined}>中文</a>
-            <a className={english ? "shiguang-language-current" : ""} href="/shiguang?lang=en" lang="en" aria-current={english ? "page" : undefined}>EN</a>
+            <a className={!english ? "shiguang-language-current" : ""} href={languagePath} lang="zh-CN" aria-current={!english ? "page" : undefined}>中文</a>
+            <a className={english ? "shiguang-language-current" : ""} href={`${languagePath}?lang=en`} lang="en" aria-current={english ? "page" : undefined}>EN</a>
           </div>
         </nav>
       </header>
@@ -152,23 +260,25 @@ export default function ShiguangLandingPage() {
           </p>
         </section>
 
+        <ProductFilm english={english} />
+
         <section className="shiguang-flow" id="flow" aria-labelledby="flow-title">
           <div className="shiguang-flow-heading">
             <p className="shiguang-section-number">{english ? "02 · FROM FEELING TO FILM" : "02 · 从思绪到影像"}</p>
-            <h2 id="flow-title">{english ? "Catch the moment on your phone." : "在手机上开头，"}<br />{english ? "Shape it on your computer." : "在电脑上继续。"}</h2>
+            <h2 id="flow-title">{english ? "Open the mini program to begin," : "打开小程序就能用，"}<br />{english ? "then make your film on the web." : "用网页做成影像。"}</h2>
           </div>
 
           <div className="shiguang-flow-visual">
             <div className="shiguang-device shiguang-device-mobile">
-              <div className="shiguang-device-label"><PhoneIcon /> {english ? "ON YOUR PHONE" : "手机端"}</div>
-              <h3>{english ? "A place for your feelings, whenever they arrive" : "接住你和家人的所有思绪"}</h3>
+              <div className="shiguang-device-label"><MiniProgramIcon /> {english ? "WeChat mini program" : "微信小程序"}</div>
+              <h3>{english ? "Open it and start here" : "打开就能用，可以先从这里开始"}</h3>
               <p>{english ? "A passing thought, a shift in mood, or something you cannot yet put into words—leave it here when it happens." : "随时聊一句、记下一段回忆，或邀请家人补上同一件往事。"}</p>
               <ScreenRecording kind="mobile" english={english} />
             </div>
 
             <div className="shiguang-device shiguang-device-desktop">
-              <div className="shiguang-device-label"><DesktopIcon /> {english ? "ON YOUR COMPUTER" : "电脑端"}</div>
-              <h3>{english ? "Turn what you kept into a film of your own" : "最快捷地生成美丽的私人影像"}</h3>
+              <div className="shiguang-device-label"><DesktopIcon /> {english ? "Web" : "网页"}</div>
+              <h3>{english ? "Turn your story into a film on the web" : "用网页把故事做成影像"}</h3>
               <p>{english ? "Shape those moments into scenes, images, and an edit—even if you have never made a film." : "把收下的故事整理成镜头、画面与剪辑，不会剪片也能完成。"}</p>
               <ScreenRecording kind="desktop" english={english} />
             </div>
@@ -194,16 +304,14 @@ export default function ShiguangLandingPage() {
           <p className="shiguang-section-number">{english ? "NOW, YOUR STORY" : "现在，轮到你的故事"}</p>
           <h2 id="final-title">{english ? "Let a small feeling" : "让一份细微的情绪，"}<br />{english ? "become your own little story." : "成为自己的小短篇。"}</h2>
           <button className="shiguang-primary" type="button" aria-haspopup="dialog" onClick={openMakerChoice}>
-            {english ? "Enter the studio" : "进入拾光制作网页"} <ArrowIcon />
+            {english ? "Enter the Shiguang studio on the web" : "进入拾光制作网页"} <ArrowIcon />
           </button>
           <p>{english ? "Already creating? Sign in to continue your story." : "已在使用拾光？进入后登录即可继续之前的故事。"}</p>
         </section>
       </main>
 
       <footer className="shiguang-footer">
-        <a className="shiguang-wordmark" href="#top">
-          <span>{english ? "Drinking Time" : "拾光"}</span>
-        </a>
+        <Wordmark english={english} />
         <span>{english ? "Stories of what matters" : "Drinking Time"}</span>
       </footer>
     </div>
@@ -217,23 +325,13 @@ export default function ShiguangLandingPage() {
         }}
       >
         <Dialog.Close className="shiguang-choice-close" aria-label={english ? "Close choices" : "关闭选择界面"}>×</Dialog.Close>
-        <Dialog.Title className="shiguang-choice-title">{english ? "Start where you are." : "从哪里开始？"}</Dialog.Title>
+        <Dialog.Title className="shiguang-choice-title">{english ? "Where would you like to start?" : "从哪里开始？"}</Dialog.Title>
         <Dialog.Description className="shiguang-choice-description">
-          {english ? "A feeling now. A story when you're ready." : "在手机上留下思绪，在电脑上把故事做成影像。"}
+          {english
+            ? "Make a film from your story on the web, or start first in the WeChat mini program."
+            : "用网页把故事做成影像，也可以先用微信小程序开始。"}
         </Dialog.Description>
-        <div className="shiguang-choice-links">
-          <a href={makerEntryUrl(MOBILE_MAKER_URL, english)}>
-            <PhoneIcon />
-            <span><strong>{english ? "Phone" : "手机版"}</strong><small>{english ? "Catch a feeling, whenever it comes." : "记录你和家人的思绪"}</small></span>
-            <ArrowIcon />
-          </a>
-          <a href={makerEntryUrl(DESKTOP_MAKER_URL, english)}>
-            <DesktopIcon />
-            <span><strong>{english ? "Computer" : "电脑版"}</strong><small>{english ? "Turn what you kept into a personal film." : "制作美丽的私人影像"}</small></span>
-            <ArrowIcon />
-          </a>
-          <WechatEntry english={english} qrSrc="/shiguang/wechat-trial-qr.png?v=20261112" />
-        </div>
+        <MakerChoiceLinks english={english} />
       </Dialog.Content>
     </Dialog.Portal>
     </Dialog.Root>

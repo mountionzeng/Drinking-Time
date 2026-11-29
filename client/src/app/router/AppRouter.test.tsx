@@ -107,10 +107,16 @@ afterEach(() => {
 describe("root workspace entry", () => {
   it("keeps the public Shiguang introduction outside authentication", () => {
     auth.isAuthenticated = false;
-    expect(renderRoute("/shiguang")).toMatchObject({
+    expect(renderRoute("/welcome")).toMatchObject({
       html: "shiguang-landing",
       redirectTo: undefined,
     });
+    expect(renderRoute("/")).toMatchObject({
+      html: "shiguang-landing",
+      redirectTo: undefined,
+    });
+    expect(renderRoute("/shiguang").redirectTo).toBe("/welcome");
+    expect(renderRoute("/shiguang?lang=en").redirectTo).toBe("/welcome?lang=en");
   });
 
   it("sends phone browsers from the original URL to the mobile workspace", () => {

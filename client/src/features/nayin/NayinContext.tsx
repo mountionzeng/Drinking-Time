@@ -210,7 +210,9 @@ export function NayinProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.setAttribute("data-visual-theme", visualTheme);
     // 公开介绍页自行管理标题，避免主题 Provider 在直达该路由时将它覆盖。
-    if (window.location.pathname !== "/shiguang") {
+    // /shiguang 仍排除，避免旧链接重定向前的一瞬间被改掉标题。
+    const introPath = window.location.pathname;
+    if (introPath !== "/welcome" && introPath !== "/shiguang") {
       document.title = documentTitleForVisualTheme(visualTheme);
     }
     return () => {

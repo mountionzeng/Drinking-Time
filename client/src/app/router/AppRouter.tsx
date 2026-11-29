@@ -1,12 +1,11 @@
 import AdminComputePage from "@/pages/AdminComputePage";
-import { Route, Switch, Redirect } from "wouter";
+import { Route, Switch, Redirect, useSearch } from "wouter";
 import CreationPage from "@/pages/CreationPage";
 import EditingStudioPage from "@/pages/EditingStudioPage";
 import LoginPage from "@/pages/LoginPage";
 import WechatImportPage from "@/pages/WechatImportPage";
 import WechatImportPrompt from "@/features/shiguang/WechatImportPrompt";
 import MobileWorkspacePage from "@/pages/MobileWorkspacePage";
-import WelcomePreviewPage from "@/pages/WelcomePreviewPage";
 import ShiguangLandingPage from "@/pages/ShiguangLandingPage";
 import PersonalMemoryPage from "@/pages/PersonalMemoryPage";
 import SupabaseAuthCallbackPage from "@/pages/SupabaseAuthCallbackPage";
@@ -64,7 +63,15 @@ function LoginEntry() {
 }
 
 function RootEntry() {
+  const { isAuthenticated, loading } = useAuth();
+  if (loading) return null;
+  if (!isAuthenticated) return <ShiguangLandingPage />;
   return <Redirect to={rootWorkspacePath()} />;
+}
+
+function RedirectPreservingSearch({ to }: { to: string }) {
+  const search = useSearch();
+  return <Redirect to={search ? `${to}?${search}` : to} />;
 }
 
 function AdminGuard({ children }: { children: ReactNode }) {
@@ -99,10 +106,10 @@ export default function AppRouter() {
       </Route>
       <Route path="/wechat-import"><AuthGuard returnPath="/wechat-import"><WechatImportPage /></AuthGuard></Route>
       <Route path="/welcome">
-        <WelcomePreviewPage />
+        <ShiguangLandingPage />
       </Route>
       <Route path="/shiguang">
-        <ShiguangLandingPage />
+        <RedirectPreservingSearch to="/welcome" />
       </Route>
       {/* 原网址按设备进入工作区；手机进入 /m，电脑进入完整剪辑工作室。 */}
       <Route path="/">
