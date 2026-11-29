@@ -81,7 +81,8 @@ describe("ShiguangLandingPage", () => {
     expect(html).toContain("Open it and start here");
     expect(html).toContain("WeChat mini program");
     expect(html).toContain("Turn your story into a film on the web");
-    expect(html).toContain("A look at Shiguang");
+    expect(html).toContain("A look at Drinking Time");
+    expect(html).not.toContain("A look at Shiguang");
     expect(html).toContain("Watch how a feeling becomes a film.");
     expect(html).not.toContain("three minutes");
     expect(html).not.toContain("Three minutes");

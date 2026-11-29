@@ -150,7 +150,7 @@ function ProductFilm({ english }: { english: boolean }) {
   return (
     <section className="shiguang-film" id="film" aria-labelledby="film-title">
       <div className="shiguang-film-copy">
-        <h2 className="shiguang-film-title" id="film-title">{english ? "A look at Shiguang" : "看看拾光"}</h2>
+        <h2 className="shiguang-film-title" id="film-title">{english ? "A look at Drinking Time" : "看看拾光"}</h2>
         <p>
           {english
             ? "Watch how a feeling becomes a film."
