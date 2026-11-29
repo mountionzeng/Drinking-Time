@@ -4,7 +4,7 @@ import { downloadLegnextImage } from "./legnextImageDownload";
 import { createHash } from "node:crypto";
 import { assertComputeRequestAccess } from "./computeRequestAccess";
 import { storeImageBytes, type ImageGenResult } from "./imageGen";
-import { providerErrorFromBody, shortProviderReason } from "./providerError";
+import { hasMjReceiptField, providerErrorFromBody, shortProviderReason } from "./providerError";
 import {
   buildLegnextDiffusionRequest,
   legnextAspectRatio,
@@ -84,9 +84,35 @@ export function isPlainAsciiPrompt(text: string) {
 export type LegnextOptions = { editMode?: "retexture"; inlinePoll?: boolean; aspectRatio?: string; referenceImageUrl?: string; referenceContextImageUrls?: string[]; characterRef?: string; styleRef?: string; additionalStyleRefs?: string[]; characterWeight?: number; imageWeight?: number; submitTimeoutMs?: number };
 const DEFAULT_SUBMIT_TIMEOUT_MS = 45_000;
 
+async function prepareReferences(options: LegnextOptions, submitTimeoutMs: number) {
+    const refs = [options.referenceImageUrl, ...(options.referenceContextImageUrls ?? [])].filter((v): v is string => Boolean(v));
+    const sources = [...new Set([...refs, options.characterRef, options.styleRef, ...(options.additionalStyleRefs ?? [])].filter((v): v is string => Boolean(v)))];
+    // One image commonly supplies both composition and style. Upload it once,
+    // and prepare distinct references concurrently before the single paid POST.
+    const uploaded = new Map(await withDeadline(Promise.all(sources.map(async source => {
+      const url = await legnextReferenceImage(source);
+      if (!url || !/^https:\/\//i.test(url)) throw new Error("参考图上传未返回可读取的 HTTPS 地址");
+      return [source, url] as const;
+    })), submitTimeoutMs, "legnext reference prepare timed out"));
+    return { refs, uploaded };
+}
+
+export async function prepareMjDiffusionPrompt(text: string, options: LegnextOptions) {
+    const { refs, uploaded } = await prepareReferences(options, Math.max(1, options.submitTimeoutMs ?? DEFAULT_SUBMIT_TIMEOUT_MS));
+    return legnextDiffusionPrompt({
+      text,
+      aspectRatio: legnextAspectRatio(options.aspectRatio),
+      referenceUrls: [...new Set(refs)].map(source => uploaded.get(source)!),
+      imageWeight: options.imageWeight,
+      characterRefUrl: options.characterRef ? uploaded.get(options.characterRef) : undefined,
+      characterWeight: options.characterWeight,
+      styleRefUrl: options.styleRef ? uploaded.get(options.styleRef) : undefined,
+      additionalStyleUrls: options.additionalStyleRefs?.map(ref => uploaded.get(ref)!),
+    });
+}
 export async function generateLegnextImage(text: string, onAccepted: (id: string) => Promise<void>, options: LegnextOptions = {}): Promise<ImageGenResult> {
   const key = process.env.LEGNEXT_API_KEY?.trim();
-  if (!key) return { status: "error", message: "MJ 新供应商尚未配置，请联系管理员。" };
+  if (!key) return { status: "error", submissionNotStarted: true, message: "MJ 新供应商尚未配置，请联系管理员。" };
   const retexture = options.editMode === "retexture";
   if (retexture && (!options.referenceImageUrl || options.referenceContextImageUrls?.length || options.characterRef || options.styleRef || options.additionalStyleRefs?.length))
     return { status: "error", message: "原图精修需要唯一底图，不能混入其他参考图。本次未提交。" };
@@ -101,28 +127,11 @@ export async function generateLegnextImage(text: string, onAccepted: (id: string
     return { status: "error", message: "MJ 原图精修目前只接受纯英文提示词（不能含中文或全角标点），本次未提交。" };
   let baseImageUrl: string | undefined;
   try {
-    const refs = [options.referenceImageUrl, ...(options.referenceContextImageUrls ?? [])].filter((v): v is string => Boolean(v));
-    const sources = [...new Set([...refs, options.characterRef, options.styleRef, ...(options.additionalStyleRefs ?? [])].filter((v): v is string => Boolean(v)))];
-    // One image commonly supplies both composition and style. Upload it once,
-    // and prepare distinct references concurrently before the single paid POST.
-    const submitTimeoutMs = Math.max(1, options.submitTimeoutMs ?? DEFAULT_SUBMIT_TIMEOUT_MS);
-    const uploaded = new Map(await withDeadline(Promise.all(sources.map(async source => {
-      const url = await legnextReferenceImage(source);
-      if (!url || !/^https:\/\//i.test(url)) throw new Error("参考图上传未返回可读取的 HTTPS 地址");
-      return [source, url] as const;
-    })), submitTimeoutMs, "legnext reference prepare timed out"));
-    if (retexture) baseImageUrl = uploaded.get(options.referenceImageUrl!);
-    if (!retexture) {
-    prompt = legnextDiffusionPrompt({
-      text,
-      aspectRatio: legnextAspectRatio(options.aspectRatio),
-      referenceUrls: [...new Set(refs)].map(source => uploaded.get(source)!),
-      imageWeight: options.imageWeight,
-      characterRefUrl: options.characterRef ? uploaded.get(options.characterRef) : undefined,
-      characterWeight: options.characterWeight,
-      styleRefUrl: options.styleRef ? uploaded.get(options.styleRef) : undefined,
-      additionalStyleUrls: options.additionalStyleRefs?.map(ref => uploaded.get(ref)!),
-    });
+    if (retexture) {
+      const {uploaded} = await prepareReferences(options, Math.max(1, options.submitTimeoutMs ?? DEFAULT_SUBMIT_TIMEOUT_MS));
+      baseImageUrl = uploaded.get(options.referenceImageUrl!);
+    } else {
+      prompt = await prepareMjDiffusionPrompt(text, options);
     }
   } catch (error) {
     if (error instanceof Error && error.message.includes("timed out"))
@@ -156,6 +165,12 @@ export async function generateLegnextImage(text: string, onAccepted: (id: string
     if (!reply.accepted) {
       if ((LEGNEXT_REFUSAL_STATUSES as readonly number[]).includes(reply.status)) {
         const providerError = providerErrorFromBody("legnext", reply.body, reply.status);
+        if (hasMjReceiptField(reply.body)) return { status: "error", submissionUncertain: true, message: "供应商回执格式异常，请核对原任务。" };
+        const reason = [providerError.code, providerError.message].join(" ");
+        if (reply.status === 429 && !/quota|credit|balance|billing|额度|余额/i.test(reason) &&
+            /rate.?limit|too many requests|concurren|overload|queue.{0,12}full|限流|拥挤/i.test(reason)) {
+          return { status: "error", errorCode: "overloaded", providerError, message: "MJ 通道拥挤，本次未受理。" };
+        }
         return { status: "error", providerError, message: `MJ 供应商拒绝请求（${shortProviderReason(providerError)}），请联系管理员核对。` };
       }
       throw new Error("unknown");

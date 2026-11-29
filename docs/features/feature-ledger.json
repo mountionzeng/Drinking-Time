@@ -6,13 +6,13 @@
       "status": "working",
       "userValue": "新故事自带 MEMORY.md，随实际创作自动更新。作者能在邮箱分享确定的 Markdown 版本，好友看到具体改动后自行采用。",
       "entryPoints": ["client/src/features/storyAgent/views/StoryChatContents.tsx", "server/_core/storyMemoryFile.ts", "server/routers/storyAgent.ts", "client/src/features/storyMailbox/MailboxMemory.tsx"],
-      "owners": ["shared/storyMemoryDocument.ts", "server/repositories/storyMemoryDocument.ts", "server/repositories/stories.ts", "server/services/textDraftPrompt.ts", "server/repositories/storyMailboxMemory.ts", "server/services/studioAssistant.ts"],
-      "evidence": ["server/storyMemoryDocument.test.ts", "server/services/textDraftHistory.test.ts", "server/routers.storyMailbox.test.ts", "server/integration/storyMailbox.mysql.test.ts", "client/src/features/storyMailbox/StoryMailbox.test.tsx", "docs/qa/2026-11-25-story-memory.md"],
+      "owners": ["shared/storyCreativeMemory.ts","shared/storyMemoryDocument.ts", "server/repositories/storyMemoryDocument.ts", "server/repositories/stories.ts", "server/services/textDraftPrompt.ts", "server/repositories/storyMailboxMemory.ts", "server/services/studioAssistant.ts"],
+      "evidence": ["shared/storyCreativeMemory.test.ts","server/storyMemoryDocument.test.ts", "server/services/textDraftHistory.test.ts", "server/routers.storyMailbox.test.ts", "server/integration/storyMailbox.mysql.test.ts", "client/src/features/storyMailbox/StoryMailbox.test.tsx", "docs/qa/2026-11-25-story-memory.md"],
       "invariants": ["笔记跟随单一故事及其所有者。原话或转述、提议、已确认方向及版本分别记录。", "笔记读取和整理不额外调用模型；选卡生成只读取明确选取的素材。", "共享笔记按明确发布的文本生成独立不可变版本，双方私人材料不跟随。接收者明确采用后才作为故事来源。"],
       "dependencies": ["story-ownership", "story-mailbox"],
       "replaces": [],
       "knownGaps": ["聊天发言人可追溯，转发内容的最初作者仍需在原文中指明。", "双账号接口与隔离 MySQL 通过，浏览器双登录互传待验收。"],
-      "history": [{"date":"2026-11-25","kind":"feature","summary":"接入新建故事和存档、持久对话、网页聊天与书稿引用，并提供按故事鉴权的 Markdown 入口。"},{"date":"2026-11-25","kind":"feature","summary":"新建即保存笔记，接入作者明确留的笔记与纠错。网页版邮箱可发布明确共享的 Markdown、对比更新并采用到独立故事。"}]
+      "history": [{"date":"2026-11-30","kind":"feature","summary":"在当前作品的聊天中整理作者确认过的画风、角色、光线和画幅，后续镜头可继续使用。"},{"date":"2026-11-25","kind":"feature","summary":"接入新建故事和存档、持久对话、网页聊天与书稿引用，并提供按故事鉴权的 Markdown 入口。"},{"date":"2026-11-25","kind":"feature","summary":"新建即保存笔记，接入作者明确留的笔记与纠错。网页版邮箱可发布明确共享的 Markdown、对比更新并采用到独立故事。"}]
     },
     {
       "id": "studio-aware-conversation-actions",
@@ -25,6 +25,7 @@
         "server/routers/studioAssistant.ts"
       ],
       "owners": [
+        "server/services/creationNextStepContext.ts",
         "shared/studioAssistant.ts",
         "server/services/studioAssistant.ts",
         "server/routers/studioAssistant.ts",
@@ -35,6 +36,7 @@
         "client/src/features/storyAgent/commandConversation.ts"
       ],
       "evidence": [
+        "server/archive/storyReply.transport.test.ts", "server/services/creationNextStepContext.test.ts",
         "server/services/studioAssistant.test.ts",
         "shared/studioAssistant.test.ts",
         "client/src/features/storyAgent/useStudioAssistant.test.ts",
@@ -73,6 +75,7 @@
         "上轮界面理解operation242仍为submission_unknown，最多0.5585算力、实际费用未核对，禁止自动重试；跨句查看.*视频误分流已修复并在3000原句实测不调用该路径。见docs/qa/2026-11-13-chat-edit-result.md。"
       ],
       "history": [
+        {"date":"2026-11-30","kind":"feature","summary":"先显示聊天回复，再将后来提取的卡片补回同一轮。根据本片已有候选和缺口询问下一步。"},
         {
           "date": "2026-11-20",
           "kind": "fix",
@@ -11874,6 +11877,7 @@
         "client/src/features/publishingAlbum/BookSoundMenu.tsx"
       ],
       "owners": [
+        "server/services/bookMjSecondOrder.ts", "server/services/bookShotPictures.ts",
         "shared/bookImageFrame.ts",
         "server/services/bookPictureRelations.ts",
         "client/src/features/publishingAlbum/ShotSubtitlePreview.tsx",
@@ -11919,6 +11923,7 @@
         "client/src/features/publishingAlbum/BookSoundMenu.tsx"
       ],
       "evidence": [
+        "server/services/bookMjSecondOrder.test.ts", "server/services/bookShotPictures.test.ts", "server/services/bookMjNoOrder.test.ts",
         "server/services/timelineSubtitleEditing.test.ts",
         "shared/bookShotActions.test.ts",
         "client/src/features/publishingAlbum/bookImageCropIntent.test.ts",
@@ -11992,6 +11997,7 @@
         "整书朗读上限10万字，按4800字符分段并统一确认费用；部分失败/未知回执先到仓库核对，尚无批量续传界面，整书音频未自动按视频镜头对齐。新整书入口为桌面书页，手机入口未改。"
       ],
       "history": [
+        {"date":"2026-11-30","kind":"feature","summary":"保存原单回执和镜头图片版本。原单超时可查看另一通道的单独报价，收到迟到回执或重启后继续查询原任务。"},
         {"date": "2026-11-28", "kind": "improvement", "summary": "书页新图默认方形，可按作品、镜头或本轮调整比例；同章场景参考和全片画风独立，私图逐张同意后传缩图。MJ 和 GPT 都沿用确认的参考用途。"},
         {"date": "2026-11-26", "kind": "improvement", "summary": "书页按镜头提供画面、视频、字幕、台词、音乐与音效入口；运镜正文可编辑并自动保存。单图可免费裁切、接续局部修改、查看报价和结果，刷新可回读；删除文章内图片可撤销，仓库原图保留。"},
         {"date": "2026-11-25", "kind": "feature", "summary": "镜头工作稿内可选段预览图片、朗读或生成指定时长的音效，用户选择后再插入。"},

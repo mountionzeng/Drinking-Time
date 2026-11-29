@@ -232,7 +232,7 @@ export function parseMidjourneySubmit(json: unknown, channel: MidjourneyChannel)
   | { accepted: true; receipt: string }
   | { accepted: false; description?: string } {
   const record = json && typeof json === "object" ? (json as { code?: number; result?: string | number; description?: string }) : {};
-  const taskId = record.result ? String(record.result) : "";
+  const taskId = typeof record.result === "string" || typeof record.result === "number" ? String(record.result).trim() : "";
   if (!(record.code === 1 || record.code === 22) || !taskId) return { accepted: false, description: record.description };
   // Keep the channel in the persisted receipt: recovery may happen after a
   // restart with different options. Historical unprefixed IDs remain standard.

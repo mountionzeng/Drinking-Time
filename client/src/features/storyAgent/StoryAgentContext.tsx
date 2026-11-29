@@ -1,7 +1,7 @@
 import { archiveMessagesFrom } from "./archiveChatMessages";
 export { archiveMessagesFrom } from "./archiveChatMessages";
 import { hasInlineChatImages, inlineChatInstruction } from "@shared/inlineChatImages";
-import { appendCommandConversation, insertTurnReply, interruptedChatReply } from "./commandConversation";
+import { appendCommandConversation, completeTurnReply, insertTurnReply, interruptedChatReply, resolveChatReply } from "./commandConversation";
 import { isFeedbackQuote } from "./timelineFeedbackLocation";
 import { type StudioUiContext } from "@shared/studioAssistant";
 import type { StudioCommandOutcome } from "./useStudioAssistant";
@@ -1993,7 +1993,8 @@ export function StoryAgentProvider({
           requestStoryId = await ensureActiveStoryPersisted();
           if (!isCurrent()) return false;
         }
-        const result = (await chatMut.mutateAsync({
+        const first = (await chatMut.mutateAsync({
+          streamExtraction: true,
           writingContext,
           uiContext: submittedUi ? { ...submittedUi, storyId: requestStoryId && requestStoryId > 0 ? requestStoryId : null } : undefined,
           storyId: requestStoryId && requestStoryId > 0 ? requestStoryId : undefined,
@@ -2058,12 +2059,11 @@ export function StoryAgentProvider({
           projectId: projectId ?? undefined,
           photoUrl: photoUrlForLLM, // 传给 LLM 做多模态理解（data URL 最稳）
           confirmedIntent: buildChatIntentPayload(confirmedIntent),
-        })) as StoryAgentChatResult;
-        if (
-          !isCurrent()
-        ) {
-          return false;
-        }
+        })) as StoryAgentChatResult & { whenExtracted?: Promise<StoryAgentChatResult> };
+        const result = await resolveChatReply(first, userMsg, preview => {
+          if (isCurrent()) setMessages(rows => insertTurnReply(rows, userMsg, preview));
+        });
+        if (!isCurrent()) return false;
         let nextCards = cards;
         let spawnedCardId: string | undefined;
         if (result.card && shouldStoreStoryCard(confirmedIntent)) {
@@ -2160,7 +2160,8 @@ export function StoryAgentProvider({
           spawnedCardId,
           ...bookChatReplyMetadata(result, writingContext, activeStoryId),
         };
-        const finalMessages = insertTurnReply(storySpineStore.getState().messages, userMsg, replyMsg);
+        const liveMessages = storySpineStore.getState().messages;
+        const finalMessages = completeTurnReply(liveMessages, userMsg, replyMsg);
         answered = true;
         setMessages(finalMessages);
         const currentStoryTitle = storySpineStore.getState().storyTitle;

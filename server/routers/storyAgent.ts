@@ -6,7 +6,8 @@ import { initialPurposeQuestion } from "../../shared/creativeConversation";
 import { isUntitledStoryTitle } from "../../shared/storyTitle";
 import { readStoryMemory } from "../repositories/storyMemoryDocument";
 import { sceneAllowanceSchema, sceneRenderTotal, type SceneAllowance } from "../../shared/shotSceneDirection";
-import { readSceneForRender } from "../services/shotSceneReading";
+import { bookSceneStaging, readSceneForRender } from "../services/shotSceneReading";
+import { SCENE_ANALYSIS_FALLBACK_NOTICE } from "../../shared/imageFailureDescription";
 import { recoverChatImageRemix, readChatImageRemixQuote } from "../services/chatImageRemixRecovery";
 import { hasInlineChatImages, inlineChatInstruction } from "../../shared/inlineChatImages";
 import { inlineChatImageContent } from "../services/inlineChatImageContent";
@@ -43,6 +44,8 @@ import { checkReviewedImageBalance } from "../services/providerImageBalance";
 import { readChatImageEditBatch } from "../services/chatImageEditBatch";
 import { legnextRetexturePrompt } from "../services/legnextImage";
 import { submitRender } from "../services/render/submitRender";
+import { confirmBookMjSecondOrder } from "../services/bookMjSecondOrder";
+import { bookMjOptions, submitBookMj } from "../services/bookMjRender";
 import { buildRenderSnapshot } from "../services/render/snapshot";
 import { storyTagsSchema } from "../../shared/storyTags";
 import { getStoryTags, setStoryTags } from "../services/storyTags";
@@ -296,6 +299,7 @@ async function syncStoryPromptLineageAfterMutation(input: {
 }
 
 import { replyAsWritingCompanion, WritingCompanionInputError } from "../services/writingCompanion";
+import { attachCreationNextStep } from "../services/creationNextStepContext";
 import { layoutModuleContextSchema } from "../../shared/layoutModuleContext";
 import { layoutMemoryContextSchema } from "../../shared/layoutOperationMemory";
 
@@ -306,6 +310,7 @@ export const storyAgentRouter = router({
   chat: protectedProcedure
     .input(
       z.object({
+        streamExtraction: z.literal(true).optional(),
         message: z.string().min(1),
         uiContext: studioUiContextSchema.optional(),
         writingContext: z.object({
@@ -418,7 +423,9 @@ export const storyAgentRouter = router({
         const emotionReply = await handleCreationEmotionChat({ storyId: story.id, userId: ctx.user.id, message: input.message });
         if (emotionReply) return emotionReply;
       }
-      const memory = story ? await readStoryMemory(story, true) : "";
+      const memory = story ? await readStoryMemory(story, true, undefined, [
+        { role: "user", content: input.message, timestamp: Date.now() },
+      ]) : "";
       const reference = inheritedStoryReference(story?.body);
       const emotion = storyEmotion(story?.body, { chapterId: input.writingContext?.module?.line?.position.chapterId });
       const storyMemory = [
@@ -441,6 +448,10 @@ export const storyAgentRouter = router({
           return { configured: true, modelLabel: "本地创作对话", reply: opening, card: null, read: null, toolCalls: [], suggestImage: false };
         }
       }
+      const nextStep = <T extends { reply: string }>(result: T) => attachCreationNextStep({
+        result, message: input.message, history: input.history, confirmedIntent: input.confirmedIntent,
+        storyId: story?.id, userId: ctx.user.id, currentShots: input.currentShots,
+      });
       if (input.writingContext) {
         if (!story) throw new TRPCError({ code: "BAD_REQUEST", message: "请先保存当前故事" });
         if (input.writingContext.module && input.writingContext.module.storyId !== input.storyId)
@@ -448,21 +459,21 @@ export const storyAgentRouter = router({
         if (input.writingContext.layoutMemory && input.writingContext.layoutMemory.storyId !== input.storyId)
           throw new TRPCError({ code: "BAD_REQUEST", message: "操作记录不属于当前故事" });
         try {
-          return { ...await replyAsWritingCompanion({
+          return nextStep({ ...await replyAsWritingCompanion({
             message: input.message,
             history: input.history ?? [],
             writingContext: { ...input.writingContext, fullDraft: true },
             storyTitle: story.title,
             uiContext: input.uiContext,
             storyMemory,
-          }), configured: true };
+          }), configured: true });
         } catch (error) {
           if (error instanceof WritingCompanionInputError) throw new TRPCError({ code: "BAD_REQUEST", message: error.message });
           throw error;
         }
       }
-      return replyFromStoryAgent({
-        guideNextStep: true,
+      const agent = await replyFromStoryAgent({
+        streamExtraction: input.streamExtraction,
         referenceContext: reference,
         storyMemory,
         message: inlineContent ? inlineChatInstruction(input.message) : input.message,
@@ -481,6 +492,7 @@ export const storyAgentRouter = router({
         confirmedIntent: input.confirmedIntent ?? undefined,
         interactionMode: input.interactionMode,
       });
+      return agent.configured && agent.modelLabel !== "请求失败" ? nextStep(agent) : agent;
     }),
 
   /** Inline selection edit — modify only the selected portion */
@@ -1910,6 +1922,10 @@ export const storyAgentRouter = router({
   bookModuleImageTask: protectedProcedure
     .input(z.object({ storyId: z.number().int().positive(), chapterId: z.number().int().positive(), moduleId: z.string().min(1).max(240) }))
     .query(({ ctx, input }) => readModuleImageTask({ ...input, userId: ctx.user.id })),
+  confirmBookMjSecondOrder: protectedProcedure
+    .input(z.object({storyId:z.number().int().positive(), chapterId:z.number().int().positive(), moduleId:z.string().min(1).max(240),
+      originalTaskId:z.string().uuid(), accepted:z.literal(true), gateway:z.enum(["302","legnext"]), estimatedCny:z.number().positive(), totalCny:z.number().positive()}))
+    .mutation(({ctx,input}) => confirmBookMjSecondOrder({...input,userId:ctx.user.id})),
   recoverBookModuleImage: protectedProcedure
     .input(z.object({ storyId: z.number().int().positive(), chapterId: z.number().int().positive(), moduleId: z.string().min(1).max(240) }))
     .mutation(({ ctx, input }) => recoverModuleImageTask({ ...input, userId: ctx.user.id })),
@@ -1937,7 +1953,7 @@ export const storyAgentRouter = router({
         imageEditPlanOutput: z.object({ planMessageId: z.string().min(1).max(500), imageId: z.number().int().positive(), copy: z.number().int().min(1).max(4) }).optional(),
         conversationShotId: z.string().min(1).max(96).optional(),
         previewBatchId: z.string().uuid().optional(),
-        moduleTarget: z.object({ chapterId: z.number().int().positive(), moduleId: z.string().min(1).max(240), expectedText: z.string().max(200_000), shotPicture: z.literal(true).optional(), requestId: z.string().uuid(), sceneAllowance: sceneAllowanceSchema.optional(), followReceipt: z.literal(true).optional(), reference: bookRenderReference.optional(), relatedImageIds: z.array(z.number().int().positive()).max(3).optional(), basisHash: z.string().length(64).optional(), adjustment: z.string().trim().max(800).optional(), frameDirection: z.string().trim().min(1).max(800).optional(), allowPublicHosting: z.literal(true).optional(), copyImageId: z.number().int().positive().optional(), previousTaskId: z.string().uuid().optional() }).optional(),
+        moduleTarget: z.object({ chapterId: z.number().int().positive(), moduleId: z.string().min(1).max(240), expectedText: z.string().max(200_000), shotPicture: z.literal(true).optional(), requestId: z.string().uuid(), sceneAllowance: sceneAllowanceSchema.optional(), followReceipt: z.literal(true).optional(), mjGateways: z.literal("legnext-and-302").optional(), reference: bookRenderReference.optional(), relatedImageIds: z.array(z.number().int().positive()).max(3).optional(), basisHash: z.string().length(64).optional(), adjustment: z.string().trim().max(800).optional(), frameDirection: z.string().trim().min(1).max(800).optional(), allowPublicHosting: z.literal(true).optional(), copyImageId: z.number().int().positive().optional(), previousTaskId: z.string().uuid().optional() }).optional(),
         renderReferences: shotRenderReferencesSchema.optional(),
         referenceRevision: z.boolean().optional(),
         conversationRevision: z.boolean().optional(),
@@ -2069,7 +2085,10 @@ export const storyAgentRouter = router({
         throw new TRPCError({ code: "BAD_REQUEST", message: "对话改图需要完整的原图和镜头信息" });
       const fluxEdit = Boolean(input.conversationRevision && input.referenceRevision && input.imageProvider === "gpt-image" && isFluxKontextEdit(input.explicitInstruction));
       const retexture = Boolean(input.conversationRevision && input.referenceRevision && input.imageProvider === "midjourney");
+      let sceneFallbackNotice: string | undefined;
+      const refundedAnalysisIds = new Set<string>();
       const execute = async (moduleImage?: ModuleImageHooks, storyboardImage?: StoryboardImageRender) => {
+      const result = await (async () => {
       try {
         const story = await getStoryById(input.storyId, ctx.user.id);
         if (input.conversationShotId) {
@@ -2445,9 +2464,34 @@ export const storyAgentRouter = router({
             }
           : null;
 
-        const staging = reading ? await readSceneForRender({ storyId: input.storyId, userId: ctx.user.id,
-          stableShotId: input.moduleTarget ? moduleStyle?.stableShotId || "" : previewReading!.stableShotId },
-          reading, input.moduleTarget?.adjustment ?? previewAdjustment) : "";
+        let staging = "";
+        if (reading) {
+          const scope = { storyId: input.storyId, userId: ctx.user.id,
+            stableShotId: input.moduleTarget ? moduleStyle?.stableShotId || "" : previewReading!.stableShotId };
+          const adjustment = input.moduleTarget?.adjustment ?? previewAdjustment;
+          try {
+            if (!moduleImage) {
+              staging = await readSceneForRender(scope, reading, adjustment);
+            } else {
+              const prepared = await bookSceneStaging(scope, reading, adjustment);
+              staging = prepared.staging;
+              if (prepared.fallback) {
+                const analysisBillings = collectedInferenceBilling();
+                for (const billing of analysisBillings) if (billing.operationId) refundedAnalysisIds.add(billing.operationId);
+                const refund = await refundImagePromptCharges({userId: ctx.user.id, billings: analysisBillings, reason: prepared.reason});
+                const refundNote = refund.failed ? "本轮分析费用的退回记录待核对。" : refund.refunded ? "本轮已退回分析算力。" : "";
+                sceneFallbackNotice = SCENE_ANALYSIS_FALLBACK_NOTICE + refundNote;
+              }
+            }
+          } catch (cause) {
+            if (!moduleImage) throw cause;
+            const reason = cause instanceof Error ? cause.message : "构图分析未完成。";
+            const refund = await refundImagePromptCharges({userId: ctx.user.id, billings: collectedInferenceBilling(), reason});
+            const notice = refund.failed ? "本轮分析费用的退回记录待核对。" : refund.refunded ? "本轮已退回分析算力。" : "";
+            return {status:"error" as const, errorCode:"scene_preparation_failed" as const, submissionUncertain:false,
+              error: reason + (/尚未提交生图|未提交图片|尚未提交生成/u.test(reason) ? "" : " 图片尚未提交生成。") + notice};
+          }
+        }
         const confirmedFramePrompt = (moduleStyle || continueBookScene) && input.moduleTarget ? [
           continueBookScene && "Continue the scene in the supplied image. Where visible in this shot, show the same buildings with their distinctive shapes and materials, the same people with their faces and clothing, and the same weather and time of day. Follow the new shot's explicit changes to viewpoint, framing, action, lighting or subjects. Keep elements outside the frame off screen.",
           ...related.map((ref, index) => `第${index + (bookReferenceUrl && bookReference?.use !== "style" ? 2 : 1)}张内容参考只用于${ref.use}。以本镜原文决定出现哪些人、物件、动作和光线。`),
@@ -2835,7 +2879,7 @@ export const storyAgentRouter = router({
         );
 
         // Prompt preparation is finished: these are the AI charges to refund if the image definitely fails.
-        const promptBillings = collectedInferenceBilling();
+        const promptBillings = collectedInferenceBilling().filter(billing => !refundedAnalysisIds.has(billing.operationId));
 
         // 快轨：复制旧版 7b7d9bf 的 flux-schnell 草稿小样，先让弹窗快速返回单张图。
         // 失败（额度/网络/网关不支持）自动回落到下面的 MJ 正式轨，用户无感知。
@@ -2977,14 +3021,19 @@ export const storyAgentRouter = router({
                 renderProfile: buildRenderSnapshot("image.legnext-v7-fast", { params: legnextOptions, promptChars: renderedFinalPrompt.length }) });
           }
           if (moduleImage && (input.imageProvider ?? "midjourney") === "midjourney") {
-            const styleRef = useSeparateFilmStyle(bookReference, moduleStyle?.styleImageId) ? moduleStyle?.styleRef : bookReferenceUrl;
-            const content = [...new Set([...(bookReferenceUrl && (continueBookScene || bookReference?.use === "scene") ? [bookReferenceUrl] : []), ...related.map(p => p.url)])];
-            const [referenceImageUrl, ...referenceContextImageUrls] = content;
+            const options = bookMjOptions(moduleStyle, bookReference, bookReferenceUrl, bookRatio, !moduleImage.asyncSubmit && !input.moduleTarget?.followReceipt);
             if (bookReference) console.info("[book-render] reference", { requestId: input.moduleTarget!.requestId, source: bookReference.source,
               imageId: bookReference.imageId, use: bookReference.use, thumbnail: bookReference.sendThumbnail,
-              styleRef: Boolean(styleRef), imagePrompt: Boolean(referenceImageUrl), imageWeight: continueBookScene ? 2 : undefined });
-            return submitRender("image.legnext-v7-fast", { prompt: renderedFinalPrompt, onAccepted: moduleImage.onMidjourneyTaskAccepted,
-              options: { inlinePoll: !moduleImage.asyncSubmit && !input.moduleTarget?.followReceipt, aspectRatio: bookRatio, ...(swatches.length ? {additionalStyleRefs:swatches} : {}), ...(referenceContextImageUrls.length ? { referenceContextImageUrls } : {}), ...(styleRef ? { styleRef } : {}), ...(referenceImageUrl ? { referenceImageUrl } : {}), ...(continueBookScene ? { imageWeight: 2 } : {}) } });
+              styleRef: Boolean(options.styleRef), imagePrompt: Boolean(options.referenceImageUrl), imageWeight: options.imageWeight });
+            const target = input.moduleTarget!;
+            const allowBoth = target.mjGateways === "legnext-and-302" && !!input.costConfirmation?.accepted;
+            const accepted = (id: string) => allowBoth && moduleImage.onBookMjAccepted ? moduleImage.onBookMjAccepted(id, {
+              prompt: renderedFinalPrompt, basisHash: target.basisHash, copyImageId: target.copyImageId,
+              styleImageId: useSeparateFilmStyle(bookReference, moduleStyle?.styleImageId) ? moduleStyle?.styleImageId ?? undefined : undefined,
+              reference: bookReference, relatedImageIds: target.relatedImageIds, adjustment: target.adjustment,
+              estimatedCny: sceneRenderTotal(estimateStoryboardImageCost().estimatedCny, reading?.estimatedCny),
+            }) : moduleImage.onMidjourneyTaskAccepted(id);
+            return submitBookMj(renderedFinalPrompt, options, accepted, allowBoth);
           }
           if (moduleImage && plannedProvider === "gpt-image" && (related.length || swatches.length || moduleStyle?.styleRef)) {
             const [base, ...context] = [...related.map(ref => ref.url), ...swatches, ...(moduleStyle?.styleRef ? [moduleStyle.styleRef] : [])];
@@ -3182,6 +3231,8 @@ export const storyAgentRouter = router({
           error: err instanceof Error ? err.message : "图片生成失败",
         };
       }
+      })();
+      return sceneFallbackNotice ? { ...result, sceneFallbackNotice } : result;
       };
       if (!input.moduleTarget && input.shotImageRequestId && input.shotNo != null &&
           (((input.imageProvider ?? "midjourney") === "midjourney" && !input.referenceRevision) || (input.conversationRevision && input.referenceRevision) || input.imageEditPlanOutput || input.chatImageRemixQuoteId) && input.mode !== "draft" && !input.editMaskImageUrl) {
@@ -3203,6 +3254,7 @@ export const storyAgentRouter = router({
         throw new TRPCError({ code: "BAD_REQUEST", message: "模块任务只支持已确认的文字生成图片" });
       }
       return runModuleImageTask({ storyId: input.storyId, userId: ctx.user.id, ...input.moduleTarget,
+        creation: { description: input.prompt || input.moduleTarget.expectedText, adjustment: input.moduleTarget.adjustment, previousTaskId: input.moduleTarget.previousTaskId },
         provider: input.imageProvider === "gpt-image" ? "gpt-image" : "midjourney" }, execute);
     })),
 

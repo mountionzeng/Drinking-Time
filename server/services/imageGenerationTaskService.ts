@@ -39,7 +39,7 @@ export type RegisterInput = {
   billingOperationId?: string | null;
   prompt?: string | null; promptCompilationId?: number | null;
   promptBillings?: { operationId: string; chargeMinor: number }[] | null;
-  mediaKind?: MediaKind; targetRef?: string | null;
+  mediaKind?: MediaKind; targetRef?: string | null; resultPayload?: ImageGenerationTaskRow["resultPayload"];
 };
 
 /** Durable claim before any provider call. Replays of the same requestId return the existing row. */
@@ -47,7 +47,7 @@ export async function registerImageTask(store: ImageTaskStore, input: RegisterIn
   const row: ImageGenerationTaskRow = {
     id: randomUUID(), userId: input.userId, storyId: input.storyId ?? null, chapterId: input.chapterId ?? null,
     moduleId: input.moduleId ?? null, scope: input.scope, mediaKind: input.mediaKind ?? "image",
-    targetRef: input.targetRef ?? null, resultPayload: null, requestId: input.requestId, sourceHash: input.sourceHash ?? null,
+    targetRef: input.targetRef ?? null, resultPayload: input.resultPayload ?? null, requestId: input.requestId, sourceHash: input.sourceHash ?? null,
     provider: input.provider, model: input.model ?? null, providerTaskId: null, status: "submitting", candidates: [],
     error: null, billingOperationId: input.billingOperationId ?? null, prompt: input.prompt ?? null,
     promptCompilationId: input.promptCompilationId ?? null, promptBillings: input.promptBillings ?? null, settlement: null, version: 0, pollCount: 0,
@@ -77,14 +77,14 @@ export async function markRequestSent(store: ImageTaskStore, id: string, now = n
   return next;
 }
 
-export async function markAccepted(store: ImageTaskStore, id: string, providerTaskId: string, now = new Date()) {
+export async function markAccepted(store: ImageTaskStore, id: string, providerTaskId: string, now = new Date(), resultPayload?: ImageTaskPatch["resultPayload"]) {
   const row = await store.get(id);
   if (!row) throw new Error("出图任务不存在");
   if (row.providerTaskId) {
     if (row.providerTaskId !== providerTaskId) throw new Error("任务回执不匹配");
     return row;
   }
-  return transition(store, row, "accepted", { providerTaskId, submittedAt: now, nextPollAt: now }, now);
+  return transition(store, row, "accepted", { providerTaskId, submittedAt: now, nextPollAt: now, ...(resultPayload ? {resultPayload: {...row.resultPayload, ...resultPayload}} : {}) }, now);
 }
 
 /** Provider answered with a definite rejection and no receipt. */
@@ -115,11 +115,13 @@ export async function markSubmissionUnknown(deps: ImageTaskDeps, id: string, mes
  * Stale-release fallback (deps.staleRelease): an unknown submission with no receipt past
  * 30 min has no output we could ever fetch. Fail it, refund the prompt fee once, release.
  */
+export const STALE_UNKNOWN_RELEASE = "提交结果未知超过 30 分钟且无任务号，已退回预占和提示词费用。";
+
 export async function releaseStaleUnknownTask(deps: ImageTaskDeps, row: ImageGenerationTaskRow) {
   if (!deps.staleRelease || row.providerTaskId || row.status !== "submission_unknown") return row;
   const now = nowOf(deps);
   if (now.getTime() - new Date(row.updatedAt).getTime() < MEDIA_STALE_MS) return row;
-  const message = "提交结果未知超过 30 分钟且无任务号，已退回预占和提示词费用。";
+  const message = STALE_UNKNOWN_RELEASE;
   const next = await transition(deps.store, row, "failed", { error: message, completedAt: now }, now);
   if (!next) return row;
   await refundPromptOnce(deps, next, message);
@@ -142,7 +144,7 @@ function toPollResult(result: ImageGenResult): UpstreamPollResult {
     const n = result.candidates?.length ?? (result.imageUrl ? 1 : 0);
     return { kind: "completed", candidateCount: n };
   }
-  if (result.message?.includes("供应商确认")) return { kind: "failed" };
+  if (result.providerConfirmedFailure || result.message?.includes("供应商确认")) return { kind: "failed" };
   return { kind: "pending" };
 }
 
@@ -255,14 +257,15 @@ export function pickTaskForModule(
 export async function importLegacyModuleTask(store: ImageTaskStore, userId: number, storyId: number, legacy: BookModuleImageTask, now = new Date()) {
   const m = legacyBookModuleTaskToRow(storyId, legacy);
   const row: ImageGenerationTaskRow = {
-    id: m.id, userId, storyId, chapterId: m.chapterId, moduleId: m.moduleId, scope: m.scope, mediaKind: "image", targetRef: null, resultPayload: null, requestId: m.requestId,
+    id: m.id, userId, storyId, chapterId: m.chapterId, moduleId: m.moduleId, scope: m.scope, mediaKind: "image", targetRef: legacy.shotModuleId ?? null,
+    resultPayload: legacy.mjRecipe || legacy.creation ? {mjRecipe: legacy.mjRecipe, creation: legacy.creation} : null, requestId: m.requestId,
     sourceHash: m.sourceHash, provider: m.provider, model: null, providerTaskId: m.providerTaskId, status: m.status,
-    candidates: m.candidates, error: m.error, billingOperationId: null, prompt: null, promptCompilationId: null,
+    candidates: m.candidates, error: m.error, billingOperationId: legacy.billingOperationId ?? null, prompt: null, promptCompilationId: null,
     promptBillings: null, settlement: null, version: 0, pollCount: 0, nextPollAt: m.status === "accepted" ? now : null,
     leaseOwner: null, leaseUntil: null,
     // Legacy rows cannot prove "nothing was sent": mark as sent so expiry never releases them.
-    requestSentAt: now, submittedAt: m.providerTaskId ? now : null,
-    completedAt: m.status === "succeeded" || m.status === "failed" ? now : null, createdAt: now, updatedAt: now,
+    requestSentAt: now, submittedAt: m.providerTaskId ? new Date(legacy.acceptedAt ?? now) : null,
+    completedAt: m.status === "succeeded" || m.status === "failed" ? now : null, createdAt: new Date(legacy.createdAt ?? now), updatedAt: now,
   };
   return store.insert(row);
 }

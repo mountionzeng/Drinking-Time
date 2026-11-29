@@ -57,7 +57,13 @@ async function videoTerms(scope: {storyId:number; chapterId:number; moduleId:str
     imageId,prompt.trim(),seconds,video.renderMode,video.motion,video.estimatedCny,aspectRatio])).digest("hex");
   return {...video,aspectRatio,quoteFingerprint};
 }
+import { shotPictureHistory } from "../services/bookModuleImageRecovery";
+
 export const bookMediaRouter = router({
+  pictureHistory: protectedProcedure.input(target.extend({moduleId:z.string().min(1).max(240),accountId:z.number().int().positive()})).query(({ctx,input})=>{
+    if (input.accountId !== ctx.user.id) throw new TRPCError({code:"NOT_FOUND"});
+    return shotPictureHistory({...input,userId:ctx.user.id});
+  }),
   feedbackHistory: protectedProcedure.input(z.object({storyId:z.number().int().positive()})).query(async ({ctx,input})=>{
     if (!await getStoryById(input.storyId,ctx.user.id)) throw new TRPCError({code:"NOT_FOUND"});
     const images=await getStoryGeneratedImages(input.storyId,ctx.user.id);

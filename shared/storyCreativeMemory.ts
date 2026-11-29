@@ -1,0 +1,373 @@
+/**
+ * 从本故事对话里抽出对后续创作有用的决定，并让下一镜默认继承，
+ * 除非用户在这一镜改了口。不算力、不写库，只做纯函数整理。
+ */
+
+export type CreativeDecisionKind =
+  | "artStyle"
+  | "character"
+  | "timeOfDay"
+  | "lighting"
+  | "aspectRatio"
+  | "format";
+
+export type CreativeDecision = {
+  kind: CreativeDecisionKind;
+  value: string;
+  label: string;
+  shotNo?: number;
+  shotId?: string;
+  sourceText: string;
+};
+
+export type StoryCreativeMemory = {
+  decisions: CreativeDecision[];
+};
+
+export type ShotMemoryRef = {
+  shotNo?: number | null;
+  shotId?: string | null;
+  cueCode?: string | null;
+};
+
+const KIND_TITLE: Record<CreativeDecisionKind, string> = {
+  artStyle: "画风",
+  character: "人物",
+  timeOfDay: "时间",
+  lighting: "光线",
+  aspectRatio: "画幅",
+  format: "制作格式",
+};
+
+function textOf(value: unknown): string {
+  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+}
+
+function fields(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function rows(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.map(fields) : [];
+}
+
+/** 确认算力、闲聊口误等不应进入故事记忆，也不能冲掉已确认设定。 */
+export function isNonCreativeUserTurn(text: string): boolean {
+  const value = textOf(text);
+  if (!value) return true;
+  if (
+    /^(阿巴巴|啊啊啊+|哈哈+|嘿嘿+|嗯+|好的?呀?|行|收到|继续|谢谢(?:你)?|ok(?:ay)?!?)$/i.test(
+      value
+    )
+  )
+    return true;
+  if (
+    /第\s*\d+\s*镜\s*·\s*确认生成/.test(value) ||
+    /确认(?:生成|制作|下单|使用).{0,24}算力/.test(value) ||
+    /^确认(?:生成|使用)?\s*\d+(?:\.\d+)?\s*算力/.test(value) ||
+    /^(?:只看)?本轮报价$/.test(value)
+  )
+    return true;
+  return false;
+}
+
+export function mentionedShotNo(text: string): number | undefined {
+  let shotNo: number | undefined;
+  const pattern = /第\s*0*(\d+)\s*镜/g;
+  for (const match of text.matchAll(pattern)) {
+    const value = Number(match[1]);
+    if (Number.isInteger(value) && value > 0) shotNo = value;
+  }
+  return shotNo;
+}
+
+function clauseAfter(text: string, pattern: RegExp, max = 80): string {
+  const match = pattern.exec(text);
+  if (!match) return "";
+  const captured = (match[1] ?? "").replace(/[。！？；;\n].*$/, "").trim();
+  return captured.length > max ? captured.slice(0, max).trim() : captured;
+}
+
+function pushDecision(
+  decisions: CreativeDecision[],
+  draft: Omit<CreativeDecision, "label"> & { label?: string }
+) {
+  const value = textOf(draft.value);
+  if (!value) return;
+  const previous = decisions[decisions.length - 1];
+  if (
+    previous &&
+    previous.kind === draft.kind &&
+    previous.value === value &&
+    previous.shotNo === draft.shotNo &&
+    previous.shotId === draft.shotId
+  )
+    return;
+  decisions.push({
+    ...draft,
+    value,
+    label: draft.label ?? `${KIND_TITLE[draft.kind]} · ${value}`,
+    sourceText: textOf(draft.sourceText),
+  });
+}
+
+function decisionsFromUserText(
+  text: string,
+  shotNo?: number
+): CreativeDecision[] {
+  const decisions: CreativeDecision[] = [];
+  const aspectSquare = /正方形|方形|1\s*[:：]\s*1/.test(text);
+  const aspectPortrait = /9\s*[:：]\s*16/.test(text);
+  const aspectLandscape = /横屏|16\s*[:：]\s*9/.test(text);
+  if (aspectSquare)
+    pushDecision(decisions, {
+      kind: "aspectRatio",
+      value: "1:1",
+      label: "画幅 · 正方形（1:1）",
+      shotNo,
+      sourceText: text,
+    });
+  else if (aspectPortrait)
+    pushDecision(decisions, {
+      kind: "aspectRatio",
+      value: "9:16",
+      label: "画幅 · 竖幅（9:16）",
+      shotNo,
+      sourceText: text,
+    });
+  else if (aspectLandscape)
+    pushDecision(decisions, {
+      kind: "aspectRatio",
+      value: "16:9",
+      label: "画幅 · 横幅（16:9）",
+      shotNo,
+      sourceText: text,
+    });
+
+  if (/竖屏短片|竖屏视频|(?:做|拍|一条).{0,12}竖屏|视频改成竖屏/.test(text))
+    pushDecision(decisions, {
+      kind: "format",
+      value: "竖屏短片",
+      shotNo,
+      sourceText: text,
+    });
+  else if (/横屏短片|横屏视频/.test(text))
+    pushDecision(decisions, {
+      kind: "format",
+      value: "横屏短片",
+      shotNo,
+      sourceText: text,
+    });
+
+  const time = text.match(
+    /(?:时间(?:是|改成|改成了)?|希望时间是)?[「“"]?(清晨|黎明|早晨|早上|黄昏|傍晚|夜晚|夜里|正午|下午)[」”"]?/
+  );
+  if (time?.[1] && /时间|清晨|黎明|早晨|早上|黄昏|傍晚|夜晚|夜里|正午/.test(text))
+    pushDecision(decisions, {
+      kind: "timeOfDay",
+      value: time[1],
+      shotNo,
+      sourceText: text,
+    });
+
+  const lightingChange = clauseAfter(
+    text,
+    /(?:光线|灯光|照明)(?:改成|换成|调成|用)[：:\s]*([^。！？，,\n]{2,40})/
+  );
+  const lightingPhrase = text.match(
+    /((?:沿用|保持|用)?[^。！？，,\n]{0,16}(?:暖金色|暖色|金色|冷色|冷调)?(?:光线|灯光))/
+  )?.[1];
+  const lighting =
+    lightingChange ||
+    (lightingPhrase && !/报价|算力/.test(lightingPhrase) ? lightingPhrase.trim() : "");
+  if (lighting)
+    pushDecision(decisions, {
+      kind: "lighting",
+      value: lighting,
+      shotNo,
+      sourceText: text,
+    });
+
+  const character =
+    clauseAfter(text, /把人物改成[：:，,\s]*([^。！？\n]+)/) ||
+    clauseAfter(text, /人物改成[：:，,\s]*([^。！？\n]+)/);
+  if (character)
+    pushDecision(decisions, {
+      kind: "character",
+      value: character,
+      shotNo,
+      sourceText: text,
+    });
+
+  if (/保留(?:独立的)?全片画风参考/.test(text)) {
+    if (!decisions.some(item => item.kind === "artStyle")) {
+      pushDecision(decisions, {
+        kind: "artStyle",
+        value: "保留独立的全片画风参考",
+        shotNo,
+        sourceText: text,
+      });
+    }
+  } else if (/沿用.{0,12}画风|画风(?:改成|换成|用)/.test(text)) {
+    const style = clauseAfter(
+      text,
+      /(?:画风参考|画风)(?:改成|换成|用)[：:\s]*([^。！？，,\n]{2,40})/
+    );
+    if (style)
+      pushDecision(decisions, {
+        kind: "artStyle",
+        value: style,
+        shotNo,
+        sourceText: text,
+      });
+  }
+  return decisions;
+}
+
+function artStyleFromBody(body: Record<string, unknown>): CreativeDecision[] {
+  const recipe = fields(fields(body.artDirection).recipe);
+  const system = fields(recipe.system);
+  const name = textOf(system.name);
+  const intent = textOf(system.intent);
+  if (!name || fields(body.artDirection).phase === "idle") return [];
+  return [
+    {
+      kind: "artStyle",
+      value: name,
+      label: `画风 · ${name}`,
+      sourceText: intent || name,
+    },
+  ];
+}
+
+export function extractCreativeDecisions(input: {
+  body?: unknown;
+  turns?: readonly unknown[];
+}): CreativeDecision[] {
+  const body = fields(input.body);
+  const decisions = artStyleFromBody(body);
+  const turns = [
+    ...rows(body.messages),
+    ...(input.turns ?? []).map(item => fields(item)),
+  ];
+  let activeShot: number | undefined;
+  for (const turn of turns) {
+    const role =
+      turn.role ??
+      ({ u: "user", s: "assistant", a: "assistant" } as Record<string, string>)[
+        String(turn.who)
+      ];
+    const raw = turn.content ?? turn.text;
+    if (typeof raw !== "string") continue;
+    const text = textOf(raw);
+    if (!text) continue;
+    const mentioned = mentionedShotNo(text);
+    if (role !== "user" || turn.ephemeral || turn.source === "inherited-story" || turn.source === "story-context-share") continue;
+    if (mentioned) activeShot = mentioned;
+    if (isNonCreativeUserTurn(text)) continue;
+    const shotNo = mentioned ?? activeShot;
+    for (const decision of decisionsFromUserText(text, shotNo)) {
+      if (
+        decision.kind === "artStyle" &&
+        decision.value === "保留独立的全片画风参考" &&
+        decisions.some(item => item.kind === "artStyle")
+      )
+        continue;
+      decisions.push(decision);
+    }
+  }
+  return decisions;
+}
+
+function sameShot(decision: CreativeDecision, shot: ShotMemoryRef): boolean {
+  if (shot.shotId && decision.shotId && decision.shotId === shot.shotId)
+    return true;
+  if (
+    shot.shotNo != null &&
+    decision.shotNo != null &&
+    Number(shot.shotNo) === decision.shotNo
+  )
+    return true;
+  return false;
+}
+
+function isLaterShot(decision: CreativeDecision, shot: ShotMemoryRef): boolean {
+  if (sameShot(decision, shot)) return false;
+  if (shot.shotNo == null || decision.shotNo == null) return false;
+  return decision.shotNo > Number(shot.shotNo);
+}
+
+/**
+ * 当前镜头可沿用的设定：更早镜头或全片决定，再被本镜改口覆盖。
+ * 只继承画风、人物、时间、光线、画幅和制作格式，不把上一镜的具体调度搬过来。
+ */
+export function inheritedDecisionsForShot(
+  decisions: readonly CreativeDecision[],
+  shot: ShotMemoryRef
+): CreativeDecision[] {
+  const chosen = new Map<CreativeDecisionKind, CreativeDecision>();
+  for (const decision of decisions) {
+    if (isLaterShot(decision, shot)) continue;
+    chosen.set(decision.kind, decision);
+  }
+  return [...chosen.values()];
+}
+
+export function formatInheritedDecisions(
+  decisions: readonly CreativeDecision[]
+): string {
+  if (!decisions.length) return "";
+  return decisions.map(decision => "- " + decision.label).join("\n");
+}
+
+export function formatInheritedDecisionsSection(
+  decisions: readonly CreativeDecision[],
+  title = "后续镜头默认继承（本镜改口除外）"
+): string {
+  const lines = formatInheritedDecisions(decisions);
+  if (!lines) return "";
+  return "## " + title + "\n\n" + lines;
+}
+
+export function inheritedAspectRatio(
+  decisions: readonly CreativeDecision[]
+): string | undefined {
+  return decisions.find(decision => decision.kind === "aspectRatio")?.value;
+}
+
+/** 把尚未写进本镜要求的继承项补进提示词，已有的本镜改口不再重复。 */
+export function applyInheritedDecisionsToPrompt(
+  prompt: string,
+  inherited: readonly CreativeDecision[]
+): string {
+  const current = typeof prompt === "string" ? prompt.trim() : "";
+  const additions = inherited.filter(decision => {
+    const haystack = current.toLowerCase();
+    return (
+      !haystack.includes(decision.value.toLowerCase()) &&
+      !haystack.includes(decision.label.replace(/^[^·]+·\s*/, "").toLowerCase())
+    );
+  });
+  if (!additions.length) return current;
+  const block = `继承自此前镜头（本镜改口除外）：${additions
+    .map(decision => decision.label)
+    .join("；")}`;
+  return current ? `${current}\n${block}` : block;
+}
+
+export function storyCreativeMemoryFromBody(
+  body: unknown,
+  turns: readonly unknown[] = []
+): StoryCreativeMemory {
+  return { decisions: extractCreativeDecisions({ body, turns }) };
+}
+
+export function filmInheritedDecisions(
+  decisions: readonly CreativeDecision[]
+): CreativeDecision[] {
+  const chosen = new Map<CreativeDecisionKind, CreativeDecision>();
+  for (const decision of decisions) chosen.set(decision.kind, decision);
+  return [...chosen.values()];
+}

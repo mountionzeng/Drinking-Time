@@ -14702,5 +14702,25 @@
   "来源 Take {0} · 保留{1}秒。关键帧生成无法保证逐帧复现原运镜，需审看新候选再决定是否采用；原视频、声音和字幕保留。": {
     "en": "Source Take {0} · {1}s retained. Keyframe synthesis cannot guarantee the original camera motion. Review the new candidate before adopting it; existing video, sound and subtitles remain.",
     "fr": "Source Take {0} · Durée conservée : {1}s. La génération à partir des images clés ne garantit pas les mouvements de caméra originaux. Examinez la nouvelle proposition avant de l’adopter ; la vidéo, le son et les sous-titres existants sont conservés."
+  },
+  "正在分析构图并出图，请稍候…": {
+    "en": "Analyzing the shot and generating images. Please wait…",
+    "fr": "正在分析构图并出图，请稍候…"
+  },
+  "正在生成本轮图片，请稍候…": {
+    "en": "Generating this round of images. Please wait…",
+    "fr": "正在生成本轮图片，请稍候…"
+  },
+  "分析未完成，已沿用分镜原文继续出图。": {
+    "en": "Composition analysis did not finish. Continuing with the original shot description.",
+    "fr": "分析未完成，已沿用分镜原文继续出图。"
+  },
+  "供应商已受理，正在等待候选图…": {
+    "en": "Order accepted. Waiting for the candidate images…",
+    "fr": "Commande acceptée. Les images sont en cours de génération…"
+  },
+  "订单待核对。尚未收到供应商回执，拾光不会自动重买。请通过「反馈问题」提供镜号，以便核对原单。": {
+    "en": "No provider receipt yet. We won’t place another order. Send the shot number through Report a problem to check this order.",
+    "fr": "Le reçu du fournisseur est en attente. Aucune nouvelle commande ne sera passée. Signalez le numéro du plan pour vérifier cette commande."
   }
 }

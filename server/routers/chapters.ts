@@ -50,6 +50,7 @@ import {
 } from "../repositories/chapters";
 import { getStoryGeneratedImages } from "../repositories/images";
 import { getStoryById } from "../repositories/stories";
+import { bookShotPictures } from "../services/bookShotPictures";
 import {
   chapterKeys,
   imageUrls,
@@ -109,6 +110,11 @@ const emptyBlocks = (body: string): StoredChapterBlocks => ({
 import { syncLinkedShots } from "../services/bookShotSync";
 
 export const chaptersRouter = router({
+  shotPictures: protectedProcedure.input(storyInput.extend({ accountId: z.number().int().positive() })).query(({ctx, input}) => {
+    requireEnabled();
+    if (ctx.user.id !== input.accountId) throw new TRPCError({code: "FORBIDDEN"});
+    return bookShotPictures({ storyId: input.storyId, userId: ctx.user.id });
+  }),
   /** The UI hides every chapter entry when this is false. */
   enabled: protectedProcedure.query(() => ({ enabled: chapterEnabled() })),
 

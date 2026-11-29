@@ -186,6 +186,7 @@ export function isReadOnlyStoryChatRequest(message: string): boolean {
 const WEB_NEXT_STEP = "用户明确要做作品或操作时，根据这次实际进展给出一个可以马上做的具体下一步。一句就够。已有确认、预览或重试入口时指向该操作；缺少决定时只问一个具体问题。只描述当前已知可用的操作。用户明确收尾时尊重他的决定。";
 
 export async function replyFromStoryAgent(params: {
+  streamExtraction?: boolean;
   message: string;
   history?: ChatTurn[];
   existingCardCount?: number;
@@ -204,7 +205,7 @@ export async function replyFromStoryAgent(params: {
   confirmedIntent?: StoryChatIntentPayload;
   interactionMode?: "story" | "publishing";
   allowStoryTitleSuggestion?: boolean;
-}): Promise<StoryAgentChatResult> {
+}): Promise<StoryAgentChatResult & { whenExtracted?: Promise<StoryAgentChatResult> }> {
   const existingCardCount = params.existingCardCount ?? 0;
   const summary = params.summary?.trim() || "";
   const referenceMessages: Message[] = params.referenceContext ? [
@@ -470,197 +471,205 @@ export async function replyFromStoryAgent(params: {
   // 用户看到的「回话」：第一步已经拿到，温柔解包成干净的一段话（剥代码块 / 取 reply 字段）。
   const reply = extractReplyText(text);
 
-  // ── B 改造 · 第二步：后台抽取（非致命）──
-  // 把同一段对话 + 聊聊刚说的回话，交给无人设的「后台分析器」抽出 read / card / toolCalls。
-  // 任何失败（调用失败 / 不是合法 JSON）都【不致命】：card=null、read=null、toolCalls=[]，
-  // 绝不回头影响上面已经拿到的 reply —— 这正是把「出卡」从「回话」里解耦出来的全部意义。
-  let card: StoryCardPayload | null = null;
-  let read: HumanityRead | null = null;
-  let suggestedTitle: string | undefined;
-  const toolCalls: ToolCall[] = [];
-  if (extractionPromise)
-    try {
-      const extractionResult = await extractionPromise;
-      if (!extractionResult.ok) throw extractionResult.error;
-      const { text: extractionText } = extractionResult.result;
-      const parsed = parseJsonLoose<{
-        card?: Record<string, unknown> | null;
-        read?: { trait?: unknown; note?: unknown } | null;
-        toolCalls?: Array<{
-          name?: string;
-          prompt?: string;
-          shotNo?: number;
-          dimension?: string;
-          content?: string;
-        }> | null;
-        suggestedTitle?: unknown;
-        suggestedTitleAnchor?: unknown;
-      }>(extractionText);
+  const finishExtraction = async (): Promise<StoryAgentChatResult> => {
+    // ── B 改造 · 第二步：后台抽取（非致命）──
+    // 把同一段对话 + 聊聊刚说的回话，交给无人设的「后台分析器」抽出 read / card / toolCalls。
+    // 任何失败（调用失败 / 不是合法 JSON）都【不致命】：card=null、read=null、toolCalls=[]，
+    // 绝不回头影响上面已经拿到的 reply —— 这正是把「出卡」从「回话」里解耦出来的全部意义。
+    let card: StoryCardPayload | null = null;
+    let read: HumanityRead | null = null;
+    let suggestedTitle: string | undefined;
+    const toolCalls: ToolCall[] = [];
+    if (extractionPromise)
+      try {
+        const extractionResult = await extractionPromise;
+        if (!extractionResult.ok) throw extractionResult.error;
+        const { text: extractionText } = extractionResult.result;
+        const parsed = parseJsonLoose<{
+          card?: Record<string, unknown> | null;
+          read?: { trait?: unknown; note?: unknown } | null;
+          toolCalls?: Array<{
+            name?: string;
+            prompt?: string;
+            shotNo?: number;
+            dimension?: string;
+            content?: string;
+          }> | null;
+          suggestedTitle?: unknown;
+          suggestedTitleAnchor?: unknown;
+        }>(extractionText);
 
-      if (allowStoryTitleSuggestion) {
-        suggestedTitle = validateExtractedTitle({
-          kind: "story",
-          value: parsed.suggestedTitle,
-          anchor: parsed.suggestedTitleAnchor,
-          sourceTexts: [params.message],
-        });
-      }
-
-      // 校验 card 形状：只强制 content
-      if (
-        parsed.card &&
-        typeof parsed.card.content === "string" &&
-        (parsed.card.content as string).trim().length > 0
-      ) {
-        const rawTextRaw =
-          typeof parsed.card.rawText === "string"
-            ? (parsed.card.rawText as string)
-            : params.message;
-        card = {
-          title: validateExtractedTitle({
-            kind: "card",
-            value: parsed.card.title,
-            anchor: parsed.card.titleAnchor,
+        if (allowStoryTitleSuggestion) {
+          suggestedTitle = validateExtractedTitle({
+            kind: "story",
+            value: parsed.suggestedTitle,
+            anchor: parsed.suggestedTitleAnchor,
             sourceTexts: [params.message],
-          }),
-          content: (parsed.card.content as string).trim(),
-          rawText: rawTextRaw.trim(),
-          sourceQuote: asCleanString(parsed.card.sourceQuote),
-          emotion: asCleanString(parsed.card.emotion),
-          emotionOptions: asEmotionOptions(parsed.card.emotionOptions),
-          emotionBlend: asCleanStringArray(parsed.card.emotionBlend),
-          intensity: asIntensity(parsed.card.intensity),
-          direction: asCleanString(parsed.card.direction),
-          complexity: asCleanString(parsed.card.complexity),
-          trigger: asCleanString(parsed.card.trigger),
-          dramaticFunction: asCleanString(parsed.card.dramaticFunction),
-          personalTrace: asCleanString(parsed.card.personalTrace),
-          retrievalQuery: asCleanString(parsed.card.retrievalQuery),
-          themeHints: asCleanStringArray(parsed.card.themeHints),
-          outlierSignal: asCleanString(parsed.card.outlierSignal),
-          softMembership: asCleanStringArray(parsed.card.softMembership),
-        };
-      }
+          });
+        }
 
-      // 校验 read 形状：trait 必须是 7 个已知 key 之一
-      if (parsed.read && typeof parsed.read === "object") {
-        const traitRaw =
-          typeof parsed.read.trait === "string"
-            ? parsed.read.trait.trim().toLowerCase()
-            : "";
-        const noteRaw =
-          typeof parsed.read.note === "string" ? parsed.read.note.trim() : "";
-        if ((HUMANITY_TRAITS as string[]).includes(traitRaw)) {
-          read = {
-            trait: traitRaw as HumanityTrait,
-            note: noteRaw.slice(0, 80), // 硬截断，避免模型话太多溢出
+        // 校验 card 形状：只强制 content
+        if (
+          parsed.card &&
+          typeof parsed.card.content === "string" &&
+          (parsed.card.content as string).trim().length > 0
+        ) {
+          const rawTextRaw =
+            typeof parsed.card.rawText === "string"
+              ? (parsed.card.rawText as string)
+              : params.message;
+          card = {
+            title: validateExtractedTitle({
+              kind: "card",
+              value: parsed.card.title,
+              anchor: parsed.card.titleAnchor,
+              sourceTexts: [params.message],
+            }),
+            content: (parsed.card.content as string).trim(),
+            rawText: rawTextRaw.trim(),
+            sourceQuote: asCleanString(parsed.card.sourceQuote),
+            emotion: asCleanString(parsed.card.emotion),
+            emotionOptions: asEmotionOptions(parsed.card.emotionOptions),
+            emotionBlend: asCleanStringArray(parsed.card.emotionBlend),
+            intensity: asIntensity(parsed.card.intensity),
+            direction: asCleanString(parsed.card.direction),
+            complexity: asCleanString(parsed.card.complexity),
+            trigger: asCleanString(parsed.card.trigger),
+            dramaticFunction: asCleanString(parsed.card.dramaticFunction),
+            personalTrace: asCleanString(parsed.card.personalTrace),
+            retrievalQuery: asCleanString(parsed.card.retrievalQuery),
+            themeHints: asCleanStringArray(parsed.card.themeHints),
+            outlierSignal: asCleanString(parsed.card.outlierSignal),
+            softMembership: asCleanStringArray(parsed.card.softMembership),
           };
         }
-      }
 
-      if (Array.isArray(parsed.toolCalls)) {
-        // generateImage：仅在手机端出图模式下有意义
-        if (params.enableImageGen) {
-          for (const tc of parsed.toolCalls) {
-            if (
-              tc.name === "generateImage" &&
-              typeof tc.prompt === "string" &&
-              tc.prompt.trim()
-            ) {
+        // 校验 read 形状：trait 必须是 7 个已知 key 之一
+        if (parsed.read && typeof parsed.read === "object") {
+          const traitRaw =
+            typeof parsed.read.trait === "string"
+              ? parsed.read.trait.trim().toLowerCase()
+              : "";
+          const noteRaw =
+            typeof parsed.read.note === "string" ? parsed.read.note.trim() : "";
+          if ((HUMANITY_TRAITS as string[]).includes(traitRaw)) {
+            read = {
+              trait: traitRaw as HumanityTrait,
+              note: noteRaw.slice(0, 80), // 硬截断，避免模型话太多溢出
+            };
+          }
+        }
+
+        if (Array.isArray(parsed.toolCalls)) {
+          // generateImage：仅在手机端出图模式下有意义
+          if (params.enableImageGen) {
+            for (const tc of parsed.toolCalls) {
+              if (
+                tc.name === "generateImage" &&
+                typeof tc.prompt === "string" &&
+                tc.prompt.trim()
+              ) {
+                toolCalls.push({
+                  name: "generateImage",
+                  prompt: tc.prompt.trim(),
+                  shotNo: typeof tc.shotNo === "number" ? tc.shotNo : undefined,
+                });
+              }
+            }
+          }
+
+          // proposePromptRevision（阶段 C）：模型只是提议，这里做三层防御——
+          // shotNo 必须对应真实存在的镜头（防幻觉镜头号）、dimension 必须落在
+          // UTTERANCE_ELIGIBLE_DIMENSIONS 白名单内（防止绕开白名单去提议运镜/负面
+          // 提示词这类不该被聊天随口改的维度）、每轮最多 2 条（防止模型不听指挥、
+          // 一轮吐一长串导致候选洪水——落成真正的候选修订这一步在客户端做，这里
+          // 只是把「值得提议」的信号收窄到可信范围）。
+          if (hasProposeTool) {
+            const validShotNos = new Set(currentShots.map(shot => shot.shotNo));
+            let proposed = 0;
+            const MAX_PROPOSE_PER_TURN = 2;
+            for (const tc of parsed.toolCalls) {
+              if (proposed >= MAX_PROPOSE_PER_TURN) break;
+              if (tc.name !== "proposePromptRevision") continue;
+              if (typeof tc.shotNo !== "number" || !validShotNos.has(tc.shotNo))
+                continue;
+              const dimension =
+                typeof tc.dimension === "string"
+                  ? canonicalDimension(tc.dimension.trim())
+                  : "";
+              if (!UTTERANCE_ELIGIBLE_DIMENSIONS.includes(dimension)) continue;
+              const content =
+                typeof tc.content === "string"
+                  ? tc.content.trim().slice(0, 300)
+                  : "";
+              if (!content) continue;
               toolCalls.push({
-                name: "generateImage",
-                prompt: tc.prompt.trim(),
-                shotNo: typeof tc.shotNo === "number" ? tc.shotNo : undefined,
+                name: "proposePromptRevision",
+                shotNo: tc.shotNo,
+                dimension,
+                content,
               });
+              proposed += 1;
             }
           }
         }
-
-        // proposePromptRevision（阶段 C）：模型只是提议，这里做三层防御——
-        // shotNo 必须对应真实存在的镜头（防幻觉镜头号）、dimension 必须落在
-        // UTTERANCE_ELIGIBLE_DIMENSIONS 白名单内（防止绕开白名单去提议运镜/负面
-        // 提示词这类不该被聊天随口改的维度）、每轮最多 2 条（防止模型不听指挥、
-        // 一轮吐一长串导致候选洪水——落成真正的候选修订这一步在客户端做，这里
-        // 只是把「值得提议」的信号收窄到可信范围）。
-        if (hasProposeTool) {
-          const validShotNos = new Set(currentShots.map(shot => shot.shotNo));
-          let proposed = 0;
-          const MAX_PROPOSE_PER_TURN = 2;
-          for (const tc of parsed.toolCalls) {
-            if (proposed >= MAX_PROPOSE_PER_TURN) break;
-            if (tc.name !== "proposePromptRevision") continue;
-            if (typeof tc.shotNo !== "number" || !validShotNos.has(tc.shotNo))
-              continue;
-            const dimension =
-              typeof tc.dimension === "string"
-                ? canonicalDimension(tc.dimension.trim())
-                : "";
-            if (!UTTERANCE_ELIGIBLE_DIMENSIONS.includes(dimension)) continue;
-            const content =
-              typeof tc.content === "string"
-                ? tc.content.trim().slice(0, 300)
-                : "";
-            if (!content) continue;
-            toolCalls.push({
-              name: "proposePromptRevision",
-              shotNo: tc.shotNo,
-              dimension,
-              content,
-            });
-            proposed += 1;
-          }
-        }
+      } catch (err) {
+        // 抽取这一步失败完全不影响对话：这一轮就当没出卡，reply 照常返回。
+        console.warn(
+          "[storyAgent] 后台抽取失败，本轮按无卡片降级（不影响回复）：",
+          err instanceof Error ? err.message : err
+        );
       }
-    } catch (err) {
-      // 抽取这一步失败完全不影响对话：这一轮就当没出卡，reply 照常返回。
-      console.warn(
-        "[storyAgent] 后台抽取失败，本轮按无卡片降级（不影响回复）：",
-        err instanceof Error ? err.message : err
-      );
+
+    // 如果有 generateImage toolCall，说明聊聊建议出图
+    const suggestImage = toolCalls.some(tc => tc.name === "generateImage");
+
+    // 矫正循环：检测用户消息中的视觉修正，写入 image_signals 供出图网关消费
+    if (!readOnlyRequest && params.userId != null && params.projectId != null) {
+      detectVisualCorrection(params.message, cleanedHistory)
+        .then(async correction => {
+          if (!correction) return;
+          // 从 currentShots 中找第一个镜头的 shotNo 作为关联
+          const firstShotNo =
+            currentShots[0]?.shotNo != null
+              ? String(currentShots[0].shotNo)
+              : undefined;
+          await createImageSignal({
+            userId: params.userId!,
+            storyId: 0, // 聊天矫正不关联特定故事
+            imageId: null,
+            action: "chat_correction",
+            metadata: {
+              source: "chat",
+              projectId: params.projectId,
+              shotNo: firstShotNo ?? null,
+              correction,
+              userMessage: params.message,
+            },
+          });
+        })
+        .catch(() => {
+          // 检测或写入失败不影响对话
+        });
     }
 
-  // 如果有 generateImage toolCall，说明聊聊建议出图
-  const suggestImage = toolCalls.some(tc => tc.name === "generateImage");
-
-  // 矫正循环：检测用户消息中的视觉修正，写入 image_signals 供出图网关消费
-  if (!readOnlyRequest && params.userId != null && params.projectId != null) {
-    detectVisualCorrection(params.message, cleanedHistory)
-      .then(async correction => {
-        if (!correction) return;
-        // 从 currentShots 中找第一个镜头的 shotNo 作为关联
-        const firstShotNo =
-          currentShots[0]?.shotNo != null
-            ? String(currentShots[0].shotNo)
-            : undefined;
-        await createImageSignal({
-          userId: params.userId!,
-          storyId: 0, // 聊天矫正不关联特定故事
-          imageId: null,
-          action: "chat_correction",
-          metadata: {
-            source: "chat",
-            projectId: params.projectId,
-            shotNo: firstShotNo ?? null,
-            correction,
-            userMessage: params.message,
-          },
-        });
-      })
-      .catch(() => {
-        // 检测或写入失败不影响对话
-      });
-  }
-
+    return {
+      configured: true,
+      modelLabel,
+      reply: reply || "嗯。",
+      card,
+      read,
+      toolCalls,
+      suggestImage,
+      suggestedTitle:
+        allowStoryTitleSuggestion ? suggestedTitle : undefined,
+    };
+  };
+  if (!params.streamExtraction || !extractionPromise) return finishExtraction();
   return {
-    configured: true,
-    modelLabel,
-    reply: reply || "嗯。",
-    card,
-    read,
-    toolCalls,
-    suggestImage,
-    suggestedTitle:
-      allowStoryTitleSuggestion ? suggestedTitle : undefined,
+    configured: true, modelLabel, reply: reply || "嗯。",
+    card: null, read: null, toolCalls: [], suggestImage: false,
+    whenExtracted: finishExtraction(),
   };
 }
 

@@ -7,7 +7,8 @@ process.env.DATABASE_URL = "";
 const { createStory, getStoryById } = await import("../repositories/stories");
 const runtime = await import("../repositories/runtime");
 const { getStoryGeneratedImages } = await import("../repositories/images");
-const { runModuleImageTask, readModuleImageTask, recoverModuleImageTask } = await import("./bookModuleImageRecovery");
+const { bookMjLatency } = await import("./bookMjLatency");
+const { runModuleImageTask, readModuleImageTask, recoverModuleImageTask, resumePersistedBookImageFollows } = await import("./bookModuleImageRecovery");
 const { prepareStoryBody, mergeStaleStoryBody } = await import("./storySync");
 let scope: Parameters<typeof runModuleImageTask>[0];
 beforeEach(async () => {
@@ -43,6 +44,13 @@ it("preserves an unknown submission after an interrupted generator instead of sh
   const replay = vi.fn();
   await runModuleImageTask({ ...scope, requestId: randomUUID() }, replay);
   expect(replay).not.toHaveBeenCalled();
+});
+it("reopens a thrown submit without a receipt for reconciliation only",async()=>{
+  const send=vi.fn(async()=>{throw Error("connection closed");});
+  await runModuleImageTask(scope,send);
+  expect(await readModuleImageTask(scope)).toMatchObject({status:"unknown"});
+  expect(await runModuleImageTask({...scope,requestId:randomUUID()},send)).toMatchObject({submissionUncertain:true,error:expect.stringContaining("待核对")});
+  expect(send).toHaveBeenCalledTimes(1);
 });
 it("does not hold the persistence lock during generation or block a different module", async () => {
   m.chapter.blocks.body = "纸船\n灯塔";
@@ -103,6 +111,22 @@ it("stops polling after the provider explicitly fails an accepted receipt", asyn
   expect(await readModuleImageTask(scope)).toMatchObject({ status: "failed", error: "confirmed failure" });
   await recoverModuleImageTask(scope);
   expect(m.resume).toHaveBeenCalledTimes(1);
+});
+
+it("collects the four 302 candidates in the legacy store after closing the book", async () => {
+  vi.useFakeTimers();
+  try {
+    const candidates = [1, 2, 3, 4].map(i => ({imageUrl: "/api/images/302-" + i + ".png"}));
+    m.resume.mockResolvedValueOnce({status:"error", errorCode:"timeout_pending"})
+      .mockResolvedValueOnce({status:"ok", candidates});
+    await pending();
+    await vi.advanceTimersByTimeAsync(16_001);
+    expect(m.resume.mock.calls.map(([id]) => id)).toEqual(["mj-turbo:paid-task", "mj-turbo:paid-task"]);
+    expect(await readModuleImageTask(scope)).toMatchObject({status:"succeeded", candidates});
+    const generate = vi.fn();
+    await runModuleImageTask(scope, generate);
+    expect(generate).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
 });
 
 it("retains accepted receipts after a failed recovery, even if the provider omits the receipt", async () => {
@@ -171,4 +195,63 @@ it("can explicitly replace an uninserted success once across two windows", async
   await Promise.all([1,2].map(() => runModuleImageTask({ ...scope, previousTaskId: previous!.id, requestId: randomUUID() }, generate)));
   expect(generate).toHaveBeenCalledTimes(1);
   expect((await readModuleImageTask(scope))?.candidates[0].imageUrl).toBe("/api/images/second.png");
+  // The browser starts with its own UUID. The repeat-purchase guard uses the previous round's ID.
+  const original = await readModuleImageTask(scope, { requestId: scope.requestId });
+  expect(original?.candidates[0].imageUrl).toBe("/api/images/first.png");
+  const replacement = { requestId: randomUUID(), previousTaskId: previous!.id };
+  expect((await readModuleImageTask(scope, replacement))?.candidates[0].imageUrl).toBe("/api/images/second.png");
+  expect(await readModuleImageTask(scope, { requestId: replacement.requestId })).toBeNull();
+  expect(await readModuleImageTask({...scope,moduleId:"other"}, replacement)).toBeNull();
+  await expect(readModuleImageTask({...scope,userId:999},replacement)).rejects.toThrow();
+  expect(generate).toHaveBeenCalledTimes(1);
+});
+
+it("marks a submit cut off before acceptance as unknown without a receipt", async () => {
+  const send = vi.fn(async () => { throw Error("connection closed"); });
+  await runModuleImageTask(scope, send);
+  expect(await readModuleImageTask(scope)).toMatchObject({ status: "unknown" });
+  expect((await readModuleImageTask(scope))?.providerTaskId).toBeUndefined();
+  expect((await readModuleImageTask(scope))?.error).toContain("待核对");
+  expect((await readModuleImageTask(scope))?.error).not.toContain("尚未取回候选");
+  expect(send).toHaveBeenCalledTimes(1);
+});
+it("starts query-only recovery when the first receipt arrives after the response", async () => {
+  vi.useFakeTimers();
+  try {
+    let accept!: (receipt: string) => Promise<void>;
+    const submit = vi.fn(async (hooks: import("./bookModuleImageRecovery").ModuleImageHooks) => {
+      accept = hooks.onMidjourneyTaskAccepted;
+      return { status: "error", submissionUncertain: true };
+    });
+    await runModuleImageTask(scope, submit);
+    expect(await readModuleImageTask(scope)).toMatchObject({status:"unknown"});
+    m.resume.mockResolvedValue({status:"ok",imageUrl:"/api/images/late-receipt.png"});
+    await accept("mj-turbo:late");
+    await vi.advanceTimersByTimeAsync(6500);
+    expect(await readModuleImageTask(scope)).toMatchObject({status:"succeeded"});
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(m.resume).toHaveBeenCalledTimes(1);
+  } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+});
+
+it("follows a persisted receipt after a latency restart without buying a new order", async () => {
+  vi.useFakeTimers();
+  try {
+  await pending();
+  vi.clearAllTimers(); // the previous process's timers no longer exist
+  const snapshot = bookMjLatency.snapshot();
+  expect(snapshot.follows.some(follow => follow.receipt === "mj-turbo:paid-task")).toBe(true);
+  bookMjLatency.restore({ avoidUntil: { legnext: 0, "302": 0 }, pending: [], follows: [] });
+  bookMjLatency.restore(snapshot);
+  expect(bookMjLatency.activeFollows().some(follow => follow.receipt === "mj-turbo:paid-task")).toBe(true);
+  m.resume.mockResolvedValue({ status: "ok", imageUrl: "/api/images/done.png", imageKey: "done.png" });
+  const generate = vi.fn();
+  await runModuleImageTask({ ...scope, requestId: randomUUID() }, generate);
+  expect(generate).not.toHaveBeenCalled();
+  await resumePersistedBookImageFollows();
+  await vi.advanceTimersByTimeAsync(6500);
+  expect(await readModuleImageTask(scope)).toMatchObject({ status: "succeeded" });
+  expect(m.resume).toHaveBeenCalledWith("mj-turbo:paid-task", expect.any(Object));
+  expect(m.resume).toHaveBeenCalledTimes(1);
+  } finally { vi.clearAllTimers(); vi.useRealTimers(); }
 });

@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { appendCommandConversation } from "./commandConversation";
+import { appendCommandConversation, completeTurnReply, resolveChatReply } from "./commandConversation";
 import type { ChatMessage } from "./types";
 const user: ChatMessage = {
   id: "u",
@@ -15,6 +15,18 @@ const assistant: ChatMessage = {
   timestamp: 2,
   interfaceAction: true,
 };
+it("replaces this turn's preview in place after a later turn, including when extraction disconnects", async () => {
+  const preview = vi.fn();
+  const first = {reply:"谈谈当时的光线。",whenExtracted: Promise.resolve({reply:"raw",suggestedTitle:"光线"})};
+  const result = await resolveChatReply(first,user,preview);
+  const shown = preview.mock.calls[0][0] as ChatMessage;
+  expect(result).toMatchObject({reply:first.reply,suggestedTitle:"光线"});
+  const later = {...user,id:"next"};
+  const completed = {...shown,spawnedCardId:"c"};
+  expect(completeTurnReply([user,shown,later],user,completed)).toEqual([user,completed,later]);
+  const interrupted = {...first,whenExtracted:Promise.reject(new Error("connection closed"))};
+  expect((await resolveChatReply(interrupted,user,preview)).reply).toBe(first.reply);
+});
 it("stores a command receipt in its existing story and does not create a story on the selection screen", async () => {
   const append = vi.fn().mockResolvedValue({});
   expect(

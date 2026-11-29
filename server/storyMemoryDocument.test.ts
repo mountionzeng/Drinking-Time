@@ -190,3 +190,28 @@ it("keeps the older correction, current version, and experimental takes distinct
   expect(markdown).toContain("长辈希望先留住照片右边的朋友。");
   expect(markdown).toContain("第 4 镜 · 通信员抬头看城墙。");
 });
+
+it("drops compute quotes from the document and records inherited shot decisions", () => {
+  const note = storyMemoryMarkdown(
+    {
+      messages: [
+        {
+          role: "user",
+          content:
+            "第 02 镜把人物改成：一名船匠。这张图改成正方形，我希望时间是“清晨”。视频改成竖屏。",
+        },
+        { role: "user", content: "阿巴巴" },
+        { role: "user", content: "第 06 镜 · 确认生成图片 · 1.36 算力" },
+      ],
+    },
+    [],
+    true
+  );
+  expect(note).toContain("后续镜头默认继承");
+  expect(note).toContain("船匠");
+  expect(note).toContain("清晨");
+  expect(note).toContain("正方形");
+  expect(note).toContain("竖屏短片");
+  expect(note).not.toContain("1.36 算力");
+  expect(note).not.toContain("阿巴巴");
+});

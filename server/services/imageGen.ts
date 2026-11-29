@@ -26,7 +26,7 @@ import {
 } from "./render/adapters/midjourney302";
 import { buildFluxSchnellDraftRequest } from "./render/adapters/fluxSchnellDraft";
 import { STORYBOARD_MASKED_EDIT_PROFILE, LOCAL_IMAGE_PATCH_PROFILE } from "@shared/imageRenderCost";
-import { providerErrorFromBody, shortProviderReason, type ProviderErrorDetail } from "./providerError";
+import { hasMjReceiptField, providerErrorFromBody, shortProviderReason, type ProviderErrorDetail } from "./providerError";
 export { providerErrorFromBody, sanitizeProviderText, shortProviderReason, type ProviderErrorDetail } from "./providerError";
 import { compositeMaskedEditPixels } from "./imageMaskComposite";
 import { prepareLocalImagePatch, compositeLocalImagePatch, localImagePatchPrompt } from "./localImagePatch";
@@ -70,6 +70,8 @@ export interface ImageGenResult {
    * Callers must not treat this as proof that the provider rejected the job.
    */
   submissionUncertain?: boolean;
+  /** No HTTP connection was established to submit this order. */
+  submissionNotStarted?: boolean;
   providerConfirmedFailure?: boolean;
   /** Provider receipt recovered even if persisting it through the callback failed. */
   providerTaskId?: string;
@@ -152,6 +154,8 @@ export interface ImageGenOptions {
   mjDraft?: boolean;
   /** Pin the confirmed book-module model instead of following the upstream default. */
   mjVersion?: "7";
+  /** Book MJ has already composed the fixed V7 prompt and resolved all approved references. */
+  bookMjDelivery?: "receipt" | "inline";
   /** Regenerate from one selected image without changing providers or dropping the source. */
   referenceRevision?: boolean;
   mjPollIntervalMs?: number;
@@ -244,9 +248,8 @@ function providerErrorMessage(error: unknown, fallback: string): string {
 /** 302 HTTP 429 body that explicitly says the model is overloaded and has no task id. */
 export function isExplicitUnacceptedOverload(body: unknown): boolean {
   if (!body || typeof body !== "object") return false;
-  const b = body as { error?: { message?: unknown }; result?: unknown; taskId?: unknown };
-  if (b.result != null && String(b.result).trim()) return false;
-  if (b.taskId != null && String(b.taskId).trim()) return false;
+  const b = body as { error?: { message?: unknown }; code?: number };
+  if (hasMjReceiptField(b) || b.code === 1 || b.code === 22) return false;
   return typeof b.error?.message === "string" && /\bmodel is overloaded\b/i.test(b.error.message);
 }
 
@@ -1607,7 +1610,7 @@ async function generate302MidjourneyImage(
   }
 
   try {
-    const finalPrompt = compileMidjourneyPrompt(prompt, options);
+    const finalPrompt = options.bookMjDelivery ? prompt : compileMidjourneyPrompt(prompt, options);
     // The channel is part of the render profile chosen before submission.
     // Never discover a route by retrying a paid POST on another endpoint.
     const channel = midjourneyChannelFor(finalPrompt, process.env.IMAGE_302_MJ_ROUTE_MODE === "dedicated");
@@ -1678,13 +1681,20 @@ async function generate302MidjourneyImage(
       await sleep(wait);
     }
 
+    const submitJson = failureBody !== undefined ? failureBody : await submitResponse.json().catch(() => null);
+    const submitted = parseMidjourneySubmit(submitJson, channel);
+    // A paid receipt may accompany an HTTP error. Save it before deciding whether switching is safe.
+    if (submitted.accepted) {
+      acceptedTaskId = submitted.receipt;
+      await options.onMidjourneyTaskAccepted?.(acceptedTaskId);
+      if (options.bookMjDelivery === "receipt")
+        return { status: "error", providerTaskId: acceptedTaskId, errorCode: "timeout_pending", message: IMAGE_TASK_PENDING_MESSAGE };
+      return poll302MidjourneyTask(acceptedTaskId, options, fetcher, Date.now());
+    }
     if (!submitResponse.ok) {
       // Only map the known reason; never expose raw provider payloads or trace IDs.
-      const failure =
-        failureBody !== undefined
-          ? failureBody
-          : await submitResponse.json().catch(() => null);
-      const overloaded = isExplicitUnacceptedOverload(failure);
+      const failure = submitJson;
+      const overloaded = submitResponse.status === 429 && isExplicitUnacceptedOverload(failure);
       const providerError = providerErrorFromBody("302-midjourney", failure, submitResponse.status);
       const reason = shortProviderReason(providerError);
       const message = overloaded
@@ -1701,29 +1711,15 @@ async function generate302MidjourneyImage(
           ...(retryAtMs != null ? { retryAt: new Date(retryAtMs).toISOString() } : {}),
         };
       }
-      return { status: "error", message, providerError };
+      return { status: "error", message, providerError,
+        ...(submitResponse.status >= 500 || submitResponse.status === 408 || hasMjReceiptField(failure) ? { submissionUncertain: true } : {}) };
     }
 
-    const submitJson = (await submitResponse.json()) as {
-      code?: number;
-      result?: string | number;
-      description?: string;
-    };
-    const submitted = parseMidjourneySubmit(submitJson, channel);
-    if (!submitted.accepted) {
-      const message = submitted.description || "302 Midjourney submit failed";
-      recordProviderFailure("midjourney", message, channel);
-      return {
-        status: "error",
-        message,
-        providerError: providerErrorFromBody("302-midjourney", submitJson, submitResponse.status),
-      };
-    }
-
-    // The receipt keeps the channel prefix (mj-turbo:/mj-relax:) for recovery.
-    acceptedTaskId = submitted.receipt;
-    await options.onMidjourneyTaskAccepted?.(acceptedTaskId);
-    return poll302MidjourneyTask(acceptedTaskId, options, fetcher, Date.now());
+    const message = submitted.description || "302 Midjourney submit failed";
+    recordProviderFailure("midjourney", message, channel);
+    const code = submitJson && typeof submitJson === "object" && "code" in submitJson ? submitJson.code : undefined;
+    return { status: "error", message, providerError: providerErrorFromBody("302-midjourney", submitJson, submitResponse.status),
+      ...(typeof code !== "number" || code === 1 || code === 22 || hasMjReceiptField(submitJson) ? { submissionUncertain: true } : {}) };
   } catch (error) {
     // undici 的 "fetch failed" 不带目标与原因，cause 里才有（DNS/代理/超时/断连）
     console.warn(
@@ -1741,6 +1737,7 @@ async function generate302MidjourneyImage(
       status: "error",
       message,
       submissionUncertain: !acceptedTaskId && !submissionDidNotStart,
+      submissionNotStarted: !acceptedTaskId && submissionDidNotStart,
       ...(!acceptedTaskId && !submissionDidNotStart ? { errorCode: "uncertain" as const } : {}),
       ...(acceptedTaskId ? { providerTaskId: acceptedTaskId } : {}),
     };

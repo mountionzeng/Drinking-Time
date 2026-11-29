@@ -1,10 +1,15 @@
 import { appendVisualProductionBrief, motionBriefText, motionSyncReply, syncMotionFields, type MotionField } from "@shared/visualProductionChat";
+import {
+  applyInheritedDecisionsToPrompt,
+  type CreativeDecision,
+} from "@shared/storyCreativeMemory";
 import type { VisualProductionRequest } from "../visualProductionChatBridge";
 
 export type ProductionShot = {
   stableShotId: string; shotNo: number; cueCode?: string | null;
   promptDraft?: string | null; videoPrompt?: string | null;
   imageIds: number[]; takeIds: number[];
+  generationParams?: string | null;
   /** 画面动作、运镜、开始/结束画面等结构化字段（有值时视频以它们为准，忽略 videoPrompt）。 */
   motionFields?: Partial<Record<MotionField, string>>;
 };
@@ -18,6 +23,7 @@ type Dependencies = {
   saveFields?: (shot: ProductionShot, fields: Partial<Record<MotionField, string>>) => Promise<void>;
   render: (shot: ProductionShot, kind: "image" | "video", instruction: string, referenceImageIds?: number[]) => Promise<string>;
   adopt: (shot: ProductionShot, asset: { imageId?: number; takeId?: number; timeline: boolean }) => Promise<void>;
+  inheritedDecisionsForShot?: (shot: ProductionShot) => CreativeDecision[];
 };
 
 /** One conversation operation, scoped before writing or opening any paid dialog. */
@@ -51,7 +57,13 @@ export async function executeVisualProduction(request: VisualProductionRequest, 
   const field = intent.briefField ?? (intent.kind === "video" ? "videoPrompt" : "promptDraft");
   // An explicitly rewritten motion brief replaces conflicting old choreography;
   // the existing field-version history retains the previous one.
-  const value = intent.briefField ? instruction.trim() : appendVisualProductionBrief(shot[field], instruction);
+  const inherited = deps.inheritedDecisionsForShot?.(shot) ?? [];
+  const value = intent.briefField
+    ? instruction.trim()
+    : applyInheritedDecisionsToPrompt(
+        appendVisualProductionBrief(shot[field], instruction),
+        inherited
+      );
   await deps.save(shot, field, value);
   // 视频要求同时写进「画面动作」并清掉 ChatCut 残留，否则首尾帧视频会继续用旧字段。
   const brief = field === "videoPrompt" ? motionBriefText(instruction) : null;

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { bookMjLatency } from "./bookMjLatency";
 import { getImageTaskStore } from "../repositories/imageGenerationTasks";
 import { isLegnextReceipt, resumeLegnextImage } from "./legnextImage";
 import { resume302GptImageTask, resume302MidjourneyTask } from "./imageGen";
@@ -27,10 +28,13 @@ export async function defaultImageTaskDeps(): Promise<ImageTaskDeps> {
     // Query-only resume paths; none of them can create a new provider job.
     resume: async task => {
       const id = task.providerTaskId!;
-      if (isLegnextReceipt(id)) return resumeLegnextImage(id);
-      return task.provider === "midjourney"
-        ? resume302MidjourneyTask(id, { mjTimeoutMs: 8_000, mjPollIntervalMs: 1_000 })
-        : resume302GptImageTask(id, { gptImageModel: "gpt-image-2", gptTimeoutMs: 8_000, gptPollIntervalMs: 1_000 });
+      if (isLegnextReceipt(id) || task.provider === "midjourney") {
+        const result = isLegnextReceipt(id) ? await resumeLegnextImage(id)
+          : await resume302MidjourneyTask(id, { mjTimeoutMs: 8_000, mjPollIntervalMs: 1_000 });
+        if (task.scope === "book_module") bookMjLatency.observed(id, result);
+        return result;
+      }
+      return resume302GptImageTask(id, { gptImageModel: "gpt-image-2", gptTimeoutMs: 8_000, gptPollIntervalMs: 1_000 });
     },
     refundPrompt: async (task, reason) => {
       const { refundImagePromptCharges } = await import("./imagePromptRefund");

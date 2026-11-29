@@ -3037,6 +3037,7 @@ export function StoryboardReviewBoard({
         promptDraft: shot.promptDraft, videoPrompt: shot.videoPrompt,
         imageIds: storyboardShotFrameImages(source).map(image => image.id),
         takeIds: (source.videoTakes ?? []).map(take => take.id),
+        generationParams: source.generationParams,
         motionFields: { action: shot.action, cameraMove: shot.cameraMove, videoStart: shot.videoStart, videoEnd: shot.videoEnd, transitionIn: shot.transitionIn, transitionOut: shot.transitionOut } }] : [];
     }),
     save: async (shot, field, value) => {

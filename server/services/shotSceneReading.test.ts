@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createStory, resetMemoryStateForTesting } from "../db";
 import { ENV } from "../_core/env";
-import { analyzeShotScene, confirmShotScene, quoteSceneReading, sceneReadingBasis, readSceneForRender } from "./shotSceneReading";
+import { analyzeShotScene, bookSceneStaging, confirmShotScene, quoteSceneReading, readSceneForRender, sceneReadingBasis } from "./shotSceneReading";
 import { prepareStoryBody } from "./storySync";
 import { sceneLayoutText } from "../../shared/shotSceneDirection";
 import { intentAnswer, textSceneIntent } from "../../shared/textSceneIntent";
@@ -232,4 +232,26 @@ it("continues render from shot source text if a first analysis is only a number"
   mocks.infer.mockResolvedValueOnce({ result: { choices: [{ message: { content: "2" } }] } });
   const prompt = await readSceneForRender(scope, { ...scope, ...await quoteSceneReading(scope) });
   expect(prompt).toContain("striped coat");
+});
+
+it("continues with the shot text after an unusable composition and does not buy analysis again", async () => {
+  const scope = await fixture();
+  const quote = await quoteSceneReading(scope);
+  mocks.infer.mockResolvedValueOnce({result:{choices:[{message:{content:"3"}}]}});
+  const allowance = { stableShotId: scope.stableShotId, key: quote.key, estimatedCny: quote.estimatedCny };
+  const first = await bookSceneStaging(scope, allowance);
+  expect(first.fallback).toBe(true);
+  expect(first.staging).toContain("striped coat");
+  expect(first.reason).toMatch(/没有返回可用的构图/);
+  expect(mocks.infer).toHaveBeenCalledTimes(1);
+  await expect(bookSceneStaging(scope, allowance)).rejects.toThrow(/依据已变化|报价/);
+  expect(mocks.infer).toHaveBeenCalledTimes(1);
+});
+it("still stops on a vision auth failure and does not treat it as a composition fallback", async () => {
+  const scope = await fixture();
+  const quote = await quoteSceneReading(scope);
+  mocks.infer.mockRejectedValueOnce(Object.assign(new Error("unauthorized"), { attempts: [{ status: 401, category: "auth" }] }));
+  await expect(bookSceneStaging(scope, { stableShotId: scope.stableShotId, key: quote.key, estimatedCny: quote.estimatedCny }))
+    .rejects.toThrow(/鉴权失败/);
+  expect(mocks.infer).toHaveBeenCalledTimes(1);
 });

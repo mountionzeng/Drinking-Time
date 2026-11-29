@@ -87,7 +87,7 @@ it.each(['loading','failed'])('blocks new purchases when the durable task lookup
  expect(m.image).not.toHaveBeenCalled();
 });
 it('keeps recovered candidates in the warehouse when the source module changed',async()=>{
- m.task={status:'accepted',inserted:false,sourceChanged:true};
+ m.task={id:'original',providerTaskId:'paid',status:'accepted',inserted:false,sourceChanged:true};
  m.recover.mockResolvedValue({status:'ok',imageUrl:'/api/images/recovered.png',candidates:[{imageUrl:'/api/images/recovered.png',imageId:1}]});
  const insert=vi.fn();
  nodes(BookModuleConvert({source:{id:'x',text:'改过的正文',kind:'image'},storyId:1,chapterId:2,prepare:vi.fn(),onInsert:insert,onClose:vi.fn()})).find(n=>n.type==='button').props.onClick();await settle();
@@ -311,7 +311,7 @@ it('polls a running task every few seconds and stops after ~10 minutes or when f
  vi.useFakeTimers();vi.setSystemTime(0);
  expect(every({state:{data:{status:'accepted'}}})).toBe(6000);
  vi.setSystemTime(11*60_000);
- expect(every({state:{data:{status:'accepted'}}})).toBe(false);
+ expect(every({state:{data:{status:'accepted'}}})).toBe(30_000);
  expect(every({state:{data:{status:'succeeded'}}})).toBe(30_000);
  expect(every({state:{data:null}})).toBe(30_000);
  expect(m.queryOptions.refetchOnWindowFocus).toBe('always');expect(m.queryOptions.refetchIntervalInBackground).toBe(false);

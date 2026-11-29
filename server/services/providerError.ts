@@ -11,6 +11,17 @@ export interface ProviderErrorDetail {
   message?: string;
 }
 
+/** A malformed or unfamiliar receipt prevents a second MJ submission too. */
+export function hasMjReceiptField(body: unknown): boolean {
+  if (!body || typeof body !== "object") return false;
+  const envelope = body as Record<string, unknown>;
+  return [envelope, envelope.data, envelope.error].some(part => {
+    if (!part || typeof part !== "object") return false;
+    const record = part as Record<string, unknown>;
+    return ["result", "taskId", "task_id", "jobId", "job_id"].some(key => record[key] != null && String(record[key]).trim() !== "");
+  });
+}
+
 /** Strip URLs/secrets and cap length; provider payloads can echo prompts or keys. */
 export function sanitizeProviderText(value: unknown, max = 200): string | undefined {
   if (value == null) return undefined;

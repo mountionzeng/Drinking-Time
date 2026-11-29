@@ -1,3 +1,8 @@
+import { ShotPictureHistory } from "./ShotPictureHistory";
+import { BookMjSecondOrder } from "./BookMjSecondOrder";
+import { storySpineStore } from "../storyAgent/spine/storySpine";
+import { IMAGE_ORDER_RECEIPT_MISSING } from "@shared/imageOrderAdmission";
+import { imageFailureDescription } from "@shared/imageFailureDescription";
 import { bookRoundRatio, squareBookImage, supportsBookGptRatio } from "@shared/bookImageFrame";
 import { useSeparateFilmStyle } from "@shared/bookRenderReference";
 import { linkedScenePrompt } from "@shared/bookShotLinks";
@@ -90,7 +95,7 @@ export function BookModuleConvert({
         return 30_000;
       }
       pollStartedAt.current ??= Date.now();
-      return shouldKeepPolling(status, pollStartedAt.current) ? IMAGE_TASK_POLL_MS : false;
+      return shouldKeepPolling(status, pollStartedAt.current) ? IMAGE_TASK_POLL_MS : 30_000;
     },
   });
   const inspectShot = source.kind === "image" && chapterId > 0;
@@ -108,6 +113,8 @@ export function BookModuleConvert({
   const basisLoading = inspectShot && (visualBasis.isFetching || visualBasis.isError || visualBasis.isLoading);
   const recoverImage = trpc.storyAgent.recoverBookModuleImage.useMutation({ retry: false });
   const savedTask = imageTask.data;
+  const scopeState = storySpineStore.getState();
+  const accountId = scopeState.activeStoryId === storyId ? scopeState.accountId : null;
   const checkingTask = source.kind === "image" && (imageTask.isLoading || imageTask.isFetching);
   const protectedTask = source.kind === "image" && savedTask && savedTask.status !== "failed" && !savedTask.inserted;
   const blockNewImage = source.kind === "image" && ((checkingTask && !imageTask.isFetchedAfterMount) || Boolean(imageTask.error) || Boolean(protectedTask && !(basis && savedTask?.status === "succeeded")));
@@ -235,6 +242,7 @@ export function BookModuleConvert({
       if (sceneAllowance) void utils.artSystems.sceneQuote.invalidate({ storyId, stableShotId: sceneAllowance.stableShotId });
     }
   }
+  const [sceneNotice, setSceneNotice] = useState("");
   return (
     <Dialog
       open
@@ -249,6 +257,10 @@ export function BookModuleConvert({
             {mediaPreview ? _ui("先预览，选中后可插入原段落下方。") : basis ? _ui("四张候选保存到仓库，选中一张即可插入原模块下方。") : _ui("生成后自动在原模块下方新增模块，同时保存到仓库。原内容保留。")}</DialogDescription>
           {source.parts && <p className="text-xs text-muted-foreground">{_ui("已选")}{" "}{source.parts.length} {_ui("个模块")}</p>}
         </DialogHeader>
+        {savedTask?.status === "unknown" && !savedTask.providerTaskId && <p role="status">{_ui(IMAGE_ORDER_RECEIPT_MISSING)}</p>}
+        {sceneNotice && <p role="status">{_ui(sceneNotice)}</p>}
+        {source.kind === "image" && source.shotOwner && accountId && <ShotPictureHistory storyId={storyId} accountId={accountId} chapterId={chapterId} moduleId={source.shotOwner} resultVersion={[savedTask?.id,savedTask?.status,savedTask?.secondOrder?.status].join("/")} onChoose={url=>void run(async()=>onInsert(bookImageText(url)))} disabled={busy}/>}
+        {savedTask && (savedTask.secondQuote || savedTask.secondOrder) && <BookMjSecondOrder task={savedTask} scope={taskScope} onInsert={url=>void run(async()=>onInsert(bookImageText(url)))}/>}
         {source.heading && <p className="text-xs text-muted-foreground">{source.heading}</p>}
         {source.heading && source.kind === "image" && <p className="whitespace-pre-wrap text-sm">{prompt}</p>}
         {source.kind === "image" && <PictureSourceLinks storyId={storyId} pages={pictureSourcePages(source.parts?.map(p => p.text).join("\n") ?? source.text).pages} />}
@@ -289,7 +301,7 @@ export function BookModuleConvert({
         </label>}
         {standalone && !visualBasis.isLoading && !visualBasis.isError && !blockNewImage &&
           <TextSceneIntentReview review={textReview} disabled={busy || submitted} />}
-        {basis?.stableShotId && <ShotScenePreparation key={basis.stableShotId} storyId={storyId} stableShotId={basis.stableShotId}
+        {basis?.stableShotId && !(savedTask?.status === "unknown" && !savedTask.providerTaskId) && <ShotScenePreparation key={basis.stableShotId} storyId={storyId} stableShotId={basis.stableShotId}
           shotNo={basis.shotNumbers[0]} adjustment={intent} disabled={busy} onReady={sceneReady} />}
         {canPickShotReference && <BookRenderReferencePicker model={shotReference} disabled={busy || submitted || blockNewImage} />}
         {inspectShot && !basis && !basisLoading && <p className="text-sm">{_ui("图片画幅")} · {ratio}</p>}
@@ -334,15 +346,15 @@ export function BookModuleConvert({
         {checkingTask && !savedTask && <p role="status">{_ui("正在核对已有图片任务…")}</p>}
         {source.kind === "image" && imageTask.error && <p role="alert">{_ui("暂时无法读取图片任务，请重新打开窗口核对，避免重复生成。")}</p>}
         {protectedTask && savedTask.sourceChanged && <p>{_ui("原模块已变化；恢复的图片会保留在仓库。")}</p>}
-        {protectedTask && !busy && !visibleImages.length && <div>
-          {savedTask.status === "unknown" && <p>{_ui("本次提交结果待核对。恢复只查询同一个任务，不会重新购买生成。")}</p>}
+        {protectedTask && !busy && !visibleImages.length && savedTask.providerTaskId && <div>
           <button onClick={() => void checkReceipt(true)}>{_ui("恢复上次生成")}</button>
         </div>}
         {savedTask?.status === "failed" && savedTask.error && !error && !busy && <p role="status">{_ui("上次生成记录")} · {_ui(
           savedTask.error === "识图服务账号鉴权失败，请联系管理员更新供应商配置。未提交图片生成。"
-            ? "上次识图请求被供应商拒绝。请联系站点管理员检查供应商令牌权限和额度。" : savedTask.error)}</p>}
+            ? "上次识图请求被供应商拒绝。请联系站点管理员检查供应商令牌权限和额度。" : imageFailureDescription(savedTask.error, { referenceImageIds: savedTask.referenceImageIds }) ?? savedTask.error)}</p>}
         {sceneAllowance && !result && !images.length && !submitted && !blockNewImage && <p className="text-sm">
           {_ui("分析最多 {0}，生图 {1}。", [formatComputeQuote(sceneAllowance.estimatedCny), formatComputeQuote(cost)])}</p>}
+        {source.kind === "image" && imageProvider === "midjourney" && !submitted && !blockNewImage && <p className="text-xs">{_ui("本轮可由 Legnext 或 302 出图。确认后按照上方所选参考图和本轮报价提交。")}</p>}
         {!result && !images.length && !submitted && !blockNewImage && (
           <button
             disabled={busy || (standalone && !prompt && !textReview.direction) || (source.kind === "sfx" && !validSeconds) || Boolean(source.heading && source.kind === "music" && !source.prompt && !intent.trim()) || styleBlocked || Boolean(basis?.stableShotId && readyShot !== basis.stableShotId) || (source.kind === "narration" && narrationSubmitted)}
@@ -375,7 +387,7 @@ export function BookModuleConvert({
                   const previousTaskId = basis && savedTask?.status === "succeeded" ? savedTask.id : undefined;
                   const data = await image.mutateAsync({
                     storyId,
-                    moduleTarget: { chapterId, moduleId: source.id, expectedText: source.text, requestId: operation.current.operationId, followReceipt: true, ...(source.prompt ? {shotPicture:true} : {}),
+                    moduleTarget: { chapterId, moduleId: source.id, expectedText: source.text, requestId: operation.current.operationId, followReceipt: true, ...(imageProvider === "midjourney" ? {mjGateways: "legnext-and-302" as const} : {}), ...(source.prompt ? {shotPicture:true} : {}),
                       ...(shotReference.reference ? { reference: shotReference.reference } : {}),
                       ...(relatedImageIds.length ? {relatedImageIds} : {}),
                       ...(sceneAllowance ? { sceneAllowance } : {}),
@@ -392,6 +404,7 @@ export function BookModuleConvert({
                     autoSelect: false,
                     costConfirmation: { accepted: true, estimatedCny: total },
                   });
+                  if ("sceneFallbackNotice" in data && typeof data.sceneFallbackNotice === "string") setSceneNotice(data.sceneFallbackNotice);
                   if (data.status === "error" && (("recoveryPending" in data && data.recoveryPending) ||
                       ("pending" in data && data.pending))) return;
                   await utils.storyAgent.storyMaterialState.invalidate({ storyId });

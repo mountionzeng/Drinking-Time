@@ -1,9 +1,26 @@
 import { explicitReferenceShotNumber } from "@shared/chatFrameReference";
 import type { SelectionContext } from "@shared/selectionContext";
-import type { ChatMessage } from "./types";
+import type { ChatMessage, StoryAgentChatResult } from "./types";
 import { parseDialogueVisualSync } from "@shared/dialogueVisualSync";
 
 const shortAcknowledgement = /^(?:ok(?:ay)?|好(?:的)?|收到|嗯)[。.!！\s]*$/iu;
+
+export async function resolveChatReply(first: StoryAgentChatResult & {whenExtracted?: Promise<StoryAgentChatResult>},
+  user: ChatMessage, showPreview: (preview: ChatMessage) => void): Promise<StoryAgentChatResult> {
+  if (!first.whenExtracted) return first;
+  if (first.reply) showPreview({id: `reply:${user.id}`, role: "assistant", timestamp: Date.now(), content: first.reply});
+  try {
+    return {...await first.whenExtracted, reply: first.reply};
+  } catch {
+    return first; // A disconnected extraction stream still has a usable conversational reply.
+  }
+}
+
+export function completeTurnReply(rows: ChatMessage[], user: ChatMessage, reply: ChatMessage) {
+  return rows.some(row => row.id === reply.id)
+    ? rows.map(row => row.id === reply.id ? reply : row)
+    : insertTurnReply(rows, user, reply);
+}
 
 /** Resolve a picture timing instruction against the immediately preceding feedback on the same shot. */
 export function wordTimingCommand(

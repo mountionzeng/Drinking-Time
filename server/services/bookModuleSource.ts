@@ -1,6 +1,7 @@
 import { wholeBookSoundText, narrationSegments, type WholeBookSound } from "../../shared/bookSound";
 import { manuscriptRows } from "../repositories/bookWorkflow";
 import { writingModuleTexts } from "../../shared/bookWritingStyle";
+import { readBookShotChapter } from "../../shared/bookShotDocument";
 import sharp from "sharp";
 import { createHash } from "node:crypto";
 import { getChapter, listChapters } from "../repositories/chapters";
@@ -47,7 +48,10 @@ export async function resolveBookModuleSource(
       if (images.some(image => !assets.some(asset => asset.imageUrl === image.url && asset.availability !== "missing")))
         throw new Error("图片不可用，请重新选择");
     }
+    const nodes = readBookShotChapter(chapter).nodes;
+    const owners = new Set(parts.map(part => nodes.get(part.id)?.shot));
     return { source: parts.map(part => part.text).join("\n\n"), image: null, parts,
+      shotModuleId: owners.size === 1 ? nodes.get(input.moduleId)?.shot : undefined,
       fingerprint: createHash("sha256").update(JSON.stringify(parts.map(({ id, text }) => ({ id, text })))).digest("hex") };
   }
   const index =
@@ -68,6 +72,7 @@ export async function resolveBookModuleSource(
   }
   return {
     source,
+    shotModuleId: readBookShotChapter(chapter).nodes.get(input.moduleId)?.shot,
     image,
     fingerprint: createHash("sha256").update(source).digest("hex"),
   };

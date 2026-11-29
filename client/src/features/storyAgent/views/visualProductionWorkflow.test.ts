@@ -80,4 +80,20 @@ describe("conversation to existing production workflow", () => {
     expect(await executeVisualProduction({ ...request("生成图片"), selection: { sourceType: "storyboard-image", sourceId: "99", stableShotId: "s2", imageId: 99 } }, deps)).toContain("已移出");
     expect(deps.save).not.toHaveBeenCalled();
   });
+  it("inherits earlier shot decisions into the next shot brief", async () => {
+    const deps = {
+      ...setup(),
+      inheritedDecisionsForShot: () => [
+        { kind: "timeOfDay" as const, value: "清晨", label: "时间 · 清晨", sourceText: "要清晨" },
+        { kind: "aspectRatio" as const, value: "1:1", label: "画幅 · 正方形（1:1）", sourceText: "改成正方形" },
+        { kind: "character" as const, value: "一名通讯员", label: "人物 · 一名通讯员", sourceText: "把人物改成通讯员" },
+      ],
+    };
+    await executeVisualProduction(request("我希望第02镜画面是城门内侧抬起担架"), deps);
+    const saved = String(deps.save.mock.calls[0][2]);
+    expect(saved).toContain("城门内侧抬起担架");
+    expect(saved).toContain("清晨");
+    expect(saved).toContain("正方形");
+    expect(saved).toContain("通讯员");
+  });
 });

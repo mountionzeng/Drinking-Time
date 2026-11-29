@@ -43,7 +43,8 @@ export async function listAuthoredStoryNotes(storyId: number, userId: number) {
 export async function readStoryMemory(
   story: Story,
   compact = false,
-  knownTurns?: readonly unknown[]
+  knownTurns?: readonly unknown[],
+  extraTurns: readonly unknown[] = []
 ) {
   const db = await getDb();
   let turns: readonly unknown[];
@@ -74,7 +75,7 @@ export async function readStoryMemory(
   ]);
   const markdown = storyMemoryMarkdown(
     story.body,
-    turns,
+    [...turns, ...extraTurns],
     compact,
     notes,
     adopted

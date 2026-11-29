@@ -33,7 +33,8 @@ export interface ImageTaskStore {
    * Returns null when the task is failed/unknown (never attach images there).
    */
   succeedWithImages(id: string, images: ImageTaskImage[], now: Date): Promise<{ row: ImageGenerationTaskRow; inserted: boolean } | null>;
-  listBookResults(userId: number, storyId: number): Promise<Pick<ImageGenerationTaskRow, "chapterId" | "moduleId" | "candidates">[]>;
+  listBookResults(userId: number, storyId: number): Promise<(Pick<ImageGenerationTaskRow, "chapterId" | "moduleId" | "candidates"> & {shotModuleId?: string})[]>;
+  listBookChapter(userId: number, storyId: number, chapterId: number): Promise<ImageGenerationTaskRow[]>;
   /** Newest-last tasks for one book module. */
   listForModule(userId: number, storyId: number, chapterId: number, moduleId: string): Promise<ImageGenerationTaskRow[]>;
 }
@@ -62,7 +63,10 @@ export function createMemoryImageTaskStore(rows: ImageGenerationTaskRow[] = [], 
     },
     async listBookResults(userId, storyId) {
       return clone(rows.filter(row => row.userId === userId && row.storyId === storyId && row.scope === "book_module" && row.status === "succeeded")
-        .map(({ chapterId, moduleId, candidates }) => ({ chapterId, moduleId, candidates })));
+        .map(({ chapterId, moduleId, candidates, targetRef }) => ({ chapterId, moduleId, candidates, ...(targetRef ? {shotModuleId:targetRef} : {}) })));
+    },
+    async listBookChapter(userId, storyId, chapterId) {
+      return clone(rows.filter(r => r.scope === "book_module" && r.userId === userId && r.storyId === storyId && r.chapterId === chapterId));
     },
     async listForModule(userId, storyId, chapterId, moduleId) {
       return clone(rows.filter(r => r.userId === userId && r.storyId === storyId && r.chapterId === chapterId && r.moduleId === moduleId)
@@ -129,8 +133,12 @@ export function createMysqlImageTaskStore(db: NonNullable<Awaited<ReturnType<typ
       });
     },
     async listBookResults(userId, storyId) {
-      return db.select({ chapterId: t.chapterId, moduleId: t.moduleId, candidates: t.candidates }).from(t)
+      const rows = await db.select({ chapterId: t.chapterId, moduleId: t.moduleId, candidates: t.candidates, targetRef:t.targetRef }).from(t)
         .where(and(eq(t.userId, userId), eq(t.storyId, storyId), eq(t.scope, "book_module"), eq(t.status, "succeeded")));
+      return rows.map(({targetRef,...row})=>({...row,...(targetRef ? {shotModuleId:targetRef} : {})}));
+    },
+    async listBookChapter(userId, storyId, chapterId) {
+      return db.select().from(t).where(and(eq(t.scope, "book_module"), eq(t.userId, userId), eq(t.storyId, storyId), eq(t.chapterId, chapterId))).orderBy(asc(t.createdAt));
     },
     async listForModule(userId, storyId, chapterId, moduleId) {
       return db.select().from(t).where(and(eq(t.userId, userId), eq(t.storyId, storyId), eq(t.chapterId, chapterId), eq(t.moduleId, moduleId)))

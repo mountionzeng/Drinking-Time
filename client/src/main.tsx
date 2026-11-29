@@ -8,7 +8,7 @@ import {
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
-import { httpBatchLink, httpLink, splitLink } from "@trpc/client";
+import { httpBatchLink, httpBatchStreamLink, httpLink, splitLink } from "@trpc/client";
 import { createRoot } from "react-dom/client";
 import superjson from "superjson";
 import App from "./App";
@@ -52,6 +52,14 @@ const httpLinkOptions = {
   },
 };
 
+// These reads open the manuscript or its picture history. Keep them in a
+// separate batch so a background job check cannot hold the editor closed.
+const bookWorkspaceReads = new Set([
+  "storyAgent.storyList", "storyAgent.storyGet", "bookWorkflow.get",
+  "chapters.bookEntry", "chapters.list", "chapters.get", "chapters.shotPictures",
+  "bookMedia.pictureHistory",
+]);
+
 const trpcClient = trpc.createClient({
   links: [
     splitLink({
@@ -60,9 +68,16 @@ const trpcClient = trpc.createClient({
       // （chat / riff / transcribe / generate* / analyze* …），单次几十秒是常态。
       // 合批的话整批要等最慢的那个一起返回，一个慢生成会把同批里的轻量操作全拖住，
       // 界面表现就是"点哪都在转圈"。
-      true: httpLink(httpLinkOptions),
-      // 读取请求继续合批：27 个 query 多在进页面时同时发出，合批能明显少几轮往返。
-      false: httpBatchLink(httpLinkOptions),
+      true: splitLink({
+        condition: op => op.path === "storyAgent.chat" && !!(op.input as { streamExtraction?: boolean })?.streamExtraction,
+        true: httpBatchStreamLink({ ...httpLinkOptions, maxItems: 1 }),
+        false: httpLink(httpLinkOptions),
+      }),
+      false: splitLink({
+        condition: op => bookWorkspaceReads.has(op.path),
+        true: httpBatchLink(httpLinkOptions),
+        false: httpBatchLink(httpLinkOptions),
+      }),
     }),
   ],
 });

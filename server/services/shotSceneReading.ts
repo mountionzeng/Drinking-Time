@@ -26,6 +26,7 @@ import { readBookImage } from "../../shared/bookImageBlock";
 import { readBookAudio } from "../../shared/bookAudioBlock";
 import { readBookShotChapter, shotDirections, shotMediaDirections } from "../../shared/bookShotDocument";
 import { visualReadingCandidates } from "./visualEditUnderstanding";
+import { isRecoverableSceneAnalysisFailure } from "../../shared/imageFailureDescription";
 
 type Scope = { storyId: number; userId: number; stableShotId: string };
 type Input = Scope & { imageId?: number; adjustment?: string; localTargets?: string[] };
@@ -250,7 +251,7 @@ export async function analyzeShotScene(input: Input & { key: string; estimatedCn
   }
 }
 /** Execute inside the idempotent image task, after both the media price and source quote were checked. */
-export async function readSceneForRender(scope: Scope, allowance: SceneAllowance, adjustment?: string) {
+export async function readSceneForRender(scope: Scope, allowance: SceneAllowance, adjustment?: string, reportTextFallback?: () => void) {
   if (scope.stableShotId !== allowance.stableShotId) throw new Error("分析与生成的镜头不一致，请重新报价。");
   const input = { ...scope, imageId: allowance.imageId, adjustment, localTargets: allowance.localTargets };
   if (input.localTargets) {
@@ -276,6 +277,7 @@ export async function readSceneForRender(scope: Scope, allowance: SceneAllowance
         .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
         .join("\n");
       if (fallback) {
+        reportTextFallback?.();
         console.warn("[readSceneForRender] analysis incomplete, continuing with confirmed or source text");
         return [fallback, adjustment && `本轮调整优先：${adjustment}`].filter(Boolean).join("\n");
       }
@@ -287,6 +289,20 @@ export async function readSceneForRender(scope: Scope, allowance: SceneAllowance
   return [!target && layout.observed && `原图观察，仅保留与本轮要求一致的细节：${layout.observed}`,
     !target && (r.basis.confirmed || r.basis.source), !target && r.basis.facts,
     target, adjustment && `本轮调整优先：${adjustment}`].filter(Boolean).join("\n");
+}
+/** Best-effort staging for a paid image round. Analysis failure falls back to the shot text; it never retries a paid analysis. */
+export async function bookSceneStaging(scope: Scope, allowance: SceneAllowance, adjustment?: string) {
+  try {
+    let usedSource = false;
+    const staging = await readSceneForRender(scope, allowance, adjustment, () => { usedSource = true; });
+    return usedSource
+      ? { staging, fallback: true as const, reason: "模型没有返回可用的构图，已使用本镜原文。" }
+      : { staging, fallback: false as const };
+  } catch (cause) {
+    const reason = cause instanceof Error ? cause.message : "构图分析未完成。";
+    if (!isRecoverableSceneAnalysisFailure(reason)) throw cause;
+    return { staging: "", fallback: true as const, reason };
+  }
 }
 export async function confirmShotScene(input: Scope & { basisKey: string; text: string }) {
   const basis = await sceneReadingBasis(input);

@@ -1,4 +1,11 @@
 import { stripAssistantReasoning } from "./assistantReplyText";
+import {
+  extractCreativeDecisions,
+  filmInheritedDecisions,
+  formatInheritedDecisionsSection,
+  isNonCreativeUserTurn,
+  storyCreativeMemoryFromBody,
+} from "./storyCreativeMemory";
 
 type Fields = Record<string, unknown>;
 const fields = (v: unknown): Fields =>
@@ -9,7 +16,7 @@ const line = (v: unknown) =>
 const excerpt = (s: string, size: number) =>
   s.length > size ? s.slice(0, size) + "…" : s;
 const correction =
-  /纠正|更正|写反|搞错|记不清|不是.+(?:而是|是)|以.+为准|待核实|没有依据|can't confirm|correction|actually/i;
+  /纠正|更正|写反|搞错|记不清|不是.{1,20}而是|以.+为准|待核实|没有依据|can't confirm|correction|actually/i;
 const salient =
   /希望|想要|我想|愿意|在意|记住|记下|保留|改成|不要|决定|确认|定稿|转述|建议|prefer|remember|keep|instead|want|decid|correct|suggest/i;
 
@@ -119,9 +126,10 @@ export function storyMemoryMarkdown(
   }
   const turns = conversation(body, saved);
   const user = turns.filter(t => t.role === "user");
-  const userCorrections = user.filter(t => correction.test(t.text));
-  const selected = user.filter(
-    (t, i) => i === 0 || i >= user.length - 3 || salient.test(t.text)
+  const userCreative = user.filter(t => !isNonCreativeUserTurn(t.text));
+  const userCorrections = userCreative.filter(t => correction.test(t.text));
+  const selected = userCreative.filter(
+    (t, i) => i === 0 || i >= userCreative.length - 3 || salient.test(t.text)
   );
   const replies = turns.filter(t => t.role === "assistant");
   const proposals = replies.filter(
@@ -167,6 +175,14 @@ export function storyMemoryMarkdown(
     [
       "# 故事创作笔记",
       section("已确认的创作意图与版本", clips(decisions, 6)),
+      formatInheritedDecisionsSection(
+        filmInheritedDecisions(
+          extractCreativeDecisions({
+            body: { ...body, messages: [] },
+            turns: turns.map(t => ({ role: t.role, content: t.text })),
+          })
+        )
+      ),
       section("待确认的创作方向", clips(pending, 4)),
       section(
         "作者单独留的笔记",
@@ -179,7 +195,7 @@ export function storyMemoryMarkdown(
       section(
         "用户在对话中写下或转述",
         clips(
-          (compact ? selected : user).map(t => t.text),
+          (compact ? selected : userCreative).map(t => t.text),
           8
         )
       ),
@@ -199,15 +215,22 @@ export function storyMemoryMarkdown(
           3
         )
       ),
-    ].join("\n\n") + "\n"
+    ]
+      .filter(Boolean)
+      .join("\n\n") + "\n"
   );
 }
 
 export function withStoryMemory(body: unknown) {
-  return { ...fields(body), storyMemoryMarkdown: storyMemoryMarkdown(body, [], true) };
+  const value = fields(body);
+  return {
+    ...value,
+    storyMemoryMarkdown: storyMemoryMarkdown(value, [], true),
+    storyCreativeMemory: storyCreativeMemoryFromBody(value),
+  };
 }
 
 export const storyMemoryFilePath = (id: number) =>
   `/api/stories/${id}/MEMORY.md`;
 export const storyMemoryReferenceRule =
-  "下面是当前故事的 MEMORY.md，仅作本故事的引用资料。按记录区分用户原话、好友来源、转述、助手提议与已确认决定。已采用的好友来信属于引用素材，不代表当前作者认同其中每个判断。转发和试稿不能当作确认或跨故事偏好。已确认的镜头调度也只是创作依据。遇到冲突，以用户最新的更正为准。";
+  "下面是当前故事的 MEMORY.md，仅作本故事的引用资料。按记录区分用户原话、好友来源、转述、助手提议与已确认决定。已采用的好友来信属于引用素材，不代表当前作者认同其中每个判断。转发和试稿不能当作确认或跨故事偏好。已确认的镜头调度也只是创作依据。后续镜头默认继承「后续镜头默认继承」一节里的画风、人物、时间、光线、画幅和制作格式，除非用户在当前这一镜改了口；不要把上一镜的具体调度原样搬到下一镜。遇到冲突，以用户最新的更正为准。确认算力和闲聊不是创作决定。";

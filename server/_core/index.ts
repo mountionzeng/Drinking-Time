@@ -5,6 +5,7 @@ import { artSystemSkillDownload } from "./artSystemSkillDownload";
 import { handleChapterMedia } from "../chapterMediaStore";
 import { handleWechatImportMedia } from "./wechatImportMediaRoute";
 import { startMediaBillingRecovery } from "../services/mediaBillingRecovery";
+import { resumePersistedBookImageFollows } from "../services/bookModuleImageRecovery";
 import { startImageTaskWorker } from "../services/imageGenerationTaskWorker";
 import { startComputeStaleRelease } from "../services/computeStaleRelease";
 import "dotenv/config";
@@ -90,6 +91,7 @@ async function startServer() {
   const stopMediaBillingRecovery = startMediaBillingRecovery();
   // Dark launch: no-op unless IMAGE_TASK_WORKER_ENABLED=1.
   const stopImageTaskWorker = startImageTaskWorker();
+  void resumePersistedBookImageFollows().catch(error => console.warn("[book-image] resume failed", error));
   // Dark launch: no-op unless COMPUTE_STALE_RELEASE_ENABLED=1.
   const stopComputeStaleRelease = startComputeStaleRelease();
   const personalMemoryJobRunner = startPersonalMemoryJobRunner();
@@ -468,6 +470,10 @@ async function startServer() {
   registerOAuthRoutes(app);
 
   // tRPC API
+  app.use("/api/trpc/storyAgent.chat", (req, res, next) => {
+    if (req.headers["trpc-accept"] === "application/jsonl") res.setHeader("X-Accel-Buffering", "no");
+    next();
+  });
   app.use(
     "/api/trpc",
     createExpressMiddleware({
