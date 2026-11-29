@@ -69,6 +69,10 @@ describe("ShiguangLandingPage", () => {
     expect(html).not.toContain("/shiguang/landing/book-edges.png");
     expect(html).not.toContain("/shiguang/landing/curved-branch.png");
     expect(html).not.toContain("/shiguang/landing/story-paper.png");
+    expect(html).toContain("shiguang-landing--ink");
+    expect(html).toContain('class="shiguang-ink"');
+    expect(html).toContain("<canvas");
+    expect(html).not.toContain("shiguang-landing--en");
   });
 
   it("renders an English page with five-element artwork and the same structure", () => {
@@ -116,6 +120,9 @@ describe("ShiguangLandingPage", () => {
     expect(html).not.toContain('src="/shiguang/landing/mobile-demo.mp4"');
     expect(html).not.toContain("family");
     expect(html).toContain("shiguang-landing--en");
+    expect(html).not.toContain("shiguang-landing--ink");
+    expect(html).not.toContain('class="shiguang-ink"');
+    expect(html).not.toContain("<canvas");
     expect(html.match(/THE FIVE ELEMENTS/g)).toHaveLength(1);
     expect(html).toContain("aria-current=\"page\">EN");
     expect(html).not.toContain("English version coming soon");

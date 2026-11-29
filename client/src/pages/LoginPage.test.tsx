@@ -59,6 +59,8 @@ describe("LoginPage", () => {
     expect(html).toContain('data-testid="auth-entry">email');
     expect(html).not.toContain("/shiguang/landing/bird.png");
     expect(html).not.toContain("拾光Ai");
+    expect(html).not.toContain("shiguang-landing--ink");
+    expect(html).not.toContain('class="shiguang-ink"');
     expect(html).not.toContain("/shiguang/mobile-avatar.png");
     expect(html).not.toContain("SHIGUANG JIAYI");
     expect(html).not.toContain("让珍藏的故事，在这里继续生长");

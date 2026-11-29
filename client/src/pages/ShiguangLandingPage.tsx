@@ -3,6 +3,8 @@ import React, { useEffect, useRef, useState } from "react";
 import WuxingDrinkIcon from "@/features/nayin/views/WuxingDrinkIcon";
 import type { NayinElement } from "@/features/nayin/nayin";
 import "./ShiguangLandingPage.css";
+import "./ink-wash.css";
+import { mountInkWash } from "./ink-wash";
 
 const MOBILE_MAKER_URL = "/m";
 const DESKTOP_MAKER_URL = "/editing";
@@ -239,9 +241,19 @@ export default function ShiguangLandingPage() {
     };
   }, [english]);
 
+  const landingRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (english) return;
+    const root = landingRef.current;
+    if (!root) return;
+    return mountInkWash(root);
+  }, [english]);
+
   return (
     <Dialog.Root open={makerChoiceOpen} onOpenChange={setMakerChoiceOpen}>
-    <div className={`shiguang-landing${english ? " shiguang-landing--en" : ""}`} lang={english ? "en" : "zh-CN"}>
+    <div ref={landingRef} className={`shiguang-landing${english ? " shiguang-landing--en" : " shiguang-landing--ink"}`} lang={english ? "en" : "zh-CN"}>
+      {!english && <canvas className="shiguang-ink" aria-hidden="true" />}
       <header className="shiguang-nav">
         <Wordmark />
         <nav aria-label={english ? "Page navigation" : "页面导航"}>
