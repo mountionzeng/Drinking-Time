@@ -7,7 +7,8 @@ import "./ShiguangLandingPage.css";
 const MOBILE_MAKER_URL = "/m";
 const DESKTOP_MAKER_URL = "/editing";
 const NAYIN_ENTRY = "?visualTheme=nayin";
-const WORDMARK_SRC = "/shiguang/landing/bird.png";
+const MINIPROGRAM_FILM_SRC = "/shiguang/landing/miniprogram-product-film.mp4";
+const MINIPROGRAM_FILM_POSTER_SRC = "/shiguang/landing/miniprogram-product-film-poster.jpg";
 const PRODUCT_FILM_ZH_SRC = "/shiguang/landing/product-film.mp4";
 const PRODUCT_FILM_ZH_POSTER_SRC = "/shiguang/landing/product-film-poster.jpg";
 const PRODUCT_FILM_EN_SRC = "/shiguang/landing/product-film-en-square.mp4";
@@ -61,11 +62,10 @@ function DesktopIcon() {
   );
 }
 
-function Wordmark({ english, href = "#top" }: { english: boolean; href?: string }) {
+function Wordmark({ href = "#top" }: { english?: boolean; href?: string }) {
   return (
-    <a className="shiguang-wordmark" href={href} aria-label={english ? "Shiguang home" : "拾光首页"}>
-      <img src={WORDMARK_SRC} alt="" />
-      <span>拾光Ai</span>
+    <a className="shiguang-wordmark" href={href} aria-label="Drinking Time">
+      <span>Drinking Time</span>
     </a>
   );
 }
@@ -94,6 +94,42 @@ function ScreenRecording({ kind, english = false }: { kind: "mobile" | "desktop"
         <source src={`${base}.mp4`} type="video/mp4" />
       </video>
       <img src={`${base}-poster.jpg`} alt="" loading="lazy" />
+    </div>
+  );
+}
+
+function MiniProgramProductFilm() {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  const start = () => {
+    const stage = stageRef.current;
+    const video = videoRef.current;
+    if (!stage || !video) return;
+    stage.classList.add("is-playing");
+    video.setAttribute("controls", "");
+    void video.play().catch(() => {});
+  };
+
+  return (
+    <div className="shiguang-recording shiguang-recording--mobile shiguang-recording--click" ref={stageRef}>
+      <video
+        ref={videoRef}
+        className="shiguang-recording-video"
+        poster={MINIPROGRAM_FILM_POSTER_SRC}
+        preload="metadata"
+        playsInline
+        width={1080}
+        height={1920}
+        aria-label="拾光小程序产品片"
+      >
+        <source src={MINIPROGRAM_FILM_SRC} type="video/mp4" />
+      </video>
+      <button className="shiguang-film-play" type="button" aria-label="播放产品片" onClick={start}>
+        <span className="shiguang-film-play-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M9 7.2v9.6L18 12z" /></svg>
+        </span>
+      </button>
     </div>
   );
 }
@@ -207,7 +243,7 @@ export default function ShiguangLandingPage() {
     <Dialog.Root open={makerChoiceOpen} onOpenChange={setMakerChoiceOpen}>
     <div className={`shiguang-landing${english ? " shiguang-landing--en" : ""}`} lang={english ? "en" : "zh-CN"}>
       <header className="shiguang-nav">
-        <Wordmark english={english} />
+        <Wordmark />
         <nav aria-label={english ? "Page navigation" : "页面导航"}>
           <a href="#story">{english ? "Our idea" : "我们的想法"}</a>
           <a href="#flow">{english ? "How it works" : "怎么使用"}</a>
@@ -273,7 +309,7 @@ export default function ShiguangLandingPage() {
               <div className="shiguang-device-label"><MiniProgramIcon /> {english ? "WeChat mini program" : "微信小程序"}</div>
               <h3>{english ? "Open it and start here" : "打开就能用，可以先从这里开始"}</h3>
               <p>{english ? "A passing thought, a shift in mood, or something you cannot yet put into words—leave it here when it happens." : "随时聊一句、记下一段回忆，或邀请家人补上同一件往事。"}</p>
-              <ScreenRecording kind="mobile" english={english} />
+              {english ? <ScreenRecording kind="mobile" english /> : <MiniProgramProductFilm />}
             </div>
 
             <div className="shiguang-device shiguang-device-desktop">
@@ -311,7 +347,7 @@ export default function ShiguangLandingPage() {
       </main>
 
       <footer className="shiguang-footer">
-        <Wordmark english={english} />
+        <Wordmark />
         <span>{english ? "Stories of what matters" : "Drinking Time"}</span>
       </footer>
     </div>

@@ -53,13 +53,16 @@ describe("LoginPage", () => {
     const html = renderToStaticMarkup(<LoginPage />);
 
     expect(html).toContain('aria-label="拾光家忆"');
+    expect(html).toContain('aria-label="Drinking Time"');
+    expect(html).toContain("Drinking Time");
     expect(html).toContain("拾光");
     expect(html).toContain('data-testid="auth-entry">email');
+    expect(html).not.toContain("/shiguang/landing/bird.png");
+    expect(html).not.toContain("拾光Ai");
     expect(html).not.toContain("/shiguang/mobile-avatar.png");
     expect(html).not.toContain("SHIGUANG JIAYI");
     expect(html).not.toContain("让珍藏的故事，在这里继续生长");
     expect(html).not.toContain("长流水");
-    expect(html).not.toContain("Drinking Time");
   });
 
   it.each(["shiguang", "nayin"] as const)(

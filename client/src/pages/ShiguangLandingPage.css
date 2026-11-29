@@ -61,8 +61,20 @@
   border-bottom: 1px solid rgba(52, 79, 69, 0.13);
 }
 
-.shiguang-wordmark { display: inline-flex; align-items: center; gap: 8px; font-family: "Honglei Zhuoshu", "Songti SC", serif; font-size: 28px; font-weight: 400; line-height: 1; letter-spacing: 0.04em; color: var(--ink); white-space: nowrap; }
-.shiguang-wordmark img { height: 34px; width: auto; display: block; }
+.shiguang-wordmark {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: calc(100% - 118px);
+  font-family: "Honglei Zhuoshu", "Songti SC", serif;
+  font-size: clamp(22px, 2.4vw, 28px);
+  font-weight: 400;
+  line-height: 1.15;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: visible;
+}
 .shiguang-nav nav { display: flex; align-items: center; gap: 30px; font: 500 13px/1.2 system-ui, sans-serif; color: #52645e; }
 .shiguang-nav nav a { transition: color 180ms ease; }
 .shiguang-nav nav a:hover, .shiguang-nav nav a:focus-visible { color: var(--cinnabar); }
@@ -190,11 +202,13 @@
 .shiguang-device-label svg { width: 21px; fill: none; stroke: currentColor; stroke-width: 1.5; }
 .shiguang-device h3 { margin: 16px 0 12px; font-size: clamp(24px, 2.3vw, 34px); font-weight: 500; line-height: 1.5; }
 .shiguang-device > p { max-width: 460px; min-height: 58px; margin: 0 0 26px; color: #738079; font-size: 15px; line-height: 1.9; }
-.shiguang-recording { height: 330px; display: grid; place-items: center; overflow: hidden; border: 1px solid rgba(75, 102, 91, 0.14); border-radius: 18px; background: #edf2ee; box-shadow: 0 18px 45px rgba(64, 78, 68, 0.07); }
+.shiguang-recording { position: relative; height: 330px; display: grid; place-items: center; overflow: hidden; border: 1px solid rgba(75, 102, 91, 0.14); border-radius: 18px; background: #edf2ee; box-shadow: 0 18px 45px rgba(64, 78, 68, 0.07); }
 .shiguang-recording video, .shiguang-recording img { display: block; min-width: 0; min-height: 0; max-width: 100%; max-height: 100%; grid-area: 1 / 1; }
-.shiguang-recording video { height: 100%; object-fit: contain; }
+.shiguang-recording video { height: 100%; object-fit: contain; background: transparent; }
 .shiguang-recording img { display: none; height: 100%; object-fit: contain; }
 .shiguang-recording--mobile video, .shiguang-recording--mobile img { width: auto; box-shadow: 0 0 0 1px rgba(31, 67, 53, .12); }
+.shiguang-recording--click video { width: auto; height: 100%; object-fit: contain; }
+.shiguang-recording--click.is-playing .shiguang-film-play { display: none; }
 .shiguang-recording--desktop { background: #f6f5ee; }
 .shiguang-recording--desktop video, .shiguang-recording--desktop img { width: 100%; height: 100%; object-fit: contain; }
 .shiguang-note-ui, .shiguang-storyboard-ui { height: 330px; overflow: hidden; border: 1px solid rgba(75, 102, 91, 0.14); background: #fbfaf7; box-shadow: 0 18px 45px rgba(64, 78, 68, 0.07); }
@@ -299,7 +313,7 @@
   font-family: "Avenir Next", "Helvetica Neue", sans-serif;
   font-weight: 400;
 }
-.shiguang-landing--en .shiguang-wordmark { font-family: "Honglei Zhuoshu", "Songti SC", serif; font-size: 28px; font-weight: 400; letter-spacing: 0.04em; }
+.shiguang-landing--en .shiguang-wordmark { font-family: "Honglei Zhuoshu", "Songti SC", serif; }
 .shiguang-landing.shiguang-landing--en h1,
 .shiguang-landing.shiguang-landing--en h2,
 .shiguang-landing.shiguang-landing--en h3,
@@ -356,7 +370,19 @@
 @keyframes shiguang-wave { from { height: 16%; } to { height: 88%; } }
 
 @media (max-width: 820px) {
-  .shiguang-nav { width: calc(100% - 32px); height: 70px; }
+  .shiguang-nav {
+    width: calc(100% - 32px);
+    height: auto;
+    min-height: 70px;
+    padding: 14px 0;
+    gap: 12px;
+  }
+  .shiguang-wordmark {
+    white-space: normal;
+    max-width: min(calc(100% - 110px), 8.6em);
+    font-size: clamp(18px, 6.2vw, 24px);
+    letter-spacing: 0.01em;
+  }
   .shiguang-nav nav > a { display: none; }
   .shiguang-hero { min-height: 760px; align-items: flex-start; padding: 138px 22px 330px; }
   .shiguang-hero::before { background-position: center bottom 8px; background-size: min(90vw, 460px) auto; opacity: .72; }
