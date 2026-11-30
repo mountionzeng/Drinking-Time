@@ -6,7 +6,6 @@ import "./ShiguangLandingPage.css";
 import "./ink-wash.css";
 import { mountInkWash } from "./ink-wash";
 
-const MOBILE_MAKER_URL = "/m";
 const DESKTOP_MAKER_URL = "/editing";
 const NAYIN_ENTRY = "?visualTheme=nayin";
 const MINIPROGRAM_FILM_SRC = "/shiguang/landing/miniprogram-product-film.mp4";
