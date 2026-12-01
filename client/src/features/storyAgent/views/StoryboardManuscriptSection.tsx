@@ -1,3 +1,4 @@
+import type { CollaborationVideoTrack } from "@shared/collaborationVideoTrack";
 import { useStoryboardScenes } from "../useStoryboardScenes";
 import { useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { toast } from "sonner";
@@ -19,6 +20,8 @@ import type { StoryboardMediaPreview } from "./StoryboardMediaPreview";
 
 type EditRowProps = ComponentProps<typeof StoryboardEditRow>;
 type Props = {
+  collaborationTracks?: readonly CollaborationVideoTrack[];
+  collaborationSyncFailed?: boolean;
   visible: boolean;
   timeline: EditRowProps["timeline"] | undefined;
   timelineDurationMs: number;
@@ -81,7 +84,7 @@ export function StoryboardManuscriptSection(props: Props) {
       aria-label={t("分镜稿剪辑栏")}>
       <div className="grid" style={{ gridTemplateColumns: `${STORYBOARD_TRACK_HEADER_WIDTH}px ${viewport.contentWidth}px` }}>
         <StoryboardTimelineRulerRow viewport={viewport} columnSpan={1} />
-        <StoryboardEditRow timeline={timeline} viewport={viewport} shots={props.shots} selectedShotNo={props.selectedShotNo}
+        <StoryboardEditRow timeline={timeline} viewport={viewport} collaborationStoryId={props.storyId} collaborationTracks={props.collaborationTracks} collaborationSyncFailed={props.collaborationSyncFailed} shots={props.shots} selectedShotNo={props.selectedShotNo}
           onSelectShot={props.selectMatrixShot} columnSpan={1} shotActions={props.shotActions}
           onShotTimingPreviewChange={props.updateShotTimingPreview} />
       </div>

@@ -1,3 +1,4 @@
+import { readStoryFinishedFilm } from "./storyFinishedFilm";
 import { mailboxLegacyManuscripts } from "../services/storyMailboxLegacy";
 import { createHash } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
@@ -26,6 +27,12 @@ export type MailboxPackage = {
   schemaVersion: 1;
   selection?: import("../../shared/storyMailboxSelection").MailboxSelection;
   memory?: MailboxMemoryVersion;
+  /** Server-only authorization for the first entry of a native collaboration. */
+  shareCollaboration?: true;
+  /** This snapshot was explicitly shared by the author using a recipient-facing web QR. */
+  webFriendInvite?: true;
+  filmShareGeneration?: string;
+  collaboration?: { handoffId: string; generation: string; chapters?: Record<number, number> };
   title: string;
   body: Record<string, unknown>;
   chapters: schema.StoryChapter[];
@@ -210,6 +217,8 @@ export function mailboxCreativeBody(body: unknown): Record<string, unknown> {
               "aspectRatio",
               "videoUrl",
               "durationSec",
+              "shotRanges",
+              "storyboard",
             ])
           ),
       })),
@@ -352,6 +361,8 @@ async function capture(
   const sort = <T extends { id: number }>(items: T[]) =>
     items.sort((a, b) => a.id - b.id);
   const body = mailboxCreativeBody(story.body);
+  const film = readStoryFinishedFilm(mailboxRecord(story.body).latestTimelineExport, storyId);
+  if (film) body.latestTimelineExport = film;
   const bookState = mailboxRecord(body.bookWorkflow);
   // Only import legacy text history when present; avoid treating today's platform mirror as another version.
   if (
@@ -458,7 +469,7 @@ async function capture(
     videoVersions:
       array(mailboxRecord(body.videoWorkflow).versions).length +
       array(body.bookVideoRecords).length,
-    exports: array(mailboxRecord(body.videoWorkflow).versions).reduce<number>(
+    exports: Number(Boolean(film)) + array(mailboxRecord(body.videoWorkflow).versions).reduce<number>(
       (n, v) => n + array(mailboxRecord(v).exports).length,
       0
     ),

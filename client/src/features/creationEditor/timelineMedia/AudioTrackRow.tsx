@@ -410,6 +410,7 @@ export function AudioTrackRow({
         borderColor: "color-mix(in srgb, var(--panel-border) 62%, transparent)",
       }}
       aria-label={_ui("{0}轨", [_ui(profile.label)])}
+      data-storyboard-audio-layer={track.kind}
       data-testid={`storyboard-audio-track-${track.kind}`}
       onPointerMove={updateDrag}
       onPointerUp={finishDrag}
@@ -671,6 +672,7 @@ export function AudioTrackSection({
           role="cell"
           style={{ gridColumn: `span ${Math.max(1, columnSpan)}` }}
           data-testid="storyboard-audio-empty-row"
+          data-storyboard-audio-layer=""
           className="flex h-12 items-center justify-center border-b border-r text-[8px] text-muted-foreground/70"
         >
           {_ui("对白、旁白、音乐、环境声、音效和原声会显示在这里")}</div>
@@ -748,7 +750,7 @@ export function AudioTrackSection({
       {visibleTracks.length === 0 ? (
         <>
           <AudioTrackHeader kind={null} tools={addControl} action={controls} />
-          <div
+          <div data-storyboard-audio-layer=""
             role="cell"
             style={{ gridColumn: `span ${Math.max(1, columnSpan)}` }}
             className="flex h-12 items-center justify-center border-b border-r text-[8px] text-muted-foreground/70"

@@ -167,6 +167,7 @@ export function MobileMePage({
           </p>
           <p className="mt-1 break-all text-sm text-muted-foreground">
             {user?.loginMethod === "wechat" && user.email ? t("微信账号 · {0}", [user.email]) : t(accountLabel(user))}
+            {user?.loginMethod === "wechat" && ` · #${user.id}`}
           </p>
         </div>
       </div>

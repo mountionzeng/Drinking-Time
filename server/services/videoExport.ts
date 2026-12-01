@@ -1,3 +1,7 @@
+import type { FinishedFilmShot } from "../../shared/storyFinishedFilm";
+import { videoStoryboardReader } from "./videoStoryboardManuscript";
+import { listChapters } from "../repositories/chapters";
+import { rememberStoryFinishedFilm } from "../repositories/storyFinishedFilm";
 import { compositeTimelineImages, type CompositeImageInterval } from "./compositeTimelineImages";
 /**
  * 成片导出：把故事时间轴合成为一条 mp4——「从聊天到成片」闭环的最后一环。
@@ -19,7 +23,7 @@ import {
 import {
   DEFAULT_TIMELINE_TRANSFORM,
   DEFAULT_TIMELINE_VIDEO_EFFECTS,
-  STORY_TIMELINE_FPS,
+  STORY_TIMELINE_FPS, timelineFramesToMs,
   timelineMsToFrames,
   timelineOffsetMsToFrames,
   timelineImageClipStartFrame,
@@ -52,7 +56,7 @@ import { resolveManagedAudioPath } from "./audioMedia";
 import { loadReadyStoryAudioAsset } from "./storyAudioAssets";
 import {
   composeTimelineMedia,
-  probeMediaAudioStream,
+  probeMediaAudioStream, atempoFilters,
   type ResolvedAudioMixInput,
 } from "./timelineMediaExport";
 import { videoFileName } from "./videoConform";
@@ -126,6 +130,8 @@ export type ExportResult =
       videoKey: string;
       durationSec: number;
       segmentCount: number;
+      shotRanges?: FinishedFilmShot[];
+      mailboxRecorded?: boolean;
       skipped: Array<{ shotNo: number; reason: string }>;
       /** 缺失但在 relaxed 模式下被等长静音替代的媒体。 */
       mediaDiagnostics?: string[];
@@ -452,13 +458,13 @@ export function buildExportPlan(
       const visible=resolveTimelineVisualFrame({ items: material.timeline.items, overlays: material.timeline.overlays,
         hiddenVisualLayers: material.timeline.visualLayerState?.hidden, frame: startFrame });
       if (visible.kind !== "image" || !visible.placement.clip.composition) continue;
-      const { clip, startFrame: clipStartFrame }=visible.placement;
-      images.push({ imageId: clip.imageId, startFrame, endFrame, clipStartFrame, durationFrames: clip.durationFrames,
+      const { clip, stableShotId, startFrame: clipStartFrame }=visible.placement;
+      images.push({ imageId: clip.imageId, stableShotId, startFrame, endFrame, clipStartFrame, durationFrames: clip.durationFrames,
         composition: clip.composition!, transform: clip.transform ?? DEFAULT_TIMELINE_TRANSFORM });
     }
     if (totalFrames>plan.totalFrames) plan.parts.push({ kind: "gap", startFrame: plan.totalFrames,
-      durationFrames: totalFrames-plan.totalFrames, durationSec: (totalFrames-plan.totalFrames)/30 });
-    return { ...plan, totalFrames, totalSec: totalFrames/30, compositeImages: images };
+      durationFrames: totalFrames-plan.totalFrames, durationSec: framesToSec(totalFrames-plan.totalFrames) });
+    return { ...plan, totalFrames, totalSec: framesToSec(totalFrames), compositeImages: images };
   }
   const byIdentity = new Map(
     material.shots.map(shot => [shot.stableShotId, shot] as const)
@@ -834,6 +840,8 @@ function videoFilters(
       ? `crop=iw/${zoom.toFixed(5)}:ih/${zoom.toFixed(5)}:(iw-iw/${zoom.toFixed(5)})*${cropX}:(ih-ih/${zoom.toFixed(5)})*${cropY}`
       : null,
     zoom > 1 ? `scale=${dims.width}:${dims.height}` : null,
+    segment.transform.flipX ? "hflip" : null,
+    segment.transform.flipY ? "vflip" : null,
     heartbeatScale,
     segment.effects.reverse ? "reverse" : null,
     `setpts=(PTS-STARTPTS)/${segment.effects.playbackRate.toFixed(5)}`,
@@ -847,6 +855,28 @@ function videoFilters(
 }
 
 /** 等长黑画面，无音轨。最终声音只允许由统一 mix pass 产生。 */
+function previewDimensions(aspectRatio: string | null | undefined) {
+  if (aspectRatio === "9:16") return { width: 360, height: 640 };
+  if (aspectRatio === "1:1") return { width: 480, height: 480 };
+  return { width: 640, height: 360 };
+}
+
+export async function renderCollaborationClip(segment: ExportSegment & { aspectRatio?: string | null }, file: string, output: string, dimensions = previewDimensions(segment.aspectRatio)) {
+  const hasAudio = !segment.effects.muted && await probeMediaAudioStream(file) === "present";
+  const sound = hasAudio ? [
+    "-map", "0:a:0", "-af", [
+      ...(segment.effects.reverse ? ["areverse"] : []),
+      ...atempoFilters(segment.effects.playbackRate),
+      `volume=${clamp(segment.effects.volume, 0, 2).toFixed(5)}`,
+    ].join(","), "-c:a", "aac",
+  ] : ["-an"];
+  await runFfmpeg(["-nostdin", "-y", "-ss", segment.startSec.toFixed(6), "-t", segment.sourceDurationSec.toFixed(6),
+    "-i", file, "-map", "0:v:0", "-map_metadata", "-1", "-map_chapters", "-1", "-vf", videoFilters(segment, dimensions),
+    "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", ...sound,
+    "-t", segment.durationSec.toFixed(6), "-movflags", "+faststart", output],
+    Math.min(5 * 60_000, Math.max(75_000, segment.durationSec * 2_000)));
+}
+
 function blackVideoArgs(input: {
   durationSec: number;
   dims: { width: number; height: number };
@@ -1158,6 +1188,48 @@ export async function getTimelineExportSettings(storyId: number, userId: number)
   };
 }
 
+/** Project the delivered film, including its intentional gaps and any image compositing. */
+function finishedShotRanges(plan: ExportPlan, material: StoryMaterialState, rawShots: unknown): FinishedFilmShot[] {
+  const shotNumber = new Map(material.shots.map(shot => [shot.stableShotId, shot.shotNo]));
+  const descriptions = new Map<string, string>();
+  if (Array.isArray(rawShots)) {
+    for (const shot of rawShots) {
+      if (typeof shot?.stableShotId !== "string") continue;
+      const description = [shot.subject, shot.action].filter(value => typeof value === "string" && value.trim()).join(" · ");
+      if (description) descriptions.set(shot.stableShotId, description.trim().slice(0, 180));
+    }
+  }
+  let cursor = 0;
+  const intervals = plan.parts.map(part => {
+    const start = cursor;
+    cursor += Math.round(part.durationSec * STORY_TIMELINE_FPS);
+    return { start, end: cursor, shotId: part.kind === "gap" || part.kind === "missing" ? undefined : part.stableShotId };
+  });
+  const composites = plan.compositeImages ?? [];
+  const boundaries = [...new Set(intervals.map(part => part.start).concat(
+    cursor, ...composites.flatMap(part => [part.startFrame, part.endFrame])))].sort((a, b) => a - b);
+  const ranges: FinishedFilmShot[] = [];
+  let partIndex = 0, compositeIndex = 0, previousShotId: string | undefined;
+  for (let index = 0; index + 1 < boundaries.length; index++) {
+    const start = boundaries[index], end = boundaries[index + 1];
+    while (intervals[partIndex] && intervals[partIndex].end <= start) partIndex++;
+    while (composites[compositeIndex] && composites[compositeIndex].endFrame <= start) compositeIndex++;
+    const composite = composites[compositeIndex];
+    const shotId = composite && composite.startFrame <= start ? composite.stableShotId : intervals[partIndex]?.shotId;
+    const shotNo = shotId ? shotNumber.get(shotId) : undefined;
+    if (!shotId || !shotNo || end > plan.totalFrames) continue;
+    const startMs = timelineFramesToMs(start), endMs = timelineFramesToMs(end);
+    const previous = ranges.at(-1);
+    if (previous && previousShotId === shotId && previous.endMs === startMs) previous.endMs = endMs;
+    else {
+      const description = descriptions.get(shotId);
+      ranges.push({ shotNo, startMs, endMs, ...(description ? { description } : {}) });
+    }
+    previousShotId = shotId;
+  }
+  return ranges.slice(0, 2000);
+}
+
 export async function exportStoryTimeline(params: {
   storyId: number;
   userId: number;
@@ -1172,6 +1244,7 @@ export async function exportStoryTimeline(params: {
   /** Server-owned version snapshot only; never exposed as client input. */
   frozenMaterial?: StoryMaterialState;
   frozenLegacyAudioSources?: LegacyExportAudioSource[];
+  frozenShots?: readonly Record<string, unknown>[];
 }): Promise<ExportResult> {
   const material = params.frozenMaterial ?? await getStoryMaterialState(params.storyId, params.userId);
   if (!material) return { status: "error", error: "故事不存在或无权访问" };
@@ -1245,6 +1318,17 @@ export async function exportStoryTimeline(params: {
     : []);
 
   try {
+    // Fix the source at the start of the render, before the author can revise it during encoding.
+    const rawShots = params.frozenShots ?? (storyBody as { shots?: unknown }).shots;
+    const shotRanges = finishedShotRanges(plan, material, rawShots);
+    const renderedNumbers = [...new Set(shotRanges.map(range => range.shotNo))];
+    const readStoryboard = !params.frozenMaterial && renderedNumbers.length
+      ? videoStoryboardReader(await listChapters(params.storyId, params.userId, "storyboard"), rawShots)
+      : undefined;
+    const storyboard = readStoryboard ? renderedNumbers.flatMap(no => {
+      const shot = material.shots.find(s => s.shotNo === no);
+      return shot ? readStoryboard(shot.stableShotId) : [];
+    }) : [];
     params.onStage?.("picture");
     const parts: string[] = [];
     for (let index = 0; index < plan.parts.length; index += 1) {
@@ -1421,12 +1505,25 @@ export async function exportStoryTimeline(params: {
 
     // 成片长度就是解析出来的最大结束时间——空档和占位都占满了它们那份时间。
     const totalSec = plan.totalSec;
+    let mailboxRecorded: boolean | undefined;
+    if (!params.frozenMaterial) {
+      try {
+        await rememberStoryFinishedFilm(params.userId, params.storyId, {
+          videoUrl: `/api/videos/${key}`, durationSec: totalSec, createdAt: stamp, shotRanges,
+          ...(storyboard.length ? { storyboard } : {}),
+        });
+        mailboxRecorded = true;
+      } catch {
+        mailboxRecorded = false;
+      }
+    }
     return {
       status: "ok",
       videoUrl: `/api/videos/${key}`,
       videoKey: key,
       durationSec: Math.round(totalSec * 10) / 10,
       segmentCount: parts.length,
+      shotRanges, mailboxRecorded,
       skipped: plan.skipped,
       ...(mediaDiagnostics.length > 0 ? { mediaDiagnostics } : {}),
     };

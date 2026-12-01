@@ -22,6 +22,8 @@ vi.mock("@/lib/trpc", () => {
     trpc: {
       useUtils: () => ({}),
       storyMailbox: {
+        collaborations: { useQuery: () => ({ data: [] }) },
+        reviewCollaboration: { useQuery: () => ({}) },
         contacts: {
           useQuery: () => ({ data: fixtures.contacts, isPending: false }),
         },
@@ -37,6 +39,9 @@ vi.mock("@/lib/trpc", () => {
           useQuery: () => ({ data: { enabled: false, bound: false } }),
         },
         nativeCreate: mutation,
+        prepareFriendInvite: mutation,
+        revokeFriendInvite: mutation,
+        friendInvites: { useQuery: () => ({ data: [] }) },
         parts: { useQuery: () => ({ data: [] }) },
         preview: { useQuery: () => ({ data: undefined }) },
         send: mutation,

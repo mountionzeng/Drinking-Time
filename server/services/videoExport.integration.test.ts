@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import sharp from "sharp";
 import {
   DEFAULT_TIMELINE_TRANSFORM as transform,
+  DEFAULT_TIMELINE_VIDEO_EFFECTS,
   type StoryMaterialState,
 } from "../../shared/storyMaterial";
 import { SUBTITLE_TRACK_ID } from "../../shared/timelineSubtitleModel";
@@ -14,7 +15,12 @@ import { normalizePublishingAlbumTypographyLayout } from "../../shared/publishin
 const fixture = vi.hoisted(() => ({
   directory: "",
   material: null as unknown,
+  recordFilm: vi.fn(),
 }));
+vi.mock("../repositories/storyFinishedFilm", () => ({ rememberStoryFinishedFilm: fixture.recordFilm }));
+vi.mock("../repositories/chapters", () => ({ listChapters: async () => ["a", "unused"].map((id, i) => ({
+  id: i + 1, title: id, blocks: { body: "书中分镜 " + id, manuscriptKind: "storyboard", shotTextOrigin: { shotId: id } },
+})) }));
 vi.mock("./storyMaterials", () => ({
   getStoryMaterialState: async () => fixture.material,
   getOwnedStoryBody: async () => ({}),
@@ -26,7 +32,24 @@ vi.mock("../persistence/storyVisualPersistence", () => ({
 vi.mock("./imageAssets", () => ({
   localImagePathForUrl: () => path.join(fixture.directory, "red.png"),
 }));
-import { exportStoryTimeline } from "./videoExport";
+import { exportStoryTimeline, renderCollaborationClip } from "./videoExport";
+
+it.each([
+  { flipX: true, flipY: false, whitePixel: 3 },
+  { flipX: false, flipY: true, whitePixel: 12 },
+])("renders the saved orientation in the friend's preview (%o)", async ({ flipX, flipY, whitePixel }) => {
+  const source = path.join(fixture.directory, "corner.mp4");
+  const output = path.join(fixture.directory, "flipped.mp4");
+  execFileSync("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=black:s=64x64:d=0.5,drawbox=x=0:y=0:w=32:h=32:color=white:t=fill",
+    "-c:v", "libx264", source], { stdio: "ignore" });
+  await renderCollaborationClip({
+    file: source, startSec: 0, sourceDurationSec: 0.5, durationSec: 0.5, stableShotId: "corner", shotNo: 1,
+    aspectRatio: "1:1", effects: { ...DEFAULT_TIMELINE_VIDEO_EFFECTS }, transform: { ...transform, flipX, flipY },
+  }, source, output);
+  const pixels = execFileSync("ffmpeg", ["-v", "error", "-i", output, "-frames:v", "1", "-vf", "scale=4:4", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"]);
+  expect(pixels[0]).toBeLessThan(30);
+  expect(pixels[whitePixel]).toBeGreaterThan(225);
+});
 
 beforeAll(async () => {
   fixture.directory = await mkdtemp(
@@ -134,6 +157,7 @@ it("really encodes selected video, held image, subtitle, sound and an intentiona
   const stale = await exportStoryTimeline({ storyId: 1, userId: 1, expectedRevision: 0, onStage });
   expect(stale).toMatchObject({ status: "error", error: expect.stringContaining("剪辑已更新") });
   expect(onStage).not.toHaveBeenCalled();
+  fixture.recordFilm.mockRejectedValueOnce(new Error("cannot record film"));
   const result = await exportStoryTimeline({
     storyId: 1, userId: 1, expectedRevision: 1, targetAspectRatio: "16:9", resolution: 720,
     subtitleTrackIds: [SUBTITLE_TRACK_ID], onStage,
@@ -141,6 +165,11 @@ it("really encodes selected video, held image, subtitle, sound and an intentiona
   expect(result.status, JSON.stringify(result)).toBe("ok");
   if (result.status !== "ok") return;
   expect(onStage.mock.calls).toEqual([["picture"], ["media"], ["file"]]);
+  const shotRanges = [{ shotNo: 1, startMs: 0, endMs: 1000 }, { shotNo: 2, startMs: 1500, endMs: 2500 }];
+  expect(result).toMatchObject({ mailboxRecorded: false, shotRanges });
+  expect(fixture.recordFilm).toHaveBeenCalledWith(1, 1, expect.objectContaining({ shotRanges,
+    storyboard: [{ id: expect.any(String), shotId: "a", title: "a", text: "书中分镜 a" }] }));
+
   expect(result.mediaDiagnostics?.some(message => message.includes("No picture"))).toBe(true);
   const file = path.join(fixture.directory, result.videoKey);
   const probe = JSON.parse(

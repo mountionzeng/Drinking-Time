@@ -16,6 +16,7 @@ export const CHAPTER_MAX_PER_STORY = 100;
 
 /** One nonblank body line per blockId. Layout stores bindings; it never stores another text copy. */
 export type StoredChapterBlocks = {
+  receivedVideoStoryboard?: { id: string; shotId: string; take?: true };
   shotTextOrigin?: { trialId: string; shotId: string; source: string; shotNo?: number; formatVersion?: 1 };
   manuscriptKind?: "text" | "storyboard";
   /** Set when the author requested a scene outline for this manuscript. */

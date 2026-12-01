@@ -15,6 +15,7 @@ import AdminInvitesPage from "@/pages/AdminInvitesPage";
 import AdminVisitsPage from "@/pages/AdminVisitsPage";
 import StoryEditorPage from "@/features/shiguang/StoryEditorPage";
 import SharedArtworkPage from "@/pages/SharedArtworkPage";
+import MailboxCollaborationPage from "@/pages/MailboxCollaborationPage";
 import SharedStoryPage from "@/pages/SharedStoryPage";
 import ChapterClaimPage from "@/pages/ChapterClaimPage";
 import { canAcceptStoryShare } from "@shared/storyContextShare";
@@ -26,6 +27,9 @@ import {
   resolvePostLoginDestination,
 } from "@/features/auth/mobileReturnPath";
 import { rootWorkspacePath } from "@/features/mobileWorkspace/mobileWorkspaceEntry";
+import { requestedStoryId } from "@/features/storyAgent/recentStoryEntry";
+import { trpc } from "@/lib/trpc";
+import { useUiText } from "@/features/uiLanguage/UiLanguage";
 
 function AuthGuard({
   children,
@@ -52,7 +56,7 @@ function LoginEntry() {
       typeof window === "undefined"
         ? null
         : readMobileReturnPath(window.location.search);
-    if (returnPath?.startsWith("/s/") && !canAcceptStoryShare(user)) return <LoginPage />;
+    if ((returnPath?.startsWith("/s/") || returnPath?.startsWith("/collaborate/")) && !canAcceptStoryShare(user)) return <LoginPage />;
     return (
       <Redirect
         to={resolvePostLoginDestination(returnPath, rootWorkspacePath())}
@@ -88,10 +92,44 @@ export function EditingEntry() {
   return mobile ? <MobileWorkspacePage /> : <EditingStudioPage />;
 }
 
+function StoryLinkAccess({ storyId, userId, children }: { storyId: number | null; userId: number; children: ReactNode }) {
+  const t = useUiText();
+  const library = trpc.storyAgent.storyList.useQuery(undefined, {
+    enabled: storyId !== null, refetchOnMount: "always", refetchOnWindowFocus: false, retry: false,
+  });
+  if (storyId === null) return <>{children}</>;
+  if (library.isError) return <main className="mx-auto max-w-md space-y-4 p-8">
+    <p role="alert">{t("暂时无法读取故事列表。")}</p>
+    <button type="button" className="underline" onClick={() => void library.refetch()}>{t("重试")}</button>
+  </main>;
+  if (!library.isFetchedAfterMount) return <p className="p-8" role="status">{t("正在读取…")}</p>;
+  if (library.data?.stories.some(story => story.id === storyId && story.userId === userId)) return <>{children}</>;
+  return <main className="mx-auto max-w-md space-y-4 p-8">
+    <h1 className="text-xl font-medium">{t("当前账号无法打开这份故事")}</h1>
+    <p>{t("当前拾光账号 #{0}", [userId])}</p>
+    <p>{t("如需同时查看两个账号，请在另一个浏览器或无痕窗口打开此链接，并用拥有这份故事的账号登录。")}</p>
+    <a className="underline" href="/editing">{t("打开我自己的工作区")}</a>
+  </main>;
+}
+
+function EditingRoute() {
+  // Reading the search string at entry also works with server rendering.
+  const search = useSearch();
+  const id = requestedStoryId(search || (typeof window !== "undefined" ? window.location.search : ""));
+  const { user, isAuthenticated, loading } = useAuth();
+  if (loading) return null;
+  if (!isAuthenticated || !user) return <Redirect to={id ? mobileLoginHref(`/editing?storyId=${id}`) : "/login"} />;
+  return <StoryLinkAccess key={user.id} storyId={id} userId={user.id}>
+    <EditingEntry />
+    <WechatImportPrompt />
+  </StoryLinkAccess>;
+}
+
 export default function AppRouter() {
   return (
     <Switch>
       <Route path="/p/:token">{params => <SharedArtworkPage key={params.token} token={params.token} />}</Route>
+      <Route path="/collaborate/:id/:proof">{p => <MailboxCollaborationPage key={p.id + p.proof} id={p.id} proof={p.proof} />}</Route>
       <Route path="/s/:token">{params => <SharedStoryPage key={params.token} token={params.token} />}</Route>
       <Route path="/chapter/claim/:token">{params => <ChapterClaimPage key={params.token} token={params.token} />}</Route>
       <Route path="/chapter/claim"><ChapterClaimPage /></Route>
@@ -125,10 +163,7 @@ export default function AppRouter() {
       </Route>
       {/* 剪辑工作室：聊天驱动剪辑（聊聊对话 + 预览播放器 + 时间轴） */}
       <Route path="/editing">
-        <AuthGuard>
-          <EditingEntry />
-          <WechatImportPrompt />
-        </AuthGuard>
+        <EditingRoute />
       </Route>
       <Route path="/personal-memory">
         <AuthGuard>

@@ -1,3 +1,5 @@
+import { MailboxCollaborationHistory } from "./MailboxCollaborationHistory";
+import { FriendInviteCode, type FriendInvite } from "./FriendInviteCode";
 import {
   WechatMailboxReceipt,
   type WechatMailboxReceiptValue,
@@ -67,7 +69,7 @@ export function StoryMailbox({
         </DialogHeader>
         {open && userId ? (
           <MailboxContents
-            key={`${userId}:${initialSection}:${nativeReceipt?.id ?? ""}`}
+            key={`${userId}:${currentStoryId}:${initialSection}:${nativeReceipt?.id ?? ""}`}
             nativeReceipt={nativeReceipt}
             onDraftChange={onDraftChange}
             onMemoryPreview={onMemoryPreview}
@@ -118,10 +120,12 @@ export function MailboxContents({
   const [selection, setSelection] = useState<string | null>(
       initialSection ?? null
     ),
-    [compose, setCompose] = useState(false),
+    [compose, setCompose] = useState(initialSection === "invite-wechat" || initialSection === "invite-web"),
     [remove, setRemove] = useState(false);
   const [shareMemory, setShareMemory] = useState(false);
-  const [destination, setDestination] = useState<"web" | "wechat">("web"),
+  const [destination, setDestination] = useState<"web" | "wechat" | "self">(initialSection === "invite-wechat" ? "wechat" : "web"),
+    [invite, setInvite] = useState<FriendInvite | null>(null),
+    [inviteMode, setInviteMode] = useState<"view" | "edit">("view"),
     [receipt, setReceipt] = useState(nativeReceipt ?? null);
   const nativeStatus = trpc.storyMailbox.nativeStatus.useQuery(undefined, {
     enabled: compose,
@@ -130,6 +134,7 @@ export function MailboxContents({
   const nativeCreate = trpc.storyMailbox.nativeCreate.useMutation({
     retry: false,
   });
+  const prepareInvite = trpc.storyMailbox.prepareFriendInvite.useMutation({ retry: false });
   const [partial, setPartial] = useState(false),
     [partKeys, setPartKeys] = useState<string[]>([]);
   const contentSelection =
@@ -139,10 +144,12 @@ export function MailboxContents({
   const [storyId, setStoryId] = useState(currentStoryId ?? 0),
     [note, setNote] = useState(""),
     [error, setError] = useState("");
+  const existingInvites = trpc.storyMailbox.friendInvites.useQuery({ storyId }, { enabled: storyId > 0, retry: false });
+  const revokeInvite = trpc.storyMailbox.revokeFriendInvite.useMutation({ retry: false });
   useEffect(() => {
     onDraftChange?.(
-      compose && storyId > 0
-        ? { storyId, destination, partial, selection: contentSelection }
+      compose && storyId > 0 && destination !== "wechat"
+        ? { storyId, destination: destination === "self" ? "wechat" : "web", partial, selection: contentSelection }
         : null
     );
   }, [compose, storyId, destination, partial, partKeys, onDraftChange]);
@@ -201,6 +208,7 @@ export function MailboxContents({
   const sendAttempt = useRef<{ key: string; id: string } | null>(null),
     inFlight = useRef(false);
   const busy =
+    prepareInvite.isPending ||
     nativeCreate.isPending ||
     send.isPending ||
     receive.isPending ||
@@ -269,6 +277,7 @@ export function MailboxContents({
     setSelection(id);
     setCursor(undefined);
     setCompose(false);
+    setInvite(null);
     setShareMemory(false);
     setRemove(false);
     setError("");
@@ -291,11 +300,25 @@ export function MailboxContents({
       preview.data.fingerprint,
       contentSelection,
       destination,
+      inviteMode,
     ]);
     if (sendAttempt.current?.key !== key)
       sendAttempt.current = { key, id: crypto.randomUUID() };
     try {
       if (destination === "wechat") {
+        const result = await prepareInvite.mutateAsync({
+          storyId, mode: inviteMode, selection: contentSelection, fingerprint: preview.data.fingerprint, requestId: sendAttempt.current.id,
+        });
+        if (alive.current) {
+          setInvite(result);
+          setReceipt(null);
+          setCompose(false);
+        }
+        sendAttempt.current = null;
+        void existingInvites.refetch();
+        return;
+      }
+      if (destination === "self") {
         const result = await nativeCreate.mutateAsync({
           storyId,
           selection: contentSelection,
@@ -325,7 +348,7 @@ export function MailboxContents({
     } catch (e) {
       setError(t("发送未完成，请重试。故事已变化时，请先重新预览。"));
       if ((e as { data?: { code?: string } }).data?.code === "CONFLICT") {
-        if (destination === "wechat") sendAttempt.current = null;
+        if (destination !== "web") sendAttempt.current = null;
         void preview.refetch();
       }
     } finally {
@@ -360,6 +383,7 @@ export function MailboxContents({
             setCompose(true);
             setError("");
             setReceipt(null);
+            setInvite(null);
           }}
         >
           <Send className="h-4 w-4" />
@@ -431,6 +455,7 @@ export function MailboxContents({
                 value={storyId}
                 onChange={e => {
                   setStoryId(Number(e.target.value));
+                  setInvite(null);
                   setPartKeys([]);
                 }}
                 disabled={busy}
@@ -509,12 +534,13 @@ export function MailboxContents({
                 value={destination}
                 disabled={busy}
                 onChange={e => {
-                  setDestination(e.target.value as "web" | "wechat");
+                  setDestination(e.target.value as typeof destination);
                   setReceipt(null);
                 }}
               >
-                <option value="web">{t("网页联系人")}</option>
-                <option value="wechat">{t("我的微信小程序")}</option>
+                <option value="wechat">{t("微信好友 · 邀请二维码")}</option>
+                <option value="web">{t("网页好友")}</option>
+                <option value="self">{t("我的微信小程序")}</option>
               </select>
             </label>
             {destination === "web" ? (
@@ -534,6 +560,14 @@ export function MailboxContents({
                         {c.name}
                       </option>
                     ))}
+                </select>
+              </label>
+            ) : destination === "wechat" ? (
+              <label className="block text-sm">{t("好友权限")}
+                <select value={inviteMode} disabled={busy} onChange={e => setInviteMode(e.target.value as typeof inviteMode)}
+                  className="mt-2 w-full rounded-md border bg-background p-2">
+                  <option value="view">{t("只分享观看")}</option>
+                  <option value="edit">{t("邀请一起完成")}</option>
                 </select>
               </label>
             ) : (
@@ -561,8 +595,9 @@ export function MailboxContents({
             )}
             <p className="text-xs leading-5 text-muted-foreground">
               {t(
-                destination === "wechat"
+                destination === "self"
                   ? "小程序接收的是本次所选内容的独立副本。其他内容保持私密；后续修改需要再次发送。"
+                  : destination === "wechat" ? inviteMode === "edit" ? "把链接发给好友，请对方在电脑浏览器用自己的微信登录。" : "持二维码的好友可按所选权限打开这份故事。"
                   : partial
                     ? "只共享勾选部分及其后续修改。其他段落、新增内容、旧版本和剪辑线保持私密。"
                     : "发送已保存的内容及现有版本。对方接收后可独立编辑，双方继续共享保存后的变化，直到移除联系。"
@@ -575,7 +610,7 @@ export function MailboxContents({
                 busy ||
                 (destination === "web"
                   ? !selected || selected.removed
-                  : !nativeStatus.data?.enabled) ||
+                  : destination === "wechat" ? !nativeStatus.data?.friendInviteEnabled : !nativeStatus.data?.enabled) ||
                 (partial && !partKeys.length) ||
                 !preview.data ||
                 preview.isFetching ||
@@ -587,18 +622,34 @@ export function MailboxContents({
                 busy
                   ? "正在发送…"
                   : destination === "wechat"
+                    ? inviteMode === "edit" ? "生成网页邀请" : "生成好友邀请二维码"
+                    : destination === "self"
                     ? "准备小程序接收二维码"
                     : "确认发送"
               )}
             </button>
           </form>
         ) : null}
+        {invite && !compose && <FriendInviteCode invite={invite} />}
+        {!compose && existingInvites.data?.map(item => <div key={item.id} className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+          <button type="button" className={button} onClick={() => setInvite(item)}>
+            {t(item.mode === "edit" ? "查看网页邀请" : "查看二维码")} · {t(item.mode === "edit" ? "邀请一起完成" : "只分享观看")} · {new Date(item.createdAt).toLocaleString(language)}
+          </button>
+          <button type="button" className="underline" disabled={revokeInvite.isPending} onClick={async () => {
+            try {
+              await revokeInvite.mutateAsync({ storyId, id: item.id });
+              if (invite?.id === item.id) setInvite(null);
+              await existingInvites.refetch();
+            } catch { setError(t("暂时无法停止分享，请重试。")); }
+          }}>{t("停止分享")}</button>
+        </div>)}
         {receipt ? <WechatMailboxReceipt value={receipt} /> : null}
         {!selected && error ? (
           <p role="alert" className="my-3 text-sm text-destructive">
             {error}
           </p>
         ) : null}
+        {currentStoryId ? <MailboxCollaborationHistory key={currentStoryId} storyId={currentStoryId} /> : null}
         {selection === "legacy" ? (
           <LegacyMailbox shareBacks={shareBacks} onOpenStory={onOpenStory} />
         ) : !selected ? (
@@ -799,7 +850,7 @@ export function MailboxContents({
                     >
                       {t("打开已接收版本")}
                     </button>
-                  ) : entry.kind !== "received" ? (
+                  ) : entry.kind !== "received" && !entry.collaboration ? (
                     <div className="space-y-2">
                       <p className="text-xs text-muted-foreground">
                         {t(

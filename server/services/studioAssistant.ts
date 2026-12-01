@@ -218,7 +218,8 @@ export async function planStudioAssistant(input: {
   const parts = ui.storyId
     ? mailboxParts(await captureMailboxPackage(ui.storyId, userId)).map(p => ({
         ...p,
-        label: p.label.slice(0, 300),
+        key: p.storyboardKey ?? p.key,
+        label: p.label.slice(0, 300) + (p.storyboardKey ? local(ui, "（含对应分镜稿）", " (includes the matching storyboard)") : ""),
       }))
     : [];
   const result = await runJsonAgent<unknown>({
@@ -374,7 +375,7 @@ export async function executeStudioPlan(
     const parts = mailboxParts(await captureMailboxPackage(story.id, userId));
     return reply(
       parts
-        .map(p => `${p.group} · ${p.kind}: ${p.label.slice(0, 250)} [${p.key}]`)
+        .map(p => `${p.group} · ${p.kind}: ${p.label.slice(0, 250)}${p.storyboardKey ? local(ui, "（含对应分镜稿）", " (includes the matching storyboard)") : ""} [${p.storyboardKey ?? p.key}]`)
         .join("\n") ||
         local(ui, "没有可发送的已保存内容。", "No saved parts available.")
     );
@@ -389,8 +390,8 @@ export async function executeStudioPlan(
     const preview = await previewMailboxStory(userId, story.id, plan.selection);
     const parts = plan.selection
       ? preview.parts
-          .filter(p => plan.selection!.keys.includes(p.key))
-          .map(p => `${p.group}: ${p.label.slice(0, 100)}`)
+          .filter(p => plan.selection!.keys.includes(p.key) || (p.storyboardKey && plan.selection!.keys.includes(p.storyboardKey)))
+          .map(p => `${p.group}: ${p.label.slice(0, 100)}${p.storyboardKey && plan.selection!.keys.includes(p.storyboardKey) ? local(ui, "（含对应分镜稿）", " (includes the matching storyboard)") : ""}`)
           .join("; ")
       : local(ui, "完整故事", "complete story");
     const token = sign({
@@ -531,8 +532,8 @@ export async function executeStudioPlan(
         .join(" · ") || local(ui, "空故事", "empty story");
     const selectedParts = plan.selection
       ? preview.parts
-          .filter(p => plan.selection!.keys.includes(p.key))
-          .map(p => `${p.group}: ${p.label.slice(0, 100)}`)
+          .filter(p => plan.selection!.keys.includes(p.key) || (p.storyboardKey && plan.selection!.keys.includes(p.storyboardKey)))
+          .map(p => `${p.group}: ${p.label.slice(0, 100)}${p.storyboardKey && plan.selection!.keys.includes(p.storyboardKey) ? local(ui, "（含对应分镜稿）", " (includes the matching storyboard)") : ""}`)
           .join("; ")
       : "";
     const note = ticket.note

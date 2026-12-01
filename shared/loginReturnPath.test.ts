@@ -45,6 +45,12 @@ describe("share login return path", () => {
       canAcceptStoryShare({ loginMethod: "email", openId: "email:123" })
     ).toBe(true);
   });
+  it("returns to an exact numeric editing link after sign-in", () => {
+    expect(allowedLoginReturnPath("/editing?storyId=27")).toBe("/editing?storyId=27");
+    for (const path of ["/editing?storyId=01", "/editing?storyId=-1", "/editing?storyId=2&next=/elsewhere", "/editing?storyId=1\n", "/editing?storyId=9007199254740992"]) {
+      expect(allowedLoginReturnPath(path)).toBeNull();
+    }
+  });
   it("preserves a capture through login without accepting extra destinations or query fields", () => {
     for (const key of ["captureShare", "captureId"]) {
       const capture = `/m?${key}=12345678-1234-4234-8234-123456789abc`;

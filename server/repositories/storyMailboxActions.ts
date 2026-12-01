@@ -5,9 +5,10 @@ import {
   discardMailboxVideos,
 } from "../services/storyMailboxVideo";
 import { randomUUID } from "node:crypto";
-import { and, eq, or, desc, count } from "drizzle-orm";
+import { and, eq, desc } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import * as s from "../../drizzle/schema";
+import { getMailboxHandoff, mailboxHandoffEnabled } from "./storyMailboxHandoff";
 import { memoryState } from "./runtime";
 import { getStoryById } from "./stories";
 import {
@@ -16,6 +17,7 @@ import {
   mailboxGone,
   withMailboxPair,
   requireMailboxPair,
+  requireMailboxCapacity,
   appendMailboxSnapshot,
   type MailboxSql,
 } from "./storyMailbox";
@@ -87,30 +89,7 @@ export async function sendMailboxStory(
           throw conflict();
         return { threadId: old.id, repeated: true };
       }
-      for (const owner of [userId, contact.peerId]) {
-        const [threadCount] = sql
-          ? await sql
-              .select({ n: count() })
-              .from(s.storyMailboxThreads)
-              .where(
-                or(
-                  eq(s.storyMailboxThreads.senderId, owner),
-                  eq(s.storyMailboxThreads.recipientId, owner)
-                )
-              )
-          : [
-              {
-                n: memoryState.storyMailboxThreads.filter(
-                  t => t.senderId === owner || t.recipientId === owner
-                ).length,
-              },
-            ];
-        if (threadCount.n >= 200)
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: "故事往来已达容量，现有记录保留",
-          });
-      }
+      await requireMailboxCapacity(sql, userId, contact.peerId);
       const pkg = selectMailboxPackage(
         await captureMailboxPackage(input.storyId, userId, sql),
         input.selection
@@ -169,6 +148,15 @@ export async function refreshMailboxThread(userId: number, threadId: string) {
             .where(eq(s.storyMailboxThreads.id, threadId))
         : memoryState.storyMailboxThreads.filter(t => t.id === threadId);
       if (!current) throw mailboxGone();
+      const [origin] = sql
+        ? await sql.select({ snapshot: s.storyMailboxEntries.snapshot }).from(s.storyMailboxEntries).where(eq(s.storyMailboxEntries.id, threadId))
+        : memoryState.storyMailboxEntries.filter(e => e.id === threadId);
+      const collaboration = origin?.snapshot.collaboration;
+      if (collaboration) {
+        const handoff = await getMailboxHandoff(collaboration.handoffId, sql);
+        if (!mailboxHandoffEnabled() || !handoff?.confirmedAt || handoff.shareHash !== collaboration.generation ||
+            handoff.userId !== current.senderId || handoff.sourceStoryId !== current.sourceStoryId) return { added: 0 };
+      }
       let added = 0;
       for (const [owner, storyId] of [
         [current.senderId, current.sourceStoryId],
@@ -229,7 +217,7 @@ export async function refreshMailboxThread(userId: number, threadId: string) {
           authorName: await author(sql, owner),
           storyId,
           note: "",
-          package: snapshot,
+          package: collaboration ? { ...snapshot, collaboration } : snapshot,
         });
         const patch =
           owner === current.senderId

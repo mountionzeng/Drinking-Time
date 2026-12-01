@@ -1,0 +1,230 @@
+import { TRPCError } from "@trpc/server";
+import { and, asc, desc, eq, lt, or } from "drizzle-orm";
+import { storyMailboxEntries as entries, type StoryMailboxEntry, type StoryMailboxHandoff, type StoryMailboxThread } from "../../drizzle/schema";
+import { normalizePublishingDraftState } from "../../shared/publishingDraft";
+import { getDb, memoryState } from "./runtime";
+import { mailboxGone, mailboxEntry, mailboxThreads, requireMailboxPair } from "./storyMailbox";
+import { mailboxDigest, captureMailboxPackage, type MailboxPackage } from "./storyMailboxPackage";
+import { STORY_TIMELINE_FPS } from "../../shared/storyMaterial";
+import { mailboxTimelineItems as timeline, mailboxVideoChanges, mailboxMediaChanges, changedPreviewSegment } from "./storyMailboxVideoTracks";
+import { getMailboxHandoff, mailboxHandoffEnabled } from "./storyMailboxHandoff";
+import { getStoryById } from "./stories";
+import { getStoryTimeline } from "./timelines";
+import { getStoryVideoTakeRanges, getStoryVideoTimelineSelections, getStoryVideoTakes } from "./videos";
+import { collaborationAvatarFor } from "./storyMailboxAvatar";
+import type { CollaborationVideoTrack } from "../../shared/collaborationVideoTrack";
+import { peerAssetList } from "./storyMailboxPeerAssets";
+
+async function joinedCollaborations(userId: number, matches: (thread: StoryMailboxThread) => boolean) {
+  const threads = (await mailboxThreads(userId)).filter(thread => thread.copyStoryId !== null && matches(thread));
+  const rows = await Promise.all(threads.map(async thread => {
+    const origin = await mailboxEntry(userId, thread.id).catch(error => {
+      if (error instanceof TRPCError && error.code === "NOT_FOUND") return null;
+      throw error;
+    });
+    const collaboration = origin?.snapshot.collaboration;
+    return origin && collaboration ? { thread, collaboration, origin } : null;
+  }));
+  return rows.filter(row => row !== null);
+}
+
+export function storyCollaborations(userId: number, storyId: number) {
+  return joinedCollaborations(userId, thread => thread.senderId === userId
+    ? thread.sourceStoryId === storyId : thread.copyStoryId === storyId);
+}
+
+export async function authoredCollaborations(userId: number, storyId: number) {
+  return (await storyCollaborations(userId, storyId)).filter(({ thread }) => thread.senderId === userId);
+}
+
+async function activeVideoShare(thread: Awaited<ReturnType<typeof storyCollaborations>>[number]) {
+  if (!mailboxHandoffEnabled() || thread.origin.snapshot.selection) return false;
+  try {
+    await requireMailboxPair(await getDb(), thread.thread.senderId, thread.thread.recipientId);
+  } catch (error) {
+    if (error instanceof TRPCError && error.code === "FORBIDDEN") return false;
+    throw error;
+  }
+  const handoff = await getMailboxHandoff(thread.collaboration.handoffId);
+  return Boolean(handoff?.confirmedAt && handoff.snapshot.shareCollaboration && handoff.shareHash === thread.collaboration.generation &&
+    handoff.userId === thread.thread.senderId && handoff.sourceStoryId === thread.thread.sourceStoryId);
+}
+
+export async function receivedVideoBaseline(threadId: string, senderId: number) {
+  const db = await getDb();
+  if (!db) return memoryState.storyMailboxEntries.find(entry =>
+    entry.threadId === threadId && entry.senderId === senderId && entry.kind === "received");
+  const [baseline] = await db.select().from(entries).where(and(eq(entries.threadId, threadId),
+    eq(entries.senderId, senderId), eq(entries.kind, "received"))).orderBy(asc(entries.createdAt), asc(entries.id)).limit(1);
+  return baseline;
+}
+
+/** Read the peer's saved timeline directly. Text, asset copies and mailbox history stay out of this path. */
+async function currentVideoData(storyId: number, userId: number) {
+  const [story, timeline, takes, selections, ranges] = await Promise.all([
+    getStoryById(storyId, userId), getStoryTimeline(storyId, userId), getStoryVideoTakes(storyId, userId),
+    getStoryVideoTimelineSelections(storyId, userId), getStoryVideoTakeRanges(storyId, userId),
+  ]);
+  return story ? { body: (story.body ?? {}) as MailboxPackage["body"], timeline,
+    videos: takes.filter(take => take.status === "available" && take.videoUrl), selections, ranges } : null;
+}
+
+type Collaboration = Awaited<ReturnType<typeof storyCollaborations>>[number];
+
+async function peerVideoData(participant: Collaboration, userId: number, allowArchived = true) {
+  const { thread, origin } = participant;
+  const peerIsOwner = thread.senderId !== userId;
+  const peerId = peerIsOwner ? thread.senderId : thread.recipientId;
+  const baseline = peerIsOwner ? origin : await receivedVideoBaseline(thread.id, peerId);
+  if (!baseline) return;
+  const active = await activeVideoShare(participant);
+  const live = active ? await currentVideoData(peerIsOwner ? thread.sourceStoryId : thread.copyStoryId!, peerId) : null;
+  const useLive = live && await activeVideoShare(participant);
+  if (!useLive && !allowArchived) return;
+  const archived = useLive ? null : await lastContribution(thread.id, peerId);
+  const latest = useLive ? live : archived?.snapshot;
+  if (!latest) return;
+  return { baseline: baseline.snapshot, latest, authorName: archived?.authorName ?? baseline.authorName, peerId, peerIsOwner, live: Boolean(useLive) };
+}
+
+export async function mailboxPeerVideoPreview(userId: number, storyId: number, threadId: string, clipId: string, expectedRevision?: string) {
+  const participant = (await storyCollaborations(userId, storyId)).find(row => row.thread.id === threadId);
+  if (!participant) return;
+  const video = await peerVideoData(participant, userId, false);
+  if (!video) return;
+  if (expectedRevision && mailboxVideoChanges(video.baseline, video.latest, true).find(clip => clip.id === clipId)?.revision !== expectedRevision)
+    throw new TRPCError({ code: "CONFLICT", message: "好友的片段已更新，请重新查看后再拖入。" });
+  return changedPreviewSegment(video.baseline, video.latest, clipId);
+}
+
+async function nativeVideoCollaborations(row: StoryMailboxHandoff, viewerId: number, threadId?: string) {
+  if (!row.confirmedAt || !row.shareHash || !row.snapshot.shareCollaboration || row.snapshot.selection) return [];
+  const participants = await joinedCollaborations(viewerId, thread =>
+    (!threadId || thread.id === threadId) && thread.senderId === row.userId && thread.sourceStoryId === row.sourceStoryId);
+  return participants.filter(({ collaboration }) => collaboration.handoffId === row.id && collaboration.generation === row.shareHash);
+}
+
+export async function nativeMailboxVideoChanges(row: StoryMailboxHandoff, viewerId: number) {
+  const participants = await nativeVideoCollaborations(row, viewerId);
+  const tracks = await Promise.all(participants.map(async participant => {
+    const video = await peerVideoData(participant, viewerId, false);
+    if (!video) return null;
+    const clips = mailboxVideoChanges(video.baseline, video.latest);
+    return { id: participant.thread.id, authorName: video.authorName, clips };
+  }));
+  const active = tracks.filter(track => track !== null);
+  return { joined: active.length > 0, tracks: active.filter(track => track.clips.length > 0) };
+}
+
+export async function nativeMailboxVideoPreview(row: StoryMailboxHandoff, viewerId: number, threadId: string, clipId: string) {
+  const [participant] = await nativeVideoCollaborations(row, viewerId, threadId);
+  if (!participant) return;
+  const video = await peerVideoData(participant, viewerId, false);
+  if (video) return changedPreviewSegment(video.baseline, video.latest, clipId);
+}
+
+export async function mailboxPeerAssetPreview(userId: number, storyId: number, threadId: string, assetId: string, revision: string) {
+  const match = (await storyCollaborations(userId, storyId)).find(row => row.thread.id === threadId);
+  if (!match || !match.thread.copyStoryId || !await activeVideoShare(match)) return;
+  const author = userId === match.thread.senderId;
+  const peerId = author ? match.thread.recipientId : match.thread.senderId;
+  const peerStory = author ? match.thread.copyStoryId : match.thread.sourceStoryId;
+  const base = author ? await receivedVideoBaseline(threadId, peerId) : match.origin;
+  if (!base || !await getStoryById(peerStory, peerId)) return;
+  const asset = (await peerAssetList(peerStory, peerId, base.snapshot)).find(a => a.id === assetId && a.revision === revision);
+  return asset && await activeVideoShare(match) ? asset : undefined;
+}
+
+export async function mailboxPeerVideoTracks(userId: number, storyId: number) {
+  const participants = await storyCollaborations(userId, storyId);
+  const peers = new Set<number>();
+  const rows = await Promise.all(participants.map(async participant => {
+    const { thread, origin, collaboration } = participant;
+    const peerId = thread.senderId === userId ? thread.recipientId : thread.senderId;
+    if (origin.snapshot.selection || peers.has(peerId)) return null;
+    peers.add(peerId);
+    const video = await peerVideoData(participant, userId);
+    if (!video) return null;
+    const clips = [...mailboxVideoChanges(video.baseline, video.latest, video.live), ...mailboxMediaChanges(video.baseline, video.latest)]
+      .sort((a, b) => a.startFrame - b.startFrame);
+    const assets = video.live ? await peerAssetList(video.peerIsOwner ? thread.sourceStoryId : thread.copyStoryId!, peerId, video.baseline) : [];
+    if (!clips.length && !assets.length) return null;
+    if (video.live && !await activeVideoShare(participant)) return null;
+    const avatarUrl = await collaborationAvatarFor(collaboration.handoffId, peerId, video.peerIsOwner);
+    return { id: thread.id, authorName: video.authorName, ...(video.peerIsOwner ? { isStoryAuthor: true as const } : {}), avatarUrl, clips, ...(assets.length ? { assets: assets.map(({ id, kind, label, revision }) => ({ id, kind, label, revision })) } : {}) } satisfies CollaborationVideoTrack;
+  }));
+  return { hasPeers: peers.size > 0, tracks: rows.filter(row => row !== null) };
+}
+
+async function lastContribution(threadId: string, senderId: number, before?: StoryMailboxEntry) {
+  const db = await getDb();
+  if (db) {
+    const [result] = await db.select().from(entries).where(and(eq(entries.threadId, threadId), eq(entries.senderId, senderId),
+      before && or(lt(entries.createdAt, before.createdAt), and(eq(entries.createdAt, before.createdAt), lt(entries.id, before.id)))))
+      .orderBy(desc(entries.createdAt), desc(entries.id)).limit(1);
+    return result;
+  }
+  return memoryState.storyMailboxEntries.filter(row => row.threadId === threadId && row.senderId === senderId)
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id))
+    .find(row => !before || row.createdAt < before.createdAt || (+row.createdAt === +before.createdAt && row.id < before.id));
+}
+
+export async function mailboxCollaborationUpdates(userId: number, storyId: number, handoffId?: string) {
+  const pairs = (await authoredCollaborations(userId, storyId)).filter(p => !handoffId || p.collaboration.handoffId === handoffId);
+  const updates = await Promise.all(pairs.map(async ({ thread }) => {
+    const latest = await lastContribution(thread.id, thread.recipientId);
+    if (!latest) return null;
+    return { threadId: thread.id, entryId: latest.id, authorName: latest.authorName, savedAt: latest.createdAt.toISOString(),
+      changes: latest.changes, joined: latest.kind === "received" };
+  }));
+  return updates.filter(update => update !== null);
+}
+
+function chapterText(pkg: MailboxPackage) {
+  const chapters = pkg.chapters.filter(c => !c.blocks.manuscriptArchived && !c.blocks.shotTextOrigin);
+  if (chapters.length) return chapters.map(c => ({ id: c.id, title: c.title, text: c.blocks.body }));
+  const p = normalizePublishingDraftState(pkg.body.publishing);
+  const text = p.drafts[p.activePlatform]?.content.body;
+  return text ? [{ id: 0, title: pkg.title, text }] : [];
+}
+
+export async function reviewMailboxCollaboration(userId: number, storyId: number, entryId: string) {
+  const entry = await mailboxEntry(userId, entryId);
+  const match = (await authoredCollaborations(userId, storyId)).find(p => p.thread.id === entry.threadId);
+  if (!match || entry.recipientId !== userId || entry.senderId !== match.thread.recipientId) throw mailboxGone();
+  const previous = await lastContribution(entry.threadId, entry.senderId, entry);
+  const mine = await captureMailboxPackage(storyId, userId);
+
+  const was = previous ? chapterText(previous.snapshot) : chapterText(entry.snapshot);
+  const now = chapterText(entry.snapshot);
+  const ownerChapters = chapterText(mine);
+  const ownerByFriend = new Map(Object.entries(match.collaboration.chapters ?? {}).map(([owner, friend]) => [friend, Number(owner)]));
+  const changed = [...new Set([...now.map(c => c.id), ...was.map(c => c.id)])].flatMap(id => {
+    const before = was.find(c => c.id === id), after = now.find(c => c.id === id);
+    if (before?.title === after?.title && before?.text === after?.text) return [];
+    const ownerId = id === 0 ? 0 : ownerByFriend.get(id);
+    const ownerText = ownerChapters.find(chapter => chapter.id === ownerId)?.text;
+    return [{ id, title: after?.title ?? before?.title ?? "",
+      before: before?.text ?? "", after: after?.text ?? "", ...(ownerText !== undefined ? { mine: ownerText } : {}) }];
+  }).slice(0, 30);
+
+  const priorShots = previous ? timeline(previous.snapshot) : timeline(entry.snapshot);
+  const friendShots = timeline(entry.snapshot);
+  const describe = (items: ReturnType<typeof timeline>, old?: ReturnType<typeof timeline>) => {
+    let cursor = 0;
+    return items.map((item, index) => {
+      const start = (item.timelineStartFrame ?? cursor) / STORY_TIMELINE_FPS;
+      const duration = (item.durationFrames ?? Math.round(item.plannedDurationMs * STORY_TIMELINE_FPS / 1000)) / STORY_TIMELINE_FPS;
+      if (item.included) cursor = Math.round((start + duration) * STORY_TIMELINE_FPS);
+      const earlier = old?.find(row => row.stableShotId === item.stableShotId);
+      const change = old && (!earlier || mailboxDigest(earlier) !== mailboxDigest(item));
+      return { number: index + 1, start, duration, included: item.included, change: Boolean(change) };
+    }).slice(0, 300);
+  };
+  return {
+    authorName: entry.authorName, savedAt: entry.createdAt.toISOString(), changes: entry.changes,
+    chapters: changed,
+    timeline: { mine: describe(timeline(mine)), friend: describe(friendShots, priorShots),
+      removed: priorShots.flatMap((shot, index) => friendShots.some(next => next.stableShotId === shot.stableShotId) ? [] : [index + 1]) },
+  };
+}

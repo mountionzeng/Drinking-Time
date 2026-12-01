@@ -1,3 +1,5 @@
+import { STORY_TIMELINE_FPS } from "./storyMaterial";
+
 /**
  * 时间线视口：时间↔像素的唯一映射。
  *
@@ -18,7 +20,7 @@
  */
 
 /** 结构时间统一 30fps 整数帧，毫秒只是显示投影。 */
-export const TIMELINE_FPS = 30;
+export const TIMELINE_FPS = STORY_TIMELINE_FPS;
 
 /** 缩放边界沿用底部时间线既有的取值，避免手感突变。 */
 export const MIN_TIMELINE_SCALE = 8;

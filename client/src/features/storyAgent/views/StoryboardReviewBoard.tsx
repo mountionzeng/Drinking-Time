@@ -1,3 +1,4 @@
+import { useCollaborationVideoTracks } from "@/features/storyMailbox/useCollaborationVideoTracks";
 import { useStoryboardPlaybackFollow } from "./useStoryboardPlaybackFollow";
 import { videoSubmitNoticeKey } from "./videoSubmitNotice";
 import { useVideoSubmitNotices } from "./useVideoSubmitNotices";
@@ -1655,6 +1656,7 @@ export function StoryboardReviewBoard({
     };
   };
 
+  const { tracks: collaborationTracks, syncFailed: collaborationSyncFailed } = useCollaborationVideoTracks(storyId, Boolean(shouldShow && boardTimeline && (presentation === "manuscript" || viewMode === "full")));
   const matrixShotColumnWidth = embeddedEditorMode ? 196 : 248;
   const [boardAvailableWidth, setBoardAvailableWidth] = useState(720);
   useLayoutEffect(() => {
@@ -3295,7 +3297,7 @@ export function StoryboardReviewBoard({
 
       <VideoSubmitNotices storyId={storyId} shots={creationShots} notices={videoSubmitNotices} onDismiss={key => recordVideoSubmitNotice(key, null)} />
       <StoryboardManuscriptSection visible={presentation === "manuscript"} timeline={boardTimeline}
-        timelineDurationMs={storyboardTimelineDurationMs} timingGestureBlocked={Boolean(shotTimingPreview)}
+        timelineDurationMs={storyboardTimelineDurationMs} collaborationTracks={collaborationTracks} collaborationSyncFailed={collaborationSyncFailed} timingGestureBlocked={Boolean(shotTimingPreview)}
         shots={storyboardEditShots} selectedShotNo={selectedShotNo} selectMatrixShot={selectMatrixShot}
         shotActions={storyboardEditShotActions} updateShotTimingPreview={updateShotTimingPreview}
         entries={matrixShotEntries.entries} timings={storyboardTimingRows} onSelectShot={onSelectShot}
@@ -3593,6 +3595,7 @@ export function StoryboardReviewBoard({
                   <StoryboardEditRow
                     timeline={boardTimeline}
                     viewport={storyboardViewport}
+                    collaborationStoryId={storyId} collaborationTracks={collaborationTracks} collaborationSyncFailed={collaborationSyncFailed}
                     shots={storyboardEditShots}
                     selectedShotNo={selectedShotNo}
                     onSelectShot={selectMatrixShot}

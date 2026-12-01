@@ -9,6 +9,12 @@ const auth = vi.hoisted(() => ({
   user: { id: 7, role: "user" },
 }));
 
+const library = vi.hoisted(() => ({ stories: [{ id: 2, userId: 7 }] }));
+vi.mock("@/lib/trpc", async importOriginal => ({
+  ...(await importOriginal<typeof import("@/lib/trpc")>()),
+  trpc: { storyAgent: { storyList: { useQuery: () => ({ data: library, isFetchedAfterMount: true }) } } },
+}));
+
 vi.mock("@/_core/hooks/useAuth", () => ({
   useAuth: () => auth,
 }));
@@ -105,6 +111,17 @@ afterEach(() => {
 });
 
 describe("root workspace entry", () => {
+  it("only mounts an explicit editing link for its signed-in owner", () => {
+    const open = (id: number) => {
+      stubBrowser({ userAgent: "Chrome desktop", viewportWidth: 1280, coarsePointer: false, search: "?storyId=" + id });
+      return renderRoute("/editing");
+    };
+    expect(open(1).html).toContain("当前账号无法打开这份故事");
+    expect(open(1).html).not.toContain("desktop-editing");
+    expect(open(2).html).toContain("desktop-editing");
+    auth.isAuthenticated = false;
+    expect(open(2).redirectTo).toBe("/login?returnTo=%2Fediting%3FstoryId%3D2");
+  });
   it("keeps the public Shiguang introduction outside authentication", () => {
     auth.isAuthenticated = false;
     expect(renderRoute("/welcome")).toMatchObject({

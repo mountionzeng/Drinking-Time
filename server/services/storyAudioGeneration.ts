@@ -44,6 +44,7 @@ import {
 } from "./storyAudioImport";
 import {
   generateStoryAudio302,
+  requireStoryAudioService,
   StoryAudio302Error,
   type GeneratedStoryAudioKind,
   type StoryAudio302Result,
@@ -522,6 +523,7 @@ export async function quoteStorySceneAudio(input: {
   soundEffectSeconds?: number;
   now?: () => number;
 }): Promise<StorySceneAudioQuote> {
+  requireStoryAudioService();
   const intent = text(input.intent).slice(0, 800);
   const scope = input.scope ?? "shot";
   if (input.bookTarget && scope !== "book") throw new Error("模块音乐必须在书中生成");
@@ -667,6 +669,7 @@ export async function generateStorySceneAudio(input: {
     context = claims.context;
   } else {
     try {
+      requireStoryAudioService();
       if (claims.bookTarget) {
         const source = await resolveBookModuleSource({...claims.bookTarget,storyId:input.storyId,userId:input.userId});
         if (source.fingerprint !== claims.bookTarget.fingerprint) throw new Error("原模块已修改，请重新确认音乐生成");

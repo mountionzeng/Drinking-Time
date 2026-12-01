@@ -92,6 +92,8 @@ import {
 } from "../storyboardVisualDragProtocol";
 
 export type StoryboardBoardTimeline = {
+  version?: number;
+  onAdoptPeerClip?: (input: import("@shared/collaborationVideoTrack").AdoptPeerClip) => Promise<void>;
   position?: TimelinePosition;
   /** Changes whenever the active Story/editor session changes. */
   storySessionKey?: string;

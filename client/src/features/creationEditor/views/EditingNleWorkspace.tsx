@@ -1,4 +1,5 @@
 import { readStoryboardMediaBase64 } from "@/features/storyAgent/storyboardLocalMedia";
+import { useAdoptPeerClip } from "@/features/storyMailbox/useCollaborationVideoTracks";
 import { createPortal } from "react-dom";
 import { VideoStartChoices } from "@/features/bookVideo/VideoStartChoices";
 import { isFrameNavigationKey, isFrameNavigationTarget, PAUSED_FRAME_SHORTCUT_EVENT } from "../frameNavigation";
@@ -1309,6 +1310,7 @@ export default function EditingNleWorkspace({
   }, [setSpinePlayheadMs, playbackClock.isPlaying, playbackClock.playheadMs]);
   const setPausedPreviewFrame = useStorySpine(state => state.setPausedPreviewFrame);
   const pausedTimelineVersion = creationEditor.materialState?.timeline.version;
+  const adoptPeerClip = useAdoptPeerClip();
   useEffect(() => {
     if (suspended || !activeStoryId || pausedTimelineVersion == null || !boardTimelineTotalMs) return;
     return registerFeedbackEditor(activeStoryId, {
@@ -2220,6 +2222,8 @@ export default function EditingNleWorkspace({
   const boardTimeline = useMemo<StoryboardBoardTimeline>(
     () => ({
       storySessionKey: editingStorySessionKey,
+      version: pausedTimelineVersion,
+      onAdoptPeerClip: adoptPeerClip,
       isStorySessionCurrent: isEditingStorySessionCurrent,
       position: playbackClock.position,
       get playheadMs() { return playbackClock.playheadMs; },
@@ -2661,6 +2665,8 @@ export default function EditingNleWorkspace({
       proposeGapTransitionCard,
       proposeExtractedFrameTransitionCard,
       timelineWritePending,
+      pausedTimelineVersion,
+      adoptPeerClip,
       hasVisualClipboard,
       timelineOverlays,
       timings,

@@ -33,6 +33,7 @@ export type VideoWorkVersion = {
     aspectRatio: "16:9" | "9:16" | "1:1";
     videoUrl?: string;
     durationSec?: number;
+    shotRanges?: import("./storyFinishedFilm").FinishedFilmShot[];
     error?: string;
   }>;
 };

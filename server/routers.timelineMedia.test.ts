@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -112,6 +112,9 @@ describe("timelineMedia router", () => {
     await expect(appRouter.createCaller(context(720)).timelineMedia.audioAssetLibrary({storyId})).resolves.toEqual([]);
   });
   it("quotes generated audio from the owned shot at the playhead", async () => {
+    const apiKey = ENV.api302Key;
+    onTestFinished(() => { ENV.api302Key = apiKey; });
+    ENV.api302Key = "mock-audio-service";
     const caller = appRouter.createCaller(context(700));
     const storyId = await seedStory(700);
 

@@ -212,7 +212,8 @@ export async function saveChapterContent(input: {
   const revisionSignals = (storyId:number) => (input.bookImageRevisions ?? []).map(({imageId,parentImageId})=>({
     storyId,userId:input.userId,imageId,action:"edit_complete" as const,metadata:{source:"book_image_revision",parentImageId},
   }));
-  const nextBlocks = (row: StoryChapter) => ({ ...(input.content.blocks ?? row.blocks), manuscriptKind: row.blocks.manuscriptKind, manuscriptArchived: row.blocks.manuscriptArchived });
+  const nextBlocks = (row: StoryChapter) => ({ ...(input.content.blocks ?? row.blocks), manuscriptKind: row.blocks.manuscriptKind,
+    manuscriptArchived: row.blocks.manuscriptArchived, receivedVideoStoryboard: row.blocks.receivedVideoStoryboard });
   const db = await getDb();
   if (db) {
     return db.transaction(async tx => {

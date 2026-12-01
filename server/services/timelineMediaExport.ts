@@ -198,7 +198,7 @@ export function buildSubtitleOverlaySvg(
   return buildSubtitleOverlaySheet([interval], dimensions, fontDataBase64);
 }
 
-function atempoFilters(rate: number): string[] {
+export function atempoFilters(rate: number): string[] {
   const filters: string[] = [];
   let remaining = Math.min(4, Math.max(0.25, rate));
   while (remaining < 0.5) {

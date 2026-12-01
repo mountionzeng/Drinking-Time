@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { mkdir } from "node:fs/promises";
 import mysql from "mysql2/promise";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { STORY_TIMELINE_FPS } from "../../shared/storyMaterial";
 import {
   withMysqlTestDatabase,
   spawnMysqlTestWorker,
@@ -53,6 +56,132 @@ describeMysql("story mailbox MySQL transactions", () => {
         expect(JSON.stringify(rows[0].body)).toContain("乙私人笔记");
         expect(JSON.stringify(rows[0].body)).not.toContain("甲私人笔记");
       } finally {
+        await db.end();
+      }
+    });
+  }, 60_000);
+
+  it.each(["native", "qr"])("assigns one collaboration copy across concurrent %s joins and keeps the author's saved version", async channel => {
+    await withMysqlTestDatabase(async ({ databaseUrl }) => {
+      const db = await mysql.createConnection(databaseUrl);
+      vi.stubEnv("LOCAL_IMAGE_DIR", path.join(path.dirname(process.env.LOCAL_IMAGE_DIR!), channel, "images"));
+      vi.stubEnv("WECHAT_MAILBOX_ENABLED", "true");
+      vi.stubEnv("JWT_SECRET", "synthetic-for-isolated-mysql-collaboration");
+      try {
+        const [users] = await db.execute<mysql.ResultSetHeader>(
+          "INSERT INTO users (openId,name) VALUES ('wx-collab-a','作者'),('wx-collab-b','好友')"
+        );
+        const a = users.insertId, b = a + 1;
+        const ownerSubject = "shiguang:" + "a".repeat(64), friendSubject = "shiguang:" + "b".repeat(64);
+        await db.execute("INSERT INTO account_identities (userId,provider,subject,verifiedAt) VALUES (?, 'wechat', ?, NOW())", [b, friendSubject]);
+        const [story] = await db.execute<mysql.ResultSetHeader>(
+          "INSERT INTO stories (userId,title,body) VALUES (?, '合成纸飞机', ?)",
+          [a, JSON.stringify({ shots: [{ stableShotId: "paper", shotNo: 1, subject: "纸飞机" }] })]
+        );
+        const storyId = story.insertId;
+        const plan = (durationFrames: number) => JSON.stringify([
+          { stableShotId: "paper", included: true, position: 0, timelineStartFrame: 30, durationFrames,
+            plannedDurationMs: durationFrames / STORY_TIMELINE_FPS * 1000 },
+        ]);
+        await db.execute("INSERT INTO story_timelines (storyId,userId,items) VALUES (?,?,?)", [storyId, a, plan(90)]);
+        const videoKey = "take-1.mp4";
+        const videoDir = path.join(path.dirname(process.env.LOCAL_IMAGE_DIR!), "videos");
+        await mkdir(videoDir, { recursive: true });
+        execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=30:d=5", "-c:v", "libx264", path.join(videoDir, videoKey)]);
+        const [take] = await db.execute<mysql.ResultSetHeader>(
+          "INSERT INTO video_takes (storyId,userId,stableShotId,status,model,prompt,durationSec,videoKey,videoUrl) VALUES (?,?,'paper','available','test','',5,?,?)",
+          [storyId, a, videoKey, "/api/videos/" + videoKey]
+        );
+        await db.execute("INSERT INTO video_timeline_selections (storyId,userId,stableShotId,takeId) VALUES (?,?,'paper',?)",
+          [storyId, a, take.insertId]);
+        const content = { body: "从窗边起飞", blockIds: ["start"], containsAiText: false, settings: null,
+          coverKey: null, bodyTextureKey: null, images: {}, illustrations: [] };
+        await db.execute("INSERT INTO story_chapters (storyId,userId,title,position,blocks) VALUES (?,?, '第一镜', 0, ?)",
+          [storyId, a, JSON.stringify(content)]);
+        const run = async (action: string, userId: number, args: Record<string, unknown> = {}) => {
+          const payload = { action, userId, peerId: userId === a ? b : a, storyId, ...args };
+          const { stdout } = await spawnMysqlTestWorker({ databaseUrl,
+            script: path.resolve("server/integration/storyMailboxMysqlWorker.ts"),
+            args: [Buffer.from(JSON.stringify(payload)).toString("base64url")],
+          }).completion;
+          const line = stdout.split("\n").find(line => line.startsWith("MYSQL_WORKER_RESULT:"));
+          if (!line) throw new Error(stdout);
+          return JSON.parse(line.slice("MYSQL_WORKER_RESULT:".length));
+        };
+        const preview = await run("preview", a);
+        const receipt = await run(channel === "qr" ? "friendInvite" : "handoff", a, { requestId: randomUUID(), fingerprint: preview.fingerprint });
+        const id = receipt.id;
+        let proof: string;
+        if (channel === "qr") {
+          expect(await run("friendInvites", a)).toEqual([receipt]);
+          proof = receipt.path.split("/").at(-1);
+          expect(await run("nativeList", b, { subject: friendSubject })).toEqual([]);
+        } else {
+          await run("nativeConfirm", a, { subject: ownerSubject, code: receipt.code });
+          const { token } = await run("nativeShare", a, { subject: ownerSubject, id, collaboration: true });
+          const { document } = await run("nativeDocument", b, { subject: friendSubject, id, token });
+          proof = document.desktopEditUrl.split("/").at(-1);
+        }
+        const joins = await Promise.all([run("joinCollaboration", b, { id, proof }), run("joinCollaboration", b, { id, proof })]);
+        expect(joins).toEqual([expect.objectContaining({ storyId: expect.any(Number) }), expect.objectContaining({ storyId: expect.any(Number) })]);
+        expect(joins[0].storyId).toBeGreaterThan(0);
+        expect(joins[1].storyId).toBe(joins[0].storyId);
+        expect(joins.filter(result => result.repeated)).toHaveLength(1);
+        if (channel === "qr") {
+          expect(await run("nativeList", b, { subject: friendSubject })).toMatchObject([{ id }]);
+          expect(await run("nativeDocument", b, { subject: friendSubject, id })).toMatchObject({ document: { title: "合成纸飞机", mine: false } });
+        }
+        await db.execute("UPDATE story_chapters SET blocks = ?, version = version + 1 WHERE storyId = ? AND userId = ?",
+          [JSON.stringify({ ...content, body: "从门口飞回来" }), joins[0].storyId, b]);
+        const [update] = await run("refreshCollaborations", a);
+        expect(update).toMatchObject({ authorName: "好友", joined: false });
+        expect(await run("reviewCollaboration", a, { entryId: update.entryId })).toMatchObject({
+          chapters: [{ before: "从窗边起飞", after: "从门口飞回来", mine: "从窗边起飞" }],
+        });
+        expect(await run("refreshPeerVideoTracks", a)).toEqual({ hasPeers: true, tracks: [] });
+        await db.execute("UPDATE story_timelines SET items = ?, version = version + 1 WHERE storyId = ? AND userId = ?",
+          [plan(120), joins[0].storyId, b]);
+        const peerTrack = await run("peerVideoTracks", a);
+        expect(await run("refreshPeerVideoTracks", a)).toEqual(peerTrack);
+        expect(peerTrack).toEqual({ hasPeers: true, tracks: [{
+          id: expect.any(String), authorName: "好友",
+          clips: [{ id: "primary:paper", shotNo: 1, startFrame: 30, durationFrames: 120, change: "updated", revision: expect.any(String) }],
+        }] });
+        const [owner] = await db.execute<mysql.RowDataPacket[]>("SELECT blocks FROM story_chapters WHERE storyId = ?", [storyId]);
+        expect(owner[0].blocks.body).toBe("从窗边起飞");
+        const [before] = await db.execute<mysql.RowDataPacket[]>("SELECT version FROM story_timelines WHERE storyId=? AND userId=?", [storyId, a]);
+        const adopted = await run("adoptPeerClip", a, { threadId: peerTrack.tracks[0].id, clipId: "primary:paper",
+          revision: peerTrack.tracks[0].clips[0].revision, expectedVersion: before[0].version, layer: 0 });
+        expect(adopted.version).toBe(before[0].version + 1);
+        const [readback] = await db.execute<mysql.RowDataPacket[]>("SELECT items FROM story_timelines WHERE storyId=? AND userId=?", [storyId, a]);
+        expect(readback[0].items.items[0]).toMatchObject({ durationFrames: 120, primaryVideoEdit: { takeId: adopted.takeId } });
+        // Author creates a new take after receipt. Friend explicitly places an independent copy.
+        const [newTake] = await db.execute<mysql.ResultSetHeader>(
+          "INSERT INTO video_takes (storyId,userId,stableShotId,status,model,prompt,durationSec) VALUES (?,?,'paper','available','generated','',5)", [storyId, a]);
+        const newKey = "take-" + newTake.insertId + ".mp4";
+        await import("node:fs/promises").then(fs => fs.copyFile(path.join(videoDir, videoKey), path.join(videoDir, newKey)));
+        await db.execute("UPDATE video_takes SET videoKey=?, videoUrl=? WHERE id=?", [newKey, "/api/videos/" + newKey, newTake.insertId]);
+        const copyId = joins[0].storyId;
+        const reverse = (await run("peerVideoTracks", b, { storyId: copyId })).tracks[0];
+        expect(reverse.isStoryAuthor).toBe(true);
+        const asset = reverse.assets.find((v: { id: string }) => v.id === "asset:video:" + newTake.insertId);
+        const [copyRows] = await db.execute<mysql.RowDataPacket[]>("SELECT version FROM story_timelines WHERE storyId=? AND userId=?", [copyId, b]);
+        const drag = { storyId: copyId, threadId: reverse.id, expectedVersion: copyRows[0].version, clipId: asset.id,
+          revision: asset.revision, layer: 1, startFrame: 45 };
+        const copy = await run("adoptPeerAsset", b, drag);
+        expect(copy.version).toBe(copyRows[0].version + 1);
+        expect(await run("adoptPeerAsset", b, drag)).toMatchObject({ error: "CONFLICT" });
+        const [copied] = await db.execute<mysql.RowDataPacket[]>("SELECT storyId,userId FROM video_takes WHERE id=?", [copy.assetId]);
+        expect(copied[0]).toMatchObject({ storyId: copyId, userId: b });
+        if (channel === "qr") await run("revokeFriendInvite", a, { id });
+        else await run("nativeShare", a, { subject: ownerSubject, id, revoke: true });
+        expect(await run("joinCollaboration", b, { id, proof })).toMatchObject({ error: "NOT_FOUND" });
+        await db.execute("UPDATE story_timelines SET items = ?, version = version + 1 WHERE storyId = ? AND userId = ?",
+          [plan(60), joins[0].storyId, b]);
+        const archived = await run("refreshPeerVideoTracks", a);
+        expect(archived.tracks[0].clips[0]).toEqual({ id: "primary:paper", shotNo: 1, startFrame: 30, durationFrames: 120, change: "updated" });
+      } finally {
+        vi.unstubAllEnvs();
         await db.end();
       }
     });

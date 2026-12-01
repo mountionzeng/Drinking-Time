@@ -37,12 +37,12 @@ export function MailboxPartPicker({
             <input
               type="checkbox"
               className="mt-1 h-4 w-4 shrink-0 accent-primary"
-              checked={value.includes(part.key)}
+              checked={value.some(k => k === part.key || k.startsWith(part.key + ":book:"))}
               onChange={e =>
                 onChange(
                   e.target.checked
-                    ? [...value, part.key]
-                    : value.filter(k => k !== part.key)
+                    ? [...value, part.storyboardKey ?? part.key]
+                    : value.filter(k => k !== part.key && !k.startsWith(part.key + ":book:"))
                 )
               }
             />
@@ -52,6 +52,9 @@ export function MailboxPartPicker({
               </span>
               <span className="block whitespace-pre-wrap break-words">
                 {part.label}
+                {part.kind === "video" && <span className="ml-2 text-xs text-muted-foreground">
+                  {t(part.storyboardKey ? "随附对应分镜稿" : "未找到关联分镜，仅发送视频")}
+                </span>}
               </span>
             </span>
           </label>

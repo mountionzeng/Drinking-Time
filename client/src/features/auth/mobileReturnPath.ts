@@ -1,5 +1,5 @@
 import { allowedLoginReturnPath } from "@shared/loginReturnPath";
-export type MobileReturnPath = "/wechat-import" | "/m" | `/m?captureShare=${string}` | `/m?captureId=${string}` | "/chapter/claim" | `/s/${string}` | `/p/${string}`;
+export type MobileReturnPath = NonNullable<ReturnType<typeof allowedLoginReturnPath>>;
 
 const RETURN_PARAMETER = "returnTo";
 

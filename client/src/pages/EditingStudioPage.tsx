@@ -745,11 +745,25 @@ export default function EditingStudioPage() {
     setMailboxMemoryEntryId(current => open ? id : current === id ? null : current);
   }, []);
   const pendingMailboxVersion=useRef<string|null>(null);
+  useEffect(() => {
+    if (!activeStoryId) return;
+    const url = new URL(window.location.href);
+    const channel = url.searchParams.get("invite");
+    if (Number(url.searchParams.get("storyId")) !== activeStoryId || (channel !== "wechat" && channel !== "web")) return;
+    setMailboxSection("invite-" + channel);
+    setMailboxOpen(true);
+    url.searchParams.delete("invite");
+    window.history.replaceState(window.history.state, "", url);
+  }, [activeStoryId]);
   useEffect(()=>{
-    const open=(event:Event)=>{event.preventDefault();setMailboxSection((event as CustomEvent).detail?.section??null);setMailboxOpen(true);};
+    const open=(event:Event)=>{
+      const detail=(event as CustomEvent).detail;
+      if(detail?.storyId && detail.storyId!==activeStoryId)return;
+      event.preventDefault();setMailboxSection(detail?.section??null);setMailboxOpen(true);
+    };
     window.addEventListener(OPEN_STORY_MAILBOX,open);
     return ()=>window.removeEventListener(OPEN_STORY_MAILBOX,open);
-  },[]);
+  },[activeStoryId]);
   useEffect(()=>{
     if(pendingStoryRequestId===null&&pendingMailboxVersion.current){
       const versionId=pendingMailboxVersion.current;pendingMailboxVersion.current=null;
