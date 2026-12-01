@@ -39,6 +39,8 @@ export type CreationGapInput = {
   missingImages: CreationGapItem[];
   /** When the list is only a count (book source), prefer this over inventing labels. */
   missingImageCount?: number;
+  pendingPictureChoices?: CreationGapItem[];
+  hasFilmPlan?: boolean;
   /** null means unknown; do not claim sound is ready. */
   missingMusic: number | null;
   videoGaps?: CreationVideoGaps;
@@ -57,6 +59,8 @@ export type CreationNextStepPrompt = {
 
 export const CREATION_NEXT_STEP_OPTIONS = {
   fillMissingImages: "先补这几张缺图",
+  reviewPictures: "先挑已有候选",
+  outlineShots: "先梳理分镜",
   makeMusicFirst: "先做音乐",
   makeMusicNow: "先生成音乐",
   reviewVideoNeeds: "先看视频还需要什么",
@@ -117,6 +121,17 @@ export function isCreationProgressMessage(message: string): boolean {
   return /(?:图(?:片)?(?:已经|已)?(?:补齐|补好|齐了|采用|生成成功)|音乐(?:已经|已)?(?:做好|生成|齐了|生成成功)|做完了|补好了|已采用)/u.test(message);
 }
 
+/** An explicit request to review the whole creation, distinct from a single media quote. */
+export function asksForCreationGapReview(message: string): boolean {
+  const text = message.trim();
+  if (/第\s*[\d零一二三四五六七八九十]+\s*镜|首帧|尾帧|报价|费用|算力/u.test(text)) return false;
+  const request = text.replace(/^(?:请你|请|帮我|你|咱们)\s*/u, "")
+    .replace(/^(?:看看|看一下|检查|分析|核对)\s*/u, "")
+    .replace(/^(?:(?:现在|目前|接下来|这个|这篇|这部|本片|当前)(?:的)?\s*)+/u, "")
+    .replace(/^(?:故事|稿件|分镜|影片|短片|创作|片子)(?:里|中)?\s*/u, "");
+  return /^(?:还缺什么|还要补什么|还需要补充什么|需要补充什么|哪里需要补充|(?:怎么|如何)继续(?:创作|做下去)?|下一步(?:做什么|怎么做))[？?。！!\s]*$/u.test(request);
+}
+
 const nonFilmPurpose = /linkedin|job_search|求职|简历/i;
 
 export function conversationPursuesStoryFilm(input: {
@@ -146,7 +161,7 @@ export function shouldAskCreationNextStep(input: {
   if (input.source === "production-receipt") return true;
   if (!input.pursuingStoryFilm) return false;
   if (!message) return false;
-  if (requestsStoryFilm(message) || isCreationProgressMessage(message)) return true;
+  if (requestsStoryFilm(message) || isCreationProgressMessage(message) || asksForCreationGapReview(message)) return true;
   return false;
 }
 
@@ -336,6 +351,28 @@ export function creationNextStep(input: CreationGapInput): CreationNextStepPromp
         { id: "decideMyself", label: CREATION_NEXT_STEP_OPTIONS.decideMyself },
       ],
     };
+  }
+
+  if (input.hasFilmPlan === false && !missingImageTotal(input)) {
+    return withDecideMyself({
+      question: "还没有分镜，要先梳理分镜，还是自己看着办？",
+      options: [{ id: "outlineShots", label: CREATION_NEXT_STEP_OPTIONS.outlineShots }],
+    });
+  }
+
+  if (input.pendingPictureChoices?.length) {
+    const labels = input.pendingPictureChoices.slice(0, 6).map(item => item.label).join("、");
+    const hasMissing = missingImageTotal(input) > 0;
+    const next = hasMissing ? CREATION_NEXT_STEP_OPTIONS.fillMissingImages : CREATION_NEXT_STEP_OPTIONS.reviewVideoNeeds;
+    const missing = formatMissingImages(input);
+    const alternate = hasMissing && missing ? `${next}（${missing}）` : next;
+    return withDecideMyself({
+      question: `${labels}已有候选待选。要先挑已有候选，${alternate}，还是自己看着办？`,
+      options: [
+        { id: "reviewPictures", label: CREATION_NEXT_STEP_OPTIONS.reviewPictures },
+        { id: hasMissing ? "fillMissingImages" : "reviewVideoNeeds", label: next },
+      ],
+    });
   }
 
   if (missingImageTotal(input) > 0) {

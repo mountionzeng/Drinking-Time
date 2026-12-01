@@ -270,3 +270,19 @@ export function buildUnifiedPrompt(ctx: PromptContext): string {
 export function promptHasStyleRef(ctx: PromptContext): boolean {
   return Boolean(ctx.shot.styleRef?.trim());
 }
+import { stillVisualDescription } from "./stillVisualDescription";
+
+/** Saved storyboard facts for an image, including the current character state. */
+export function storyShotVisualSource(shot?: Record<string, unknown>) {
+  if (!shot) return "";
+  return [...new Set([
+    shot.promptDraft || shot.scriptText, shot.subject, shot.action, shot.location, shot.timeLight, shot.lighting,
+    shot.characterState, shot.wardrobe, shot.expression, shot.pose, shot.shotType, shot.cameraAngle,
+    ...(Array.isArray(shot.characterStates) ? shot.characterStates.flatMap(state =>
+      typeof state === "string" ? [state] : state && typeof state === "object"
+        ? [state.name, state.pose, state.expression, state.action, state.wardrobe, state.position].filter(Boolean).join("，")
+        : []) : []),
+  ].filter((line): line is string => typeof line === "string")
+    .map(line => stillVisualDescription(line.replace(/^视频[｜|].*$/gmu, "")))
+    .filter(Boolean))].join("\n");
+}

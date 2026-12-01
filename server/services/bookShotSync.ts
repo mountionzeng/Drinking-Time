@@ -11,13 +11,17 @@ import { getStoryRevision } from "./storySync";
 import { persistPreparedStoryBody, StoryBodyRevisionConflictError } from "./storyBodyPersistence";
 import { loadOwnedStoryTimelineEnvelope } from "../persistence/storyVisualPersistence";
 import { updateStoryAndTimelineAtomic } from "../repositories/timelines";
+import { withBookFrameClips, type BookFrameCue } from "./bookFrameClips";
+import { buildTimelineLayout } from "../../shared/timelineLayout";
 
 type Data = Record<string, unknown>;
 function record(value: unknown): Data {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Data : {};
 }
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-export function linkedShotChanges(body: Data, chapters: BookShotChapter[], images: Map<string, number>, userId: number, storyId: number) {
+export function linkedShotChanges(body: Data, chapters: BookShotChapter[], images: Map<string, number>, userId: number, storyId: number, previousChapter?: BookShotChapter) {
+  const priorShots = previousChapter ? readBookShotChapter(previousChapter).shots : [];
+  const previousPrimary = new Map(priorShots.map(shot => [shot.id, shot.images.find(image => !image.videoUrl)?.url]));
   let preceding = 0;
   const pages = new Map(chapters.flatMap(chapter => {
     const origin = chapter.blocks.shotTextOrigin;
@@ -30,6 +34,7 @@ export function linkedShotChanges(body: Data, chapters: BookShotChapter[], image
   const baselines = {...record(body.bookShotSourceHashes)};
   let changed = false;
   const pictures = new Map<string, {before: number[]; after: number[]}>();
+  const timedPictures = new Map<string, { cues: BookFrameCue[]; previous: Map<string, number> }>();
   const shots = previous.map(shot => {
     const link = record(shot.publishingVideo);
     const source = pages.get(String(link.draftShotId));
@@ -65,11 +70,26 @@ export function linkedShotChanges(body: Data, chapters: BookShotChapter[], image
     const previousIds = Array.isArray(link.referenceImageIds) ? link.referenceImageIds.filter((n): n is number=>typeof n === "number") : [];
     const refs = fingerprint(ids);
     const meta = {...link, sourceModuleIds: source.sourceModuleIds};
-    if (source.images.every(i=>images.has(i.url)) && last.images !== refs) {
+    const timed = source.images.filter(image => !image.videoUrl && image.atFrame !== undefined);
+    const cues = timed.flatMap(image => {
+      const imageId = images.get(image.url);
+      return imageId ? [{ moduleId: image.moduleId, imageId, url: image.url, atFrame: image.atFrame! }] : [];
+    });
+    const cueHash = fingerprint(cues);
+    if ((timed.length || last.timedPictures) && timed.length === cues.length && last.timedPictures !== cueHash) {
+      hashes.timedPictures = cueHash;
+      const previous = new Map(Object.entries(record(last.pictureOffsets)).filter((entry): entry is [string, number] => typeof entry[1] === "number"));
+      hashes.pictureOffsets = Object.fromEntries(cues.map(cue => [cue.moduleId, cue.atFrame]));
+      timedPictures.set(key, { cues, previous });
+      changed = true;
+    }
+    const oldUrl = previousPrimary.get(source.id);
+    const changedPrimary = oldUrl && oldUrl !== source.images.find(image => !image.videoUrl)?.url ? images.get(oldUrl) : undefined;
+    if (source.images.every(i=>images.has(i.url)) && (last.images !== refs || changedPrimary !== undefined)) {
       hashes.images = refs;
       Object.assign(meta,{referenceImageIds: ids, referenceImageId: ids[0]});
       next.generationParams = inheritBookFrameParameters(shot.generationParams,{referenceFrameImageIds:previousIds},{referenceFrameImageIds:ids});
-      pictures.set(key,{before:previousIds,after:ids});
+      pictures.set(key,{before:changedPrimary === undefined ? previousIds : [changedPrimary],after:ids});
       changed = true;
     }
     if (JSON.stringify(source.sourceModuleIds) !== JSON.stringify(link.sourceModuleIds)) changed = true;
@@ -78,13 +98,13 @@ export function linkedShotChanges(body: Data, chapters: BookShotChapter[], image
     return next;
   });
   if (!changed) return;
-  return { pictures, body:{...body, shots, bookShotSourceHashes:baselines, storyboardFieldVersions:recordStoryboardFieldVersions({
+  return { pictures, timedPictures, body:{...body, shots, bookShotSourceHashes:baselines, storyboardFieldVersions:recordStoryboardFieldVersions({
     state:body.storyboardFieldVersions, beforeShots:previous, afterShots:shots, fields:STORYBOARD_VERSIONED_FIELDS,
     now:Date.now(),source:"edited",editorUserId:userId
   })}};
 }
 
-export async function syncLinkedShots(owner: {storyId:number; userId:number}) {
+export async function syncLinkedShots(owner: {storyId:number; userId:number}, previousChapter?: BookShotChapter) {
   for (let attempt=0; attempt<4; attempt++) {
     const story = await getStoryById(owner.storyId,owner.userId);
     if (!story) throw new TRPCError({code:"NOT_FOUND"});
@@ -92,15 +112,19 @@ export async function syncLinkedShots(owner: {storyId:number; userId:number}) {
     if (!Array.isArray(body.shots) || !body.shots.some(s=>String(record(record(s).publishingVideo).draftShotId ?? "").startsWith("book-shot-"))) return;
     const chapters = await listChapters(owner.storyId,owner.userId,"storyboard");
     const assets = await getStoryImageAssets(owner.storyId,owner.userId);
-    const changes = linkedShotChanges(body,chapters,new Map(assets.filter(a=>a.availability!=="missing" && a.status!=="rejected").map(a=>[a.imageUrl,a.id])),owner.userId,owner.storyId);
+    const changes = linkedShotChanges(body,chapters,new Map(assets.filter(a=>a.availability!=="missing" && a.status!=="rejected").map(a=>[a.imageUrl,a.id])),owner.userId,owner.storyId,previousChapter);
     if (!changes) return;
     const revision = getStoryRevision(body);
     const nextStoryBody = {...changes.body,_revision:revision+1};
-    if (changes.pictures.size) {
+    if (changes.pictures.size || changes.timedPictures.size) {
       const timeline = await loadOwnedStoryTimelineEnvelope(owner);
       if (timeline && Array.isArray(timeline.items)) {
         let updated = false;
-        const items = timeline.items.map(item=>{
+        const starts = new Map(buildTimelineLayout(timeline.items).map(row => [row.item.stableShotId, row.startFrame]));
+        const items = timeline.items.map(original => {
+          const cues = changes.timedPictures.get(original.stableShotId);
+          const item = cues ? withBookFrameClips(original, cues.cues, cues.previous, starts.get(original.stableShotId) ?? 0) : original;
+          if (cues) updated = true;
           const ref = changes.pictures.get(item.stableShotId);
           if (!ref || (item.referencedImageId != null && !ref.before.includes(item.referencedImageId)) || (item.referencedImageId ?? null)===(ref.after[0] ?? null)) return item;
           updated = true;

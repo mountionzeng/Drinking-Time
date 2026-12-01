@@ -33,7 +33,7 @@ export function storyChatHistoryEntries(
       entries: search
         ? group.messages.filter(message => visibleMessageText(message).includes(search))
         : group.messages.some(message => message.role === "user")
-          ? group.messages.filter(message => message.role === "user")
+          ? group.messages.filter(message => message.role === "user" || /^reading-new:\d+:/u.test(message.id))
           : [group.messages[0]],
     }))
     .filter(group => group.entries.length > 0);

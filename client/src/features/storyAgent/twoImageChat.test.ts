@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import {
+  asksForTwoImageOutputs,
   generateTwoImageCandidates,
   orderTwoImageReferences,
   rejectsBothImageCandidates,
@@ -9,6 +10,20 @@ import {
 } from "./twoImageChat";
 import { isVideoImageEditRequest } from "./chatMediaAttachments";
 import { buildChatImageRemixRequest } from "./chatImageRefs";
+
+it("counts requested outputs separately from selected references", () => {
+  for (const text of ["按这两张参考重新生成两张图", "出两张，保留图1的构图", "做2张，图2的人坐在马上"])
+    expect(asksForTwoImageOutputs(text)).toBe(true);
+  for (const text of ["两张参考图合成一张", "先不要生成两张", "请分析这两张图"])
+    expect(asksForTwoImageOutputs(text)).toBe(false);
+  const request = "图1保留构图，图2的人坐在马上，两张都回头。";
+  for (const index of [0, 1]) {
+    const prompt = twoImageInstruction(request, index);
+    expect(prompt).toContain(request);
+    expect(prompt).toContain(`第 ${index+1} 张独立成图`);
+    expect(prompt).not.toContain("不同的构图");
+  }
+});
 
 it("routes the user’s natural request to image generation rather than feature extraction", () => {
   expect(

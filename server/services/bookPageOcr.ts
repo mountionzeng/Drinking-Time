@@ -10,10 +10,9 @@ export function printedPage(lines: Line[]): Reading {
   const ordered = lines
     .filter(l => l.confidence >= 0.5 && Number.isFinite(l.y) && l.text.trim())
     .sort((a, b) => b.y - a.y);
-  const folio = ordered
-    .at(-1)
-    ?.text.trim()
-    .match(/^[—–•·\s-]*(\d{1,5})[—–•·\s-]*$/u);
+  const footer = ordered.at(-1)?.text.trim() ?? "";
+  const folio = footer.match(/^[—–•·\s-]*(\d{1,5})[—–•·\s-]*$/u)
+    ?? footer.match(/^(?:《[^》]+》\s*[·•|｜-]?\s*)?第\s*(\d{1,5})\s*页$/u);
   if (folio) ordered.pop();
   const prose = ordered.filter(l => l.text.replace(/\s/g, "").length >= 10);
   const span = prose.length ? prose[0].y - prose[prose.length - 1].y : 0;

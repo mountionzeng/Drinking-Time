@@ -2,10 +2,36 @@ import { expect, it } from "vitest";
 import { requestsSilentTrack, resolveShotAction, shotActionHeading, shotOutputSource, shotOutputLabels } from "./bookShotActions";
 import { stillVisualDescription } from "./stillVisualDescription";
 import { shotDirections, shotMediaDirections } from "./bookShotDocument";
+import { bookPictureAddRequest, bookPictureSplitRequest, numberedBookPictureSources, suggestBookPictureSequence } from "./bookShotActions";
 
 const row = (id: string, text: string, parentId: string | null = "shot") =>
   ({ id, text, parentId, format: parentId ? "text" : "shot" });
 const shot = row("shot", "开场", null);
+
+it("turns explicit split and add requests into independently renderable directions within one shot", () => {
+  const split = bookPictureSplitRequest("这张图的结构不对，咱们可以分成两张图。一张讲的是城墙上的人物，一张讲的是城墙下的人和马。");
+  expect(split).toEqual(["城墙上的人物", "城墙下的人和马"]);
+  expect(bookPictureSplitRequest("这张图可以拆成三张图。")).toEqual(["", "", ""]);
+  expect(bookPictureSplitRequest("裁掉图片的一半。")).toBeNull();
+  expect(bookPictureAddRequest("在第 03 镜再加一张图，拍城墙下的人和马。")).toEqual({ shotNo: 3, description: "城墙下的人和马" });
+  expect(bookPictureAddRequest("帮我给第 3 镜加图")).toEqual({ shotNo: 3, description: "" });
+  expect(bookPictureAddRequest("03镜再加一幅图：画面里只留剪影。")).toEqual({ shotNo: 3, description: "画面里只留剪影" });
+  expect(bookPictureAddRequest("不需要加一张图。")).toBeNull();
+  expect(bookPictureAddRequest("增加图片的亮度。")).toBeNull();
+  const parts = numberedBookPictureSources([shot, row("legacy", "画面：整面城墙"), row("top", "画面｜第 1 张：城墙上的人物"),
+    row("below", "画面｜第 2 张：城墙下的人和马")], shot.id);
+  expect(parts.map(part => [part.moduleId, part.owner.id, part.prompt])).toEqual([
+    ["top", shot.id, "城墙上的人物"], ["below", shot.id, "城墙下的人和马"],
+  ]);
+  expect(numberedBookPictureSources([shot, row("first", "画面：整面城墙"), row("two", "画面｜第 2 张：马与骑士")], shot.id)
+    .map(part => [part.number, part.moduleId])).toEqual([[1, "first"], [2, "two"]]);
+});
+
+it("suggests one image for a single static description and different pictures for an explicit cut", () => {
+  expect(suggestBookPictureSequence("一只手向城下挥动。")?.descriptions).toHaveLength(1);
+  expect(suggestBookPictureSequence("城垛后的人抬手。再切到墙脚的人和马。")?.descriptions)
+    .toEqual(["城垛后的人抬手", "墙脚的人和马。"]);
+});
 
 it("keeps emotion, visuals, motion and both sound tracks separate in an old multiline module", () => {
   const text = "情绪走向：紧张到释怀\n画面描述：一张旧照片\n视频：固定机位\n现场音效：纸张摩擦\n音乐：不加配乐\n字幕：秋夜";

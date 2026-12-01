@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { bookMjLatency } from "./bookMjLatency";
 import { getImageTaskStore } from "../repositories/imageGenerationTasks";
 import { isLegnextReceipt, resumeLegnextImage } from "./legnextImage";
-import { resume302GptImageTask, resume302MidjourneyTask } from "./imageGen";
+import { bookMjReceiptLookup, resume302GptImageTask, resume302MidjourneyTask } from "./imageGen";
 import { settleOperation } from "./computeLedger";
 import { settleMediaQuote } from "./mediaComputeBilling";
 import { markAccepted, markRequestSent, registerImageTask, sweepImageTasks, type ImageTaskDeps } from "./imageGenerationTaskService";
@@ -30,7 +30,8 @@ export async function defaultImageTaskDeps(): Promise<ImageTaskDeps> {
       const id = task.providerTaskId!;
       if (isLegnextReceipt(id) || task.provider === "midjourney") {
         const result = isLegnextReceipt(id) ? await resumeLegnextImage(id)
-          : await resume302MidjourneyTask(id, { mjTimeoutMs: 8_000, mjPollIntervalMs: 1_000 });
+          : await resume302MidjourneyTask(id, task.scope === "book_module"
+            ? bookMjReceiptLookup : { mjTimeoutMs: 8_000, mjPollIntervalMs: 1_000 });
         if (task.scope === "book_module") bookMjLatency.observed(id, result);
         return result;
       }

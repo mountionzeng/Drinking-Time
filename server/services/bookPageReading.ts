@@ -6,7 +6,7 @@ import {
   pictureSourcePages,
   pageExcerpts,
 } from "../../shared/pictureSourcePages";
-import type { BookPageReading } from "../../shared/bookPageReading";
+import type { ArchivedBookPage, BookPageReading } from "../../shared/bookPageReading";
 import type { ShotTextTrial } from "../../shared/shotTextTrial";
 
 /** Caller supplies an owned imported image row or an owned chapter illustration. Never fetch a remote URL. */
@@ -16,6 +16,8 @@ export async function readBookPage(input: {
   caption: string;
   ownedImport: boolean;
   sources: ShotTextTrial[];
+  archived?: ArchivedBookPage;
+  onExtracted?: (page: ArchivedBookPage) => void;
 }): Promise<BookPageReading | undefined> {
   const { owner, url, caption, sources } = input;
   const citation = pictureSourcePages(caption).pages[0];
@@ -45,16 +47,25 @@ export async function readBookPage(input: {
     ? { label: caption, origin: "待核对", text: "" }
     : undefined;
   try {
-    let bytes: Buffer | null = null;
-    if (isWechatImportImage(url))
-      bytes = await readOwnedWechatImage(url, owner);
-    else if (input.ownedImport && /^\/api\/images\/[\w.%-]+$/u.test(url)) {
-      const file = localImagePathForUrl(url);
-      if (file && (await stat(file)).size <= 30 * 1024 * 1024)
-        bytes = await readFile(file);
+    let read = input.archived;
+    if (!read) {
+      let bytes: Buffer | null = null;
+      if (isWechatImportImage(url))
+        bytes = await readOwnedWechatImage(url, owner);
+      else if (input.ownedImport && /^\/api\/images\/[\w.%-]+$/u.test(url)) {
+        const file = localImagePathForUrl(url);
+        if (file && (await stat(file)).size <= 30 * 1024 * 1024)
+          bytes = await readFile(file);
+      }
+      if (!bytes?.length) return fallback;
+      const result = await localBookPage(bytes);
+      const page = result.page || citation?.page;
+      // A folio and substantial prose can accompany a photograph. Keep that prose as evidence only.
+      const printed = declared || result.textPage || (page && result.text.length >= 120);
+      const label = (title ? "《" + title + "》" : "") + (page ? "第" + page + "页" : "书页资料");
+      read = { ...result, url, label, page, text: printed ? result.text : "" };
+      if (result.text || !declared) input.onExtracted?.(read);
     }
-    if (!bytes?.length) return fallback;
-    const read = await localBookPage(bytes);
     if (!declared && !read.textPage) return;
     const page = read.page || citation?.page;
     if (page) {
@@ -69,12 +80,7 @@ export async function readBookPage(input: {
     }
     if (!read.text) return fallback;
     return {
-      label:
-        title && page
-          ? "《" + title + "》第" + page + "页"
-          : page
-            ? "第" + page + "页"
-            : "书页资料",
+      label: read.label,
       origin: "本机识字",
       text: read.text,
     };

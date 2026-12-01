@@ -7,6 +7,7 @@ import {
   SUBMITTING_STALE_MS, type ImageTaskScope, type ImageTaskStatus, type UpstreamPollResult,
 } from "../../shared/imageGenerationTask";
 import type { BookModuleImageTask } from "../../shared/bookModuleImageTask";
+import { isImageReceiptRecoveryNotice } from "../../shared/imageOrderAdmission";
 import type { ImageTaskPatch, ImageTaskStore } from "../repositories/imageGenerationTasks";
 import type { ImageGenCandidate, ImageGenResult } from "./imageGen";
 import type { MediaKind } from "../../shared/mediaTask";
@@ -154,14 +155,17 @@ export async function pollImageTask(deps: ImageTaskDeps, row: ImageGenerationTas
   let result: ImageGenResult;
   try { result = await deps.resume(row); } catch { result = { status: "error", message: "暂时无法查询任务" }; }
   const decision = decidePoll({ ...row, status: row.status as ImageTaskStatus }, toPollResult(result), now);
+  const notice = isImageReceiptRecoveryNotice(result.message) ? result.message! : null;
+  const recoveryError = row.scope === "book_module" && (notice || isImageReceiptRecoveryNotice(row.error))
+    ? { error: notice } : {};
   if (decision.action === "reschedule") {
     return deps.store.update(row.id, { version: row.version, status: row.status as ImageTaskStatus },
-      { pollCount: row.pollCount + 1, nextPollAt: new Date(now.getTime() + decision.delayMs) }, now);
+      { ...recoveryError, pollCount: row.pollCount + 1, nextPollAt: new Date(now.getTime() + decision.delayMs) }, now);
   }
   if (decision.action === "manual") {
     deps.log?.("[image-task] accepted task exceeded poll window; kept hold for reconciliation", { id: row.id });
     const next = await deps.store.update(row.id, { version: row.version, status: row.status as ImageTaskStatus },
-      { pollCount: row.pollCount + 1, nextPollAt: new Date(now.getTime() + 60 * 60_000) }, now);
+      { ...recoveryError, pollCount: row.pollCount + 1, nextPollAt: new Date(now.getTime() + 60 * 60_000) }, now);
     if (next?.mediaKind === "image") await recordGenerationResolved(next.userId, "image", next.id, "timeout");
     return next;
   }

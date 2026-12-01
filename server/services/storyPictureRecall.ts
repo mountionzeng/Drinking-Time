@@ -1,5 +1,5 @@
 import { TRPCError } from "@trpc/server";
-import { getStoryById, listUserStories } from "../repositories/stories";
+import { getStoryById, listUserStories, updateStoryBodyIfRevision } from "../repositories/stories";
 import {
   getImageSignalsForImages,
   getStoryGeneratedImages,
@@ -15,11 +15,13 @@ import {
 } from "../../shared/pictureRecall";
 import { readBookImage } from "../../shared/bookImageBlock";
 import { writingModuleTexts } from "../../shared/bookWritingStyle";
-import { jsonRecord } from "../repositories/storyValues";
+import { jsonRecord, persistedStoryBodyRevision } from "../repositories/storyValues";
 import { bookPictureVersions, manualImageChoice } from "./bookPictureVersions";
 
 import { readBookPage } from "./bookPageReading";
-import type { BookPageReading } from "../../shared/bookPageReading";
+import { archivedBookPages, type ArchivedBookPage, type BookPageReading } from "../../shared/bookPageReading";
+import { withStoryMemory } from "../../shared/storyMemoryDocument";
+import { MAX_STORY_BODY_BYTES } from "./publishingPersistence";
 import type { ShotTextTrial } from "../../shared/shotTextTrial";
 
 type Picture = {
@@ -32,6 +34,23 @@ type Picture = {
   reason: "已采用" | "原稿已用" | "已提供" | "已引用" | "已点开";
 };
 const weights = { 已采用: 5, 原稿已用: 4, 已引用: 3, 已提供: 2, 已点开: 1 };
+
+async function archivePageReadings(storyId: number, userId: number, extracted: ArchivedBookPage[]) {
+  if (!extracted.length) return;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const current = await getStoryById(storyId, userId);
+    if (!current) return;
+    const pages = archivedBookPages(current.body);
+    const urls = new Set(pages.map(p => p.url));
+    const added = extracted.filter(p => !urls.has(p.url));
+    if (!added.length) return;
+    const revision = persistedStoryBodyRevision(current.body);
+    const body = withStoryMemory({ ...jsonRecord(current.body), _revision: revision + 1, bookPageReadings: [...pages, ...added] });
+    if (Buffer.byteLength(JSON.stringify(body)) > MAX_STORY_BODY_BYTES) throw Error("故事来源存档空间已满");
+    if (await updateStoryBodyIfRevision({ id: storyId, userId, expectedRevision: revision, body })) return;
+  }
+  throw Error("故事来源存档时有并发更新");
+}
 function safeImage(url: unknown): url is string {
   return (
     typeof url === "string" &&
@@ -86,6 +105,8 @@ export async function storyPictures(
       decisions.set(s.imageId, true);
   }
   const captions = new Map<string,string>();
+  // An adopted edit may replace a scan visually; factual text belongs to the supplied original.
+  const chapterOriginals = new Map<string, string>();
   const result = new Map<string, Picture & { searchText: string }>();
   function add(url: unknown, caption: unknown, reason: Picture["reason"]) {
     if (!safeImage(url)) return;
@@ -195,6 +216,11 @@ export async function storyPictures(
       const url = readBookImage(line)?.url;
       if (!url) continue;
       const key = url.split("/").at(-1);
+      const original = byUrl.get(url);
+      if (original && !original.parentImageId && (!onlyUrls || onlyUrls.has(url)) &&
+          (original.imageKey?.startsWith("generated/frame-references/source-ref-") || supplied.has(original.id) || original.prompt?.startsWith("导入素材："))) {
+        chapterOriginals.set(url, captions.get(url) || original.prompt || section);
+      }
       if (byUrl.has(url))
         add(
           url,
@@ -224,15 +250,27 @@ export async function storyPictures(
     )
   );
   const pictures=available.flat();
+  const archive = new Map(archivedBookPages(body).map(page => [page.url, page]));
+  const extracted: ArchivedBookPage[] = [];
   const sources:ShotTextTrial[]=Array.isArray(body.shotTextTrials) ? body.shotTextTrials.filter(r=>r?.state==="source" && typeof r.text==="string" && typeof r.source==="string") : [];
   // Read only submitted originals. Generated takes and revised photographs keep their visual role.
   for (const p of pictures) {
     const img=p.imageId == null ? undefined : byId.get(p.imageId);
-    const ownedImport=Boolean(img && !img.parentImageId && (supplied.has(img.id) || img.prompt?.startsWith("导入素材：")));
+    const ownedImport=Boolean(img && !img.parentImageId && (supplied.has(img.id) || img.prompt?.startsWith("导入素材：") || chapterOriginals.has(p.url)));
     if (!ownedImport && !captions.has(p.url) && !p.url.startsWith("/api/wechat-import/media/")) continue;
-    p.reading=await readBookPage({owner,url:p.url,caption:captions.get(p.url) ?? img?.prompt ?? p.label,ownedImport,sources});
+    p.reading=await readBookPage({owner,url:p.url,caption:captions.get(p.url) ?? img?.prompt ?? p.label,ownedImport,sources,
+      archived: archive.get(p.url), onExtracted: page => extracted.push(page) });
     if (p.reading) p.searchText += " 书页资料 " + p.reading.label + " " + p.reading.text;
+    chapterOriginals.delete(p.url);
   }
+  for (const [url, caption] of chapterOriginals) {
+    if (archive.has(url)) continue;
+    await readBookPage({owner, url, caption, ownedImport: true, sources, onExtracted: page => extracted.push(page)});
+  }
+  await archivePageReadings(story.id, owner, extracted).catch(error => {
+    // Preserve the usable reading for this request even if durable storage is temporarily unavailable.
+    console.warn("[story-memory] page archive unavailable", story.id, error instanceof Error ? error.message : "storage error");
+  });
   return pictures;
 }
 export async function findStoryPictures(

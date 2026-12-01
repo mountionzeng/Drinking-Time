@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import sharp from "sharp";
 const mocks = vi.hoisted(() => ({
   story: vi.fn(), chapter: vi.fn(), material: vi.fn(), image: vi.fn(),
   read: vi.fn(), host: vi.fn(), prepare: vi.fn(), open: vi.fn(),
@@ -7,7 +8,7 @@ vi.mock("../repositories/textSourceLineage", async original => ({
   ...await original<typeof import("../repositories/textSourceLineage")>(),
   ownedCreationStory: mocks.story,
 }));
-vi.mock("../repositories/chapters", () => ({ getChapter: mocks.chapter }));
+vi.mock("../repositories/chapters", () => ({ getChapter: mocks.chapter, listChapters: async () => [await mocks.chapter()] }));
 vi.mock("./storyMaterials", () => ({ getStoryMaterialState: mocks.material }));
 vi.mock("../repositories/images", () => ({ getGeneratedImageById: mocks.image }));
 vi.mock("./previewArtBasis", () => ({ previewArtBasis: () => ({
@@ -20,6 +21,9 @@ vi.mock("./previewCoverCopy", () => ({
   preparePreviewCoverCopy: mocks.prepare, openPreviewCoverCopy: mocks.open,
 }));
 import { bookModuleRenderStyle, bookModuleVisualBasis } from "./bookModuleVisualBasis";
+import { castBasis, pictureCastKey } from "../../shared/bookCharacters";
+import { compileImagePrompt } from "./renderGate";
+import { storyMemoryImageContext } from "../../shared/storyMemoryDocument";
 
 const styleUrl = "/api/images/style.png";
 const publicUrl = "https://files.example.com/hosted-style.jpg";
@@ -44,6 +48,97 @@ function stub(imageUrl = styleUrl) {
 }
 
 beforeEach(() => { vi.resetAllMocks(); stub(); });
+
+it("passes only the selected owned identity to Legnext, separate from the film swatch", async () => {
+  stub(publicUrl);
+  const portrait = "/api/images/portrait.png";
+  const saved = await mocks.story();
+  saved.body.artDirection.references = [{ id: "person", label: "Actor", role: "character", selected: true, imageUrl: portrait }];
+  mocks.material.mockResolvedValue({ warehouseImages: [
+    { id: 33, imageUrl: portrait, storyId: 2, userId: 2 }, { id: 34, imageUrl: portrait, storyId: 1, userId: 2 },
+  ] });
+  const basis = await bookModuleVisualBasis(scope);
+  expect(basis?.characterPicture?.imageId).toBe(34);
+  const opts = { requestId: "portrait-round", basisHash: basis!.fingerprint, mjGateways: "legnext-only" as const };
+  await expect(bookModuleRenderStyle(scope, { ...opts, useCharacterReference: true, basisHash: "previous" })).rejects.toThrow("已变化");
+  await expect(bookModuleRenderStyle(scope, opts)).resolves.toMatchObject({ styleRef: publicUrl, characterRef: undefined });
+  expect(mocks.prepare).not.toHaveBeenCalled();
+  const copy = "https://file.302.ai/actor.jpg";
+  mocks.open.mockResolvedValue({ source: portrait, url: copy });
+  await expect(bookModuleRenderStyle(scope, { ...opts, useCharacterReference: true }))
+    .resolves.toMatchObject({ styleRef: publicUrl, characterRef: copy });
+  expect(mocks.prepare).toHaveBeenCalledWith(expect.objectContaining({ imageId: 34, reuseHostedThumbnail: true }), portrait);
+  saved.body.artDirection.references[0].imageUrl = "https://file.302.ai/legacy-portrait.jpg";
+  const legacy = await bookModuleVisualBasis(scope);
+  expect(legacy?.characterPicture?.imageId).toBeUndefined();
+  await expect(bookModuleRenderStyle(scope, { ...opts, basisHash: legacy!.fingerprint, useCharacterReference: true }))
+    .resolves.toMatchObject({ characterRef: "https://file.302.ai/legacy-portrait.jpg" });
+});
+
+it("carries the chosen actor through the render compiler, scoped to the current picture and text", async () => {
+  stub("https://cdn.example.com/style.jpg");
+  const saved = await mocks.story();
+  const text = "他低头理绳。";
+  saved.body.characters = [{name:"林舟", role:"船工", oneLiner:"灰白眉毛"}, {name:"阿海",role:"守灯人",oneLiner:"红围巾"}];
+  saved.body.bookWorkflow = {pictureCast:{[pictureCastKey(10,"first")]:{basis:castBasis(text),names:["林舟"]}}};
+  mocks.chapter.mockResolvedValue({id:10, storyId:1, blocks:{
+    body:["渡口","画面｜第 1 张：",text,"画面｜第 2 张：空船。"].join("\n"),
+    writingStyle:["m","first","paragraph","second"].map((id,i)=>({id,parentId:i?"m":null,format:i?"text":"shot",collapsed:false})),
+  }});
+  const target = {...scope, moduleId:"paragraph"};
+  const basis = await bookModuleVisualBasis(target);
+  const ready = await bookModuleRenderStyle(target, {requestId:"cast", basisHash:basis!.fingerprint});
+  expect(ready?.confirmedCast).toEqual(["林舟，船工，灰白眉毛"]);
+  const {prompt} = await compileImagePrompt({prompt:text,storyImage:{body:saved.body,memory:storyMemoryImageContext(saved.body),
+    confirmedCast:ready?.confirmedCast,source:text,compact:true,aspectRatio:"3:2"}});
+  expect(prompt).toContain("林舟，船工，灰白眉毛");
+  expect(prompt).toContain(text);
+  expect(prompt).not.toContain("红围巾");
+  expect((await bookModuleVisualBasis({...scope,moduleId:"second"}))?.confirmedCast).toBeUndefined();
+  saved.body.bookWorkflow.pictureCast[pictureCastKey(10,"first")].basis = castBasis("她站在船头。");
+  expect((await bookModuleVisualBasis(target))?.confirmedCast).toBeUndefined();
+});
+
+it("takes an adopted portrait from the visual asset warehouse and exposes only this picture's cast", async () => {
+  stub(publicUrl);
+  const saved=await mocks.story();
+  const names=["林舟","阿海","船主"];
+  const text="林舟和阿海并肩站在码头。";
+  saved.body.characters=names.map(name=>({name,confirmedAt:1}));
+  saved.body.bookWorkflow={pictureCast:{[pictureCastKey(10,"first")]:{basis:castBasis(text),names:names.slice(0,2)}}};
+  mocks.chapter.mockResolvedValue({id:10,storyId:1,blocks:{body:["渡口","画面｜第 1 张：",text].join("\n"),
+    writingStyle:["m","first","p"].map((id,i)=>({id,parentId:i?"m":null,format:i?"text":"shot",collapsed:false}))}});
+  const imgs=names.map((_,i)=>({id:50+i,imageUrl:"https://example.com/portrait-"+i,storyId:1,userId:2,status:"pending",availability:"available"}));
+  mocks.material.mockResolvedValue({warehouseImages:[],visualAssets:{assets:names.map((name,i)=>({kind:"character",name,portraitVersionId:"adopted",
+    versions:[{id:"adopted",references:[{role:"character-identity",imageId:50+i}]}]})),images:imgs}});
+  const target={...scope,moduleId:"p"};
+  const basis=await bookModuleVisualBasis(target);
+  expect(basis?.characterPictures?.map(p=>p.name)).toEqual(["林舟","阿海"]);
+  const opts={requestId:"round",basisHash:basis!.fingerprint,mjGateways:"legnext-only" as const,useCharacterReference:true};
+  await expect(bookModuleRenderStyle(target,{...opts,characterImageId:51})).resolves.toMatchObject({characterRef:imgs[1].imageUrl});
+  await expect(bookModuleRenderStyle(target,{...opts,characterImageId:52})).rejects.toThrow("出场人物");
+  const automatic = {...opts, mjGateways:"legnext-and-302" as const};
+  await expect(bookModuleRenderStyle(target,{...automatic,characterImageId:50})).resolves.toMatchObject({characterRef:imgs[0].imageUrl});
+  await expect(bookModuleRenderStyle(target,{...automatic,useCharacterReference:false})).resolves.toMatchObject({characterRef:undefined});
+  await expect(bookModuleRenderStyle(target,{requestId:"round",basisHash:basis!.fingerprint,gpt:true,gptCharacterImageIds:[52]})).rejects.toThrow("出场人物");
+});
+
+it("quotes each planned picture with its own text and a shared film ratio", async () => {
+  stub("https://cdn.example.com/style.jpg");
+  mocks.chapter.mockResolvedValue({ id: 10, storyId: 1, blocks: {
+    body: "城墙\n画面：整座城墙\n画面｜第 1 张：城垛上举手的人\n画面｜第 2 张：城墙下仰头的骑士和马",
+    writingStyle: ["m", "old", "up", "down"].map((id, index) => ({
+      id, parentId: index ? "m" : null, format: index ? "text" : "shot", collapsed: false,
+    })),
+  } });
+  const first = await bookModuleVisualBasis({ ...scope, moduleId: "up" });
+  const second = await bookModuleVisualBasis({ ...scope, moduleId: "down" });
+  expect(first).toMatchObject({ shotPicture: "城垛上举手的人", separatePicture: true, sceneFacts: "", aspectRatio: "1:1", styleImageId: 22 });
+  expect(second).toMatchObject({ shotPicture: "城墙下仰头的骑士和马", separatePicture: true, sceneFacts: "", aspectRatio: "1:1", styleImageId: 22 });
+  expect(first?.fingerprint).not.toBe(second?.fingerprint);
+  const ready = await bookModuleRenderStyle({ ...scope, moduleId: "down" }, { requestId: "frame-two", basisHash: second!.fingerprint });
+  expect(ready).toMatchObject({ shotPicture: "城墙下仰头的骑士和马", separatePicture: true, aspectRatio: "1:1" });
+});
 
 it("asks for a hosted copy of a non-cover private style image and fails the quote when bytes are missing", async () => {
   const basis = await bookModuleVisualBasis(scope);
@@ -73,4 +168,29 @@ it("passes through an already public style URL without requiring a thumbnail", a
   expect(styled).toMatchObject({ styleRef: "https://cdn.example.com/style.jpg", coverCopy: undefined });
   expect(mocks.prepare).not.toHaveBeenCalled();
   expect(mocks.host).not.toHaveBeenCalled();
+});
+
+it("reviews the owned, bound source pixels and refuses a stale selection or an unreadable image", async () => {
+  const sourceUrl = "/api/images/authored.png";
+  const saved = await mocks.story();
+  saved.body.shots[0].publishingVideo.referenceImageId = 43;
+  const material = await mocks.material();
+  material.warehouseImages.push({ id: 43, storyId: scope.storyId, userId: scope.userId, imageUrl: sourceUrl });
+  const style = await mocks.image();
+  mocks.image.mockImplementation(async (id: number) => id === 43
+    ? { id, storyId: scope.storyId, userId: scope.userId, imageUrl: sourceUrl } : style);
+  const bytes = await sharp({ create: { width: 100, height: 80, channels: 3, background: "#888888" } }).png().toBuffer();
+  const sourceBytes = vi.fn(async () => bytes);
+  mocks.read.mockImplementation(async (url: string) => ({
+    bytes: url === sourceUrl ? await sourceBytes() : Buffer.from("style"), fileName: "reference.png", contentType: "image/png",
+  }));
+  const basis = await bookModuleVisualBasis(scope);
+  expect(basis?.sourceImage).toEqual({ id: 43, url: sourceUrl });
+  const input = { requestId: "review", basisHash: basis!.fingerprint, sourceImageId: 43 };
+  await expect(bookModuleRenderStyle(scope, { ...input, sourceImageId: 99 })).rejects.toThrow("重新确认");
+  const result = await bookModuleRenderStyle(scope, input);
+  expect(result).toMatchObject({ sourceImage: { id: 43, input: expect.stringMatching(/^data:image\/png;base64,/) }, styleRef: undefined, related: [] });
+  expect(mocks.prepare).not.toHaveBeenCalled();
+  sourceBytes.mockResolvedValueOnce(Buffer.from("corrupt image"));
+  await expect(bookModuleRenderStyle(scope, input)).rejects.toThrow("原图无法读取");
 });

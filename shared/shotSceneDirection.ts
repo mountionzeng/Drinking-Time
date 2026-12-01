@@ -6,6 +6,8 @@ import { findVisualAssetVersion, normalizeStoryVisualAssets } from "./visualAsse
 const detail = z.string().trim().max(220);
 export const sceneLayoutSchema = z.object({
   observed: z.string().max(600),
+  picturePlan: z.array(z.string().trim().min(1).max(600)).min(1).max(9).optional().catch(undefined),
+  picturePlanReason: z.string().trim().max(220).optional().catch(undefined),
   regions: z.array(objectRegionSchema).max(8).optional(),
   people: z.array(z.object({
     role: detail.min(1), count: detail, clothing: detail, position: detail,

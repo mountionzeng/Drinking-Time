@@ -6,13 +6,13 @@
       "status": "working",
       "userValue": "新故事自带 MEMORY.md，随实际创作自动更新。作者能在邮箱分享确定的 Markdown 版本，好友看到具体改动后自行采用。",
       "entryPoints": ["client/src/features/storyAgent/views/StoryChatContents.tsx", "server/_core/storyMemoryFile.ts", "server/routers/storyAgent.ts", "client/src/features/storyMailbox/MailboxMemory.tsx"],
-      "owners": ["shared/storyCreativeMemory.ts","shared/storyMemoryDocument.ts", "server/repositories/storyMemoryDocument.ts", "server/repositories/stories.ts", "server/services/textDraftPrompt.ts", "server/repositories/storyMailboxMemory.ts", "server/services/studioAssistant.ts"],
-      "evidence": ["shared/storyCreativeMemory.test.ts","server/storyMemoryDocument.test.ts", "server/services/textDraftHistory.test.ts", "server/routers.storyMailbox.test.ts", "server/integration/storyMailbox.mysql.test.ts", "client/src/features/storyMailbox/StoryMailbox.test.tsx", "docs/qa/2026-11-25-story-memory.md"],
+      "owners": ["server/services/storyPictureRecall.ts", "server/services/bookPageReading.ts", "server/services/bookWorkflow.ts", "shared/storyCreativeMemory.ts","shared/storyMemoryDocument.ts", "server/repositories/storyMemoryDocument.ts", "server/repositories/stories.ts", "server/services/textDraftPrompt.ts", "server/repositories/storyMailboxMemory.ts", "server/services/studioAssistant.ts"],
+      "evidence": ["server/services/bookPageReading.test.ts", "server/services/storyPictureRecall.test.ts", "server/services/bookWorkflow.test.ts", "server/services/warehouseFiles.test.ts", "shared/storyCreativeMemory.test.ts","server/storyMemoryDocument.test.ts", "server/services/textDraftHistory.test.ts", "server/routers.storyMailbox.test.ts", "server/integration/storyMailbox.mysql.test.ts", "client/src/features/storyMailbox/StoryMailbox.test.tsx", "docs/qa/2026-11-25-story-memory.md"],
       "invariants": ["笔记跟随单一故事及其所有者。原话或转述、提议、已确认方向及版本分别记录。", "笔记读取和整理不额外调用模型；选卡生成只读取明确选取的素材。", "共享笔记按明确发布的文本生成独立不可变版本，双方私人材料不跟随。接收者明确采用后才作为故事来源。"],
       "dependencies": ["story-ownership", "story-mailbox"],
       "replaces": [],
       "knownGaps": ["聊天发言人可追溯，转发内容的最初作者仍需在原文中指明。", "双账号接口与隔离 MySQL 通过，浏览器双登录互传待验收。"],
-      "history": [{"date":"2026-11-30","kind":"feature","summary":"在当前作品的聊天中整理作者确认过的画风、角色、光线和画幅，后续镜头可继续使用。"},{"date":"2026-11-25","kind":"feature","summary":"接入新建故事和存档、持久对话、网页聊天与书稿引用，并提供按故事鉴权的 Markdown 入口。"},{"date":"2026-11-25","kind":"feature","summary":"新建即保存笔记，接入作者明确留的笔记与纠错。网页版邮箱可发布明确共享的 Markdown、对比更新并采用到独立故事。"}]
+      "history": [{"date":"2026-12-01","kind":"improvement","summary":"保存本故事扫描来源的识字原文、页码与原件引用。混排照片继续作画面，摘录与文件本地提取内容在 MEMORY.md 可查。分镜报价、生成及续改复用本故事来源摘录，仓库文件仅本地预览。"},{"date":"2026-11-30","kind":"feature","summary":"在当前作品的聊天中整理作者确认过的画风、角色、光线和画幅，后续镜头可继续使用。"},{"date":"2026-11-25","kind":"feature","summary":"接入新建故事和存档、持久对话、网页聊天与书稿引用，并提供按故事鉴权的 Markdown 入口。"},{"date":"2026-11-25","kind":"feature","summary":"新建即保存笔记，接入作者明确留的笔记与纠错。网页版邮箱可发布明确共享的 Markdown、对比更新并采用到独立故事。"}]
     },
     {
       "id": "studio-aware-conversation-actions",
@@ -26,6 +26,7 @@
       ],
       "owners": [
         "server/services/creationNextStepContext.ts",
+        "client/src/features/publishingAlbum/bookProductionChat.ts",
         "shared/studioAssistant.ts",
         "server/services/studioAssistant.ts",
         "server/routers/studioAssistant.ts",
@@ -37,6 +38,9 @@
       ],
       "evidence": [
         "server/archive/storyReply.transport.test.ts", "server/services/creationNextStepContext.test.ts",
+        "client/src/features/publishingAlbum/bookProductionChat.test.ts",
+        "client/src/features/publishingAlbum/BookModuleConvert.test.tsx",
+        "client/src/features/storyAgent/useBookPictureChat.test.ts",
         "server/services/studioAssistant.test.ts",
         "shared/studioAssistant.test.ts",
         "client/src/features/storyAgent/useStudioAssistant.test.ts",
@@ -75,6 +79,8 @@
         "上轮界面理解operation242仍为submission_unknown，最多0.5585算力、实际费用未核对，禁止自动重试；跨句查看.*视频误分流已修复并在3000原句实测不调用该路径。见docs/qa/2026-11-13-chat-edit-result.md。"
       ],
       "history": [
+        {"date":"2026-12-01","kind":"enhancement","summary":"工作稿人物确认、画面描述保存和用图变更成功后，聊天接收操作回执并复用该故事的缺项判断。采用分镜提示核对人物，新增画面提示补描述。当前已采用的试稿链接可继续逐镜整理已有图片。隔离组件验证保存成功、失败、重复及切换故事；3000只读核对当前稿建议。"},
+        {"date":"2026-11-30","kind":"enhancement","summary":"书稿对话可直接核对当前分镜的缺图与待选候选，并给出下一步和自己看着办。已写好的画面分别统计，已返回候选可先选择。"},
         {"date":"2026-11-30","kind":"feature","summary":"先显示聊天回复，再将后来提取的卡片补回同一轮。根据本片已有候选和缺口询问下一步。"},
         {
           "date": "2026-11-20",
@@ -5143,6 +5149,9 @@
       "status": "observing",
       "userValue": "把人物固定造型、宠物固定外观、场景空间和美术风格锁定为可复用资产，让已关联镜头只展示通过一致性验收的图片候选。",
       "entryPoints": [
+        "client/src/features/publishingAlbum/BookCharacterReview.tsx",
+        "client/src/features/publishingAlbum/BookOutfitField.tsx",
+        "client/src/features/publishingAlbum/BookCharacterPortrait.tsx",
         "client/src/features/storyAgent/views/ChatPhotoExtractionQuestion.tsx",
         "client/src/features/storyAgent/views/ChatPhotoAssets.tsx",
         "client/src/features/creationEditor/views/MaterialWarehousePanel.tsx",
@@ -5158,6 +5167,7 @@
         "client/src/features/storyAgent/views/ShotImageRenderControl.tsx"
       ],
       "owners": [
+        "server/services/bookCharacterPortrait.ts",
         "shared/photoExtraction.ts",
         "client/src/features/creationEditor/visualAssets/useVisualAssetGenerationDraft.ts",
         "shared/visualAssets.ts",
@@ -5178,6 +5188,9 @@
         "server/services/legnextReferenceImage.ts"
       ],
       "evidence": [
+        "server/services/bookCharacterPortrait.test.ts",
+        "client/src/features/publishingAlbum/BookCharacterPortrait.test.tsx",
+        "server/services/bookModuleVisualBasis.test.ts",
         "shared/photoExtraction.test.ts",
         "client/src/features/storyAgent/views/ChatPhotoExtractionQuestion.test.tsx",
         "client/src/features/storyAgent/views/ChatPhotoAssets.test.tsx",
@@ -5492,6 +5505,41 @@
           "date": "2026-11-15",
           "kind": "fix",
           "summary": "修复参考托管域名超时：仅已知302文件切国内同路径并提交前检查；私密签名不变。终态失败不再显示等待/恢复，同步轮询读状态不读文案。生产纯色合成参考一次MJ完成4候选、consume80；真实hook失败展示通过，未改用户作品或采用。详见2026-11-15-render-chat-failure QA。 已部署6784f11e，286哈希/公网前端/ready/鉴权通过；实际chat路由虚构中文建议及4图下载通过。额外JSON格式测试失败的限制在QA保留。"
+        },
+        {
+          "date": "2026-12-01",
+          "kind": "enhancement",
+          "summary": "书稿人物标签可按本故事配方报价生成四张单人造型，原单回收后存入同一人物的四个草稿版本。作者选定的造型进入故事记忆与本镜 Legnext 人物参考选择。本地验收的两个独立人物实单均已回传并可从仓库读取。"
+        },
+        {
+          "date": "2026-12-01",
+          "kind": "enhancement",
+          "summary": "书稿人物按钮展示本故事已采用的头像，更新造型后同步刷新。书稿出图按每张画面的出场名单预选人物参考。MJ V7 可选一位并独立发送画风，GPT Image 2 可勾选多位，服务端核对归属并按真实图片顺序标注人物。",
+          "evidence": [
+            "client/src/features/publishingAlbum/BookCharacterReview.test.tsx",
+            "client/src/features/publishingAlbum/BookModuleConvert.test.tsx",
+            "server/routers.storyAgent.test.ts"
+          ]
+        },
+        {
+          "date": "2026-12-01",
+          "kind": "enhancement",
+          "summary": "人物外观编辑可从本故事仓库按缩图或版本选装束，在文字光标处插图，自动读取可见服装并由作者选择填入。确认后记住用途与来源。支持的方形和 3:2、2:3 画幅用 GPT Image 2 分别接收服装图和画风图，生成新人物的一张候选。其余画幅沿用 MJ 和作者确认的装束文字。本地已实读仓库装束图，生图及取回在隔离测试中验收。",
+          "evidence": [
+            "client/src/features/publishingAlbum/BookOutfitField.test.tsx",
+            "server/services/bookCharacterPortrait.test.ts",
+            "server/services/bookWorkflow.test.ts"
+          ]
+        },
+        {
+          "date": "2026-12-01",
+          "kind": "fix",
+          "summary": "书稿人物核对窗口支持从外部拖入或选择装束图，存入当前故事素材仓库后异步识别。作者可以手写或采用识别文字。新增和已编辑的人物可原位保存所选名单、查看当前人物的报价，明确确认后提交造型。修改外观后重新报价，已受理造型沿用原单。",
+          "evidence": [
+            "client/src/features/publishingAlbum/BookCharacterPortrait.test.tsx",
+            "client/src/features/publishingAlbum/BookOutfitField.test.tsx",
+            "server/services/bookCharacterPortrait.test.ts"
+          ]
         }
       ]
     },
@@ -11936,6 +11984,7 @@
       ],
       "evidence": [
         "server/services/bookMjSecondOrder.test.ts", "server/services/bookShotPictures.test.ts", "server/services/bookMjNoOrder.test.ts",
+        "server/services/previewCoverCopy.test.ts", "server/services/bookModuleVisualBasis.test.ts",
         "server/services/timelineSubtitleEditing.test.ts",
         "shared/bookShotActions.test.ts",
         "client/src/features/publishingAlbum/bookImageCropIntent.test.ts",
@@ -12009,7 +12058,12 @@
         "整书朗读上限10万字，按4800字符分段并统一确认费用；部分失败/未知回执先到仓库核对，尚无批量续传界面，整书音频未自动按视频镜头对齐。新整书入口为桌面书页，手机入口未改。"
       ],
       "history": [
+        {"date":"2026-12-01","kind":"fix","summary":"书稿有 Legnext 通道时可固定由 V7 出四张候选，也可选择原有的自动路由。独立勾选故事人物参考，按 --oref 报价；画风走 --sref。缩图在每轮授权后按归属和实际像素回读复用。本地 3000 已只读验过两张历史画风缩图，旧回执保持原路，真实人物出图和审核结果待实单验证。"},
+        {"date":"2026-12-01","kind":"fix","summary":"恢复书稿出图窗口当前画风缩图的默认勾选，手动取消在本窗口内有效。只有点击生成才将所选画风图编号、当前指纹和本轮授权交给生成请求。镜头原图与其他参考各自选择。"},
+        {"date": "2026-12-01", "kind": "fix", "summary": "在书稿聊天中指定镜头并写全拆图要求，发送后直接保存、定位到右侧同镜的全部画面描述。本地镜头实测刷新后保留两条描述和原插图。"},
+        {"date": "2026-11-30", "kind": "enhancement", "summary": "同一书稿镜头可按画面分析建议、聊天或添加画面按钮保存多条独立描述。分别核价与出图，候选按描述所处顺序插入同一镜。"},
         {"date": "2026-11-30", "kind": "fix", "summary": "Legnext 从新增结果域名返回已确认有四个位置的合成图时，按原回执下载并无损拆为四张候选，无需重新提交。"},
+        {"date": "2026-11-30", "kind": "fix", "summary": "书页 302 原回执查询和候选下载超时会中止请求，并分别显示状态未明、候选地址未返回或下载暂不可用。保留接单记录，原单回包后候选只入仓一次。"},
         {"date":"2026-11-30","kind":"feature","summary":"保存原单回执和镜头图片版本。原单超时可查看另一通道的单独报价，收到迟到回执或重启后继续查询原任务。"},
         {"date": "2026-11-28", "kind": "improvement", "summary": "书页新图默认方形，可按作品、镜头或本轮调整比例；同章场景参考和全片画风独立，私图逐张同意后传缩图。MJ 和 GPT 都沿用确认的参考用途。"},
         {"date": "2026-11-26", "kind": "improvement", "summary": "书页按镜头提供画面、视频、字幕、台词、音乐与音效入口；运镜正文可编辑并自动保存。单图可免费裁切、接续局部修改、查看报价和结果，刷新可回读；删除文章内图片可撤销，仓库原图保留。"},
@@ -12445,6 +12499,7 @@
         "command:pnpm check",
         "command:pnpm migration:verify",
         "server/services/bookModuleImageRecovery.async.test.ts",
+        "server/services/imageGen.test.ts",
         "server/services/legnextImage.test.ts",
         "client/src/features/publishingAlbum/BookModuleConvert.test.tsx",
         "client/src/lib/imageTaskPolling.test.ts",
@@ -12491,6 +12546,11 @@
         "2026-11-17：单图已受理回传中断已补持久恢复；本次旧任务定向取回2127，未新购。算力漏记/供应商实际费用入账仍未完成，顶栏27.21不是完整消费。"
       ],
       "history": [
+        {
+          "date": "2026-11-30",
+          "kind": "fix",
+          "summary": "书页任务表保存 302 查询和取图的可恢复状态，保持原回执、现有调度和入仓去重。仅按供应商确认的终态结束原单。"
+        },
         {
           "date": "2026-11-03",
           "kind": "feature",
@@ -12961,6 +13021,10 @@
         "client/src/features/publishingAlbum/ChapterTextModules.tsx"
       ],
       "owners": [
+        "client/src/features/publishingAlbum/BookCharacterReview.tsx",
+        "shared/bookCharacters.ts",
+        "client/src/features/publishingAlbum/bookMotionPictures.ts",
+        "client/src/features/publishingAlbum/BookMotionTextEditor.tsx",
         "shared/bookShotLinks.ts",
         "client/src/features/publishingAlbum/BookRenderReferencePicker.tsx",
         "shared/bookShotProduction.ts",
@@ -12983,6 +13047,10 @@
         "server/services/directBookStoryboard.ts"
       ],
       "evidence": [
+        "client/src/features/publishingAlbum/BookCharacterReview.test.tsx",
+        "server/services/bookWorkflow.test.ts",
+        "server/services/bookModuleVisualBasis.test.ts",
+        "client/src/features/publishingAlbum/bookMotionPictures.test.tsx",
         "shared/bookShotLinks.test.ts",
         "server/services/bookShotSync.test.ts",
         "client/src/features/publishingAlbum/BookModuleConvert.test.tsx",
@@ -13024,6 +13092,11 @@
         "微信章节包仍有未携带全部writingStyle的既有缺口；旧客户端需刷新后再编辑新格式。"
       ],
       "history": [
+        {"date":"2026-12-01","kind":"improvement","summary":"书稿行内画面标签默认展示这张图的完整描述，长文自动换行。已有图同时显示缩略图，点击仍进入对应画面的制作窗口。"},
+        {"date":"2026-12-01","kind":"feature","summary":"采用文字稿或分镜稿后可核对人物或选稍后。图片标签后列出本图出场候选，可逐图确认或指定空镜。已确认身份回写本故事人物表并派生 MEMORY.md。出图按画面模块读取本图的指派，改写原文会使旧指派失效。"},
+        {"date":"2026-12-01","kind":"improvement","summary":"分镜工作稿的画面描述可在图片制作窗口直接修改，点保存或关闭窗口会写回对应段落。正文标签悬停和下次制作均使用新版文字，标签旁的编辑铅笔已移除。保留稳定模块、出处页码与旧稿内其他栏目，保存不会下单。"},
+        {"date":"2026-12-01","kind":"improvement","summary":"视频正文可直接原位编辑，输入、撤销和选区沿用书稿保存逻辑。图片标签编辑时持续显示，未出图显示「渲染成画面」，已有图显示缩略图和「画面内容」。悬停读完整描述，点标签打开对应画面的渲染窗。"},
+        {"date":"2026-12-01","kind":"improvement","summary":"视频运镜行内显示每张已分析画面的描述或缩略图。在切点点选即打开原画面模块的制作窗，铅笔可改原文；试稿可先审阅，采用后制作。保留原始编辑偏移、图片回执及手工拖入的图片标签。"},
         {"date": "2026-11-28", "kind": "improvement", "summary": "按镜号保存四类制作要求，区分片中切入点和镜头时长。自然语言可补缺项，已存镜头可按章内场景承接或共用图片双向定位。页码进入查证入口。"},
         {"date":"2026-11-27","kind":"improvement","summary":"分镜正文、段落格式和制作单共用画面描述、视频、字幕、台词、音乐、音效。历史独立小标题与后续正文连续阅读，保留台词时间；格式切换复用书稿保存与撤销。3000《几次》实点转换、编辑、临时副本保存刷新通过。"},
         {"date": "2026-11-26", "kind": "improvement", "summary": "书页正文图片与镜头缩图可从右键或六点菜单删除。可在图片下一行行首按删除键移除前图，保留相邻文字、撤销能力及仓库原图。"},
@@ -13224,6 +13297,12 @@
         "client/src/features/publishingAlbum/ShotCueButton.tsx",
         "client/src/features/publishingAlbum/savedShotCue.ts",
         "client/src/features/publishingAlbum/BookManuscriptPicker.tsx",
+        "client/src/features/publishingAlbum/BookFrameChip.tsx",
+        "client/src/features/publishingAlbum/BookFrameText.tsx",
+        "client/src/features/publishingAlbum/BookAddFrame.tsx",
+        "client/src/features/publishingAlbum/ShotPictureVersions.tsx",
+        "client/src/features/storyAgent/useBookPictureChat.ts",
+        "server/services/bookShotPictures.ts",
         "server/services/bookPageReading.ts",
         "server/services/bookPageOcr.ts",
         "server/services/manuscriptPageReadings.ts",
@@ -13258,6 +13337,9 @@
         "client/src/features/publishingAlbum/bookBlockLayout.test.ts",
         "server/services/storyPictureRecall.test.ts",
         "server/services/bookPictureVersions.test.ts",
+        "server/services/bookShotPicturePlacement.test.ts",
+        "client/src/features/publishingAlbum/bookFrameAnchor.test.tsx",
+        "client/src/features/storyAgent/useBookPictureChat.test.ts",
         "shared/storyboardTrial.test.ts",
         "server/services/liveManuscript.test.ts",
         "server/services/bookWorkflow.test.ts",
@@ -13301,6 +13383,10 @@
         "视频转书本地原片字幕路径已在3001生成、校对、采用V1并刷新验证；艺术字体OCR仍需校对，不代表完整旁白或约500字创作改编。付费改编operation255超时费用未知、旧预占1.56092算力待核对，禁止自动重购；Linux OCR/生产环境未验收。"
       ],
       "history": [
+        {"date":"2026-12-01","kind":"improvement","summary":"书稿聊天可按镜号打开当前工作稿的画面制作。有多张时列出逐张原文，支持中文序号，越界可重选；单张直接打开，聊天保留操作记录。测试覆盖上一镜选图、当前故事和版本隔离、单张和多张选择。真实右侧标签页的操作仍待验证。","evidence":["client/src/features/storyAgent/useBookPictureChat.test.ts","client/src/features/publishingAlbum/BookWritingContext.test.tsx"]},
+        {"date":"2026-12-01","kind":"improvement","summary":"整片报价、写稿和选中试稿的续改从本故事来源档案取材；同一次写稿复用已经核对的图片与页文，引用页使用紧凑摘录。","evidence":["server/services/bookWorkflow.test.ts","server/services/bookPageReading.test.ts"]},
+        {"date": "2026-12-01", "kind": "improvement", "summary": "整片重写以主分镜稿为来源，重排全片节奏、每镜所需图数和各图内容。沿用编号画面制作栏目，运镜和现场声独立，史料摘录独立为出处。编号图的明确站位优先于旧整镜调度；旧稿、原素材与预览确认保留。3000 实点聊天发送进入文字报价，目录按发送时段回到同一生成记录。", "evidence": ["server/services/bookWorkflow.test.ts", "server/routers.storyAgent.test.ts", "client/src/features/storyAgent/views/StoryChatContents.test.tsx"]},
+        {"date": "2026-12-01", "kind": "fix", "summary": "统一 3000 的分镜用图版本目录、小图标签、字间位置和出场帧。已有候选可保留多次放置，按本镜独立换版或移除。书稿和剪辑按连接的稳定镜头回读主图，历史稿保留原图。工作稿聊天可直接查看本镜图片并继续下一镜。", "evidence": ["server/services/bookShotPicturePlacement.test.ts", "client/src/features/publishingAlbum/bookFrameAnchor.test.tsx", "client/src/features/storyAgent/useBookPictureChat.test.ts"]},
         {"date": "2026-11-28", "kind": "improvement", "summary": "两次点选可只读打开完整历史稿、比较并返回。已存栏目的制作核对本镜来源。资料页支持摘录、离线识字和放大；插图与本人查图使用最近采用的版本，旧稿保留原图。"},
         {"date": "2026-11-26", "kind": "improvement", "summary": "保留现有工作稿版本后可采用选中的试读候选，关联图片随稿本和分镜接续。"},
         {"date": "2026-11-26", "kind": "improvement", "summary": "全片试读支持在聊天中命名 A/B、逐镜比较、按作者原话续改并单独保存候选。明确比较两个结尾时定位 A/B，询问刚才的改动时核对同一修订的来源稿。3000 页面验证刷新后继续回答画面追问，改稿只影响指定镜头的画面，保留旁白、字幕、时长和音效。类型检查及 13 组 159 项回归通过。"},
@@ -13671,6 +13757,8 @@
       ],
       "owners": [
         "server/services/bookRenderReference.ts",
+        "client/src/features/publishingAlbum/BookFrameChip.tsx",
+        "server/routers/storyAgent.ts",
         "client/src/features/publishingAlbum/BookRenderReferencePicker.tsx",
         "server/services/previewCoverCopy.ts",
         "shared/providerImageUrl.ts",
@@ -13722,6 +13810,9 @@
       ],
       "evidence": [
         "shared/bookRenderReference.test.ts",
+        "client/src/features/publishingAlbum/bookMotionPictures.test.tsx",
+        "client/src/features/creationEditor/views/MaterialWarehousePanel.test.tsx",
+        "server/services/chatImageEditBatch.router.test.ts",
         "server/services/bookModuleVisualBasis.test.ts",
         "server/services/previewCoverCopy.test.ts",
         "docs/qa/2026-11-09-conversation-art-system.md",
@@ -13820,6 +13911,7 @@
       ],
       "history": [
         {"date":"2026-12-01","kind":"fix","summary":"书页素材仓库可从缩图把本故事的图片加入当前对话或取消引用。"},
+        {"date": "2026-12-01", "kind": "fix", "summary": "书稿画面标签与仓库缩图可引用到同一对话。作者可调整底图顺序，写明构图、人物和动作，查看两张候选的合计报价。服务端按本故事图号重建清单，每张独立回执可取回，候选仅入仓库。已验证界面组件和模拟供应商，3000 核实原图与未确认报价；真实付费画面质量待确认后验收。"},
         {"date": "2026-11-26", "kind": "improvement", "summary": "按镜号定位本作品参考图，支持延续同一场景、仅构图或仅画风；私图按本次明确授权传递缩图。旧客户端沿用 302，新客户端同意后可使用 OSS。分开处理无效布局、未受理和迟到回执。"},
         {
           "date": "2026-11-09",

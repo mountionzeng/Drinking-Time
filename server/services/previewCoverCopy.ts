@@ -1,4 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { EncryptJWT, jwtDecrypt } from "jose";
 import sharp from "sharp";
 import { ENV } from "../_core/env";
@@ -9,11 +12,25 @@ import { ossConfigFromEnv, publicReferenceKey, putPublicReference } from "./publ
 import { withDeadline } from "./providerDeadline";
 import { isProviderPublicImageUrl } from "../../shared/providerImageUrl";
 
-type Scope = { storyId: number; userId: number; imageId: number; roundId: string; allowPublicHosting?: boolean };
+type Scope = { storyId: number; userId: number; imageId: number; roundId: string; allowPublicHosting?: boolean; reuseHostedThumbnail?: boolean };
 const audience = "storyboard-preview-cover-copy";
 const sessionKey = randomBytes(32);
 const key = () => ENV.cookieSecret ? createHash("sha256").update(audience).update("\0").update(ENV.cookieSecret).digest() : sessionKey;
 const subject = (s: Scope) => [s.userId, s.storyId, s.imageId, s.roundId].join("/");
+
+function verifiedCopyPath(scope: Scope, bytes: Buffer) {
+  const key = createHash("sha256").update(JSON.stringify([process.cwd(), scope.userId, scope.storyId, scope.imageId]))
+    .update(bytes).digest("hex");
+  return join(tmpdir(), `dt-reference-thumbnails-${process.getuid?.() ?? "local"}`, key);
+}
+
+function thumbnail302Url(address: string) {
+  const url = new URL(address);
+  if (url.protocol !== "https:" || url.port || url.username || url.password ||
+      !["file.302.ai", "file.302ai.cn"].includes(url.hostname)) throw new Error("invalid-copy");
+  if (url.hostname === "file.302.ai" && new URL(ENV.api302BaseUrl).hostname === "api.302ai.cn") url.hostname = "file.302ai.cn";
+  return url;
+}
 
 /** Only an explicitly selected, owned private cover can be copied to the provider. */
 export async function preparePreviewCoverCopy(scope: Scope, expectedSource?: string) {
@@ -40,8 +57,15 @@ export async function preparePreviewCoverCopy(scope: Scope, expectedSource?: str
   const summary = (error: unknown) => error instanceof Error && /^(?:http-\d{3}|invalid-copy|(?:upload|verify)-timeout)$/.test(error.message)
     ? error.message : "transport-or-address";
   const config = scope.allowPublicHosting ? ossConfigFromEnv() : undefined;
+  // A previous upload supplies an address only. Check the current owner's pixels
+  // and mint a fresh round-bound receipt even when the address can be reused.
+  const cache = scope.reuseHostedThumbnail ? verifiedCopyPath(scope, bytes) : undefined;
   let verified: URL | undefined;
-  if (config) {
+  if (cache) {
+    try { verified = await verifyWithinDeadline(thumbnail302Url(await readFile(cache, "utf8"))); }
+    catch { /* Missing, expired, or changed copy. Prepare the authorized thumbnail below. */ }
+  }
+  if (!verified && config) {
     try {
       const hosted = await withDeadline(putPublicReference({ key: publicReferenceKey(fileName, bytes), bytes,
         contentType: "image/jpeg", config }), 30_000, "upload-timeout");
@@ -51,15 +75,24 @@ export async function preparePreviewCoverCopy(scope: Scope, expectedSource?: str
       console.warn("[reference-thumbnail] OSS", summary(error));
     }
   }
-  if (!verified) try {
-    const url = new URL(await withDeadline(uploadFileTo302({ fileName, contentType: "image/jpeg", bytes }), 30_000, "upload-timeout"));
-    if (url.protocol !== "https:" || url.port || url.username || url.password ||
-      !["file.302.ai", "file.302ai.cn"].includes(url.hostname)) throw new Error();
-    if (url.hostname === "file.302.ai" && new URL(ENV.api302BaseUrl).hostname === "api.302ai.cn") url.hostname = "file.302ai.cn";
-    verified = await verifyWithinDeadline(url);
-  } catch (error) {
-    console.warn("[reference-thumbnail] 302", summary(error));
-    throw new Error("302 未能提供可读的参考缩图，请稍后重新准备。本次没有提交生成。");
+  if (!verified) {
+    let stage = "上传缩图";
+    try {
+      const address = await withDeadline(uploadFileTo302({ fileName, contentType: "image/jpeg", bytes }), 30_000, "upload-timeout");
+      stage = "校验缩图地址";
+      const url = thumbnail302Url(address);
+      stage = "回读缩图";
+      verified = await verifyWithinDeadline(url);
+    } catch (error) {
+      console.warn("[reference-thumbnail] 302", stage, summary(error));
+      throw new Error(`302 ${stage}失败。本次没有提交生成。`);
+    }
+    if (cache) try {
+      await mkdir(dirname(cache), { recursive: true, mode: 0o700 });
+      const temporary = cache + "." + randomUUID();
+      await writeFile(temporary, verified.href, { mode: 0o600 });
+      await rename(temporary, cache);
+    } catch { /* The verified URL remains usable for this round. */ }
   }
   // Quotes can travel between workers. Keep the provider URL out of exported story data and UI.
   return new EncryptJWT({ source: image.imageUrl, url: verified.href }).setProtectedHeader({ alg: "dir", enc: "A256GCM" })

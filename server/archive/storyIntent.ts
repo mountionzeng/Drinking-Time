@@ -552,7 +552,7 @@ export async function recognizeStoryIntent(params: {
   ];
 
   try {
-    const { text, modelLabel } = await invokeAgent(messages, 900);
+    const { text, modelLabel } = await invokeAgent(messages, 900, undefined, { deadlineMs: 7_000 });
     const parsed = parseJsonLoose<Partial<StoryIntentPayload>>(text);
     return {
       ...normalizeIntent(

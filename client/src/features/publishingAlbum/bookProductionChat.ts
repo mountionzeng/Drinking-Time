@@ -1,6 +1,9 @@
 import { storySpineStore } from "@/features/storyAgent/spine/storySpine";
 import type { ChatMessage } from "@/features/storyAgent/types";
 
+export const prepareBookShotPictureEvent = "dt:prepare-book-shot-picture";
+export type BookShotPictureTarget = { storyId: number; accountId: number; chapterId: number; moduleId: string; action: string };
+
 /** Only the mounted editor can resume a production question for its own shot. */
 type ProductionQuestion = {
   storyId: number;
@@ -28,20 +31,48 @@ function record(storyId:number,user:ChatMessage,reply:ChatMessage) {
 function message(role: ChatMessage["role"], content: string): ChatMessage {
   return { id: "book-production:" + crypto.randomUUID(), role, content, timestamp: Date.now() };
 }
+
+/** Capture the workspace before saving. A receipt never consumes the author's next chat message. */
+export function bookActionReceipt(storyId: number) {
+  const { activeStoryId, accountId, storyScopeEpoch } = storySpineStore.getState();
+  const current = () => {
+    const now = storySpineStore.getState();
+    return accountId && activeStoryId === storyId && now.activeStoryId === storyId &&
+      now.accountId === accountId && now.storyScopeEpoch === storyScopeEpoch;
+  };
+  return async (content: string, review?: () => Promise<{ reply: string } | null>, actionId?: string) => {
+    if (!current()) return;
+    const row = { ...message("assistant", content), interfaceAction: true as const };
+    if (actionId) row.id = "book-action:" + storyId + ":" + actionId;
+    const { messages, setMessages } = storySpineStore.getState();
+    if (messages.some(item => item.id === row.id && (item.content === content || item.content.startsWith(content + "\n\n")))) return;
+    if (pending?.storyId === storyId) clearProductionQuestion();
+    setMessages(rows => [...rows.filter(item => item.id !== row.id), row]);
+    if (!review) return;
+    try {
+      const next = await review();
+      if (next && current()) setMessages(rows => rows.map(item => item.id === row.id && item.content === content
+        ? {...item, content: content + "\n\n" + next.reply} : item));
+    } catch { /* The saved action remains visible even when the suggestions are unavailable. */ }
+  };
+}
 export function clearProductionQuestion(scope?: string) {
   if (scope === undefined || pending?.scope === scope) pending = undefined;
+}
+export function recordBookProductionTurn(storyId: number, action: string, prompt: string) {
+  const user = message("user", action);
+  const reply = message("assistant", prompt);
+  storySpineStore.getState().setMessages(rows => [...rows, user, reply]);
+  record(storyId, user, reply);
 }
 export function askProductionQuestion(question: ProductionQuestion, prompt: string, action: string) {
   if (!question.current()) return;
   pending = question;
-  const reply=message("assistant",prompt);
-  const spine=storySpineStore.getState();
   if (answering) {
-    nextQuestion=reply; spine.setMessages(rows=>[...rows,reply]);
-  } else {
-    const user=message("user",action);
-    spine.setMessages(rows=>[...rows,user,reply]);record(question.storyId,user,reply);
-  }
+    const reply = message("assistant", prompt);
+    nextQuestion = reply;
+    storySpineStore.getState().setMessages(rows => [...rows, reply]);
+  } else recordBookProductionTurn(question.storyId, action, prompt);
 }
 export async function answerProductionQuestion(storyId: number | null, text: string) {
   const question = pending;

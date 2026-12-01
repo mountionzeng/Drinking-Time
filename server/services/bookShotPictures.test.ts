@@ -19,8 +19,10 @@ vi.mock("../repositories/imageGenerationTasks", () => ({getImageTaskStore: async
   listBookResults: () => [{chapterId:2, moduleId:"removed-text", shotModuleId:"shotB", candidates:[{imageId:3}, {imageId:4}]}],
 })}));
 vi.mock("./storyMaterials", () => ({getStoryMaterialState: () => ({
+  timeline:{version:0,items:[]},
   shots:[{stableShotId:"linked",imageVersions:[photo(1)],currentImage:photo(1)}],
   warehouseImages:[photo(1),photo(2),photo(3),photo(4,"rejected"),photo(5)],
+  keyframeFamilies:[{rootId:1,stableShotId:"linked",code:"0201",label:"测试镜",versions:[1,2],latestImageId:2}],
 })}));
 
 it("keeps the applied frame, legacy paragraph results and table results on their own shots",async () => {
@@ -28,6 +30,8 @@ it("keeps the applied frame, legacy paragraph results and table results on their
   expect(shots.map(s=>s.choices.map(i=>[i.id,i.status]))).toEqual([
     [[1,"current"],[2,"candidate"]], [[3,"candidate"]],
   ]);
+  expect(shots[0].choices.map(image => image.name)).toEqual(["0201 · V01", "0201 · V02"]);
+  expect(shots[0].choices.map(image => image.sourceModuleIds)).toEqual([undefined, ["paragraph"]]);
   await expect(bookShotPictures({userId:2,storyId:5})).rejects.toThrow();
   await expect(bookShotPictures({userId:1,storyId:6})).rejects.toThrow();
 });

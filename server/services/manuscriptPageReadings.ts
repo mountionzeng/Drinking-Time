@@ -1,6 +1,6 @@
 import { readBookImage } from "../../shared/bookImageBlock";
 import type { ManuscriptContent } from "../../shared/bookWorkflow";
-import type { BookPageReading } from "../../shared/bookPageReading";
+import { compactSourcePassage, relevantPagePassage, type BookPageReading } from "../../shared/bookPageReading";
 import { storyPageReadings } from "./storyPictureRecall";
 
 export function manuscriptPictureUrls(bodies: string[]) {
@@ -29,7 +29,8 @@ export async function manuscriptReadings(
 /** Only the adaptation input changes. Keep the archived chapter, layout and original image intact. */
 export function pagesAsSources(
   chapters: ManuscriptContent[],
-  readings: Array<{ url: string; reading: BookPageReading }>
+  readings: Array<{ url: string; reading: BookPageReading }>,
+  request = ""
 ) {
   if (!readings.length) return chapters;
   const byUrl = new Map(readings.map(r => [r.url, r.reading]));
@@ -47,7 +48,7 @@ export function pagesAsSources(
           "（" +
           source.origin +
           "）：" +
-          (source.text.replace(/\s*\n\s*/g, " ").slice(0, 6000) ||
+          (compactSourcePassage(source.text, request ? relevantPagePassage(source.text, request) : "") ||
             "文字尚待核对")
         );
       })

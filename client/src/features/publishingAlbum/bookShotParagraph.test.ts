@@ -1,11 +1,25 @@
 import { expect, it } from "vitest";
-import { shotActionHeading, shotOutputSource } from "@shared/bookShotActions";
+import { numberedBookPictureSources, shotActionHeading, shotOutputSource } from "@shared/bookShotActions";
 import { readBookShotChapter, shotDirections } from "@shared/bookShotDocument";
 import { blockBody, newWritingBlock, restoreStyledBlocks, writingStyleOf } from "./chapterBlockTree";
-import { setShotParagraphFormat, shotParagraphs } from "./bookShotParagraph";
+import { insertShotPictureFields, setShotParagraphFormat, shotParagraphs } from "./bookShotParagraph";
 
 const shot = { ...newWritingBlock("雨停"), format: "shot" as const };
 const child = (text: string) => newWritingBlock(text, shot.id);
+
+it("adds a second picture after the full legacy description and keeps the render targets after reopening", () => {
+  const heading = child("画面提示词");
+  const visual = child("守门人站在桥上。");
+  const sound = child("音效：水声");
+  const rows = [shot, heading, visual, sound];
+  const { blocks, added } = insertShotPictureFields(rows, shot.id, ["桥下驶过一叶扁舟。"], "append");
+  expect(blocks.map(row => row.id)).toEqual([shot.id, heading.id, visual.id, added[0].id, sound.id]);
+  const reopened = restoreStyledBlocks(blockBody(blocks), writingStyleOf(blocks));
+  expect(numberedBookPictureSources(reopened, shot.id).map(plan => [plan.moduleId, plan.owner.id, plan.prompt])).toEqual([
+    [heading.id, shot.id, visual.text], [added[0].id, shot.id, "桥下驶过一叶扁舟。"],
+  ]);
+  expect(shotOutputSource(reopened, 0, "sfx")?.prompt).toBe("水声");
+});
 
 it("edits the format of a legacy heading through its body and reopens the same shot modules", () => {
   const words = "纸页上写着“声音设计：”几个字。";

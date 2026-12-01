@@ -18,9 +18,24 @@ vi.mock("../db", async importOriginal => {
 });
 
 import { renderViaGate, type RenderContext } from "./renderGate";
+import { storyMemoryImageContext } from "../../shared/storyMemoryDocument";
 
 
 describe("renderViaGate（出图网关）", () => {
+  it("keeps the locked medium and story memory when an explicitly reviewed image supplies the composition", async () => {
+    const body = { artDirection: { phase: "locked", recipe: { version: 1, style: ["木刻插画"], material: ["木纹压印"],
+      palette: [], light: [], composition: ["鸟瞰构图"], negative: [], system: { name: "木刻插画", confirmedAt: 1 } } },
+      messages: [{ role: "user", content: "光线改成淡金窗光。", timestamp: 2 }] };
+    const source = "船工侧身握桨，蓝衣袖垂到水面。";
+    const result = await renderViaGate({ prompt: source, storyImage: { body, memory: storyMemoryImageContext(body),
+      source, aspectRatio: "4:3", compact: true, useShotSource: true, staging: "旧镜头中的远处背影。" } },
+    async (prompt, compiled) => ({ prompt, aspectRatio: compiled.aspectRatio }));
+    expect(result.aspectRatio).toBe("4:3");
+    expect(result.prompt).toContain(source);
+    expect(result.prompt).toContain("木纹压印");
+    expect(result.prompt).toContain("淡金窗光");
+    expect(result.prompt).not.toMatch(/鸟瞰构图|旧镜头中的远处背影|单幅静帧，无字画面/u);
+  });
   it("scopes visual corrections to this story and keeps an authored interface layout", async () => {
     let seen = "";
     dbMocks.getRecentEditPreferences.mockClear();

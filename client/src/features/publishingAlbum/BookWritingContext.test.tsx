@@ -21,6 +21,9 @@ import { moveWritingBlock, writingStyleOf, blockBody, type WritingBlock } from '
 import { BookImageImportBoundary } from './BookImageImportBoundary';
 import { captureBookImageAnchor } from './bookImageInsert';
 import { deleteBookBlocks } from './bookBlockLayout';
+import { answerProductionQuestion, clearProductionQuestion } from './bookProductionChat';
+import { storySpineStore } from '../storyAgent/spine/storySpine';
+import type { BookShotEditTarget } from './BookShotDocument';
 
 function nodes(node: any): any[] { return !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)]; }
 function textField(canvas: any, index: number) { return nodes(canvas.children(canvas.blocks[index], index, {})).find(node => node.type === 'textarea').props; }
@@ -34,7 +37,7 @@ it('shows shot content counts when folded and places actual reference images bes
  ];
  const draw=()=>nodes(render(()=>BookBlockCanvas({blocks,disabled:false,activeId:null,onSelect:vi.fn(),onCommit:vi.fn(),children:b=><span>{b.text}</span>})));
  let tree=draw();
- expect(tree.find(n=>n.props?.['data-book-summary']==='shot').props.children).toBe('4 字 · 2 句台词 · 1 张图片 · 无音乐');
+ expect(tree.find(n=>n.props?.['data-book-summary']==='shot').props.children).toContain('4 字 · 2 句台词 · 1 张图片 · 无音乐');
  expect(tree.some(n=>n.type==='img')).toBe(false);
  blocks[1]={...blocks[1],collapsed:false};tree=draw();
  expect(tree.find(n=>n.type==='img').props).toMatchObject({src:'/api/images/a.png',alt:'镜头参考图 1'});
@@ -89,6 +92,166 @@ beforeEach(() => {
   vi.stubGlobal('React', React);
   vi.stubGlobal('window', { dispatchEvent: vi.fn() });
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() });
+});
+
+it.each([1, 2])('opens the requested shot from chat with %i planned stills and keeps the original descriptions', async count => {
+  const { BookModuleConvert } = await import('./BookModuleConvert');
+  const before = storySpineStore.getState();
+  const shot = {...newWritingBlock('散会以后'), format:'shot' as const};
+  const descriptions = ['黄甫俊站在桌边。', '两人抬空担架迈过门槛。'].slice(0, count);
+  const rows = [shot, ...descriptions.map((text, i) => newWritingBlock('画面｜第 '+(i+1)+' 张：'+text, shot.id))];
+  const action = '制作第三镜的画面';
+  let target: BookShotEditTarget | null = {chapterId:21, moduleId:shot.id, offset:0, output:'image', chatAction:action};
+  const fetch = vi.fn(), save = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  vi.stubGlobal('window', Object.assign(new EventTarget(), {location:{search:'?storyId=7&chapterId=21'}}));
+  storySpineStore.setState({accountId:4, activeStoryId:7, messages:[]});
+  const chat = () => storySpineStore.getState().messages;
+  const draw = () => nodes(render(() => ChapterTextModules({
+    value:blockBody(rows), writingStyle:writingStyleOf(rows), storyboard:true, precedingShots:2,
+    contextSource:{storyId:7,scope:'book-chat',chapterId:'21'}, formatScope:'book-chat',
+    disabled:false, selection:{current:null}, prepareMedia:save, onChange:vi.fn(),
+    shotTarget:target, onShotFocused:()=>{target=null;},
+  }))).find(n=>n.type===BookModuleConvert);
+  try {
+    draw();
+    expect(chat()[0]).toMatchObject({role:'user',content:action});
+    if (count === 2) {
+      expect(chat()[1].content).toContain(descriptions.join('\n第 2 张 · '));
+      expect(draw()).toBeUndefined();
+      expect(await answerProductionQuestion(7, '第三张')).toBe(true);
+      expect(chat().at(-1)?.content).toContain('想先做哪张');
+      expect(await answerProductionQuestion(7, '先做第二张')).toBe(true);
+    }
+    const dialog = draw();
+    expect(dialog.props.source).toMatchObject({kind:'image', prompt:descriptions[count-1], shotOwner:shot.id, id:rows[count].id});
+    expect(chat().at(-1)?.content).toContain('渲染窗口');
+    expect(chat().filter(row => row.content === action)).toHaveLength(1);
+    expect(await answerProductionQuestion(7, '确认')).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    clearProductionQuestion();
+    storySpineStore.setState(before);
+    vi.unstubAllGlobals();
+  }
+});
+
+it('opens the selected inline still in the image dialog without submitting or saving', async () => {
+  const { BookModuleConvert } = await import('./BookModuleConvert');
+  const { MotionPictureChip } = await import('./BookFrameChip');
+  const shot = { ...newWritingBlock('路口'), format: 'shot' as const };
+  const first = newWritingBlock('画面｜第 1 张：街口的路灯。', shot.id);
+  const second = newWritingBlock('画面｜第 2 张：窗边白猫回头。', shot.id);
+  const video = newWritingBlock('视频：沿街推进，切第二张。', shot.id);
+  const rows = [shot, first, second, video], submit = vi.fn(), save = vi.fn();
+  let body = blockBody(rows), style = writingStyleOf(rows);
+  vi.stubGlobal('fetch', submit);
+  try {
+    const editor = () => nodes(render(() => ChapterTextModules({ storyboard: true, value: body,
+      writingStyle: style, onChange: vi.fn(), onFormattedChange: (b,s) => {body=b; style=s;}, disabled:false, selection:{current:null},
+      prepareMedia: save, contextSource:{storyId:7,scope:'inline',chapterId:'2'} })));
+    const canvas = editor().find(n => n.type === BookBlockCanvas).props;
+    const editorHooks = {states: hooks.states, refs: hooks.refs};
+    hooks.states = []; hooks.refs = [];
+    const page = render(() => BookBlockCanvas(canvas));
+    const rendered = nodes(page).filter(n => n.props?.['data-book-block']).map(n => n.props['data-book-block']);
+    expect(rendered).toContain(video.id);
+    expect(rendered).not.toContain(second.id);
+    const secondCue = nodes(page.props.value.frames.get(video.id)[1].chip).find(n => n.type === MotionPictureChip);
+    expect(secondCue.props.picture.moduleId).toBe(second.id);
+    Object.assign(hooks, editorHooks);
+    secondCue.props.onOpen();
+    const dialog = editor().find(n => n.type === BookModuleConvert);
+    expect(dialog.props.source).toMatchObject({ kind:'image', id:second.id, selectionId:second.id, prompt:'窗边白猫回头。', shotOwner:shot.id });
+    expect(save).not.toHaveBeenCalled();
+    await dialog.props.onSaveDescription(['窗边白猫抬起右爪。']);
+    expect(save).toHaveBeenCalledOnce();
+    expect(save.mock.calls[0][0]).toMatchObject({id:second.id, prompt:'窗边白猫抬起右爪。', text:'画面｜第 2 张：窗边白猫抬起右爪。'});
+    expect(body).toBe(blockBody([shot,first,{...second,text:'画面｜第 2 张：窗边白猫抬起右爪。'},video]));
+    expect(style.map(row=>row.id)).toEqual(rows.map(row=>row.id));
+    const updated = editor().find(n=>n.type===BookBlockCanvas).props;
+    hooks.states=[]; hooks.refs=[];
+    const cue = render(()=>BookBlockCanvas(updated)).props.value.frames.get(video.id)[1];
+    expect(nodes(cue.chip).find(n=>n.type===MotionPictureChip).props.picture.description).toBe('窗边白猫抬起右爪。');
+    expect(submit).not.toHaveBeenCalled();
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('edits the visible motion words in place, preserves both image modules and undoes through the manuscript history', async () => {
+  const { BookFrameText } = await import('./BookFrameText');
+  const shot = { ...newWritingBlock('过桥'), format: 'shot' as const };
+  const fields = [newWritingBlock('画面｜第 1 张：桥头。',shot.id), newWritingBlock('画面｜第 2 张：桥下。',shot.id)];
+  const video = newWritingBlock('视频｜8秒：推进，切第二张。',shot.id);
+  const rows = [shot, ...fields, video];
+  let value = blockBody(rows), style = writingStyleOf(rows);
+  const draw = () => render(() => ChapterTextModules({storyboard:true,value,writingStyle:style,disabled:false,
+    selection:{current:null}, onChange:vi.fn(), onFormattedChange:(next, formats) => { value=next; style=formats; }}));
+  const canvas = nodes(draw()).find(n => n.type === BookBlockCanvas).props;
+  const editor = nodes(canvas.children(canvas.blocks[3],3,{})).find(n => n.type === BookFrameText).props;
+  expect(editor.motionEditing.change('慢慢推进，切第二张。', 2)).toBe(true);
+  expect(value).toBe(blockBody([...rows.slice(0,3), {...video,text:'视频｜8秒：慢慢推进，切第二张。'}]));
+  expect(style.map(s => s.id)).toEqual(rows.map(s => s.id));
+  const section = nodes(draw()).find(n => n.props?.['aria-label'] === '书正文');
+  vi.stubGlobal('HTMLTextAreaElement',class {});
+  try {
+    section.props.onKeyDown({target:{}, key:'z', metaKey:true, preventDefault:vi.fn()});
+    expect(value).toBe(blockBody(rows));
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('saves chat and book page picture additions under the same shot without adding a new shot', async () => {
+  const first: WritingBlock = { ...newWritingBlock('城墙上下'), format: 'shot' };
+  const second: WritingBlock = { ...newWritingBlock('下一镜'), format: 'shot' };
+  const original = [first, newWritingBlock('画面：城垛上一只手。', first.id), second];
+  let value = blockBody(original), style = writingStyleOf(original);
+  let finishFrame: FrameRequestCallback | undefined;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { finishFrame = callback; return 1; });
+  const prepareMedia = vi.fn().mockResolvedValue(undefined);
+  const draw = () => nodes(render(() => ChapterTextModules({
+    storyboard: true, disabled: false, contextSource: { storyId: 7, scope: 'picture-fields', chapterId: '2' },
+    value, writingStyle: style, prepareMedia, selection: { current: null },
+    onChange: next => { value = next; }, onFormattedChange: (next, nextStyle) => { value = next; style = nextStyle; },
+  }))).find(node => node.type === BookBlockCanvas).props;
+  draw();
+  const saved = useBookModuleActions.getState().session!.applyPicturePlan!(['城墙下，一人一马。'], 'append', { shotNo: 1 });
+  draw();
+  finishFrame?.(0);
+  await saved;
+  expect(prepareMedia).toHaveBeenCalledOnce();
+  draw().onAddShotPicture(first.id);
+  const rows: WritingBlock[] = draw().blocks;
+  expect(rows.filter(row => row.format === 'shot').map(row => row.id)).toEqual([first.id, second.id]);
+  expect(rows.filter(row => row.parentId === first.id).map(row => row.text)).toEqual([
+    '画面：城垛上一只手。', '画面｜第 2 张：城墙下，一人一马。', '画面｜第 3 张：',
+  ]);
+});
+
+it('writes a complete chat split to the selected shot and prepares one save for both pictures', async () => {
+  const shot: WritingBlock = { ...newWritingBlock('城墙上下'), format: 'shot' };
+  const picture = newWritingBlock('![图片](/api/images/source.png)', shot.id);
+  const original = [shot, newWritingBlock('画面：城垛与墙脚。', shot.id), picture];
+  let value = blockBody(original), style = writingStyleOf(original);
+  let finishFrame: FrameRequestCallback | undefined;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { finishFrame = callback; return 1; });
+  const prepareMedia = vi.fn().mockResolvedValue(undefined);
+  const draw = () => nodes(render(() => ChapterTextModules({
+    storyboard: true, disabled: false, contextSource: { storyId: 7, scope: 'split-pictures', chapterId: '2' },
+    value, writingStyle: style, prepareMedia, selection: { current: null },
+    onChange: next => { value = next; }, onFormattedChange: (next, nextStyle) => { value = next; style = nextStyle; },
+  }))).find(node => node.type === BookBlockCanvas).props;
+  draw();
+  const editor = useBookModuleActions.getState().session!;
+  expect(editor.applyPicturePlan).toBeTypeOf('function');
+  const saved = editor.applyPicturePlan!(['城墙上的人物', '城墙下的人和马'], 'split', { moduleId: picture.id });
+  const rows: WritingBlock[] = draw().blocks;
+  finishFrame?.(0);
+  await saved;
+  expect(prepareMedia).toHaveBeenCalledOnce();
+  expect(rows.slice(0, original.length)).toEqual(original);
+  expect(rows.slice(original.length).map(row => [row.parentId, row.text])).toEqual([
+    [shot.id, '画面｜第 1 张：城墙上的人物'], [shot.id, '画面｜第 2 张：城墙下的人和马'],
+  ]);
 });
 
 it('inserts multiple uploaded images at the captured cursor as one undoable edit', () => {

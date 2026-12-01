@@ -4,60 +4,48 @@ import { prepareMjDiffusionPrompt, type LegnextOptions } from "./legnextImage";
 import { LEGNEXT_MAX_PROMPT_CHARS } from "./render/adapters/legnextDiffusion";
 import { submitRender } from "./render/submitRender";
 import { bookMjLatency, type BookMjGateway } from "./bookMjLatency";
-import {
-  useSeparateFilmStyle,
-  type BookRenderReference,
-} from "../../shared/bookRenderReference";
+import { isReviewFailure } from "../../shared/imageFailureDescription";
+
+type BookMjOptions = LegnextOptions & { reviewedSourceImage?: string };
 
 export function bookMjOptions(
   style: {
-    styleImageId?: number | null;
     styleRef?: string;
+    characterRef?: string;
+    sourceImage?: { input: string };
     related: { kind: string; url: string }[];
   } | null,
-  reference: BookRenderReference | undefined,
-  referenceUrl: string | undefined,
   aspectRatio: string,
   inlinePoll: boolean
-): LegnextOptions {
-  const styleRef = useSeparateFilmStyle(reference, style?.styleImageId)
-    ? style?.styleRef
-    : referenceUrl;
-  const related = style?.related ?? [];
-  const styles = related
+): BookMjOptions {
+  if (style?.sourceImage) return { aspectRatio, inlinePoll, reviewedSourceImage: style.sourceImage.input };
+  const styles = (style?.related ?? [])
     .filter(ref => ref.kind === "style")
     .map(ref => ref.url);
-  const [image, ...context] = [
-    ...new Set([
-      ...(referenceUrl && reference?.use !== "style" ? [referenceUrl] : []),
-      ...related.filter(ref => ref.kind === "content").map(ref => ref.url),
-    ]),
-  ];
   return {
     aspectRatio,
     inlinePoll,
     ...(styles.length ? { additionalStyleRefs: styles } : {}),
-    ...(image ? { referenceImageUrl: image } : {}),
-    ...(context.length ? { referenceContextImageUrls: context } : {}),
-    ...(styleRef ? { styleRef } : {}),
-    ...(reference?.use === "continuity" ? { imageWeight: 2 } : {}),
+    ...(style?.styleRef ? { styleRef: style.styleRef } : {}),
+    ...(style?.characterRef ? { characterRef: style.characterRef } : {}),
   };
 }
 
 export async function submitBookMj(
   prompt: string,
-  options: LegnextOptions,
+  options: BookMjOptions,
   onAccepted: (id: string) => Promise<void>,
-  allowBoth: boolean,
-  onlyGateway?: BookMjGateway
+  routing: boolean | BookMjGateway
 ): Promise<ImageGenResult> {
-  const has302 = allowBoth && Boolean(ENV.api302Key?.trim());
+  if (options.reviewedSourceImage && (options.referenceImageUrl || options.referenceContextImageUrls?.length ||
+      options.characterRef || options.styleRef || options.additionalStyleRefs?.length))
+    return { status: "error", message: "本镜原图审核仅针对单一画面依据，请移除其他参考图。本次未提交。" };
+  const allowBoth = routing === true && !options.reviewedSourceImage;
+  const has302 = Boolean(ENV.api302Key?.trim());
   const hasLegnext = Boolean(process.env.LEGNEXT_API_KEY?.trim());
-  const first =
-    onlyGateway ??
-    (!has302 ? "legnext" : hasLegnext ? bookMjLatency.preferred() : "302");
-  if (first === "302" && !has302)
-    return { status: "error" as const, message: "302.AI 通道暂不可用。" };
+  const first = options.reviewedSourceImage ? "302" : typeof routing === "string" ? routing
+    : !allowBoth || !has302 ? "legnext" : hasLegnext ? bookMjLatency.preferred() : "302";
+  if (first === "302" && !has302) return { status: "error", message: "302 生图通道未配置，本次未提交。" };
   let receipt: string | undefined;
   const submit = async (gateway: BookMjGateway): Promise<ImageGenResult> => {
     const accept = async (id: string) => {
@@ -74,6 +62,7 @@ export async function submitBookMj(
     let prepared: string;
     try {
       prepared = await prepareMjDiffusionPrompt(prompt, options);
+      if (options.reviewedSourceImage) prepared += " --iw 3 --raw --stylize 0 --chaos 0";
     } catch {
       return {
         status: "error",
@@ -84,9 +73,11 @@ export async function submitBookMj(
       return { status: "error", message: "图片描述过长，请缩短后再试。" };
     return submitRender("image.mj-302", {
       prompt: prepared,
+      ...(options.reviewedSourceImage ? { imageUrl: options.reviewedSourceImage } : {}),
       route: { adapter: "mj", channel: "mj", mode: "generate" },
       options: {
         provider: "midjourney",
+        ...(options.reviewedSourceImage ? { requireInputImage: true } : {}),
         bookMjDelivery: options.inlinePoll === false ? "receipt" : "inline",
         onMidjourneyTaskAccepted: accept,
         mjOverloadRetryDelaysMs: [],
@@ -102,15 +93,17 @@ export async function submitBookMj(
       !result.providerResultUrl &&
       !result.submissionUncertain &&
       result.status === "error" &&
-      (result.errorCode === "overloaded" || result.errorCode === "cooling_down" || result.submissionNotStarted === true)
+      !isReviewFailure([result.message, result.providerError?.message].join(" ")) &&
+      (result.errorCode === "overloaded" || result.errorCode === "cooling_down" || result.submissionNotStarted === true ||
+        gateway === "302" && result.providerError?.provider === "302-midjourney" && result.providerError.httpStatus === 404)
     ) {
       bookMjLatency.congested(gateway);
-      return { result, refusedForCapacity: true };
+      return { result, canSwitch: true };
     }
-    return { result, refusedForCapacity: false };
+    return { result, canSwitch: false };
   };
   const initial = await attempt(first);
-  if (!initial.refusedForCapacity || onlyGateway || !has302 || !hasLegnext)
+  if (!allowBoth || !initial.canSwitch || !has302 || !hasLegnext)
     return initial.result;
   return (await attempt(first === "legnext" ? "302" : "legnext")).result;
 }

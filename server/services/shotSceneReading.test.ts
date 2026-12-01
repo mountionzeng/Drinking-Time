@@ -33,6 +33,17 @@ async function fixture(userId = 5) {
     warehouseImages: [image, { ...image, id: 12 }] });
   return { storyId: story.id, stableShotId: "stage", userId };
 }
+it("keeps the proposed picture sequence separate from the single-frame staging", async () => {
+  const scope = await fixture();
+  const picturePlan = ["城垛上的人举手", "城墙下的人和马"];
+  mocks.infer.mockResolvedValueOnce({ result: { choices: [{ message: { content: JSON.stringify({ ...layout, people: [], objects: [], picturePlan,
+    picturePlanReason: "两个视角分别交代。", observed: "" }) } }] } });
+  const quote = await quoteSceneReading(scope);
+  const reading = await analyzeShotScene({ ...scope, ...quote });
+  expect(reading.picturePlan).toEqual(picturePlan);
+  expect(reading.picturePlanReason).toBe("两个视角分别交代。");
+  expect(sceneLayoutText(reading)).not.toContain(picturePlan[1]);
+});
 it("reads only selected pixels, separates observation and uncertainty, and renders only after confirmation", async () => {
   const scope = await fixture();
   const req = { ...scope, imageId: 11, adjustment: "omit the extras" };
@@ -244,14 +255,27 @@ it("continues with the shot text after an unusable composition and does not buy 
   expect(first.staging).toContain("striped coat");
   expect(first.reason).toMatch(/没有返回可用的构图/);
   expect(mocks.infer).toHaveBeenCalledTimes(1);
-  await expect(bookSceneStaging(scope, allowance)).rejects.toThrow(/依据已变化|报价/);
+  await expect(bookSceneStaging(scope, allowance)).resolves.toMatchObject({ fallback: true, staging: "" });
   expect(mocks.infer).toHaveBeenCalledTimes(1);
 });
-it("still stops on a vision auth failure and does not treat it as a composition fallback", async () => {
+it("uses the saved shot on vision authentication failure", async () => {
   const scope = await fixture();
   const quote = await quoteSceneReading(scope);
   mocks.infer.mockRejectedValueOnce(Object.assign(new Error("unauthorized"), { attempts: [{ status: 401, category: "auth" }] }));
   await expect(bookSceneStaging(scope, { stableShotId: scope.stableShotId, key: quote.key, estimatedCny: quote.estimatedCny }))
-    .rejects.toThrow(/鉴权失败/);
+    .resolves.toMatchObject({ fallback: true, staging: "", reason: expect.stringContaining("鉴权失败") });
   expect(mocks.infer).toHaveBeenCalledTimes(1);
+});
+it("returns local staging fallback when the optional analysis does not return", async () => {
+  const scope = await fixture();
+  const { key, estimatedCny } = await quoteSceneReading(scope);
+  mocks.infer.mockImplementationOnce(() => new Promise(() => {}));
+  vi.useFakeTimers();
+  try {
+    const result = bookSceneStaging(scope, { stableShotId: scope.stableShotId, key, estimatedCny });
+    await vi.advanceTimersByTimeAsync(7_001);
+    await expect(result).resolves.toMatchObject({ fallback: true, staging: "", reason: expect.stringContaining("未完成") });
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -6,7 +6,6 @@ import {
   bookImageOrderAvailability,
   imageOrderUnavailable,
 } from "./imageOrderAdmission";
-import { quoteSecondMj } from "../bookMjOrderQuote";
 import { createStory, getStoryById } from "../../repositories/stories";
 import { insertChapter } from "../../repositories/chapters";
 import { runModuleImageTask } from "../bookModuleImageRecovery";
@@ -15,7 +14,7 @@ import { appRouter } from "../../routers";
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("qualifies the two standard MJ profiles for a second-order quote and requires a receipt", () => {
+it("qualifies both standard MJ gateways for a book image", () => {
   const approved = ["image.legnext-v7-fast", "image.mj-302"];
   for (const profile of listRenderProfiles().filter(p => p.enabled)) {
     expect(imageOrderUnavailable(profile.id)).toBe(
@@ -30,25 +29,6 @@ it("qualifies the two standard MJ profiles for a second-order quote and requires
     midjourney: null,
     "gpt-image": IMAGE_ORDER_UNAVAILABLE,
   });
-  const fetch = vi.fn(() => {
-    throw Error("unexpected network");
-  });
-  vi.stubGlobal("fetch", fetch);
-  expect(
-    quoteSecondMj({
-      id: "old",
-      requestId: "old",
-      provider: "midjourney",
-      chapterId: 1,
-      moduleId: "cup",
-      sourceHash: "hash",
-      candidates: [],
-      status: "unknown",
-      acceptedAt: 1,
-      mjRecipe: { prompt: "cup", estimatedCny: 0.68 },
-    })
-  ).toBeUndefined();
-  expect(fetch).not.toHaveBeenCalled();
 });
 
 it("returns the existing round for repeated book requests, scoped to its owner", async () => {

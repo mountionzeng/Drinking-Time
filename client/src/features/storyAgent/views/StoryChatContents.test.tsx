@@ -52,6 +52,11 @@ describe("电脑故事聊天目录", () => {
       messages[1],
     ]);
   });
+  it("keeps the full storyboard generation record beside its request in the same period", () => {
+    const version = { ...messages[1], id: "reading-new:21:u1", content: "整片分镜 · 生成记录" };
+    expect(storyChatHistoryEntries([messages[0], version], "")[0].entries).toEqual([messages[0], version]);
+    expect(storyChatHistoryEntries([messages[0], version], "整片分镜")[0].entries).toEqual([version]);
+  });
   it("searches only visible assistant replies", () => {
     const reply = { ...messages[1], content: "<think>内部推理片段</think>还记得那把旧伞吗？" };
     expect(storyChatHistoryEntries([reply], "内部推理")).toEqual([]);

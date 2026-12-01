@@ -11,6 +11,7 @@ export type BookMediaSession = {
   motionPrompt?: string;
   durationSec?: number;
   startShotVideo?(): void;
+  addPicturePlan?(descriptions: string[], mode: "split" | "append"): Promise<void>;
   prepare(): Promise<void>;
   replace(
     sourceUrl: string,

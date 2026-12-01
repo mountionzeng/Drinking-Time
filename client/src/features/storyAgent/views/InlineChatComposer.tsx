@@ -1,17 +1,20 @@
-import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { inlineChatImageIds, inlineImageToken } from '@shared/inlineChatImages';
 import { chatPictureParts, pictureRegionLabel } from '@shared/chatPictureRegion';
 import { useUiLanguage } from '@/features/uiLanguage/UiLanguage';
 import { readImagePrompt, type ComposerImage } from './imageGenerationDraft';
+import type { WarehouseSelectedImage } from '../../creationEditor/views/WarehouseImageSelection';
+import { ChatImageReferenceChip } from './ChatImageReferenceChip';
 
 export type InlineChatComposerHandle = { insert: (image: ComposerImage, note?: string) => boolean;
   selectRegion: (image: ComposerImage, note: string) => ((recognizedNote: string) => void) | undefined; focus: () => void };
 function atom(imageId: number, image?: ComposerImage, note?: string, en = false) {
   const span = document.createElement('span');
   span.contentEditable = 'false'; span.dataset.refKey = `image:${imageId}`;
-  if (image) span.title = image.label;
-  span.tabIndex = 0; span.setAttribute('role', 'img'); span.setAttribute('aria-label', `图片 #${imageId}`);
+  const name = image?.label ?? (en ? 'Loading image' : '图片载入中');
+  span.title = name;
+  span.tabIndex = 0; span.setAttribute('role', 'img'); span.setAttribute('aria-label', name);
   span.className = 'inline-flex items-center gap-1 mx-0.5 px-1 rounded border border-primary/20 bg-primary/5 align-middle text-[10px] select-none cursor-help';
   if (image) {
     const img = document.createElement('img'); img.src = image.imageUrl; img.alt = ''; img.draggable = false;
@@ -19,11 +22,11 @@ function atom(imageId: number, image?: ComposerImage, note?: string, en = false)
   }
   const label = document.createElement('span');
   label.className = 'inline-block max-w-[16ch] truncate align-middle';
-  label.textContent = note ? pictureRegionLabel(note, en) : image?.label ?? `#${imageId}（待加载）`;
+  label.textContent = note ? pictureRegionLabel(note, en) : name;
   span.append(label);
   if (note) {
     span.dataset.regionNote = note;
-    span.title = `#${imageId} · ${label.textContent}`;
+    span.title = `${name} · ${label.textContent}`;
     span.setAttribute('aria-label', span.title);
   }
   return span;
@@ -31,9 +34,10 @@ function atom(imageId: number, image?: ComposerImage, note?: string, en = false)
 
 /** DOM owns typing/IME/undo; external changes are applied only when the value actually differs. */
 export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
-  value: string; images: ComposerImage[]; placeholder: string; disabled?: boolean;
-  onChange: (value: string) => void; onSubmit: () => void; onError: (message: string) => void;
-}>(function InlineChatComposer({ value, images, placeholder, disabled, onChange, onSubmit, onError }, ref) {
+  attachedFrame?: ReactNode; label?: string;
+  value: string; images: ComposerImage[]; warehouseImages?: WarehouseSelectedImage[]; onRemoveWarehouseImage?: (id: number) => void; placeholder: string; disabled?: boolean;
+  onChange: (value: string) => void; onSubmit?: () => void; onError: (message: string) => void;
+}>(function InlineChatComposer({ value, images, warehouseImages, onRemoveWarehouseImage, attachedFrame, label, placeholder, disabled, onChange, onSubmit, onError }, ref) {
   const { language } = useUiLanguage();
   const en = language === "en";
   const root = useRef<HTMLDivElement>(null);
@@ -61,7 +65,14 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
       // Material may arrive after the draft. Refresh only the atoms, never the text/caret.
       editor.querySelectorAll<HTMLElement>('[data-ref-key]').forEach(chip => {
         const image = images.find(i => i.key === chip.dataset.refKey);
-        if (image && !chip.querySelector('img')) chip.replaceChildren(...Array.from(atom(image.imageId!, image, chip.dataset.regionNote, en).childNodes));
+        if (!image) return;
+        const note = chip.dataset.regionNote;
+        const title = note ? image.label + ' · ' + pictureRegionLabel(note, en) : image.label;
+        if (chip.title === title && chip.querySelector('img')) return;
+        const updated = atom(image.imageId!, image, note, en);
+        chip.replaceChildren(...Array.from(updated.childNodes));
+        chip.title = title;
+        chip.setAttribute('aria-label', title);
       });
       return;
     }
@@ -74,7 +85,7 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
       const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(end); remember();
     }
     editor.scrollTop = editor.scrollHeight;
-  }, [value, images]);
+  }, [value, images, en]);
   const insert = (image: ComposerImage, note?: string) => {
     const editor = root.current;
     if (!editor || disabled || composing.current || !image.imageId) return;
@@ -113,7 +124,7 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
         if (!label) return;
         label.textContent = pictureRegionLabel(recognizedNote, en);
         chip.dataset.regionNote = recognizedNote;
-        chip.title = `#${image.imageId} · ${label.textContent}`;
+        chip.title = `${image.label} · ${label.textContent}`;
         chip.setAttribute('aria-label', chip.title);
         // No focus or selection change, even while the user types elsewhere.
         if (!composing.current) changed();
@@ -128,9 +139,16 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
     else closeSoon();
   };
   return <>
-    <div ref={root} role="textbox" aria-label="消息输入框" aria-multiline="true" aria-disabled={disabled}
+    <div className="flex w-full flex-wrap items-center gap-x-1 rounded-lg border px-2 py-1 focus-within:ring-2 focus-within:ring-primary/30" data-testid="chat-input-with-references">
+    {attachedFrame}
+    {warehouseImages?.filter(image => !value.includes(inlineImageToken(image.id))).map(image =>
+      <span key={image.id} title={image.label}><ChatImageReferenceChip imageId={image.id} imageUrl={image.imageUrl}
+        caption={images.find(i => i.imageId === image.id)?.label.match(/^\d+ · V\d+/)?.[0]}
+        onRemove={onRemoveWarehouseImage && (() => onRemoveWarehouseImage(image.id))}
+        removeLabel={(en ? 'Remove ' : '移除本条消息的') + (images.find(i => i.imageId === image.id)?.label ?? image.label)} /></span>)}
+    <div ref={root} role="textbox" aria-label={label ?? "消息输入框"} aria-multiline="true" aria-disabled={disabled}
       contentEditable={!disabled} suppressContentEditableWarning data-placeholder={placeholder} data-testid="inline-chat-composer"
-      className="inline-chat-composer block w-full min-h-10 max-h-40 overflow-y-auto rounded-lg border px-3 py-2 text-xs leading-6 whitespace-pre-wrap break-words outline-none focus:ring-2 focus:ring-primary/30 empty:before:content-[attr(data-placeholder)] empty:before:text-muted-foreground"
+      className="inline-chat-composer min-w-[9em] flex-1 min-h-8 max-h-40 overflow-y-auto px-1 py-1 text-xs leading-6 whitespace-pre-wrap break-words outline-none empty:before:content-[attr(data-placeholder)] empty:before:text-muted-foreground"
       onInput={changed} onKeyUp={remember} onMouseUp={remember} onBlur={remember}
       onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; changed(); }}
       onKeyDown={event => {
@@ -139,17 +157,18 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
         if (chip && ['Backspace', 'Delete'].includes(event.key)) {
           event.preventDefault(); const r = document.createRange(); r.selectNode(chip);
           const s = window.getSelection(); s?.removeAllRanges(); s?.addRange(r); document.execCommand('delete'); changed(); setPreview(null);
-        } else if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSubmit(); }
+        } else if (event.key === 'Enter' && !event.shiftKey && onSubmit) { event.preventDefault(); onSubmit(); }
       }}
       onPaste={event => { event.preventDefault(); document.execCommand('insertText', false, event.clipboardData.getData('text/plain')); changed(); }}
       onDrop={event => event.preventDefault()} onMouseOver={event => { if (!event.currentTarget.closest("[data-picture-regions]")) show(event.target); }} onMouseLeave={closeSoon}
       onFocusCapture={event => { if (!event.currentTarget.closest("[data-picture-regions]")) show(event.target); }} onBlurCapture={closeSoon}
     />
-    {preview && createPortal(<div role="tooltip" aria-label={`预览图片 #${preview.image.imageId}`}
+    </div>
+    {preview && createPortal(<div role="tooltip" aria-label={`预览 ${preview.image.label}`}
       className="fixed z-[220] w-[360px] max-w-[calc(100vw-24px)] rounded-lg border bg-popover p-2 shadow-lg"
       style={{ left: Math.max(12, Math.min(preview.rect.left, window.innerWidth - 372)), bottom: Math.max(12, window.innerHeight - preview.rect.top + 8) }}
       onMouseEnter={() => clearTimeout(closeTimer.current)} onMouseLeave={closeSoon}>
-      <img src={preview.image.imageUrl} alt={`图片 #${preview.image.imageId}`} className="w-full max-h-[40vh] rounded object-contain" />
+      <img src={preview.image.imageUrl} alt={preview.image.label} className="w-full max-h-[40vh] rounded object-contain" />
     </div>, document.body)}
   </>;
 });

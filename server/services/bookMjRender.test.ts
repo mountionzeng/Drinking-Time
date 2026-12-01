@@ -3,7 +3,8 @@ import { ENV } from "../_core/env";
 import { quoteRenderProfile } from "@shared/renderProfiles";
 import { resetCircuitBreaker } from "./imageGen";
 import { BookMjLatency, bookMjLatency } from "./bookMjLatency";
-import { submitBookMj } from "./bookMjRender";
+import { bookMjOptions, submitBookMj } from "./bookMjRender";
+import { sourceImageFixture } from "../testFixtures/sourceImage";
 
 const options = {
   inlinePoll: false,
@@ -120,13 +121,42 @@ it("can switch from 302 to Legnext after an explicit unaccepted overload", async
   ]);
   expect(onAccepted).toHaveBeenCalledTimes(1);
 });
-it("never sends a confirmed second order back to the original gateway, even on overload", async () => {
-  const http = gatewayResponses([429, overloaded]);
-  expect(
-    (await submitBookMj("boat", options, onAccepted, true, "302")).errorCode
-  ).toBe("overloaded");
+it("switches after an unaccepted 302 submit 404, preserving the exact canvas and references", async () => {
+  vi.mocked(bookMjLatency.preferred).mockReturnValue("302");
+  const http = gatewayResponses([404, { message: "not found" }], [200, { job_id: job }]);
+  expect(await submitBookMj("boat", options, onAccepted, true)).toMatchObject({ providerTaskId: "legnext:" + job });
+  expect(http).toHaveBeenCalledTimes(2);
+  const [first, second] = http.mock.calls.map(([, init]) => JSON.parse(String(init.body)));
+  expect(second.text).toBe(first.prompt);
+});
+it("keeps a rejected reference on the original gateway even when 302 returns HTTP 404", async () => {
+  vi.mocked(bookMjLatency.preferred).mockReturnValue("302");
+  const http = gatewayResponses([404, { message: "The Prompt image has not passed the review" }]);
+  expect(await submitBookMj("boat", options, onAccepted, true)).toMatchObject({
+    status: "error", providerError: { message: "The Prompt image has not passed the review" },
+  });
   expect(http).toHaveBeenCalledTimes(1);
-  expect(http.mock.calls[0][0]).toContain("gateway.test");
+  expect(onAccepted).not.toHaveBeenCalled();
+});
+
+it("sends a reviewed shot source as 302's sole inline image and does not retry a review refusal", async () => {
+  const source = await sourceImageFixture("authored shot");
+  const opts = bookMjOptions({
+    sourceImage: { input: source }, styleRef: "https://assets.test/cover",
+    characterRef: "https://assets.test/character", related: [{ kind: "style", url: "https://assets.test/palette" }],
+  }, "1:1", false);
+  const http = gatewayResponses([403, { message: "The Prompt image has not passed the review" }]);
+  await expect(submitBookMj("Black-and-white group portrait --no color", opts, onAccepted, true))
+    .resolves.toMatchObject({ status: "error" });
+  expect(http).toHaveBeenCalledTimes(1);
+  const [url, request] = http.mock.calls[0];
+  expect(new URL(url).pathname).toBe("/mj/submit/imagine");
+  const payload = JSON.parse(String(request.body));
+  expect(payload.base64Array).toHaveLength(1);
+  expect(payload.base64Array[0]).toMatch(/^data:image\//);
+  expect(payload.prompt).toContain("--ar 1:1 --iw 3 --raw");
+  expect(payload.prompt).not.toMatch(/--sref|--oref|https:\/\//);
+  expect(onAccepted).not.toHaveBeenCalled();
 });
 it.each(["302", "legnext"] as const)(
   "preserves unknown submits and content refusals on %s",
