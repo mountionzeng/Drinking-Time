@@ -114,6 +114,8 @@ it('requests insertion into the current layout using only story and image identi
   const dispatchEvent = vi.fn((event: Event) => { event.preventDefault(); return false; });
   vi.stubGlobal('window', { dispatchEvent });
   const view = draw(false, true);
+  expect(view.html).toContain('data-testid="image-ref-toggle-19"');
+  expect(view.html).toContain("加入对话");
   view.select();
   const event = dispatchEvent.mock.calls[0][0] as CustomEvent;
   expect(event.type).toBe('dt:insert-warehouse-image');

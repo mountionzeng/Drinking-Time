@@ -1,7 +1,8 @@
 import { legnextReferenceImage } from "./legnextReferenceImage";
 import { withDeadline } from "./providerDeadline";
-import { downloadLegnextImage } from "./legnextImageDownload";
+import { downloadLegnextImage, isLegnextImageUrl } from "./legnextImageDownload";
 import { createHash } from "node:crypto";
+import sharp from "sharp";
 import { assertComputeRequestAccess } from "./computeRequestAccess";
 import { storeImageBytes, type ImageGenResult } from "./imageGen";
 import { hasMjReceiptField, providerErrorFromBody, shortProviderReason } from "./providerError";
@@ -21,6 +22,22 @@ export { legnextPrompt } from "./render/adapters/legnextDiffusion";
 const pending = (id: string): ImageGenResult => ({ status: "error", errorCode: "timeout_pending", providerTaskId: id, message: "图片任务已受理，请稍后恢复同一任务，不会重复购买。" });
 export const isLegnextReceipt = (id: string) => id.startsWith(PREFIX);
 
+async function downloadPng(url: URL) {
+  const bytes = await downloadLegnextImage(url);
+  if (bytes.length > 25 * 1024 * 1024 || bytes[0] !== 137 || bytes[1] !== 80 || bytes[2] !== 78 || bytes[3] !== 71) throw new Error("Invalid image");
+  return bytes;
+}
+
+async function splitLegnextGrid(url: URL) {
+  const grid = sharp(await downloadPng(url), { limitInputPixels: 64 * 1024 * 1024 });
+  const { width, height, format } = await grid.metadata();
+  if (format !== "png" || !width || !height || width < 512 || height < 512 || width % 2 || height % 2)
+    throw new Error("Invalid diffusion grid");
+  const tileWidth = width / 2, tileHeight = height / 2;
+  return Promise.all([
+    [0, 0], [tileWidth, 0], [0, tileHeight], [tileWidth, tileHeight],
+  ].map(([left, top]) => grid.clone().extract({ left, top, width: tileWidth, height: tileHeight }).png().toBuffer()));
+}
 
 export async function resumeLegnextImage(id: string, editMode?: "retexture"): Promise<ImageGenResult> {
   const jobId = id.slice(PREFIX.length);
@@ -45,18 +62,18 @@ export async function resumeLegnextImage(id: string, editMode?: "retexture"): Pr
     }
     if (job.kind === "pending") return pending(id);
     const urls = job.imageUrls;
-    if (editMode === "retexture" ? urls.length < 1 || urls.length > 4 : urls.length !== 4) return pending(id);
+    if (editMode === "retexture" ? urls.length < 1 || urls.length > 4 : urls.length !== 4 && !job.grid) return pending(id);
     // Validate the entire batch before downloading. Four independent candidates
     // can arrive together; waiting for each CDN transfer added four latencies.
     const imageUrls = urls.map(value => {
       const url = new URL(String(value));
-      if (url.protocol !== "https:" || url.hostname !== "images.sexapi.ai" || url.port || url.username || url.password) throw new Error("Unexpected image host");
+      if (!isLegnextImageUrl(url)) throw new Error("Unexpected image host");
       return url;
     });
     const key = createHash("sha256").update(jobId).digest("hex");
-    const outputs = await Promise.allSettled(imageUrls.map(async (url, index) => {
-      const bytes = await downloadLegnextImage(url);
-      if (bytes.length > 25 * 1024 * 1024 || bytes[0] !== 137 || bytes[1] !== 80 || bytes[2] !== 78 || bytes[3] !== 71) throw new Error("Invalid image");
+    const sources = job.grid ? await splitLegnextGrid(imageUrls[0]!) : imageUrls;
+    const outputs = await Promise.allSettled(sources.map(async (source, index) => {
+      const bytes = source instanceof URL ? await downloadPng(source) : source;
       const saved = await storeImageBytes(bytes, "image/png", { storageKey: `generated/legnext-${key}-${index}.png` });
       if (!saved.imageUrl) throw new Error("Image not saved");
       return { imageUrl: saved.imageUrl, imageKey: saved.imageKey };

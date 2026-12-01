@@ -1,10 +1,16 @@
 import https from "node:https";
 import dns from "node:dns";
 
+export function isLegnextImageUrl(url: URL) {
+  return url.protocol === "https:" &&
+    (url.hostname === "images.sexapi.ai" || url.hostname === "oss.filenest.top") &&
+    !url.port && !url.username && !url.password;
+}
+
 /** ECS getaddrinfo can return AAAA only despite a valid A record. Keep TLS/SNI
  * on the original allowlisted host, but resolve IPv4 explicitly for this CDN. */
 export function downloadLegnextImage(url: URL): Promise<Uint8Array> {
-  if (url.protocol !== "https:" || url.hostname !== "images.sexapi.ai" || url.port || url.username || url.password) {
+  if (!isLegnextImageUrl(url)) {
     return Promise.reject(new Error("Unexpected image host"));
   }
   return new Promise((resolve, reject) => {

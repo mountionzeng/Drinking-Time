@@ -1,6 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
+import sharp from "sharp";
 const m = vi.hoisted(() => ({ save: vi.fn(), access: vi.fn(), download: vi.fn(), publicUrl: vi.fn() }));
-vi.mock("./legnextImageDownload", () => ({ downloadLegnextImage: m.download }));
+vi.mock("./legnextImageDownload", async original => ({
+  ...await original<typeof import("./legnextImageDownload")>(),
+  downloadLegnextImage: m.download,
+}));
 vi.mock("./imageGen", () => ({ storeImageBytes: m.save, toPublicImageUrl: m.publicUrl }));
 vi.mock("./computeRequestAccess", () => ({ assertComputeRequestAccess: m.access }));
 import { generateLegnextImage, legnextPrompt, legnextRetexturePrompt, isPlainAsciiPrompt, LEGNEXT_RETEXTURE_MAX_PROMPT_CHARS, resumeLegnextImage } from "./legnextImage";
@@ -122,6 +126,45 @@ it("persists all four completed outputs with stable keys before success", async 
   const result = await resumeLegnextImage(receipt);
   expect(result.status).toBe("ok"); expect(result.candidates).toHaveLength(4); expect(m.save).toHaveBeenCalledTimes(4);
   expect(result.imageUrl).not.toContain(id);
+});
+it("takes four ordered candidates from one provider-confirmed diffusion grid", async () => {
+  const url = "https://oss.filenest.top/grid.png";
+  const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+    status: "completed", task_type: "diffusion",
+    output: { image_url: url, image_urls: [url], available_actions: { upscale: [0, 1, 2, 3] } },
+  }) });
+  vi.stubGlobal("fetch", fetcher);
+  const shades = [24, 60, 120, 220];
+  const tiles = await Promise.all(shades.map(async (value, index) => ({
+    left: index % 2 * 256, top: Math.floor(index / 2) * 256,
+    input: await sharp({ create: { width: 256, height: 256, channels: 3,
+      background: { r: value, g: value, b: value } } }).png().toBuffer(),
+  })));
+  m.download.mockResolvedValue(await sharp({ create: { width: 512, height: 512, channels: 3,
+    background: "white" } }).composite(tiles).png().toBuffer());
+  m.save.mockImplementation(async (_bytes, _mime, o) => ({ imageUrl: o.storageKey, imageKey: o.storageKey }));
+  expect(await resumeLegnextImage(receipt)).toMatchObject({
+    status: "ok", providerTaskId: receipt,
+    candidates: shades.map((_, index) => ({ imageKey: expect.stringMatching(new RegExp(`-${index}\\.png$`)) })),
+  });
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(fetcher.mock.calls[0][1].method).toBeUndefined();
+  expect(m.download).toHaveBeenCalledOnce();
+  expect(String(m.download.mock.calls[0][0])).toBe(url);
+  const saved = await Promise.all(m.save.mock.calls.map(async ([bytes]) => {
+    const { data, info } = await sharp(bytes).raw().toBuffer({ resolveWithObject: true });
+    return [info.width, info.height, data[0]];
+  }));
+  expect(saved).toEqual(shades.map(value => [256, 256, value]));
+});
+it("keeps a single diffusion URL pending without four provider action indices", async () => {
+  const url = "https://oss.filenest.top/one.png";
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+    status: "completed", task_type: "diffusion",
+    output: { image_url: url, image_urls: [url], available_actions: { upscale: [0] } },
+  }) }));
+  expect(await resumeLegnextImage(receipt)).toMatchObject({ errorCode: "timeout_pending", providerTaskId: receipt });
+  expect(m.download).not.toHaveBeenCalled();
 });
 it("refuses unexpected asset hosts without fetching them", async () => {
   const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ status: "completed", output: { image_urls: Array(4).fill("http://127.0.0.1/private") } }) }); vi.stubGlobal("fetch", fetcher);

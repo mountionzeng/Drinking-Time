@@ -1,4 +1,5 @@
 {
+  "已引用": {"en":"Referenced","fr":"Ajoutée"},
   "当前账号无法打开这份故事": {"en":"This account can’t open this story","fr":"Ce compte ne peut pas ouvrir cette histoire"},
   "当前拾光账号 #{0}": {"en":"Current Shiguang account #{0}","fr":"Compte Shiguang actuel nº {0}"},
   "如需同时查看两个账号，请在另一个浏览器或无痕窗口打开此链接，并用拥有这份故事的账号登录。": {"en":"To view both accounts at once, open this link in another browser or a private window and sign in with the account that owns this story.","fr":"Pour voir les deux comptes en même temps, ouvrez ce lien dans un autre navigateur ou une fenêtre privée et connectez-vous avec le compte qui possède cette histoire."},
