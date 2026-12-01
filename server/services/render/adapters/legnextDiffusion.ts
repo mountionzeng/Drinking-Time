@@ -57,12 +57,23 @@ export function parseLegnextSubmit(json: unknown): { receipt: string } | null {
 export type LegnextJobState =
   | { kind: "failed"; providerError: ProviderErrorDetail }
   | { kind: "pending" }
-  | { kind: "completed"; imageUrls: unknown[] };
+  | { kind: "completed"; imageUrls: unknown[]; grid?: true };
 
 export function parseLegnextJob(task: unknown, editMode?: "retexture"): LegnextJobState {
-  const record = task && typeof task === "object" ? (task as { status?: unknown; error?: unknown; output?: { image_urls?: unknown; image_url?: unknown } }) : {};
+  const record = task && typeof task === "object" ? (task as {
+    status?: unknown;
+    task_type?: unknown;
+    error?: unknown;
+    output?: { image_urls?: unknown; image_url?: unknown; available_actions?: { upscale?: unknown } };
+  }) : {};
   if (record.status === "failed") return { kind: "failed", providerError: providerErrorFromBody("legnext", record.error ?? record) };
   if (record.status !== "completed") return { kind: "pending" };
   const urls = record.output?.image_urls ?? (editMode === "retexture" && typeof record.output?.image_url === "string" ? [record.output.image_url] : undefined);
-  return Array.isArray(urls) ? { kind: "completed", imageUrls: urls } : { kind: "pending" };
+  if (!Array.isArray(urls)) return { kind: "pending" };
+  const upscale = record.output?.available_actions?.upscale;
+  // A diffusion grid has one combined URL and four addressable quadrants.
+  const grid = !editMode && record.task_type === "diffusion" && urls.length === 1 &&
+    typeof urls[0] === "string" && urls[0] === record.output?.image_url &&
+    Array.isArray(upscale) && upscale.length === 4 && [0, 1, 2, 3].every(index => upscale.includes(index));
+  return { kind: "completed", imageUrls: urls, ...(grid ? { grid: true } : {}) };
 }

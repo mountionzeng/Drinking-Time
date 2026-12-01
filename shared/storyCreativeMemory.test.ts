@@ -28,6 +28,13 @@ describe("isNonCreativeUserTurn", () => {
 });
 
 describe("extractCreativeDecisions and inheritance", () => {
+  it("orders the confirmed roster between earlier and later author corrections", () => {
+    const body = {characters:[{name:"舟舟",role:"船工",confirmedAt:20}]};
+    const decide = (timestamp: number) => filmInheritedDecisions(extractCreativeDecisions({body,
+      turns:[{role:"user",content:"请把人物改成：一名司灯员。",timestamp}]})).find(d=>d.kind==="character")?.value;
+    expect(decide(10)).toBe("舟舟，船工");
+    expect(decide(30)).toContain("司灯员");
+  });
   it("updates as new dialogue arrives and lets the next shot inherit earlier ideas", () => {
     const opening = {
       role: "user" as const,

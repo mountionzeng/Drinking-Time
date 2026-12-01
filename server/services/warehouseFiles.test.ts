@@ -47,6 +47,9 @@ it("stores exact private originals, deduplicates and preserves files through sta
     )
   ).toBe(true);
   const body = (await getStoryById(input.storyId, 1))!.body;
+  const { storyMemoryMarkdown } = await import("../../shared/storyMemoryDocument");
+  expect(storyMemoryMarkdown(body)).toContain(file.extractedText.replaceAll("\n", "\n  "));
+  expect(storyMemoryMarkdown(body, [], true)).not.toContain("细小彩点形成城市");
   expect(
     prepareStoryBody({ warehouseFiles: [] }, 99, body).warehouseFiles
   ).toEqual([file]);

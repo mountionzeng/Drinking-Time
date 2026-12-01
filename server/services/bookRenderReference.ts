@@ -1,4 +1,5 @@
-import { readBookShotChapter } from "../../shared/bookShotDocument";
+import sharp from "sharp";
+import { readBookShotChapter, shotDirections, shotMediaDirections } from "../../shared/bookShotDocument";
 import { bookProductionChapters } from "../../shared/bookShotFormat";
 import { readBookImage } from "../../shared/bookImageBlock";
 import type { BookReferenceSource, BookRenderReference } from "../../shared/bookRenderReference";
@@ -10,7 +11,9 @@ import { getImageTaskStore } from "../repositories/imageGenerationTasks";
 import { creationFingerprint, creationRecord, ownedCreationStory } from "../repositories/textSourceLineage";
 import { getStoryImageAssets } from "./imageAssets";
 import { imageTaskAsyncSubmitEnabled } from "./imageGenerationTaskWorker";
-import { openPreviewCoverCopy, preparePreviewCoverCopy } from "./previewCoverCopy";
+import { getGeneratedImageById } from "../repositories/images";
+import { readOwnedImageBytes } from "./ownedImageBytes";
+import { withDeadline } from "./providerDeadline";
 
 type Scope = { userId: number; storyId: number; chapterId: number; moduleId: string };
 
@@ -25,10 +28,13 @@ export async function locateBookRenderReference(scope: Scope, source: BookRefere
   let number = Math.max(0, (active.blocks.shotTextOrigin?.shotNo ?? 1) - 1);
   const rows = chapters.flatMap(chapter => {
     const doc = readBookShotChapter(chapter);
-    const numbers = new Map(doc.shots.map(s => [s.moduleId, ++number]));
+    const shots = new Map(doc.shots.map(shot => [shot.moduleId, {
+      number: ++number, picture: shotMediaDirections(shotDirections(shot.notes), "").picture,
+    }]));
     return (chapter.blocks.writingStyle ?? []).map((row, i) => {
       const owner = doc.nodes.get(row.id)?.shot;
-      return { chapterId: chapter.id, moduleId: row.id, shotNo: owner ? numbers.get(owner) : undefined,
+      const shot = owner ? shots.get(owner) : undefined;
+      return { chapterId: chapter.id, moduleId: row.id, shotNo: shot?.number, picture: shot?.picture,
         url: readBookImage(doc.texts[i] ?? "")?.url };
     });
   });
@@ -62,18 +68,41 @@ export async function locateBookRenderReference(scope: Scope, source: BookRefere
     }
   }
   return matches.map(a => ({ imageId: a.id, imageUrl: a.imageUrl, shotNo, kind, needsCopy: needsProviderImageCopy(a.imageUrl),
+    picture: target.find(row => row.picture)?.picture,
     fingerprint: creationFingerprint([scope.userId, scope.storyId, scope.chapterId, scope.moduleId, source, shotNo, kind,
-      target.map(r => [r.chapterId, r.moduleId, r.url]), a.id, a.imageUrl, a.imageKey]) }));
+      target.map(r => [r.chapterId, r.moduleId, r.url, r.picture]), a.id, a.imageUrl, a.imageKey]) }));
 }
 
-export async function resolveBookRenderReference(scope: Scope, selection: BookRenderReference, roundId: string) {
+export async function resolveBookRenderReference(scope: Scope, selection: BookRenderReference) {
   const choices = await locateBookRenderReference(scope, selection.source);
   const selected = choices.find(c => c.imageId === selection.imageId && c.fingerprint === selection.fingerprint);
   if (!selected) throw new Error("参考镜头或图片已变化，请重新定位。本次未提交生成。");
-  if (!selected.needsCopy) return selected.imageUrl;
-  if (!selection.sendThumbnail) throw new Error("请先确认本轮发送镜头参考缩图。本次未提交生成。");
-  const copyScope = { ...scope, allowPublicHosting: selection.allowPublicHosting, imageId: selected.imageId, roundId };
-  const copy = await openPreviewCoverCopy(await preparePreviewCoverCopy(copyScope, selected.imageUrl), copyScope);
-  if (copy.source !== selected.imageUrl) throw new Error("参考图片已变化，请重新定位。本次未提交生成。");
-  return copy.url;
+  // Complete book frames are useful as local continuity evidence. Only the
+  // dedicated film swatch or typed assets are packaged as MJ references.
+  return selection.use === "style" ? undefined : selected.picture;
+}
+
+/** The confirmed shot source is a visual input, so a decoding or ownership error
+ * stops preparation before payment. This check does not claim supplier approval. */
+export async function reviewBookShotSource(scope: Scope, approved: { id: number; url: string }) {
+  const image = await getGeneratedImageById(approved.id);
+  if (!image || image.storyId !== scope.storyId || image.userId !== scope.userId || image.imageUrl !== approved.url)
+    throw new Error("本镜原图已变化，请重新核对。本次未提交生成。");
+  try {
+    const result = await withDeadline((async () => {
+      const local = await readOwnedImageBytes(approved.url, scope.userId);
+      const bytes = local?.bytes ?? (await (await import("./editingTransitionWorkflow")).imageBytesForAsset(approved.url, 25 * 1024 * 1024)).bytes;
+      if (!bytes.length || bytes.length > 25 * 1024 * 1024) throw new Error("invalid size");
+      const input = sharp(bytes, { limitInputPixels: 64 * 1024 * 1024, failOn: "warning" });
+      const info = await input.metadata();
+      if (!info.width || !info.height || Math.min(info.width, info.height) < 64 ||
+          (info.pages ?? 1) !== 1 || !["jpeg", "png", "webp"].includes(info.format ?? ""))
+        throw new Error("not a single readable image");
+      const pixels = await input.rotate().resize(1600, 1600, { fit: "inside", withoutEnlargement: true }).png().toBuffer();
+      return { id: approved.id, input: `data:image/png;base64,${pixels.toString("base64")}` };
+    })(), 8_000, "source reference review timed out");
+    return result;
+  } catch {
+    throw new Error("本镜原图无法读取为单张清晰图片，请检查文件。本次未提交生成。");
+  }
 }

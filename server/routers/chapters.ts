@@ -50,7 +50,7 @@ import {
 } from "../repositories/chapters";
 import { getStoryGeneratedImages } from "../repositories/images";
 import { getStoryById } from "../repositories/stories";
-import { bookShotPictures } from "../services/bookShotPictures";
+import { bookShotPictures, chooseBookShotPicture, editBookShotPlacement, validateBookPlacementDraft } from "../services/bookShotPictures";
 import {
   chapterKeys,
   imageUrls,
@@ -114,6 +114,24 @@ export const chaptersRouter = router({
     requireEnabled();
     if (ctx.user.id !== input.accountId) throw new TRPCError({code: "FORBIDDEN"});
     return bookShotPictures({ storyId: input.storyId, userId: ctx.user.id });
+  }),
+  editShotPlacement: protectedProcedure.input(storyInput.merge(chapterInput).extend({
+    accountId:z.number().int().positive(),moduleId:z.string().min(1).max(100),expectedVersion:z.number().int().positive(),
+    action:z.discriminatedUnion("kind",[
+      z.object({kind:z.literal("remove"),blockId:z.string().min(1).max(100)}),
+      z.object({kind:z.literal("time"),blockId:z.string().min(1).max(100),atFrame:z.number().int().min(0).max(108000).nullable()}),
+      z.object({kind:z.literal("append"),imageId:z.number().int().positive()}),
+      z.object({kind:z.literal("replace"),blockId:z.string().min(1).max(100),imageId:z.number().int().positive()}),
+    ]),
+  })).mutation(({ctx,input})=>{
+    requireEnabled();
+    if (input.accountId !== ctx.user.id) throw new TRPCError({code:"FORBIDDEN"});
+    return editBookShotPlacement({...input,userId:ctx.user.id,editorName:artworkAuthorName(ctx.user.name)});
+  }),
+  chooseShotPicture: protectedProcedure.input(storyInput.merge(chapterInput).extend({moduleId:z.string().min(1).max(100), accountId:z.number().int().positive(), imageId:z.number().int().positive(), expectedVersion:z.number().int().positive(),timelineVersion:z.number().int().nonnegative().optional()})).mutation(({ctx,input})=>{
+    requireEnabled();
+    if (ctx.user.id!==input.accountId) throw new TRPCError({code:"FORBIDDEN"});
+    return chooseBookShotPicture({...input,userId:ctx.user.id,editorName:artworkAuthorName(ctx.user.name)});
   }),
   /** The UI hides every chapter entry when this is false. */
   enabled: protectedProcedure.query(() => ({ enabled: chapterEnabled() })),
@@ -390,6 +408,7 @@ export const chaptersRouter = router({
 
       const contentChanged = title !== chapter.title ||
         !isDeepStrictEqual(blocks, chapter.blocks) || !isDeepStrictEqual(layout, chapter.layout);
+      if (contentChanged) await validateBookPlacementDraft({ storyId: chapter.storyId, userId: ctx.user.id }, { id: chapter.id, blocks }, chapter);
       const noteChanged = input.changeNote !== undefined && (input.changeNote || undefined) !== blocks.attribution?.changeNote;
       if (contentChanged || noteChanged) blocks.attribution = {
         ...blocks.attribution, editorName: artworkAuthorName(ctx.user.name), editedAt: Date.now(), action: "edited",
@@ -403,7 +422,7 @@ export const chaptersRouter = router({
       if (blocks.writingStyle?.some(row => row.format === "shot") &&
           (blocks.body !== chapter.blocks.body || !isDeepStrictEqual(blocks.writingStyle, chapter.blocks.writingStyle))) {
         // The chapter has already committed. Opening the editor retries a missed projection.
-        try { await syncLinkedShots({storyId:chapter.storyId,userId:ctx.user.id}); }
+        try { await syncLinkedShots({storyId:chapter.storyId,userId:ctx.user.id}, chapter); }
         catch { console.warn("[bookVideo] Linked shots will refresh on opening the editor", chapter.id); }
       }
       return view(saved);

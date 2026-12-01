@@ -10,7 +10,7 @@ export type BookShotChapter = { id: number; blocks: {
   body: string; storyboardScenes?: boolean; writingStyle?: BookWritingStyle; shotTextOrigin?: { shotNo?: number };
 } };
 type MediaAudio = NonNullable<ReturnType<typeof readBookAudio>>;
-type MediaImage = NonNullable<ReturnType<typeof readBookImage>>;
+type MediaImage = NonNullable<ReturnType<typeof readBookImage>> & { moduleId: string; atFrame?: number };
 type Shot = {
   link?: BookShotLink;
   id: string; title: string; moduleId: string; sourceModuleIds: string[];
@@ -57,7 +57,7 @@ export function readBookShotChapter(chapter: BookShotChapter, showScenes = chapt
       return;
     }
     shot.sourceModuleIds.push(`${chapter.id}:${row.id}`);
-    if (image) shot.images.push(image);
+    if (image) shot.images.push({ ...image, moduleId: row.id, atFrame: row.pictureAtFrame });
     else if (audio) shot.audio.push(audio);
     else {
       const part = owned.get(shot.moduleId)!;

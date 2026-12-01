@@ -19,6 +19,7 @@ import {
 } from "../../shared/bookWritingStyle";
 import { readBookImage } from "../../shared/bookImageBlock";
 import { readBookAudio } from "../../shared/bookAudioBlock";
+import { storySourceReferenceRule } from "../../shared/storyMemoryDocument";
 const invalid = (message: string) =>
   new TRPCError({ code: "BAD_REQUEST", message });
 export const trialImport = z.object({
@@ -189,7 +190,8 @@ export function trialEditor(
   request: string,
   conversation: History,
   parent?: ConversionDraft,
-  emotion?: ReturnType<typeof storyboardEmotionBrief>
+  emotion?: ReturnType<typeof storyboardEmotionBrief>,
+  sources?: string
 ) {
   const byChapter = chapters.map((c, i) => {
     if (
@@ -248,6 +250,7 @@ export function trialEditor(
     request,
     conversation,
     basis: parent?.trial?.label ?? "当前分镜",
+    ...(sources ? { 本故事MEMORY来源摘录: sources } : {}),
     ...(emotion ? { 作品情绪与声画试排建议: emotion } : {}),
     notes: parent?.trial?.notes,
     outline: all.map((s, i) => ({ shot: i + 1, title: s.title })),
@@ -266,6 +269,7 @@ export function trialEditor(
     systemPrompt: [
       "你是和作者一起试读分镜的文字编辑。按最新要求在当前实际稿件上试改，结合前面讨论区分作者原话、助手提案与试排值。只改明确要求的内容。保留原话、出处和悬而未决的选择。避免声画组合暗示无依据的人物行动、拍摄日期。",
       shotFormatGuide,
+      ...(sources ? [storySourceReferenceRule] : []),
       '输出 JSON {"changes":[{"shot":镜号,"index":已有模块的index,"text":"该模块的完整新文字"}]}。补写新栏目时省略index，text带栏目名，仅新增朗读原句时标dialogue:true。原图、原声音和未涉及的文字由系统原样保留。只输出实际需要的改动；整片试读若无需再改，changes为空数组。',
     ].join("\n"),
   };

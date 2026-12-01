@@ -12,6 +12,7 @@ import { directBookStoryboardPreview } from "./directBookStoryboard";
 import { prepareBookVideoAudio } from "./bookVideoAudio";
 import { currentManuscript, versionReference, type VersionActor } from "../../shared/bookWorkflow";
 import { reuseBookMusicForStory } from "./timelineAudioEditing";
+import { syncLinkedShots } from "./bookShotSync";
 import { TRPCError } from "@trpc/server";
 import { getStoryById } from "../repositories/stories";
 import { getStoryRevision } from "./storySync";
@@ -123,7 +124,10 @@ export async function importBookStoryboard(input: Owner & { id: string; chapterI
             narration: preparedAudio.narration ? "原台词0.9倍速，保留音色并增加停顿；字幕按实际语音逐句对齐" : item.brief.narration } } : {}),
           status: "ready", revision: item.revision + 1 } : item)), input.id);
   }
-  return adoptBookVideo({ ...input, reviewedRevision: record.revision });
+  const adopted = await adoptBookVideo({ ...input, reviewedRevision: record.revision });
+  if (chapters.some(chapter => chapter.blocks.writingStyle?.some(row => row.pictureAtFrame !== undefined)))
+    await syncLinkedShots(input);
+  return adopted;
 }
 async function owned(input: Owner) {
   const story = await getStoryById(input.storyId, input.userId);

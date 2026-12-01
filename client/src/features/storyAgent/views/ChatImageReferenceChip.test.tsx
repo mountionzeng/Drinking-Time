@@ -22,7 +22,11 @@ it("opens on mouse hover or keyboard focus and keeps the preview open while the 
  m.button.onPointerEnter({pointerType:"mouse"});expect(m.setOpen).toHaveBeenLastCalledWith(true);
  m.button.onPointerLeave();m.content.onPointerEnter();vi.advanceTimersByTime(150);expect(m.setOpen).not.toHaveBeenCalledWith(false);
  m.content.onPointerLeave();vi.advanceTimersByTime(150);expect(m.setOpen).toHaveBeenLastCalledWith(false);
- m.button.onFocus();expect(m.setOpen).toHaveBeenLastCalledWith(true);
+ m.button.onFocus({currentTarget:{closest:()=>null}});expect(m.setOpen).toHaveBeenLastCalledWith(true);
+});
+it("leaves the keyframe's focus preview to the region selector",()=>{
+ render();m.button.onFocus({currentTarget:{closest:(selector:string)=>selector==='[data-cue-slot]' ? {} : null}});
+ expect(m.setOpen).not.toHaveBeenCalled();
 });
 it("previews the full original without taking keyboard focus from the draft",()=>{
  m.open=true;const html=render();expect(html.match(/src="\/api\/images\/original.png"/g)).toHaveLength(2);

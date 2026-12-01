@@ -14,6 +14,32 @@ const { createGeneratedImage, createImageSignal } = await import(
 const { markAccountImageOpened, trashMemoryStory, openedAccountImages } =
   await import("../repositories/memorySpace");
 const { findStoryPictures } = await import("./storyPictureRecall");
+it("archives the owned scan once and reads the durable text on subsequent requests", async () => {
+  const owner = 793;
+  const story = await createStory({ userId: owner, title: "渡口", body: {} });
+  const url = "/api/wechat-import/media/" + "a".repeat(64) + ".png";
+  await createGeneratedImage({ userId: owner, storyId: story.id, imageUrl: url, prompt: "扫描页《渡口》第8页" }, "user_import");
+  const read = vi.spyOn(await import("./wechatVideoImage"), "readOwnedWechatImage").mockResolvedValue(Buffer.from("scan"));
+  const ocr = vi.spyOn(await import("./bookPageOcr"), "localBookPage").mockResolvedValue({
+    text: "那年渡船由阿萍掌舵。", page: "8", textPage: true,
+  });
+  try {
+    const { storyPageReadings } = await import("./storyPictureRecall");
+    const { getStoryById } = await import("../repositories/stories");
+    const { storyMemoryMarkdown } = await import("../../shared/storyMemoryDocument");
+    const first = await storyPageReadings(owner, story.id, [url]);
+    expect(first[0]?.reading.text).toContain("阿萍掌舵");
+    const saved = (await getStoryById(story.id, owner))!.body;
+    expect(storyMemoryMarkdown(saved)).toContain("阿萍掌舵");
+    expect(await storyPageReadings(owner, story.id, [url])).toEqual(first);
+    expect(ocr).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
+    await expect(storyPageReadings(owner + 1, story.id, [url])).rejects.toThrow();
+  } finally {
+    read.mockRestore();
+    ocr.mockRestore();
+  }
+});
 afterAll(async () => {
   vi.unstubAllEnvs();
   await rm(temp, { recursive: true, force: true });

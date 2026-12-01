@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import { writingBlockOffset, type WritingBlock } from './chapterBlockTree';
 import { bookTextRangeParts, clampBookTextFocus, replaceBookTextRange, type BookTextPoint, type BookTextRange } from './bookTextRange';
 import type { TextPosition } from './moduleTextEditing';
+import { motionSourceText, motionTextOffset, motionTextPoint, selectMotionText } from './BookMotionTextEditor';
 
 /** The mirror has exactly the textarea's wrapping, including its internal scroll offset. */
 export function BookTextRangeOverlay({ text, range, style }: { text: string; range?: { start: number; end: number }; style: CSSProperties }) {
@@ -26,19 +27,35 @@ export function syncBookTextScroll(field: HTMLTextAreaElement) {
 }
 
 // A cue label can sit above its textarea. Stored selections still address the full manuscript.
-export function bookFieldStart(field: HTMLTextAreaElement) { return Number(field.dataset.bookTextStart ?? 0); }
-function fieldEnd(field: HTMLTextAreaElement) { return bookFieldStart(field) + field.value.length; }
-function nativePoint(field: HTMLTextAreaElement, anchor: boolean) {
+const fieldSelector = 'textarea[data-book-text-id],[data-book-motion-editor]';
+function isTextarea(field: HTMLElement): field is HTMLTextAreaElement { return field.dataset.bookMotionEditor === undefined; }
+function fieldText(field: HTMLElement) { return isTextarea(field) ? field.value : motionSourceText(field); }
+export function bookFieldStart(field: HTMLElement) { return Number(field.dataset.bookTextStart ?? 0); }
+function fieldEnd(field: HTMLElement) { return bookFieldStart(field) + fieldText(field).length; }
+function nativePoint(field: HTMLElement, anchor: boolean) {
+  if (!isTextarea(field)) {
+    const selection = field.ownerDocument.getSelection();
+    const node = anchor ? selection?.anchorNode : selection?.focusNode;
+    return bookFieldStart(field) + (selection && node && field.contains(node) ?
+      motionTextOffset(field, node, anchor ? selection.anchorOffset : selection.focusOffset) : 0);
+  }
   const backward = field.selectionDirection === 'backward';
   const start = anchor ? !backward : backward;
   return bookFieldStart(field) + (start ? field.selectionStart : field.selectionEnd);
 }
-export function selectBookOffsets(field: HTMLTextAreaElement, start: number, end = start) {
+export function selectBookOffsets(field: HTMLElement, start: number, end = start) {
   const prefix = bookFieldStart(field);
-  field.setSelectionRange(Math.max(0, start - prefix), Math.max(0, end - prefix));
+  if (isTextarea(field)) field.setSelectionRange(Math.max(0, start - prefix), Math.max(0, end - prefix));
+  else selectMotionText(field, start - prefix, end - prefix);
 }
 
-function characterRect(field: HTMLTextAreaElement, offset: number) {
+export function characterRect(field: HTMLElement, offset: number) {
+  if (!isTextarea(field)) {
+    const range = field.ownerDocument.createRange();
+    range.setStart(...motionTextPoint(field, offset));
+    range.setEnd(...motionTextPoint(field, offset + 1));
+    return range.getBoundingClientRect();
+  }
   const node = field.parentElement?.querySelector('[data-book-text-measure]')?.firstChild;
   if (!node) return field.getBoundingClientRect();
   const range = document.createRange();
@@ -48,8 +65,19 @@ function characterRect(field: HTMLTextAreaElement, offset: number) {
 }
 
 /** Binary search the rendered glyphs, so zoom, wrapped CJK and variable fonts agree. */
-function pointAt(field: HTMLTextAreaElement, x: number, y: number): BookTextPoint {
-  let low = 0, high = field.value.length;
+export function pointAt(field: HTMLElement, x: number, y: number): BookTextPoint {
+  if (!isTextarea(field)) {
+    const doc = field.ownerDocument;
+    const position = doc.caretPositionFromPoint?.(x, y);
+    const range = position ? null : doc.caretRangeFromPoint?.(x, y);
+    const node = position?.offsetNode ?? range?.startContainer;
+    if (node && field.contains(node)) {
+      const offset = motionTextOffset(field, node, position?.offset ?? range!.startOffset);
+      return { id: field.dataset.bookTextId!, offset: bookFieldStart(field) + offset };
+    }
+  }
+  const value = fieldText(field);
+  let low = 0, high = value.length;
   while (low < high) {
     const middle = Math.floor((low + high) / 2);
     const box = characterRect(field, middle);
@@ -57,13 +85,13 @@ function pointAt(field: HTMLTextAreaElement, x: number, y: number): BookTextPoin
     else high = middle;
   }
   // A UTF-16 surrogate pair is a single visible character.
-  if (low > 0 && /[\uDC00-\uDFFF]/.test(field.value[low] ?? '') && /[\uD800-\uDBFF]/.test(field.value[low - 1])) low++;
+  if (low > 0 && /[\uDC00-\uDFFF]/.test(value[low] ?? '') && /[\uD800-\uDBFF]/.test(value[low - 1])) low++;
   return { id: field.dataset.bookTextId!, offset: bookFieldStart(field) + low };
 }
 
-function nearestField(fields: HTMLTextAreaElement[], x: number, y: number) {
-  return fields.reduce<HTMLTextAreaElement | null>((best, field) => {
-    const distance = (item: HTMLTextAreaElement) => {
+function nearestField(fields: HTMLElement[], x: number, y: number) {
+  return fields.reduce<HTMLElement | null>((best, field) => {
+    const distance = (item: HTMLElement) => {
       const box = item.getBoundingClientRect();
       return Math.max(box.top - y, 0, y - box.bottom) * 10000 + Math.max(box.left - x, 0, x - box.right);
     };
@@ -90,7 +118,7 @@ export function useBookTextRange(options: Options) {
   const parts = useMemo(() => range ? bookTextRangeParts(options.blocks, range) : [], [options.blocks, range]);
   const byId = useMemo(() => new Map(parts.map(part => [part.id, part])), [parts]);
 
-  function fields() { return Array.from(root.current?.querySelectorAll<HTMLTextAreaElement>('textarea[data-book-text-id]') ?? []); }
+  function fields() { return Array.from(root.current?.querySelectorAll<HTMLElement>(fieldSelector) ?? []); }
   function clear(dropModules = true) {
     current.current = null; setRange(null);
     setSelectionRequest(dropModules ? [] : undefined);
@@ -195,7 +223,8 @@ export function useBookTextRange(options: Options) {
     if (options.disabled || event.button !== 0) return;
     const target = event.target as HTMLElement;
     if (target.closest('[data-book-selecting="true"]')) return;
-    const field = target.closest<HTMLTextAreaElement>('textarea[data-book-text-id]');
+    if (target.closest('[data-frame-source]')) return;
+    const field = target.closest<HTMLElement>(fieldSelector);
     if (!field) {
       if (!target.closest('button,[role="button"],[role="menu"]')) { stop(); clear(); }
       return;
@@ -216,7 +245,7 @@ export function useBookTextRange(options: Options) {
     while (scroller && !(scroller.scrollHeight > scroller.clientHeight && /(auto|scroll)/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
     drag.current = { pointer:event.pointerId,anchor,source:options.blocks,x:event.clientX,y:event.clientY,frame:0,scroller };
   }
-  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+  function onKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (options.disabled || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return false;
     const field = event.currentTarget;
     if (event.key === 'Escape' && current.current) { clear(); stop(); return false; }
@@ -262,17 +291,18 @@ export function useBookTextRange(options: Options) {
             if (adjacent) next = {id:adjacent.dataset.bookTextId!,offset:direction > 0 ? bookFieldStart(adjacent) : fieldEnd(adjacent)};
           } else if (current.current) {
             const cursor = point.offset - bookFieldStart(active);
-            const step = direction > 0 ? [...active.value.slice(cursor)][0]?.length ?? 1 : [...active.value.slice(0,cursor)].at(-1)?.length ?? 1;
+            const text = fieldText(active);
+            const step = direction > 0 ? [...text.slice(cursor)][0]?.length ?? 1 : [...text.slice(0,cursor)].at(-1)?.length ?? 1;
             next = {...point,offset:point.offset + direction * step};
           }
         } else {
           const caret = characterRect(active,Math.max(0,point.offset-bookFieldStart(active)));
-          const first = characterRect(active,0), last = characterRect(active,active.value.length);
+          const first = characterRect(active,0), last = characterRect(active,fieldText(active).length);
           const y = (caret.top + caret.bottom) / 2 + direction * parseFloat(getComputedStyle(active).lineHeight);
           if (y < first.top || y >= last.bottom) {
             const adjacent = all[index + direction];
             if (adjacent) {
-              const edge = characterRect(adjacent,direction > 0 ? 0 : adjacent.value.length);
+              const edge = characterRect(adjacent,direction > 0 ? 0 : fieldText(adjacent).length);
               next = pointAt(adjacent,caret.left,(edge.top+edge.bottom)/2);
             }
           } else if (current.current) next = pointAt(active,caret.left,y);

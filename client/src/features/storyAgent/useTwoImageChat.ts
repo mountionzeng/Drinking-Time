@@ -14,9 +14,10 @@ type Candidate = { imageId: number; imageUrl: string; index: number; warning?: s
 type Draft = {
   refs: ChatImageRef[];
   instruction: string;
-  shotId: string;
+  shotId?: string;
   shotLabel: string;
   unitCost: number;
+  requestIds?: string[];
 };
 type State = {
   scope: string;
@@ -26,15 +27,18 @@ type State = {
   adopted: number[];
   error?: string;
 };
-const storageKey = (accountId: number, storyId: number) =>
-  `dt:two-image-chat:${accountId}:${storyId}`;
+const storageKey = (accountId: number, storyId: number, book: boolean) =>
+  `dt:two-image-chat:${accountId}:${storyId}${book ? ":book" : ""}`;
 
 export function useTwoImageChat(input: {
   storyId: number | null;
   accountId: number | null;
+  book?: boolean;
   adopt: (imageId: number, shotId: string) => Promise<void>;
 }) {
   const { storyId, accountId } = input;
+  const book = Boolean(input.book);
+  const scope = `${accountId}:${storyId}${book ? ":book" : ""}`;
   const [state, setState] = useState<State | null>(null);
   const live = useRef(input);
   live.current = input;
@@ -46,27 +50,27 @@ export function useTwoImageChat(input: {
       if (sid && uid) {
         try {
           if (next)
-            localStorage.setItem(storageKey(uid, sid), JSON.stringify(next));
-          else localStorage.removeItem(storageKey(uid, sid));
+            localStorage.setItem(storageKey(uid, sid, book), JSON.stringify(next));
+          else localStorage.removeItem(storageKey(uid, sid, book));
         } catch {
           /* Keep the in-memory result. */
         }
       }
-      if (live.current.storyId === sid && live.current.accountId === uid)
+      if (live.current.storyId === sid && live.current.accountId === uid && Boolean(live.current.book) === book)
         setState(next);
     },
-    [storyId, accountId]
+    [storyId, accountId, book]
   );
   useEffect(() => {
     try {
       const raw =
         storyId && accountId
-          ? localStorage.getItem(storageKey(accountId, storyId))
+          ? localStorage.getItem(storageKey(accountId, storyId, book))
           : null;
       const parsed = raw ? (JSON.parse(raw) as State) : null;
       const saved = parsed && parsed.draft && Array.isArray(parsed.candidates) && Array.isArray(parsed.adopted) &&
         ["confirming", "generating", "done", "uncertain"].includes(parsed.status)
-        ? { ...parsed, scope: `${accountId}:${storyId}` } : null;
+        ? { ...parsed, scope } : null;
       setState(
         saved?.status === "generating"
           ? {
@@ -79,27 +83,27 @@ export function useTwoImageChat(input: {
     } catch {
       setState(null);
     }
-  }, [storyId, accountId]);
+  }, [storyId, accountId, book, scope]);
   const arm = useCallback(
     (
       refs: ChatImageRef[],
       instruction: string,
-      shotId: string,
-      shotLabel: string
+      shotId?: string,
+      shotLabel = ""
     ) => {
       if (
         !storyId ||
         !accountId ||
-        !shotId ||
+        (!book && !shotId) ||
         !instruction.trim() ||
         !refs.length ||
-        lock.current
+        lock.current || (book && state?.scope === scope && (state.status === "uncertain" || state.status === "generating"))
       )
         return false;
       const request = buildChatImageRemixRequest({ refs, instruction });
       if ("error" in request) return false;
       save({
-        scope: `${accountId}:${storyId}`,
+        scope,
         status: "confirming",
         draft: {
           refs,
@@ -107,17 +111,18 @@ export function useTwoImageChat(input: {
           shotId,
           shotLabel,
           unitCost: estimateStoryboardMaskedEditCost().estimatedCny,
+          ...(book ? {requestIds:[crypto.randomUUID(), crypto.randomUUID()]} : {}),
         },
         candidates: [],
         adopted: [],
       });
       return true;
     },
-    [accountId, storyId, save]
+    [accountId, storyId, save, scope, book, state]
   );
   const answer = useCallback(
     async (text: string): Promise<boolean> => {
-      if (!state || !storyId || !accountId || state.scope !== `${accountId}:${storyId}`) return false;
+      if (!state || !storyId || !accountId || state.scope !== scope) return false;
       const command =
         state.status === "confirming" || state.status === "done"
           ? twoImageReply(text, state.status)
@@ -128,27 +133,33 @@ export function useTwoImageChat(input: {
         return true;
       }
       if (command.kind === "confirm") {
-        if (lock.current) return true;
+        const current = () =>
+          live.current.storyId === storyId &&
+          live.current.accountId === accountId &&
+          Boolean(live.current.book) === book &&
+          storySpineStore.getState().activeStoryId === storyId;
+        if (lock.current || book && !current()) return true;
         lock.current = true;
         const { draft } = state;
         const next: State = { ...state, status: "generating" };
         save(next);
-        const current = () =>
-          live.current.storyId === storyId &&
-          live.current.accountId === accountId &&
-          storySpineStore.getState().activeStoryId === storyId;
         try {
+          const errors: string[] = [];
           const { candidates, failures } = await generateTwoImageCandidates(
             async index => {
-              const ordered = orderTwoImageReferences(draft.refs, draft.instruction);
+              // In the book tray the author can explicitly promote any selected image to be the base.
+              const ordered = book ? { refs: draft.refs, lockedBase: false } : orderTwoImageReferences(draft.refs, draft.instruction);
               const instruction = twoImageInstruction(draft.instruction, index, ordered.lockedBase);
               const request = buildChatImageRemixRequest({
                 refs: ordered.refs,
                 instruction,
               });
               if ("error" in request) throw Error(request.error);
+              const requestId = draft.requestIds?.[index];
+              if (book && !requestId) throw Error("报价已过期，请重新报价。");
               const result = await generate.mutateAsync({
                 storyId,
+                ...(book ? {bookChatImageIds:ordered.refs.map(ref => ref.imageId), shotImageRequestId:requestId} : {}),
                 conversationShotId: draft.shotId,
                 prompt: request.prompt,
                 explicitInstruction: request.explicitInstruction,
@@ -160,11 +171,25 @@ export function useTwoImageChat(input: {
                   accepted: true,
                   estimatedCny: draft.unitCost,
                 },
+              }).catch(error => {
+                errors.push(`第${index + 1}张：${error instanceof Error ? error.message : "请核对原任务。"}`);
+                throw error;
               });
-              if (result.status !== "ok" || !result.imageId || !result.imageUrl)
+              if (book && requestId && result.status !== "ok" && ("recoveryPending" in result && result.recoveryPending || "providerTaskId" in result && result.providerTaskId)) {
+                for (let attempt = 0; attempt < 15 && current(); attempt++) {
+                  await new Promise(resolve => setTimeout(resolve, 8000));
+                  if (!current()) break;
+                  const saved = await utils.client.storyAgent.recoverStoryboardImage.mutate({storyId,requestId});
+                  if (saved.status === "ok") return {index,imageId:saved.imageId,imageUrl:saved.imageUrl};
+                  if (!saved.recoveryPending) { errors.push(`第${index+1}张：${saved.error}`); break; }
+                }
+              }
+              if (result.status !== "ok" || !result.imageId || !result.imageUrl) {
+                if ("error" in result && result.error && !errors.some(e=>e.startsWith(`第${index+1}张：`))) errors.push(`第${index+1}张：${result.error}`);
                 throw Error(
                   ("error" in result && result.error) || "图片尚未返回"
                 );
+              }
               return {
                 imageId: result.imageId,
                 imageUrl: result.imageUrl,
@@ -179,7 +204,7 @@ export function useTwoImageChat(input: {
               status: candidates.length ? "done" : "uncertain",
               candidates,
               error: failures
-                ? "部分图片未返回，请先查看仓库，避免重复生成。"
+                ? errors.join(" ") || "图片尚未全部取回，请先核对原单。"
                 : candidates.find(candidate => candidate.warning)?.warning,
             },
             storyId,
@@ -192,7 +217,7 @@ export function useTwoImageChat(input: {
         }
         return true;
       }
-      if (lock.current) return true;
+      if (lock.current || !state.draft.shotId) return true;
       const chosen = command.indices.map(i =>
         state.candidates.find(candidate => candidate.index === i)
       );
@@ -229,10 +254,10 @@ export function useTwoImageChat(input: {
       }
       return true;
     },
-    [state, storyId, accountId, generate, save, utils]
+    [state, storyId, accountId, generate, save, utils, scope, book]
   );
   const revise = (text: string) => {
-    if (state?.scope !== `${accountId}:${storyId}` || state?.status !== "done" || !/(改|调整|修改|change|edit)/i.test(text))
+    if (state?.scope !== scope || state?.status !== "done" || !/(改|调整|修改|change|edit)/i.test(text))
       return false;
     const match = text.match(/(?:第\s*)?([12一二])\s*(?:张|幅|image)/i);
     if (!match) return false;
@@ -253,7 +278,25 @@ export function useTwoImageChat(input: {
     );
   };
   const dismiss = () => {
-    if (state?.status === "done" && !lock.current) save(null);
+    if (state?.status !== "generating" && !lock.current) save(null);
   };
-  return { state: state?.scope === `${accountId}:${storyId}` ? state : null, arm, answer, revise, dismiss };
+  const recover = async () => {
+    if (!book || !storyId || state?.scope !== scope || !state.draft.requestIds || lock.current) return;
+    lock.current = true;
+    try {
+      const candidates = [...state.candidates];
+      const errors: string[] = [];
+      await Promise.all(state.draft.requestIds.map(async (requestId, index) => {
+        if (candidates.some(c => c.index === index)) return;
+        try {
+          const r = await utils.client.storyAgent.recoverStoryboardImage.mutate({storyId,requestId});
+          if (r.status === "ok") candidates.push({index,imageId:r.imageId,imageUrl:r.imageUrl});
+          else errors.push(`第${index+1}张：${r.error}`);
+        } catch { errors.push(`第${index+1}张的原单暂时无法查询。`); }
+      }));
+      save({...state, candidates:candidates.sort((a,b)=>a.index-b.index), status:candidates.length ? "done" : "uncertain", error:errors.join(" ") || undefined});
+      void utils.storyAgent.storyMaterialState.invalidate({storyId});
+    } finally { lock.current = false; }
+  };
+  return { state: state?.scope === scope ? state : null, arm, answer, revise, dismiss, recover };
 }

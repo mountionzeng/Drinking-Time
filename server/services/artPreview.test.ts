@@ -62,7 +62,7 @@ it("re-quotes one failed preview, reuses its request across windows and follows 
   expect(mocks.agent).not.toHaveBeenCalled();
 });
 
-it("freezes the combined sample ceiling and only retries an already analyzed source at the warehouse price", async () => {
+it.each([false, true])("freezes the combined ceiling and quotes the image-only retry with cached analysis %s", async cached => {
   const input = await fixture();
   const reading = await import("./shotSceneReading");
   const quote = vi.spyOn(reading, "quoteSceneReading");
@@ -78,10 +78,12 @@ it("freezes the combined sample ceiling and only retries an already analyzed sou
     await patch(input.storyId, { storyboardImageTasks: [{ requestId: target.requestId, shotIdentity: `preview:${batch.id}:s2`, status: "failed", result: { status: "error", error: "test" } }] });
     const basis = await readPreviewArtBasis(input.storyId, 1);
     const retry = { ...input, failedId: target.requestId, basisKey: basis.basisKey };
-    await expect(retryPreviewPlan(retry)).rejects.toThrow("合计报价");
     const free = { ...allowance, key: "b".repeat(64), estimatedCny: 0 };
-    quote.mockResolvedValue({ ...free, cached: true, pending: false, unfinished: false, authFailed: false, observed: "blue boat", layout: undefined });
-    expect(await retryPreviewPlan(retry)).toMatchObject({ estimatedCny: .68, shots: [{ sceneAllowance: free }] });
+    if (cached) quote.mockResolvedValue({ ...free, cached: true, pending: false, unfinished: false, authFailed: false, observed: "blue boat", layout: undefined });
+    const retried = await retryPreviewPlan(retry);
+    expect(retried.estimatedCny).toBe(.68);
+    expect(retried.shots.map(s => s.stableShotId)).toEqual(["s2"]);
+    expect(retried.shots[0].sceneAllowance).toEqual(cached ? free : undefined);
     expect(mocks.agent).not.toHaveBeenCalled();
   } finally { quote.mockRestore(); }
 });
@@ -96,15 +98,17 @@ it("versions the plan with intent, authorship and one quote; replay does not inf
   expect((await getStoryById(input.storyId, 1))?.body).toMatchObject({ custom: "preserved" });
   expect(await getStoryGeneratedImages(input.storyId, 1)).toHaveLength(1);
 });
-it("validates ownership, missing baseline and model shot identities before saving", async () => {
+it("rejects inaccessible references and uses source shots if the model returns unrelated identities", async () => {
   const input = await fixture(); const foreign = await fixture(2);
   await expect(planArtPreviews({ ...input, userId: 2 })).rejects.toThrow("故事不存在");
   await expect(planArtPreviews({ ...input, imageId: foreign.imageId })).rejects.toThrow("不属于");
   await expect(planArtPreviews({ ...input, imageId: undefined })).rejects.toThrow("哪张效果图");
   expect(mocks.agent).not.toHaveBeenCalled();
   mocks.agent.mockResolvedValueOnce({ parsed: { shots: [{ stableShotId: "wrong", brief: "x", adaptation: "x" }] } });
-  await expect(planArtPreviews(input)).rejects.toThrow("编号不匹配");
-  expect(await readArtPreviews(input.storyId, 1)).toEqual([]);
+  const plan = await planArtPreviews(input);
+  expect(plan.shots.map(shot => shot.stableShotId)).toEqual(["s1", "s2"]);
+  expect(plan.shots.map(shot => shot.brief)).toEqual(["frame 1", "frame 2"]);
+  expect((await readArtPreviews(input.storyId, 1)).map(batch => batch.id)).toEqual([plan.id]);
 });
 it("uses only audible current music metadata and current dialogue, and rejects stale purchases", async () => {
   const input = await fixture();

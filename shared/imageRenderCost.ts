@@ -49,11 +49,13 @@ export const STORYBOARD_MASKED_EDIT_PROFILE = {
   quality: "high",
 } as const;
 
-export function estimateStoryboardImageCost(): StoryboardImageCostEstimate {
+export function estimateStoryboardImageCost(legnextOmniReference = false): StoryboardImageCostEstimate {
+  // Legnext V7 Fast with --oref costs 160 credits at 1000 credits/USD.
+  const unitCost = legnextOmniReference ? 0.16 : MJ_TURBO_TASK_PTC;
   return {
     currency: "CNY",
     estimatedCny:
-      Math.ceil((MJ_TURBO_TASK_PTC * REFERENCE_CNY * 100) / REFERENCE_PTC) /
+      Math.ceil((unitCost * REFERENCE_CNY * 100) / REFERENCE_PTC) /
       100,
     candidateCount: STORYBOARD_IMAGE_CANDIDATE_COUNT,
   };

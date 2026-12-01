@@ -3,6 +3,7 @@ import sharp from "sharp";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import {
+  bookMjReceiptLookup,
   editImage,
   generateDraftImage,
   generateImage,
@@ -15,6 +16,7 @@ import {
 } from "./imageGen";
 import { ENV } from "../_core/env";
 import { storagePut } from "../storage";
+import { IMAGE_RECEIPT_CANDIDATES_PENDING, IMAGE_RECEIPT_DOWNLOAD_PENDING, IMAGE_RECEIPT_LOOKUP_UNAVAILABLE } from "@shared/imageOrderAdmission";
 
 // ── Mocks ──
 
@@ -696,6 +698,100 @@ describe("generateImage", () => {
     ).toBe(false);
   });
 
+  it("aborts a stalled 302 status body within the polling budget and preserves the receipt", async () => {
+    vi.useFakeTimers();
+    try {
+      const json = vi.fn(() => new Promise(() => {}));
+      const fetcher = vi.fn().mockResolvedValue({ ok: true, status: 200, json });
+      const result = resume302MidjourneyTask("paid-receipt", { fetcher, mjPollIntervalMs: 5, mjTimeoutMs: 40 });
+      await vi.advanceTimersByTimeAsync(40);
+      await expect(result).resolves.toMatchObject({
+        status: "error", message: IMAGE_RECEIPT_LOOKUP_UNAVAILABLE,
+        providerTaskId: "paid-receipt", errorCode: "timeout_pending",
+      });
+      expect(json).toHaveBeenCalledOnce();
+      expect(fetcher).toHaveBeenCalledOnce();
+      expect(fetcher.mock.calls[0][1]).toMatchObject({ method: "GET", signal: { aborted: true } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets a slow book receipt return its completed state in one status lookup", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetcher = vi.fn().mockImplementationOnce(() => new Promise(resolve => {
+        setTimeout(() => resolve({ ok: true, status: 200, json: async () => ({
+          status: "SUCCESS", imageUrl: "https://file.302.ai/book.png",
+        }) }), 12_000);
+      })).mockResolvedValueOnce({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(18) });
+      const result = resume302MidjourneyTask("book-paid-receipt", { ...bookMjReceiptLookup, fetcher });
+      await vi.advanceTimersByTimeAsync(12_500);
+      await expect(result).resolves.toMatchObject({ status: "ok", candidates: [expect.any(Object)] });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(fetcher.mock.calls[0][0]).toMatch(/\/mj\/task\/book-paid-receipt\/fetch$/);
+      expect(fetcher.mock.calls.every(([, request]) => request.method === "GET")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { ok: false, status: 404 },
+    { ok: false, status: 503 },
+    { ok: true, status: 200, json: { status: 200 } },
+  ])("preserves the receipt when 302 cannot confirm the state ($status $json)", async response => {
+    vi.useFakeTimers();
+    try {
+      const fetcher = makeFetcher([response]);
+      const result = resume302MidjourneyTask("paid-receipt", { fetcher, mjPollIntervalMs: 5, mjTimeoutMs: 20 });
+      await vi.advanceTimersByTimeAsync(20);
+      await expect(result).resolves.toMatchObject({
+        status: "error", message: IMAGE_RECEIPT_LOOKUP_UNAVAILABLE,
+        providerTaskId: "paid-receipt", errorCode: "timeout_pending",
+      });
+      expect(fetcher.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a completed 302 task recoverable until its first candidate URL arrives", async () => {
+    const fetcher = makeFetcher([
+      { ok: true, status: 200, json: { status: "SUCCESS" } },
+      { ok: true, status: 200, json: { status: "SUCCESS", imageUrl: "https://file.302.ai/late.png" } },
+      { ok: true, status: 200, arrayBuffer: new ArrayBuffer(18) },
+    ]);
+    const options = { fetcher, mjPollIntervalMs: 1, mjTimeoutMs: TEST_MJ_TIMEOUT_MS };
+    await expect(resume302MidjourneyTask("paid-receipt", options)).resolves.toMatchObject({
+      status: "error", providerTaskId: "paid-receipt",
+      errorCode: "timeout_pending", message: IMAGE_RECEIPT_CANDIDATES_PENDING,
+    });
+    await expect(resume302MidjourneyTask("paid-receipt", options)).resolves.toMatchObject({ status: "ok", candidates: [expect.any(Object)] });
+    expect(fetcher.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
+  });
+
+  it("aborts a stalled 302 candidate body and keeps the completed task recoverable", async () => {
+    vi.useFakeTimers();
+    try {
+      const arrayBuffer = vi.fn(() => new Promise(() => {}));
+      const fetcher = vi.fn().mockResolvedValueOnce({
+        ok: true, status: 200, json: async () => ({ status: "SUCCESS", imageUrl: "https://file.302.ai/stalled.png" }),
+      }).mockResolvedValueOnce({ ok: true, status: 200, arrayBuffer });
+      const result = resume302MidjourneyTask("paid-receipt", { fetcher, mjPollIntervalMs: 5, mjTimeoutMs: 20 });
+      await vi.advanceTimersByTimeAsync(31_000);
+      await expect(result).resolves.toMatchObject({
+        status: "error", providerTaskId: "paid-receipt",
+        errorCode: "timeout_pending", message: IMAGE_RECEIPT_DOWNLOAD_PENDING,
+      });
+      expect(arrayBuffer).toHaveBeenCalledOnce();
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(fetcher.mock.calls[1][1]).toMatchObject({ method: "GET", signal: { aborted: true } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ["https://api.302ai.cn", "https://file.302.ai/result.webp?token=abc", "https://file.302ai.cn/result.webp?token=abc"],
     ["https://api.302.ai", "https://file.302.ai/result.webp", "https://file.302.ai/result.webp"],
@@ -1096,8 +1192,8 @@ describe("generateImage", () => {
     const result = await generateImage("a cat", {
       fetcher,
       provider: "midjourney",
-      mjPollIntervalMs: 5,
-      mjTimeoutMs: 1,
+      mjPollIntervalMs: 10,
+      mjTimeoutMs: 100,
     });
 
     // A poll timeout means the task was accepted and may still finish: report it in
@@ -2166,7 +2262,7 @@ describe("Midjourney 角色参考 / 风格参考（U4 跨镜头一致）", () =>
     );
   });
 
-  it("断连失败保留 cause，任务编号才不会被当成不可恢复", async () => {
+  it("下载断连仍保留原回执和已完成状态", async () => {
     const terminated = Object.assign(new Error("terminated"), {
       cause: "SocketError: other side closed",
     });
@@ -2197,10 +2293,7 @@ describe("Midjourney 角色参考 / 风格参考（U4 跨镜头一致）", () =>
 
     expect(onMidjourneyTaskAccepted).toHaveBeenCalledWith("task-terminated");
     expect(result.status).toBe("error");
-    // The bare "terminated" reads as unrecoverable; the cause is what proves
-    // this was a transport drop over an already-paid job.
-    expect(result.message).toContain("terminated");
-    expect(result.message).toContain("other side closed");
+    expect(result.message).toBe(IMAGE_RECEIPT_DOWNLOAD_PENDING);
     expect(result).toMatchObject({ providerTaskId: "task-terminated", errorCode: "timeout_pending" });
   });
 
@@ -2212,7 +2305,7 @@ describe("Midjourney 角色参考 / 风格参考（U4 跨镜头一致）", () =>
     ]);
     const result = await resume302MidjourneyTask("already-paid-task", { fetcher, mjPollIntervalMs: 1, mjTimeoutMs: TEST_MJ_TIMEOUT_MS });
     expect(result).toMatchObject({ status: "error", providerTaskId: "already-paid-task", errorCode: "timeout_pending" });
-    expect(result.message).toContain("下载暂时失败");
+    expect(result.message).toBe(IMAGE_RECEIPT_DOWNLOAD_PENDING);
     expect(fetcher.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
   });
 

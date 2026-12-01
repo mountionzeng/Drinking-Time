@@ -39,6 +39,13 @@ import {
   regenerateVisualAssetView,
 } from "../services/visualAssetCreation";
 import { proposeVisualAssetAssociations } from "../services/visualAssetAssociations";
+import {
+  describeBookOutfit, generateCharacterPortrait, quoteCharacterPortrait, readCharacterPortrait,
+  refreshCharacterPortrait, selectCharacterPortrait,
+} from "../services/bookCharacterPortrait";
+
+const portrait = z.object({storyId:z.number().int().positive(), name:z.string().trim().min(1).max(100)}).strict();
+const portraitPlan = portrait.extend({direction:z.string().trim().max(300).optional()});
 
 const mutationEnvelope = z
   .object({
@@ -123,6 +130,19 @@ function publicMutationResult(
 }
 
 export const visualAssetsRouter = router({
+  describeBookOutfit: protectedProcedure.input(z.object({storyId:z.number().int().positive(),imageId:z.number().int().positive()}).strict())
+    .mutation(({ctx,input}) => describeBookOutfit({...input,userId:ctx.user.id}).catch(routeError)),
+  characterPortrait: protectedProcedure.input(portrait).query(({ctx,input}) =>
+    readCharacterPortrait({...input,userId:ctx.user.id}).catch(routeError)),
+  quoteCharacterPortrait: protectedProcedure.input(portraitPlan).mutation(({ctx,input}) =>
+    quoteCharacterPortrait({...input,userId:ctx.user.id}).catch(routeError)),
+  generateCharacterPortrait: protectedProcedure.input(portraitPlan.extend({
+    quoteId:z.string().length(64),shareStyleThumbnail:z.boolean(),
+  })).mutation(({ctx,input}) => generateCharacterPortrait({...input,userId:ctx.user.id}).catch(routeError)),
+  refreshCharacterPortrait: protectedProcedure.input(portrait).mutation(({ctx,input}) =>
+    refreshCharacterPortrait({...input,userId:ctx.user.id}).catch(routeError)),
+  selectCharacterPortrait: protectedProcedure.input(portrait.extend({versionId:z.string().min(1).max(160)})).mutation(({ctx,input}) =>
+    selectCharacterPortrait({...input,userId:ctx.user.id}).catch(routeError)),
   read: protectedProcedure
     .input(z.object({ storyId: z.number().int().positive() }).strict())
     .query(async ({ ctx, input }) => {

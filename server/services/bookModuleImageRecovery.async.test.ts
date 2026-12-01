@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import { IMAGE_RECEIPT_LOOKUP_UNAVAILABLE } from "../../shared/imageOrderAdmission";
 const m = vi.hoisted(() => ({ resume: vi.fn(), gpt: vi.fn(), chapter: null as any }));
 vi.mock("./imageGen", async original => ({ ...await original<typeof import("./imageGen")>(), resume302MidjourneyTask: m.resume, resume302GptImageTask: m.gpt }));
 vi.mock("../repositories/chapters", async original => ({ ...await original<typeof import("../repositories/chapters")>(), getChapter: async (id: number, userId: number) => id === 11 && userId === 122 ? m.chapter : null }));
@@ -35,13 +36,19 @@ it("switch on: submit returns pending + task id at once, registers in the table,
   await runModuleImageTask({ ...scope, requestId: randomUUID() }, again);
   expect(again).not.toHaveBeenCalled(); // receipt exists → never resubmit
 });
-it("switch on: recovery fetches once, stores into the warehouse, second recovery does not duplicate", async () => {
+it("switch on: a failed lookup keeps the receipt and a later recovery stores the candidates only once", async () => {
   await runModuleImageTask(scope, async hooks => { await hooks.onPrepared!(meta); await hooks.onMidjourneyTaskAccepted("mj-turbo:t2"); return { status: "error", providerTaskId: "mj-turbo:t2" }; });
-  m.resume.mockResolvedValue({ status: "ok", imageUrl: "/api/images/a.png", candidates: [{ imageUrl: "/api/images/a.png" }, { imageUrl: "/api/images/b.png" }] });
+  m.resume.mockResolvedValueOnce({ status: "error", message: IMAGE_RECEIPT_LOOKUP_UNAVAILABLE })
+    .mockResolvedValueOnce({ status: "ok", imageUrl: "/api/images/a.png", candidates: [{ imageUrl: "/api/images/a.png" }, { imageUrl: "/api/images/b.png" }] });
+  expect(await recoverModuleImageTask(scope)).toMatchObject({ pending: true, error: IMAGE_RECEIPT_LOOKUP_UNAVAILABLE, providerTaskId: "mj-turbo:t2" });
+  expect(await readModuleImageTask(scope)).toMatchObject({ status: "accepted", error: IMAGE_RECEIPT_LOOKUP_UNAVAILABLE });
+  const generate = vi.fn();
+  await runModuleImageTask({ ...scope, requestId: randomUUID() }, generate);
+  expect(generate).not.toHaveBeenCalled();
   expect(await recoverModuleImageTask(scope)).toMatchObject({ status: "ok" });
   await recoverModuleImageTask(scope);
   expect(await getStoryGeneratedImages(scope.storyId, 122)).toHaveLength(2);
-  expect(m.resume).toHaveBeenCalledTimes(1);
+  expect(m.resume.mock.calls.map(([id]) => id)).toEqual(["mj-turbo:t2", "mj-turbo:t2"]);
 });
 it("switch on: definite failure before any receipt marks failed and allows a fresh request", async () => {
   await runModuleImageTask(scope, async hooks => { await hooks.onPrepared!(meta); hooks.onDefiniteFailure!(); return { status: "error", error: "拒绝" }; });

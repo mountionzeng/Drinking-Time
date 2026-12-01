@@ -5,6 +5,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import type { ManuscriptContent } from "../../shared/bookWorkflow";
+import { castBasis, characterReviewBasis, pictureCastKey } from "../../shared/bookCharacters";
 const compute = vi.hoisted(() => vi.fn());
 const quote = vi.hoisted(() => vi.fn());
 vi.mock("./publishingVideoStoryboard", () => ({
@@ -74,7 +75,9 @@ it("asks for material before quoting an empty story with only a video command", 
   expect(await chapters.listChapters(story.id, actor.userId, "all")).toHaveLength(0);
 });
 it("quotes a chat-only story without saving or spending, then edits and adopts the same draft", async () => {
-  const story = await createStory({ userId: actor.userId, title: "雨", body: {} });
+  const story = await createStory({ userId: actor.userId, title: "雨", body: {
+    bookPageReadings: [{ url: "/api/images/rain-page.png", label: "家访第2页", text: "父亲修过这把蓝伞。", textPage: true, page: "2" }],
+  } });
   const input = { storyId: story.id, userId: actor.userId, actor, id: randomUUID(), request: "把这个故事做成视频",
     conversation: [{ role: "user" as const, content: "爸爸把伞挪到我这边。" }] };
   quote.mockReturnValue({ fingerprint: "quoted", estimatedCny: 0.01 });
@@ -87,6 +90,7 @@ it("quotes a chat-only story without saving or spending, then edits and adopts t
   ] }] } });
   const candidate = await service.generateFilmManuscript({ ...input, quoteFingerprint: "quoted" });
   expect(candidate.status).toBe("review");
+  expect(compute.mock.calls[0][0].context.本故事MEMORY来源摘录).toContain("父亲修过这把蓝伞。");
   expect(compute.mock.calls[0][0].context).toEqual(quote.mock.calls.at(-1)![0].context);
   expect(await chapters.listChapters(story.id, actor.userId, "storyboard")).toHaveLength(0);
   expect((await chapters.listChapters(story.id, actor.userId, "text"))[0].blocks.body).toBe("爸爸把伞挪到我这边。");
@@ -156,6 +160,55 @@ async function fixture() {
   });
   return { ...owner, chapter, version };
 }
+it("saves an inline outfit reference in the confirmed character, keeps readable memory and permits removal",async()=>{
+  const {storyId,userId,version}=await fixture();
+  const foreign=await fixture();
+  const {createGeneratedImage}=await import("../repositories/images");
+  const {bookAppearanceDraft,readBookAppearanceDraft}=await import("../../shared/bookCharacters");
+  const {storyMemoryMarkdown}=await import("../../shared/storyMemoryDocument");
+  const {getStoryById}=await import("../repositories/stories");
+  const portrait=await createGeneratedImage({storyId,userId,imageUrl:"https://example.com/formal-coat.png"});
+  const elsewhere=await createGeneratedImage({storyId:foreign.storyId,userId,imageUrl:"https://example.com/foreign.png"});
+  const target={storyId,userId,versionId:version.id};
+  const doc="帽子取自[[ref:image%3A"+portrait.id+"]]，浅色布衣。";
+  const person={name:"守门人",role:"学徒",...readBookAppearanceDraft(doc)};
+  await expect(service.confirmBookCharacters({...target,expected:characterReviewBasis([]),people:[{...person,outfitReference:{imageId:elsewhere.id,offset:0}}]})).rejects.toThrow("当前故事");
+  const saved=await service.confirmBookCharacters({...target,expected:characterReviewBasis([]),people:[person]});
+  expect(bookAppearanceDraft(saved.characters[0])).toBe(doc);
+  expect(saved.characters[0].oneLiner).not.toContain("[[ref:");
+  expect(storyMemoryMarkdown((await getStoryById(storyId,userId))!.body)).toContain("装束参考 · 守门人 · 图片 #"+portrait.id);
+  const expected=characterReviewBasis(saved.characters,saved.characterReviewedVersions?.text);
+  const cleared=await service.confirmBookCharacters({...target,expected,people:[{...person,outfitReference:null}]});
+  expect(cleared.characters[0].outfitReference).toBeUndefined();
+  expect(storyMemoryMarkdown((await getStoryById(storyId,userId))!.body)).not.toContain("装束参考 · 守门人");
+});
+it("confirms only the chosen people in this story and binds them to the specified picture independently of the manuscript review", async () => {
+  const { storyId, userId, version } = await fixture();
+  const other = await fixture();
+  const owner = {storyId, userId};
+  const person = {name:"林舟", role:"船工", oneLiner:"灰白眉毛"};
+  const description = "他低头理绳。";
+  const moduleId = "mooring";
+  const blocks = {...source.blocks, manuscriptKind:"storyboard" as const, body:"渡口\n画面：他低头理绳。\n视频：镜头拉远。",
+    writingStyle:["pier",moduleId,"motion"].map((id,i) => ({id, format:i ? "text" as const : "shot" as const, parentId:i ? "pier" : null, collapsed:false}))};
+  const chapter = await chapters.insertChapter({...owner, content:{...source, blocks}});
+  const picture = {chapterId:chapter.id, moduleId, description};
+  const review = await service.confirmBookCharacters({...owner, versionId:version.id, expected:characterReviewBasis([]), people:[person]});
+  expect(review.characterReviewedVersions?.text).toEqual({versionId:version.id,names:["林舟"]});
+  const expected = characterReviewBasis(review.characters);
+  await expect(service.confirmBookCharacters({...owner, picture:{...picture,description:"旧文"}, expected, people:[]})).rejects.toThrow("描述已变化");
+  await expect(service.confirmBookCharacters({...owner, versionId:other.version.id, expected, people:[]})).rejects.toThrow("版本已变化");
+  await expect(service.confirmBookCharacters({...owner, picture, expected:characterReviewBasis([]), people:[]})).rejects.toThrow("资料已有更新");
+  await expect(service.confirmBookCharacters({...other, picture, expected:characterReviewBasis([]), people:[person]})).rejects.toThrow();
+  await service.confirmBookCharacters({...owner, picture, expected, people:[{...person,oneLiner:"白眉，蓝布衫"}]});
+  const again = await service.getBookWorkflow(owner);
+  expect(again.characters).toMatchObject([{...person,oneLiner:"白眉，蓝布衫"}]);
+  expect(again.state.pictureCast?.[pictureCastKey(chapter.id,moduleId)]).toEqual({basis:castBasis(description),names:["林舟"]});
+  const body = (await getStoryById(storyId,userId))?.body as {storyMemoryMarkdown:string};
+  expect(body.storyMemoryMarkdown).toContain("林舟，船工，白眉，蓝布衫");
+  expect((await service.getBookWorkflow(other)).characters).toEqual([]);
+  expect(compute).not.toHaveBeenCalled();
+});
 it("accepts a media reference without redundant text while retaining the original image", () => {
   const modules = generated.chapters[0].modules.map(module => ({ ...module }));
   const { text: _unused, ...mediaReference } = modules[3];
@@ -806,7 +859,9 @@ it("passes a scanned book as documented text at both quote and writing time, ret
   await service.quoteFilmManuscript(input);
   const prepared=quote.mock.calls.at(-1)![0];
   expect(prepared.context.source[0].media).toEqual([]);
-  expect(prepared.context.source[0].modules.join(" ")).toContain("同学们记录了第一朵桂花开放的日期");
+  expect(prepared.context.source[0].史料依据.join(" ")).toContain("同学们记录了第一朵桂花开放的日期");
+  expect(prepared.context.source[0].modules).toEqual(["我们在校园里观察桂花。"]);
+  expect(prepared.systemPrompt).toContain("只留在「出处与创作处理」");
   expect(prepared.systemPrompt).toContain("书页资料");
   expect(prepared.systemPrompt).toContain("书名、页码、图注和引文归查证资料");
   expect(prepared.systemPrompt).toContain("旁白用讲述者自己的口吻接住画面");
@@ -836,4 +891,60 @@ it("uses the same saved emotion beats when quoting and writing the full storyboa
   const brief = request.context.作品情绪与声画试排建议[0];
   expect(brief.beats.map((beat:{stage:string})=>beat.stage)).toEqual(["opening","ending"]);
   expect(brief.beats[0].suggestions).toMatchObject({picture:expect.any(String),video:expect.any(String),music:expect.any(String),sound:expect.any(String)});
+});
+
+it.each([
+  "整个剧本全部重来。减少书页画面，先做完整的影片分镜。",
+  "你从新给我出一个版本，我觉得这个故事性不是特别强。",
+])("directs a whole-film rewrite from the main storyboard and saves separately renderable pictures (%s)", async request => {
+  const story = await createStory({ userId: actor.userId, title: "等渡船", body: {} });
+  const owner = { storyId: story.id, userId: actor.userId };
+  const storyboard = (body: string, shotId: string) => ({ ...source.blocks, body,
+    manuscriptKind: "storyboard" as const, blockIds: [randomUUID(), randomUUID()], writingStyle: [
+      { id: shotId, parentId: null, collapsed: false, format: "shot" as const },
+      { id: randomUUID(), parentId: shotId, collapsed: false, format: "text" as const },
+    ] });
+  const opening = await chapters.insertChapter({ ...owner, content: { title: "旧开场", layout: null,
+    blocks: storyboard("照着书页读\n![图片](/api/images/old-opening.png)", randomUUID()) } });
+  await chapters.insertChapter({ ...owner, content: { title: "旧结尾", layout: null,
+    blocks: storyboard("终于抵岸\n父女走上码头。", randomUUID()) } });
+  const trial = await chapters.insertChapter({ ...owner, content: { title: "单镜试改", layout: null,
+    blocks: { ...storyboard("试拍书页\n独立候选", randomUUID()), shotTextOrigin: { trialId: "test-trial", shotId: "test-shot", source: "单镜试改", shotNo: 1 } } } });
+  const input = { ...owner, actor, id: randomUUID(), chapterId: trial.id, request, conversation: [] };
+  quote.mockReturnValue({ fingerprint: "director", estimatedCny: 0.01 });
+  await service.quoteFilmManuscript(input);
+  const priced = quote.mock.calls.at(-1)![0];
+  expect(priced.context.source.map((c: { title: string }) => c.title)).toEqual(["旧开场", "旧结尾"]);
+  expect(priced.systemPrompt).toContain("画面描述｜第 N 张");
+  expect(priced.systemPrompt).toContain("镜尾为什么切到下一镜");
+  expect(priced.systemPrompt).toContain("旧稿素材作为选用项");
+  const shot = { format: "shot", parent: null };
+  const note = (text: string) => ({ format: "text", parent: 0, text });
+  compute.mockResolvedValueOnce({ parsed: { chapters: [
+    { title: "空船", modules: [
+      { ...shot, text: "绳索绷紧" }, note("时长：6秒。用2张图。"),
+      note("画面描述｜第 1 张：父亲在码头左侧，手握松垂的系缆绳，船头在画面右侧。"),
+      note("画面描述｜第 2 张：父亲在码头左侧，双手绷紧湿绳，船头靠上画面右侧木桩。"),
+      note("视频：0–2秒低机位近景停在手上；2–5秒沿绳向右跟移，从第1张接至第2张；5–6秒撞桩声前切。"),
+      note("音效：水拍木桩，绳擦木桩的声音在切镜处接上。"),
+      note("出处与创作处理：系缆动作是创作处理。"),
+    ] },
+    { title: "抵岸", modules: [{ ...shot, text: "脚踩实地" }, note("画面描述｜第 1 张：父女站在木码头。"), note("视频：固定机位，父女走出画面后留半秒。") ] },
+  ] } });
+  const candidate = await service.generateFilmManuscript({ ...input, quoteFingerprint: "director" });
+  expect(candidate.status).toBe("review");
+  expect(compute.mock.calls[0][0]).toMatchObject({ context: priced.context, systemPrompt: priced.systemPrompt });
+  expect(candidate.chapters?.map(c => c.title)).toEqual(["空船", "抵岸"]);
+  const { numberedBookPictureSources } = await import("../../shared/bookShotActions");
+  const { bookManuscriptModules } = await import("../../shared/bookShotDocument");
+  const blocks = candidate.chapters![0].blocks;
+  const rows = bookManuscriptModules(blocks).map(({row, text}) => ({ ...row!, text }));
+  const pictures = numberedBookPictureSources(rows, rows[0].id);
+  expect(pictures.map(p => [p.number, p.prompt])).toEqual([
+    [1, "父亲在码头左侧，手握松垂的系缆绳，船头在画面右侧。"],
+    [2, "父亲在码头左侧，双手绷紧湿绳，船头靠上画面右侧木桩。"],
+  ]);
+  expect(blocks.body).toContain("2–5秒沿绳向右跟移");
+  expect(blocks.body).not.toContain("old-opening.png");
+  expect((await chapters.listChapters(story.id, actor.userId, "storyboard")).find(c => c.id === opening.id)?.blocks.body).toBe(opening.blocks.body);
 });

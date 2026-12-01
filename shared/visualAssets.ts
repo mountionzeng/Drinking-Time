@@ -130,6 +130,8 @@ export type StoryVisualAsset = {
   name: string;
   versions: VisualAssetVersion[];
   currentVersionId?: string;
+  /** One portrait explicitly chosen by the author for this character. */
+  portraitVersionId?: string;
   createdAt: number;
   updatedAt: number;
 };
@@ -138,6 +140,11 @@ export type VisualAssetVersionRef = {
   assetId: string;
   versionId: string;
 };
+
+export function selectedCharacterPortrait(asset: StoryVisualAsset) {
+  if (asset.kind !== "character" || !asset.portraitVersionId) return undefined;
+  return asset.versions.find(v => v.id === asset.portraitVersionId)?.references.find(r => r.role === "character-identity")?.imageId;
+}
 
 export type ShotVisualAssetSelection = {
   character?: VisualAssetVersionRef;
@@ -172,12 +179,15 @@ export type ShotVisualAssetBinding = ShotVisualAssetSelection & {
 
 export type VisualAssetOperationReceipt = {
   token: string;
-  kind: "analyze" | "generate_views" | "lock" | "bind" | "generate_shot";
+  kind: "analyze" | "generate_views" | "lock" | "bind" | "generate_shot" | "generate_portrait";
   status: "claimed" | "submitted" | "succeeded" | "failed" | "unknown";
   createdAt: number;
   updatedAt: number;
   providerTaskId?: string;
   inputHash?: string;
+  portraitPrompt?: string;
+  portraitProvider?: "gpt-image";
+  billingOperationId?: string;
   resultId?: string;
   error?: string;
 };
@@ -618,6 +628,8 @@ function normalizeAsset(value: unknown): StoryVisualAsset | undefined {
     name,
     versions,
     ...(currentVersion ? { currentVersionId: currentVersion.id } : {}),
+    ...(kind === "character" && versions.some(version => version.id === obj.portraitVersionId)
+      ? { portraitVersionId: String(obj.portraitVersionId) } : {}),
     createdAt: cleanTimestamp(obj.createdAt),
     updatedAt: cleanTimestamp(obj.updatedAt),
   };
@@ -744,6 +756,7 @@ function normalizeOperation(value: unknown): VisualAssetOperationReceipt | undef
   const kinds: VisualAssetOperationReceipt["kind"][] = [
     "analyze",
     "generate_views",
+    "generate_portrait",
     "lock",
     "bind",
     "generate_shot",
@@ -772,6 +785,9 @@ function normalizeOperation(value: unknown): VisualAssetOperationReceipt | undef
     updatedAt: cleanTimestamp(obj.updatedAt),
     ...(optional.providerTaskId ? { providerTaskId: optional.providerTaskId } : {}),
     ...(optional.inputHash ? { inputHash: optional.inputHash } : {}),
+    ...(obj.kind === "generate_portrait" && typeof obj.portraitPrompt === "string" ? { portraitPrompt: obj.portraitPrompt.slice(0, 3500) } : {}),
+    ...(obj.kind === "generate_portrait" && obj.portraitProvider === "gpt-image" ? {portraitProvider:"gpt-image" as const} : {}),
+    ...(obj.kind === "generate_portrait" && typeof obj.billingOperationId === "string" ? { billingOperationId: cleanId(obj.billingOperationId) } : {}),
     ...(optional.resultId ? { resultId: optional.resultId } : {}),
     ...(optional.error ? { error: optional.error } : {}),
   };
@@ -946,8 +962,9 @@ export function normalizeStoryVisualAssets(
       operationTokens.add(item.token);
       return true;
     })
-    .sort((left, right) => left.createdAt - right.createdAt)
-    .slice(-MAX_VISUAL_ASSET_OPERATION_RECEIPTS);
+    .sort((left, right) => left.createdAt - right.createdAt);
+  // Portrait receipts are the durable one-order-per-person claim, including unknown submissions.
+  const recent = new Set(operations.filter(item => item.kind !== "generate_portrait").slice(-MAX_VISUAL_ASSET_OPERATION_RECEIPTS));
   return {
     schemaVersion: STORY_VISUAL_ASSETS_SCHEMA_VERSION,
     legacyMigrationVersion:
@@ -961,6 +978,6 @@ export function normalizeStoryVisualAssets(
       assetsById.get(cleanId(recordOf(obj.defaultPet).assetId))?.versions.some(version => version.id === cleanId(recordOf(obj.defaultPet).versionId))
       ? { defaultPet: { assetId: cleanId(recordOf(obj.defaultPet).assetId), versionId: cleanId(recordOf(obj.defaultPet).versionId) } }
       : {}),
-    operations,
+    operations: operations.filter(item => item.kind === "generate_portrait" || recent.has(item)),
   };
 }

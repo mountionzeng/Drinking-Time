@@ -51,6 +51,7 @@ vi.mock("./useChapters", () => ({
 }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
+    storyAgent: { storyMaterialState: { useQuery: () => ({ data: undefined }) } },
     bookWorkflow: { get: { useQuery: () => ({ data: undefined }) }, organizeReading: {useMutation: () => ({mutateAsync: vi.fn()})} },
     creationAgent: { importStoryMaterial: { useMutation: () => ({ mutateAsync: vi.fn() }) } },
     chapterDelivery: {
@@ -78,13 +79,14 @@ vi.mock("@/lib/trpc", () => ({
         "resolveCandidate",
         "candidates",
         "versions",
+        "shotPictures",
         "sharingHistory",
       ].map(name => [
         name,
         {
           useMutation: () => ({ mutateAsync: vi.fn() }),
           useQuery: (_input: unknown, options: unknown) => {if(name === "candidates") deliveryState.candidateOptions = options; return ({
-            data: ["list", "versions", "sharingHistory"].includes(name) ? [] : { candidates: deliveryState.candidates },
+            data: ["list", "versions", "sharingHistory", "shotPictures"].includes(name) ? [] : { candidates: deliveryState.candidates },
             refetch: vi.fn(),
           }); },
         },

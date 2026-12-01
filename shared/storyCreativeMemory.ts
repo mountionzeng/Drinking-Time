@@ -1,3 +1,5 @@
+import { bookRoundRatio, isBookImageRatio } from "./bookImageFrame";
+
 /**
  * 从本故事对话里抽出对后续创作有用的决定，并让下一镜默认继承，
  * 除非用户在这一镜改了口。不算力、不写库，只做纯函数整理。
@@ -118,9 +120,10 @@ function decisionsFromUserText(
   shotNo?: number
 ): CreativeDecision[] {
   const decisions: CreativeDecision[] = [];
-  const aspectSquare = /正方形|方形|1\s*[:：]\s*1/.test(text);
-  const aspectPortrait = /9\s*[:：]\s*16/.test(text);
-  const aspectLandscape = /横屏|16\s*[:：]\s*9/.test(text);
+  const canvasRatio = bookRoundRatio(text);
+  const aspectSquare = canvasRatio === "1:1" || /(?:改|裁|调|设|用|做|恢复)[^。！？]{0,8}(?:正方形|方形)|1\s*[:：]\s*1\b/.test(text);
+  const aspectPortrait = canvasRatio === "9:16" || /9\s*[:：]\s*16\b/.test(text);
+  const aspectLandscape = canvasRatio === "16:9" || /16\s*[:：]\s*9\b/.test(text);
   if (aspectSquare)
     pushDecision(decisions, {
       kind: "aspectRatio",
@@ -145,6 +148,8 @@ function decisionsFromUserText(
       shotNo,
       sourceText: text,
     });
+  else if (canvasRatio)
+    pushDecision(decisions, { kind: "aspectRatio", value: canvasRatio, shotNo, sourceText: text });
 
   if (/竖屏短片|竖屏视频|(?:做|拍|一条).{0,12}竖屏|视频改成竖屏/.test(text))
     pushDecision(decisions, {
@@ -164,7 +169,7 @@ function decisionsFromUserText(
   const time = text.match(
     /(?:时间(?:是|改成|改成了)?|希望时间是)?[「“"]?(清晨|黎明|早晨|早上|黄昏|傍晚|夜晚|夜里|正午|下午)[」”"]?/
   );
-  if (time?.[1] && /时间|清晨|黎明|早晨|早上|黄昏|傍晚|夜晚|夜里|正午/.test(text))
+  if (time?.[1] && (/时间|画面|构图|镜|希望|改成|改为|设定|沿用|保持/u.test(text) || text === time[1]))
     pushDecision(decisions, {
       kind: "timeOfDay",
       value: time[1],
@@ -190,9 +195,7 @@ function decisionsFromUserText(
       sourceText: text,
     });
 
-  const character =
-    clauseAfter(text, /把人物改成[：:，,\s]*([^。！？\n]+)/) ||
-    clauseAfter(text, /人物改成[：:，,\s]*([^。！？\n]+)/);
+  const character = clauseAfter(text, /(?:人物|主角|角色)(?:设定)?(?:改成|换成|确定为|确认是|定为|是|不是[^。！？]{1,35}而是)[：:，,\s]*([^。！？\n]+)/);
   if (character)
     pushDecision(decisions, {
       kind: "character",
@@ -210,10 +213,10 @@ function decisionsFromUserText(
         sourceText: text,
       });
     }
-  } else if (/沿用.{0,12}画风|画风(?:改成|换成|用)/.test(text)) {
+  } else {
     const style = clauseAfter(
       text,
-      /(?:画风参考|画风)(?:改成|换成|用)[：:\s]*([^。！？，,\n]{2,40})/
+      /(?:画风参考|画风)(?:改成|换成|确定为|定为|用|是)[：:\s]*([^。！？，,\n]{2,40})/
     );
     if (style)
       pushDecision(decisions, {
@@ -227,11 +230,15 @@ function decisionsFromUserText(
 }
 
 function artStyleFromBody(body: Record<string, unknown>): CreativeDecision[] {
-  const recipe = fields(fields(body.artDirection).recipe);
+  const direction = fields(body.artDirection);
+  const locked = [fields(direction.recipe), ...rows(direction.recipeVersions)]
+    .filter(recipe => fields(recipe.system).confirmedAt)
+    .sort((a, b) => Number(b.version) - Number(a.version))[0];
+  const recipe = locked ?? fields(direction.recipe);
   const system = fields(recipe.system);
-  const name = textOf(system.name);
+  const name = textOf(system.name) || (Array.isArray(recipe.style) ? textOf(recipe.style[0]) : "");
   const intent = textOf(system.intent);
-  if (!name || fields(body.artDirection).phase === "idle") return [];
+  if (!name || (system.name && !system.confirmedAt && direction.phase !== "locked")) return [];
   return [
     {
       kind: "artStyle",
@@ -247,7 +254,32 @@ export function extractCreativeDecisions(input: {
   turns?: readonly unknown[];
 }): CreativeDecision[] {
   const body = fields(input.body);
-  const decisions = artStyleFromBody(body);
+  const decisions: CreativeDecision[] = [];
+  const artStyle = artStyleFromBody(body);
+  const direction = fields(body.artDirection);
+  const recipe = [fields(direction.recipe), ...rows(direction.recipeVersions)]
+    .filter(recipe => fields(recipe.system).confirmedAt)
+    .sort((a, b) => Number(b.version) - Number(a.version))[0] ?? fields(direction.recipe);
+  const styleAt = Number(fields(recipe.system).confirmedAt ?? recipe.updatedAt ?? 0);
+  let addArtStyle = artStyle.length > 0;
+  if (addArtStyle && !styleAt) { decisions.push(...artStyle); addArtStyle = false; }
+  const recipeRatio = fields(recipe.system).aspectRatio ?? recipe.aspectRatio;
+  if (isBookImageRatio(recipeRatio))
+    pushDecision(decisions, { kind: "aspectRatio", value: recipeRatio, sourceText: recipeRatio });
+  const characters = rows(body.characters).flatMap(character => {
+    const name = textOf(character.name);
+    const description = textOf(character.description || character.oneLiner);
+    const role = textOf(character.role);
+    const identity = character.confirmedAt
+      ? [...new Set([role, description].filter(Boolean))].join("，")
+      : description || role;
+    return name ? [[name, identity].filter(Boolean).join("，")] : [];
+  });
+  const confirmedCastAt = rows(body.characters).reduce((latest, person) => Math.max(latest, Number(person.confirmedAt) || 0), 0);
+  const addCharacters = () =>
+    pushDecision(decisions, { kind: "character", value: characters.join("；"), sourceText: characters.join("；") });
+  let pendingCast = characters.length > 0 && confirmedCastAt > 0;
+  if (characters.length && !pendingCast) addCharacters();
   const turns = [
     ...rows(body.messages),
     ...(input.turns ?? []).map(item => fields(item)),
@@ -265,19 +297,28 @@ export function extractCreativeDecisions(input: {
     if (!text) continue;
     const mentioned = mentionedShotNo(text);
     if (role !== "user" || turn.ephemeral || turn.source === "inherited-story" || turn.source === "story-context-share") continue;
-    if (mentioned) activeShot = mentioned;
     if (isNonCreativeUserTurn(text)) continue;
-    const shotNo = mentioned ?? activeShot;
+    const stamp = turn.timestamp ?? turn.createdAt;
+    const at = typeof stamp === "number" ? stamp : Date.parse(String(stamp));
+    if (addArtStyle && at > styleAt) { decisions.push(...artStyle); addArtStyle = false; }
+    if (pendingCast && at > confirmedCastAt) { addCharacters(); pendingCast = false; }
+    if (mentioned) activeShot = mentioned;
+    const shotNo = /(?:全片|整部|后续(?:镜头)?|所有镜头|默认)/u.test(text) ? undefined : mentioned ?? activeShot;
     for (const decision of decisionsFromUserText(text, shotNo)) {
       if (
         decision.kind === "artStyle" &&
         decision.value === "保留独立的全片画风参考" &&
-        decisions.some(item => item.kind === "artStyle")
+        (artStyle.length > 0 || decisions.some(item => item.kind === "artStyle"))
       )
         continue;
       decisions.push(decision);
     }
   }
+  if (addArtStyle) decisions.push(...artStyle);
+  if (pendingCast) addCharacters();
+  const ratio = fields(body.bookImageFrames).default;
+  if (isBookImageRatio(ratio))
+    pushDecision(decisions, { kind: "aspectRatio", value: ratio, sourceText: ratio });
   return decisions;
 }
 
@@ -335,6 +376,37 @@ export function inheritedAspectRatio(
   decisions: readonly CreativeDecision[]
 ): string | undefined {
   return decisions.find(decision => decision.kind === "aspectRatio")?.value;
+}
+
+export function imageCreativeDecisions(
+  decisions: readonly CreativeDecision[],
+  shot?: ShotMemoryRef,
+  instruction?: string
+) {
+  const local = shot ? inheritedDecisionsForShot(decisions.filter(decision => sameShot(decision, shot)), shot) : [];
+  const round = instruction ? decisionsFromUserText(instruction, shot?.shotNo ?? undefined) : [];
+  return filmInheritedDecisions([...filmInheritedDecisions(decisions), ...local, ...round]);
+}
+
+/** Per-round canvas changes outrank the saved per-shot and film settings. */
+export function storyImageAspectRatio(input: {
+  decisions: readonly CreativeDecision[];
+  shot?: ShotMemoryRef;
+  shotRatio?: unknown;
+  instruction?: string;
+  shotSource?: string;
+  fallback: string;
+}) {
+  return bookRoundRatio(input.instruction)
+    ?? (isBookImageRatio(input.shotRatio) ? input.shotRatio : undefined)
+    ?? bookRoundRatio(input.shotSource)
+    ?? inheritedAspectRatio(imageCreativeDecisions(input.decisions, input.shot))
+    ?? input.fallback;
+}
+
+/** A remembered pose or action only belongs to the shot where it was requested. */
+export function inheritedCharacterIdentity(value: string) {
+  return value.split(/(?:[，,；;。]|骑马|奔向|挥手|朝向|望向|走向|坐在|站在|躺在|正在|身穿|wearing\b|standing\b|sitting\b|running\b|walking\b|looking\b)/iu, 1)[0].trim();
 }
 
 /** 把尚未写进本镜要求的继承项补进提示词，已有的本镜改口不再重复。 */

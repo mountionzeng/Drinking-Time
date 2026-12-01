@@ -3,7 +3,7 @@ import { validColumnPairs } from '@shared/bookWritingStyle';
 import { readBookImage, bookImageText } from "@shared/bookImageBlock";
 import { blockAncestors, blockSubtreeEnd, canPlaceWritingSubtree, isHeading, moveWritingBlock, newWritingBlock, type BlockDrop, type WritingBlock, type BookPlacement } from './chapterBlockTree';
 import { textModuleHeight } from './imagePackModules';
-import { bookOutlineSummaries, bookOutlineExtraHeight } from './bookOutlineSummary';
+import { bookOutlineSummaries, bookOutlineExtraHeight, BOOK_SHOT_IMAGES_HEIGHT } from './bookOutlineSummary';
 
 export type { BookPlacement } from "./chapterBlockTree";
 export type BookBlockLayout = { block: WritingBlock; index: number; placement: BookPlacement; imageFactor: number; imageOriginX: number };
@@ -15,16 +15,23 @@ export const BOOK_BLOCK_INDENT = 28;
 export const bookBaseFont = (block: WritingBlock) => block.format === 'heading1' || block.format === 'scene' ? 36 : block.format === 'heading2' || block.format === 'shot' ? 32 : block.format === 'heading3' ? 28 : BOOK_BODY_FONT_SIZE;
 
 /** All paragraphs follow document order. Legacy free coordinates are retained in cache but never used for placement. */
-export function layoutBookBlocks(blocks: WritingBlock[], imageRatios: Record<string, number> = {}, pageWidth = 900, chapterIds: ReadonlySet<string> = new Set(), formulaHeights: Record<string, number> = {}, sourcePages?: ReadonlyMap<string,unknown>): BookBlockLayout[] {
+export function layoutBookBlocks(blocks: WritingBlock[], imageRatios: Record<string, number> = {}, pageWidth = 900, chapterIds: ReadonlySet<string> = new Set(), formulaHeights: Record<string, number> = {}, sourcePages?: ReadonlyMap<string,unknown>, compact?: { expandedId: string | null; stripHeight: number; hidden?: ReadonlySet<string> }): BookBlockLayout[] {
   const pairs = validColumnPairs(blocks);
   const summaries = bookOutlineSummaries(blocks);
+  const shotHeadings = new Set(blocks.filter(block => block.format === "shot").map(block => block.id));
   const result: BookBlockLayout[] = [];
   type Cursor = { page: number; bottom: number };
   function range(from: number, end: number, left: number, right: number, depth: number, cursor: Cursor, skipPair?: string): Cursor {
     let { page, bottom } = cursor;
     for (let index = from; index < end; index++) {
-      const block = blocks[index], ancestors = blockAncestors(blocks, block.id);
+      const block = blocks[index];
+      if (compact?.hidden?.has(block.id)) continue;
+      const ancestors = blockAncestors(blocks, block.id);
       if (ancestors.some(id => blocks.find(item => item.id === id)?.collapsed)) continue;
+      if (compact && block.id !== compact.expandedId && !block.columnGroup && ancestors.some(id => shotHeadings.has(id))) {
+        const still = readBookImage(block.text);
+        if (still && !still.videoUrl) continue;
+      }
       // The shot heading already displays this page as a readable, selectable source.
       const pageImage=sourcePages?.size ? readBookImage(block.text) : null;
       if (pageImage && !pageImage.videoUrl && sourcePages?.has(pageImage.url) && !block.columnGroup &&
@@ -71,6 +78,9 @@ export function layoutBookBlocks(blocks: WritingBlock[], imageRatios: Record<str
       if (!image && !readBookAudio(block.text)) height = Math.min(1104,Math.max(height,formulaHeights[block.id]??0));
       if (isHeading(block) && !(chapterIds.has(block.id) && block.format === 'heading1')) height = Math.min(1104, height + 32);
       height = Math.min(1104, height + bookOutlineExtraHeight(block, summaries.get(block.id)!));
+      if (compact && block.format === "shot" && !block.collapsed && summaries.get(block.id)?.images.length) {
+        height += compact.stripHeight - BOOK_SHOT_IMAGES_HEIGHT;
+      }
       const aspect = image && imageRatios[image.url];
       if (image && !frame && aspect && aspect > 0) {
         const croppedAspect = aspect * image.crop.width / image.crop.height;

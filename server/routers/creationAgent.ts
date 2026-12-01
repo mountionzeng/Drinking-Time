@@ -51,6 +51,8 @@ import {
   updateStoryTimeline as persistStoryTimeline,
   updateVideoTake,
 } from "../db";
+import { getStoryTimeline as readPictureTimeline } from "../repositories/timelines";
+import { reflectVideoPictures } from "../services/bookShotPictures";
 import {
   addTimelineAnchorForStory,
   applyVisualLayerActionForStory,
@@ -1984,6 +1986,12 @@ export const creationAgentRouter = router({
         };
       }
       try {
+        const shots = (story.body as { shots?: { stableShotId?: string; shotIdentity?: string; shotKey?: string; publishingVideo?: { draftShotId?: string } }[] } | null)?.shots;
+        const linked = new Set(Array.isArray(shots) ? shots
+          .filter(shot => String(shot?.publishingVideo?.draftShotId ?? "").startsWith("book-shot-"))
+          .map(shot => shot.stableShotId ?? shot.shotIdentity ?? shot.shotKey) : []);
+        const previous = linked.size ? await readPictureTimeline(input.storyId, ctx.user.id) : null;
+        const before = new Map((Array.isArray(previous?.items) ? previous.items : []).map(item => [item.stableShotId, item.referencedImageId]));
         const timeline = await persistStoryTimeline({
           recordVideoRevision: true,
           storyId: input.storyId,
@@ -1995,6 +2003,14 @@ export const creationAgentRouter = router({
           overlays: input.overlays,
           visualLayerState: input.visualLayerState,
         });
+        const changed = input.items.filter(item => linked.has(item.stableShotId) && item.referencedImageId && before.get(item.stableShotId) !== item.referencedImageId);
+        if (changed.length) {
+          try {
+            await reflectVideoPictures({ storyId: input.storyId, userId: ctx.user.id, editorName: ctx.user.name || "作者" }, changed.map(item => item.stableShotId));
+          } catch {
+            return { status: "ok" as const, timeline, pictureWarning: "剪辑线已保存。书稿也在编辑，请重新打开本镜核对当前用图。" };
+          }
+        }
         return { status: "ok" as const, timeline };
       } catch (error) {
         return {

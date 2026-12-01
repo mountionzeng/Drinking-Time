@@ -10,7 +10,7 @@ import { prepareKeyframeScan, scannedEditPlan } from "../keyframeRegionScan";
 import { ChatImageRegionHover } from "./ChatImageRegionHover";
 import { chatPictureParts, pictureRegionLabel, pictureRegionNote, withoutPictureRegionNotes, type PictureRegion } from "@shared/chatPictureRegion";
 import { InlineChatComposer, type InlineChatComposerHandle } from "./InlineChatComposer";
-import { resolveShotImageMentions } from "./shotImageNames";
+import { ShotImageNames, resolveShotImageMentions } from "./shotImageNames";
 import { composerImages } from "./imageGenerationDraft";
 import { ChatImageReferenceChip } from "./ChatImageReferenceChip";
 import { ChatPhotoPreview } from "./ChatPhotoPreview";
@@ -63,6 +63,8 @@ import { parseArtSystemChat } from "@shared/artSystemChat";
 import { parseArtPreviewChat } from "@shared/artPreview";
 import { ArtPreviewGallery } from "./ArtPreviewGallery";
 import { useVideoStartMessage } from "@/features/bookVideo/useVideoStartMessage";
+import { receiptPictureShot, useBookPictureChat } from "../useBookPictureChat";
+import { ShotPictureVersions } from "../../publishingAlbum/ShotPictureVersions";
 import { storySpineStore } from "../spine/storySpine";
 import { useBookVideoWorkspace } from "@/features/bookVideo/BookVideoWorkspace";
 import { parseSoundChat } from "@shared/soundChat";
@@ -80,6 +82,8 @@ import { answerProductionQuestion, listenForProductionTurns } from "../../publis
 import { BookMediaChat, type BookMediaChatHandle } from "@/features/publishingAlbum/BookMediaChat";
 import { useBookMediaSession } from "@/features/publishingAlbum/bookMediaSession";
 import { useBookModuleActions } from '@/features/publishingAlbum/bookModuleActions';
+import { bookPictureAddRequest, bookPictureSplitRequest } from "@shared/bookShotActions";
+import { mentionedShotNo } from "@shared/storyCreativeMemory";
 import { useBookImageCompositionSession } from '@/features/publishingAlbum/bookImageCompositionSession';
 import { type BookImageCompositionHandle } from '@/features/publishingAlbum/BookImageCompositionChat';
 import { BookImageCompositionHistory } from '@/features/publishingAlbum/BookImageCompositionHistory';
@@ -110,7 +114,7 @@ import {
 } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useTwoImageChat } from "../useTwoImageChat";
-import { rejectsBothImageCandidates, selectedImageFrameRole, twoImageReply } from "../twoImageChat";
+import { asksForTwoImageOutputs, rejectsBothImageCandidates, selectedImageFrameRole, twoImageInstruction, twoImageReply } from "../twoImageChat";
 import { formatComputeQuote } from "@shared/computeMoney";
 import { isPhotoSaveOnlyReply, PHOTO_EXTRACTION_QUESTION } from "@shared/photoExtraction";
 import { chatPhotoSubmissionAction, isVideoImageEditRequest } from "../chatMediaAttachments";
@@ -180,7 +184,7 @@ import { bookManuscriptModules } from "@shared/bookShotDocument";
 import { rememberStoryboardScenes } from "../useStoryboardScenes";
 import { isBlankShotTemplate, listsWholeStoryboard, sceneOutlineViewRequest } from "@shared/bookShotFormat";
 import { initialPurposeQuestion, isPurposeReply, requestsStoryFilm, startsCreativeConversation } from "@shared/creativeConversation";
-import { trialChatAction, trialChoice, readingComparison, comparisonIntent, comparisonPair, pictureOnlyQuestion, pictureFollowup, requestsWrittenStoryboard } from "@shared/storyboardTrial";
+import { trialChatAction, trialChoice, readingComparison, comparisonIntent, comparisonPair, pictureOnlyQuestion, pictureFollowup, requestsWrittenStoryboard, requestsWholeStoryboardRewrite } from "@shared/storyboardTrial";
 import { openReading, selectedReading } from "../../publishingDraft/readingTrialSelection";
 import { FilmVersionDraft } from "@/features/publishingDraft/FilmVersionDraft";
 import { useCreationFlowChat } from "../useCreationFlowChat";
@@ -449,6 +453,7 @@ export default function StoryAgentChat({
   const compositionHandle = useRef<BookImageCompositionHandle | null>(null);
   const bookMedia = workspaceContext !== "video" && !composition && bookMediaSource?.storyId === activeStoryId && bookMediaSource.accountId === accountId && bookMediaSource.epoch === scopeEpoch ? bookMediaSource : null;
   const bookMediaHandle = useRef<BookMediaChatHandle | null>(null);
+  const addingBookPicture = useRef(false);
   const videoSource=useBookVideoSession(state=>state.session);
   const bookVideo=videoSource?.storyId===activeStoryId&&videoSource.accountId===accountId&&videoSource.epoch===scopeEpoch?videoSource:null;
   const videoWorkspace = useBookVideoWorkspace();
@@ -482,11 +487,10 @@ export default function StoryAgentChat({
         creationEditor?.activeStoryId ?? remoteStoryId ?? null
       )
     : undefined;
-  const remix = useChatImageRemix(
-    creationEditor?.activeStoryId ?? remoteStoryId ?? null
-  );
+  const imageStoryId = workspaceContext === "book" ? activeStoryId : creationEditor?.activeStoryId ?? remoteStoryId ?? null;
+  const remix = useChatImageRemix(imageStoryId);
   const twoImages = useTwoImageChat({
-    storyId: creationEditor?.activeStoryId ?? remoteStoryId ?? null, accountId,
+    storyId: imageStoryId, accountId, book: workspaceContext === "book",
     adopt: async (imageId, targetStableShotId) => {
       if (!creationEditor) throw new Error("镜头尚未加载");
       await creationEditor.assignStoryImageToShot({ imageId, targetStableShotId });
@@ -718,6 +722,7 @@ export default function StoryAgentChat({
   const pictureReader = trpc.useUtils().storyAgent.visualUnderstanding.pictureRegion;
   const inlineInputRef = useRef<InlineChatComposerHandle>(null);
   const inlineImages = useMemo(() => creationEditor?.materialState && creationEditor.materialState.storyId === activeStoryId ? composerImages(creationEditor.materialState, language).filter(image => image.imageId) : [], [creationEditor?.materialState, activeStoryId, language]);
+  const imageNames = useMemo(() => new Map(inlineImages.map(image => [image.imageId!, image.label])), [inlineImages]);
   const localFeedback = useLocalVideoFeedback(activeStoryId, accountId, messages);
   const [openedCue,setOpenedCue]=useState<{id:string;latest:string;openedAt:number}|null>(null);
   const latestCue = useMemo(() => workspaceContext === "video" && activeStoryId ? currentCueTurn(messages, activeStoryId) : undefined, [workspaceContext, activeStoryId, messages]);
@@ -818,8 +823,10 @@ export default function StoryAgentChat({
   }, [messages,workspaceContext,bookFeedback.data,accountId,activeStoryId]);
   const startMessage = useVideoStartMessage(videoStartHost && accountId && activeStoryId &&
     creationEditor?.materialState?.storyId === activeStoryId ? `dt:video-start:${accountId}:${activeStoryId}` : null, imageHistory);
+  const pictures = useBookPictureChat(accountId, activeStoryId, workspaceContext === "book", !bookMedia && !composition, imageHistory);
   const conversationMessages = showingShotHistory && selectedChatShot && activeStoryId
-    ? shotConversationMessages(imageHistory, activeStoryId, selectedChatShot.stableShotId ?? selectedChatShot.shotIdentity ?? "", selectedChatShot) : startMessage.history;
+    ? shotConversationMessages(imageHistory, activeStoryId, selectedChatShot.stableShotId ?? selectedChatShot.shotIdentity ?? "", selectedChatShot)
+    : workspaceContext === "book" ? pictures.history : startMessage.history;
   const revisionSlots = chatRevisionSlots(conversationMessages, workspaceContext === "video" ?
     (frameImageRevisions.data ?? []).filter(revision => !showingShotHistory ||
       (revision.stableShotId === activeSelection?.stableShotId && !revision.decision && !revision.requestId.startsWith("image:"))) : []);
@@ -838,6 +845,7 @@ export default function StoryAgentChat({
   const freeConversation = !currentIntent && !hasStudioShots && !writingSession?.snapshot.draft?.length &&
     !activeSelection && !pendingMedia.length && !soundDirector.active && !bookMedia;
   const inputPlaceholder =
+    workspaceContext === "book" && remix.refs?.length ? _ui("说说从每张图取什么，以及想生成几张…") :
     freeConversation ? _ui("想聊什么？") :
     composition ? '说说这张图还想怎么改…' :
     workspaceContext === "video" && pendingMedia.some(item => item.kind === "image") ? _ui("说说图片想怎么改…") :
@@ -1021,10 +1029,8 @@ export default function StoryAgentChat({
 
   // 引用的是这个故事的图片行；换故事必须清空，否则会把上一个故事的图当参考发出去。
   useEffect(() => {
-    chatImageRefsStore
-      .getState()
-      .scopeToStory(creationEditor?.activeStoryId ?? remoteStoryId ?? null);
-  }, [creationEditor?.activeStoryId, remoteStoryId]);
+    chatImageRefsStore.getState().scopeToStory(imageStoryId);
+  }, [imageStoryId]);
 
   useEffect(() => {
     if (pendingIntentDraft?.proposal?.id !== closedIntentProposalId) {
@@ -1272,15 +1278,111 @@ export default function StoryAgentChat({
     if(view)sessionStorage.setItem(trialStorageKey,JSON.stringify(view));
     else sessionStorage.removeItem(trialStorageKey);
   };
+  const bookPair = workspaceContext === "book" ? twoImages.state : null;
+  function sameBookRefs() {
+    const basket = chatImageRefsStore.getState();
+    return bookPair && basket.storyId === activeStoryId && bookPair.draft.refs.length === basket.refs.length &&
+      bookPair.draft.refs.every((ref,i)=>ref.imageId === basket.refs[i].imageId);
+  }
+  function quoteBookPair() {
+    const basket = chatImageRefsStore.getState();
+    const words = input.trim() || (bookPair?.status === "confirming" ? bookPair.draft.instruction : "");
+    if (!words || !activeStoryId || basket.storyId !== activeStoryId || !basket.refs.length || remix.status === "pending" || remix.status === "generating") return;
+    if (twoImageInstruction(words,1).length > 2000) { toast.info(_ui("请缩短本次改图要求。")); return; }
+    if (twoImages.arm(basket.refs, words)) {
+      remix.cancel();
+      setInput("");
+      resizeAndFocusInput();
+    }
+  }
   const handleSubmit = async () => {
     draftEpoch.current++;
     const submittedInput = input;
     const filmRequest = submittedInput.trim();
-    if (workspaceContext === "book" && !pendingMedia.length && !hasInlineChatImages(filmRequest) &&
+    if (workspaceContext === "book" && !voice.isBusy && !pendingMedia.length && !isImportingMedia) {
+      const prepared = !isReplying && !composition && pictures.prepare(filmRequest);
+      if (prepared) {
+        if (prepared === "opened") {
+          if (bookPair?.status === "confirming") twoImages.dismiss();
+          if (remix.status === "confirming") remix.cancel();
+        } else resizeAndFocusInput();
+        setInput(current => current === submittedInput ? "" : current);
+        return;
+      }
+      const command = bookPair?.status === "confirming" && twoImageReply(filmRequest, "confirming");
+      if (command) {
+        if (command.kind === "confirm" && !sameBookRefs()) { toast.info(_ui("参考图已变化，请重新报价。")); return; }
+        setInput(""); void twoImages.answer(filmRequest); return;
+      }
+      const basket = chatImageRefsStore.getState();
+      const wantsPair = asksForTwoImageOutputs(filmRequest);
+      if (basket.storyId === activeStoryId && basket.refs.length && filmRequest && (wantsPair || isVideoImageEditRequest(filmRequest))) {
+        if (bookPair?.status === "generating" || bookPair?.status === "uncertain" || bookPair?.error) {
+          toast.info(_ui("请先核对这次双图任务。")); return;
+        }
+        if (wantsPair || bookPair?.status === "confirming" && !/(?:一|1)\s*[张幅]/u.test(filmRequest)) quoteBookPair();
+        else if (remix.arm(filmRequest,basket.refs)) { twoImages.dismiss(); setInput(""); resizeAndFocusInput(); }
+        return;
+      }
+    }
+    const writingToBook = workspaceContext === "book" && !pendingMedia.length && !hasInlineChatImages(filmRequest);
+    const bookSnapshot = writingToBook ? writingSession?.getSnapshot() : undefined;
+    const explicitRewrite = requestsWholeStoryboardRewrite(filmRequest);
+    const rewriteChapter = bookSnapshot?.manuscriptKind === "storyboard" &&
+      (explicitRewrite || !bookSnapshot.selection && !bookSnapshot.module?.selection) &&
+      requestsWholeStoryboardRewrite(filmRequest, true) ? Number(bookSnapshot.chapterId) || undefined : undefined;
+    const canWritePicture = writingToBook && !rewriteChapter && !composition && !voice.isBusy && !isReplying && !isImportingMedia;
+    const pictureAddition = canWritePicture && bookPictureAddRequest(filmRequest);
+    const split = canWritePicture && !/[？?]$/u.test(filmRequest) && bookPictureSplitRequest(filmRequest);
+    const picturePlan = split && split.every(Boolean)
+      ? { descriptions: split, mode: "split" as const, shotNo: mentionedShotNo(filmRequest.split(/[，。；\n]/u, 1)[0]) }
+      : pictureAddition && (!bookMedia || (pictureAddition.shotNo && pictureAddition.shotNo !== bookMedia.shotNo))
+        ? { descriptions: [pictureAddition.description], mode: "append" as const, shotNo: pictureAddition.shotNo }
+        : null;
+    if (writingToBook && !rewriteChapter && !pictureAddition && !split &&
         await answerProductionQuestion(activeStoryId, filmRequest)) {
       setInput(current => current === submittedInput ? "" : current); resizeAndFocusInput(); return;
     }
-    const frame = workspaceContext === "book" && !bookMedia && !composition && !pendingMedia.length &&
+    if (canWritePicture && !bookMedia && !pictureAddition && !split && pictures.answer(filmRequest, conversationMessages.at(-1))) {
+      setInput(current => current === submittedInput ? "" : current);
+      resizeAndFocusInput();
+      return;
+    }
+    if (picturePlan && activeStoryId) {
+      if (addingBookPicture.current) return;
+      const editor = useBookModuleActions.getState().session;
+      const scope = storySpineStore.getState();
+      if (editor?.storyId !== activeStoryId || !editor.applyPicturePlan) {
+        toast.info("请先打开这篇可编辑的书稿。");
+        return;
+      }
+      addingBookPicture.current = true;
+      try {
+        await editor.applyPicturePlan(picturePlan.descriptions, picturePlan.mode, {
+          shotNo: picturePlan.shotNo, moduleId: bookMedia?.moduleId ?? writingSession?.getSnapshot().module?.moduleId,
+        });
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "画面描述暂未保存。");
+        return;
+      } finally {
+        addingBookPicture.current = false;
+      }
+      const current = storySpineStore.getState();
+      if (current.storyScopeEpoch !== scope.storyScopeEpoch || current.accountId !== scope.accountId || current.activeStoryId !== activeStoryId) return;
+      const user: ChatMessage = { id: crypto.randomUUID(), role: "user", content: filmRequest, timestamp: Date.now() };
+      const content = picturePlan.mode === "split" ? `已把 ${picturePlan.descriptions.length} 张画面的描述写入右侧同一个镜头。`
+        : picturePlan.descriptions[0] ? "已在同一镜加了一条画面描述。现在可以分别准备这几张图。"
+        : "已在同一镜留出一条画面描述。可以在右边写下这张要交代什么。";
+      const reply: ChatMessage = { id: "reply:" + user.id, role: "assistant", content, timestamp: user.timestamp + 1 };
+      current.setMessages(rows => [...rows, user, reply]);
+      setInput(value => value === submittedInput ? "" : value);
+      void trialUtils.client.storyConversation.appendTurn.mutate({ storyId: activeStoryId,
+        userMessage: { clientMessageId: user.id, content: user.content },
+        assistantMessage: { clientMessageId: reply.id, content },
+      }).catch(() => toast.info("画面描述已写入，聊天记录暂未同步。"));
+      return;
+    }
+    const frame = workspaceContext === "book" && !rewriteChapter && !bookMedia && !composition && !pendingMedia.length &&
       !voice.isBusy && !hasInlineChatImages(filmRequest) && bookImageRatioRequest(filmRequest);
     if (frame && accountId && activeStoryId && !isReplying && !isImportingMedia) {
       const state = storySpineStore.getState();
@@ -1311,7 +1413,7 @@ export default function StoryAgentChat({
         });
       return;
     }
-    if (accountId && activeStoryId && !pendingMedia.length && !composition && !bookMedia && !voice.isBusy &&
+    if (accountId && activeStoryId && !rewriteChapter && !pendingMedia.length && !composition && !bookMedia && !voice.isBusy &&
         !isReplying && !isImportingMedia && !hasInlineChatImages(filmRequest) && asksForStoryPictures(filmRequest)) {
       const scope = storySpineStore.getState(), userId = crypto.randomUUID();
       const user: ChatMessage = {id:userId, role:"user", content:filmRequest, timestamp:Date.now()};
@@ -1328,7 +1430,7 @@ export default function StoryAgentChat({
     }
     const filmReply = isPurposeReply(filmRequest, messages) && requestsStoryFilm(messages.at(-2)?.content ?? "");
     const listShots = listsWholeStoryboard(filmRequest);
-    const wholeStory = listShots || /整个故事|整部|整本|全片|这(?:个|段)故事|书稿|whole (?:story|book)/iu.test(filmRequest);
+    const wholeStory = Boolean(rewriteChapter) || explicitRewrite || listShots || /整个故事|整部|整本|全片|这(?:个|段)故事|书稿|whole (?:story|book)/iu.test(filmRequest);
     const unscopedFilm = !pendingMedia.length && !(activeStoryId && readWarehouseChatSelection(activeStoryId)?.imageIds.length) && !hasInlineChatImages(filmRequest) && !warehouseFileChatIds(filmRequest).length &&
       !pausedFrameChat.hasManualFrame && !activeSelection?.imageId && (wholeStory || !activeSelection?.selection) &&
       !composition && !discussingBookVideo && !bookMedia && !mediaQuestion && !soundDirector.active;
@@ -1339,13 +1441,13 @@ export default function StoryAgentChat({
       const writingBoard = writingSession?.getSnapshot().manuscriptKind === "storyboard";
       const namedReading = /(?:试|看|选|打开|用|切到|切换到).{0,6}(?:结尾|版本|方案)?\s*[AB](?:版|方案|结尾|[，,。！!\s]|$)/iu.test(filmRequest);
       const compare = comparisonIntent(filmRequest);
-      const writeStoryboard = requestsWrittenStoryboard(filmRequest);
+      const writeStoryboard = Boolean(rewriteChapter) || requestsWrittenStoryboard(filmRequest);
       const pictureAsk = pictureOnlyQuestion(filmRequest);
       const pendingPicture = previousTurn?.role==="assistant" && previousTurn.id.startsWith("reading-picture:") ? previousTurn.id.split(":") : undefined;
       const previousAsk = pendingPicture && messages.find(turn=>turn.role==="user" && turn.id===pendingPicture[3]);
       const pictureAnswer = previousAsk && pictureFollowup(previousAsk.content,filmRequest);
       const action = pictureAsk || pictureAnswer ? "write" : trialChatAction(filmRequest, Boolean(reading));
-      if (onBook && !filmStarting.current && (compare || namedReading || ((action || (listShots && reading)) && (reading || writingBoard || /分镜|试读稿/.test(filmRequest))))) {
+      if (onBook && !rewriteChapter && !filmStarting.current && (compare || namedReading || ((action || (listShots && reading)) && (reading || writingBoard || /分镜|试读稿/.test(filmRequest))))) {
         filmStarting.current = true;
         try {
           const scope = storySpineStore.getState();
@@ -1447,12 +1549,22 @@ export default function StoryAgentChat({
           const scope = storySpineStore.getState();
           if (scope.accountId !== accountId || (scope.remoteStoryId ?? scope.activeStoryId) !== storyId) return;
           const user: ChatMessage = { id: crypto.randomUUID(), role: "user", timestamp: Date.now(), content: filmRequest };
-          const question = !filmReply && !confirmedIntent && !writingSession?.getSnapshot().draft.trim() &&
+          const question = !rewriteChapter && !filmReply && !confirmedIntent && !writingSession?.getSnapshot().draft.trim() &&
             !messages.some(m => m.role === "user") ? initialPurposeQuestion(filmRequest) : undefined;
           const reply: ChatMessage = question
             ? { id: crypto.randomUUID(), role: "assistant", timestamp: Date.now(), content: _ui(question) }
+            : rewriteChapter
+            ? { id: `reading-new:${rewriteChapter}:${user.id}`, role: "assistant", timestamp: user.timestamp + 1,
+                content: "整片分镜 · 生成记录", interfaceAction: true }
             : { id: (writeStoryboard ? "reading-new:" : "film-manuscript:") + user.id, role: "assistant", timestamp: Date.now(), content: _ui(writeStoryboard ? "从当前文字和聊天整理一份全片试读稿。" : "先看分镜版，确认后进入视频。"), interfaceAction: true };
           scope.setMessages(rows => [...rows, user, reply]);
+          if (rewriteChapter) void trialUtils.client.storyConversation.appendTurn.mutate({
+            storyId, userMessage: { clientMessageId: user.id, content: user.content },
+            assistantMessage: { clientMessageId: reply.id, content: reply.content },
+          }).catch(() => {
+            if (storySpineStore.getState().storyScopeEpoch === scope.storyScopeEpoch)
+              toast.info(_ui("这条制作问答保存在当前浏览器，暂未同步。"));
+          });
           setInput(""); resizeAndFocusInput();
           if (!question) { setNewFilmTurn(user.id); onOpenPublishingWorkspace?.(); }
         } catch (cause) { toast.error(cause instanceof Error ? cause.message : _ui("操作未完成，原稿已保留")); }
@@ -1504,7 +1616,7 @@ export default function StoryAgentChat({
       }
     }
     let entered = creationFlow.resolveVersionReply?.(input.trim()) ?? input.trim();
-    try { if (workspaceContext === "video") entered = resolveShotImageMentions(entered, new Map(inlineImages.map(im => [im.imageId!, im.label]))); }
+    try { if (workspaceContext === "video") entered = resolveShotImageMentions(entered, imageNames); }
     catch (error) { toast.info(error instanceof Error ? error.message : "请从仓库重新选图"); return; }
     if (canLocateFeedback && !readWarehouseChatSelection(activeStoryId)?.imageIds.length && entered && !voice.isBusy && !isImportingMedia && !hasInlineChatImages(entered)) {
       const clock = feedbackClock.begin();
@@ -2537,7 +2649,7 @@ export default function StoryAgentChat({
             <button type="button" aria-label={_ui("取消选中")} onClick={clearSelection} className="ml-auto shrink-0 rounded p-1 hover:bg-foreground/10"><X className="h-3 w-3" /></button>
           </div>) : null;
 
-  return (
+  return <ShotImageNames.Provider value={imageNames}>
     <div
       className="monitor-panel relative h-full flex flex-col"
       onDragEnter={
@@ -2835,6 +2947,10 @@ export default function StoryAgentChat({
                     }`}
                   />
                 )}
+                {(() => {
+                  const shot = pictures.atMessage(m) ?? receiptPictureShot(m, pictures.shots);
+                  return shot && <ShotPictureVersions scope={pictures.scope} shot={shot} />;
+                })()}
                 {latestCue && m.id!==cueTurn?.reply.id && m.id.startsWith("video-cues:") && m.role==="assistant" && m.selectionQuote?.storyId===activeStoryId &&
                   <button type="button" className="mb-1 text-xs underline" aria-label={"继续此视频对话："+(messages.find(row=>cueReplyId(row.id)===m.id)?.content??"").slice(0,55)}
                     onClick={()=>setOpenedCue({id:m.id,latest:latestCue.reply.id,openedAt:Date.now()})}>继续此视频对话</button>}
@@ -2846,8 +2962,9 @@ export default function StoryAgentChat({
                   const turn = messages.find(row => row.id === m.id.split(":").at(-1) && row.role === "user");
                   const original = answer ? messages.find(row=>row.id===m.id.split(":")[2] && row.role==="user") : undefined;
                   const request = turn && (answer ? original && pictureFollowup(original.content,turn.content) : turn.content);
+                  const sourceChapterId = m.id.startsWith("reading-new:") ? Number(m.id.split(":")[1]) || undefined : undefined;
                   return turn && request && <FilmVersionDraft key={`${accountId}:${scopeEpoch}:${m.id}`} storyId={(remoteStoryId ?? activeStoryId)!}
-                    writingOnly={m.id.startsWith("reading-new:")} trialBase={base} request={request} chatTurnId={turn.id} startOnOpen={newFilmTurn === turn.id}
+                    writingOnly={m.id.startsWith("reading-new:")} trialBase={base} request={request} sourceChapterId={sourceChapterId} chatTurnId={turn.id} startOnOpen={newFilmTurn === turn.id}
                     approveRef={m.id.startsWith("film-manuscript:") && lastFilmReply?.id === m.id ? approveFilm : undefined}
                     blocked={isImportingMedia || voice.isBusy} onDone={() => setNewFilmTurn(null)} />;
                 })() : m.id === startMessage.messageId ? <section aria-label={_ui("视频制作起点")}>
@@ -3438,9 +3555,34 @@ export default function StoryAgentChat({
 
         {!selectedChatShot && workspaceContext === "video" && contentEdits.statusMessage && composerActivity}
 
-        {interactionMode === "story" && workspaceContext !== "video" ? (
+        {(interactionMode === "story" || workspaceContext === "book") && workspaceContext !== "video" ? (
           <ChatImageRemixTray remix={remix} />
         ) : null}
+        {workspaceContext === "book" && remix.refs?.length >= 2 && !pendingMedia.length &&
+          (!bookPair || bookPair.status === "confirming" && (!sameBookRefs() || Boolean(input.trim())) || (bookPair.status === "done" && !bookPair.error)) &&
+          <button type="button" className="self-start rounded border px-2 py-1 text-xs disabled:opacity-50"
+            disabled={(!input.trim() && bookPair?.status !== "confirming") || voice.isBusy || isImportingMedia || remix.status === "generating" || remix.status === "pending"}
+            onClick={quoteBookPair}>{_ui("按这些参考图生成两张 · 查看报价")}</button>}
+        {bookPair && <section className="space-y-1 rounded-md border p-2 text-xs" aria-label={_ui("两张候选图")}>
+          {bookPair.status === "confirming" && <>
+            <p>{_ui("生成两张候选图")} · {formatComputeQuote(bookPair.draft.unitCost * 2)}</p>
+            <p>{bookPair.draft.refs.map((ref,i)=>(i === 0 ? _ui("图1（底图）") : _ui("图{0}",[i+1])) + " #" + ref.imageId).join(" · ")}</p>
+            <p className="whitespace-pre-wrap">{bookPair.draft.instruction}</p>
+            {(!sameBookRefs() || input.trim() && input.trim() !== bookPair.draft.instruction) && <p>{_ui("参考图或要求有变化，请重新报价。")}</p>}
+            <button type="button" className="rounded bg-primary px-2 py-1 text-primary-foreground disabled:opacity-50"
+              disabled={!sameBookRefs() || Boolean(input.trim() && input.trim() !== bookPair.draft.instruction)}
+              onClick={()=>void twoImages.answer("确认")}>{_ui("确认生成两张")}</button>
+            <button type="button" className="ml-2 underline" onClick={()=>{if (!input.trim()) setInput(bookPair.draft.instruction); twoImages.dismiss();}}>{_ui("返回修改")}</button>
+          </>}
+          {bookPair.status === "generating" && <p role="status">{_ui("正在生成两张图，你可以继续聊天。")}</p>}
+          {bookPair.candidates.length > 0 && <div className="grid grid-cols-2 gap-2">{bookPair.candidates.map(c=><figure key={c.imageId}>
+            <img src={c.imageUrl} alt={_ui("第 {0} 张",[c.index+1])} className="max-h-40 object-contain" />
+            <figcaption>{_ui("第 {0} 张",[c.index+1])} · #{c.imageId} · {_ui("已存入仓库")}</figcaption>
+          </figure>)}</div>}
+          {bookPair.error && <p role="status">{bookPair.error}</p>}
+          {(bookPair.status === "uncertain" || bookPair.status === "done" && bookPair.error) && <button type="button" className="underline" onClick={()=>void twoImages.recover()}>{_ui("查询原单")}</button>}
+          {(bookPair.status === "done" || bookPair.status === "uncertain") && <button type="button" className="ml-2 underline" onClick={twoImages.dismiss}>{_ui("收起")}</button>}
+        </section>}
         {interactionMode === "story" && imageTextResult ? (
           <article
             className="mt-1.5 rounded-md border border-border bg-background px-2.5 py-2"
@@ -3724,5 +3866,5 @@ export default function StoryAgentChat({
 
       </div>
     </div>
-  );
+  </ShotImageNames.Provider>;
 }

@@ -71,5 +71,11 @@ export function twoImageInstruction(instruction: string, index: number, lockedBa
   const placement = lockedBase
     ? "图1是当前镜头的完整画面。保留画幅、主体、界面和物件之间的相对位置、比例与构图；不要擅自裁切、平移、缩放或重新布局。其他参考图用于用户指定的造型和表情；用户明确要求的动作和位置变化优先。"
     : "按用户指定的底图和参考顺序处理；未要求的主体位置和构图保持一致。";
-  return `${instruction}\n\n请生成第 ${index + 1} 张独立完整画面。若用户描述了前后变化，第 1 张呈现开端，第 2 张呈现后续状态；否则提供不同的构图选择。${placement}不要拼贴或分格。`;
+  return `${instruction}\n\n本次只输出第 ${index + 1} 张独立成图。两张成图沿用用户指定的人物、动作和构图。如果用户分别描述了两张成图，本张采用对应的描述；如果描述了前后变化，第1张呈现开端，第2张呈现后续状态。${placement}不要拼贴或分格。`;
+}
+
+/** Count requested outputs, not the number of reference images in the sentence. */
+export function asksForTwoImageOutputs(text: string) {
+  return !/(?:不要|不想|先别|不用|暂不|别)\s*(?:再|重新)?(?:生成|出|画|渲染|做)|(?:do not|don't)\s+(?:generate|draw|make)/iu.test(text)
+    && /(?:生成|重出|再出|出图|出|画|重绘|渲染|制作|做|给我)\s*(?:新的?|另外|独立的?|出|成|这|那|各)?\s*[两二2]\s*[张幅]|(?:generate|render|make|draw)\s+(?:two|2)\s+(?:new\s+)?(?:images?|pictures?|variants?)/iu.test(text);
 }

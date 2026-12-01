@@ -1,13 +1,45 @@
 import { validWritingStyle, writingModuleTexts, type BookWritingStyle } from "@shared/bookWritingStyle";
-import { shotOutputSource } from "@shared/bookShotActions";
+import { shotOutputSource, type PictureDescriptionField } from "@shared/bookShotActions";
+import { pictureSourcePages } from "@shared/pictureSourcePages";
 import { readBookShotChapter } from "@shared/bookShotDocument";
 import type { BookShotLink } from "@shared/bookShotLinks";
+import type { WritingBlock } from "./chapterBlockTree";
 
 type PicturePart = { id: string; text: string };
 export type PictureSelection = PicturePart & {
   prompt?: string; selectionId?: string; parts?: PicturePart[];
   shotOwner?: string; sceneLink?: BookShotLink; precedingShots?: number;
 };
+
+/** Edit only the authored spans. Headings, page citations and adjacent cues keep their original module IDs. */
+export function revisePictureDescription(rows: WritingBlock[], source: PictureSelection, fields: PictureDescriptionField[], values: string[]) {
+  const index = rows.findIndex(row => row.id === source.selectionId);
+  const read = shotOutputSource(rows, index, "image", true);
+  const parts = source.parts ?? [source];
+  if (!read || (source.shotOwner && read.owner.id !== source.shotOwner) || read.prompt !== source.prompt ||
+      read.parts.length !== parts.length || !read.parts.every((p,i) => p.id === parts[i].id && p.text === parts[i].text) ||
+      JSON.stringify(read.pictureFields) !== JSON.stringify(fields))
+    throw new Error("原画面描述已变化，请重新打开。");
+  if (values.length !== fields.length) throw new Error("画面段落已变化，请重新打开。");
+  const next = [...rows];
+  // Replace from the end when two picture sections share one legacy text block.
+  for (let i = fields.length - 1; i >= 0; i--) {
+    const {id, start, value} = fields[i];
+    const at = next.findIndex(row => row.id === id);
+    const row = next[at];
+    if (start < 0 || row.text.slice(start,start+value.length) !== value) throw new Error("原画面描述已变化，请重新打开。");
+    if (value !== values[i]) next[at] = { ...row, text: row.text.slice(0,start) + values[i] + row.text.slice(start+value.length) };
+  }
+  const revised = shotOutputSource(next, index, "image", true);
+  if (!revised?.prompt || revised.parts.length !== parts.length || !revised.parts.every((p,i) => p.id === parts[i].id)
+    || revised.pictureFields?.length !== fields.length || !revised.pictureFields.every((field,i) => {
+      const value = values[i].trim();
+      return field.id === fields[i].id && field.value.trim() === value.slice(pictureSourcePages(value).leading).trim();
+    })) throw new Error("请在原段落中填写画面描述。");
+  const newParts = revised.parts.map(({id,text}) => ({id,text}));
+  return { rows: next, selection: { ...source, ...newParts[0], parts: newParts.length > 1 ? newParts : undefined,
+    prompt: revised.prompt, pictureFields: revised.pictureFields } };
+}
 type Writing = { body: string; writingStyle?: BookWritingStyle };
 
 export function matchesPictureScene(source: PictureSelection, writing: Writing) {

@@ -11,6 +11,7 @@ import { bookCropFile, bookImageEditSteps, bookCropRect, cropLabel, type BookCro
 import { bookImageWorkKey, claimBookImageQuote, reopenBookImageWork, saveBookImageWork, useBookImageWork, type BookImageWork } from "./bookImageEditWork";
 import { prepareBookImage } from "./bookImageImport";
 import { recordBookImageProgress } from "./bookImageChatProgress";
+import { bookPictureAddRequest, bookPictureSplitRequest } from "@shared/bookShotActions";
 
 export type BookMediaChatHandle = { submit(text: string): string | false };
 type Result = { imageUrl?: string; videoUrl?: string; cropped?: boolean };
@@ -30,6 +31,7 @@ export function BookMediaChat({
   const [maskVisible, setMaskVisible] = useState(true);
   const [previewLoaded, setPreviewLoaded] = useState(false);
   const [otherInstruction, setInstruction] = useState(session.motionPrompt ?? "");
+  const [picturePlan, setPicturePlan] = useState<{ descriptions: string[]; mode: "split" | "append" } | null>(null);
   const workKey = bookImageWorkKey(session);
   const savedWork = useBookImageWork(workKey);
   const work = mode === "image" && savedWork?.phase !== "dismissed" ? savedWork : null;
@@ -187,6 +189,18 @@ export function BookMediaChat({
         }
         if (!text.trim()) return false;
         if (text.length>2000) {toast.info("本次修改说明最多 2000 字，原文已留在输入框");return false;}
+        const split = mode === "image" && session.addPicturePlan && bookPictureSplitRequest(text);
+        if (split) {
+          setPicturePlan({ descriptions: split, mode: "split" });
+          setError("");
+          return `我把这一镜按顺序分成 ${split.length} 张。请核对每张要交代的画面，确认后写进同一个镜头。`;
+        }
+        const addition = mode === "image" && session.addPicturePlan && bookPictureAddRequest(text);
+        if (addition && (!addition.shotNo || addition.shotNo === session.shotNo)) {
+          setPicturePlan({ descriptions: [addition.description], mode: "append" });
+          setError("");
+          return "我给这一镜准备了一张补充画面。请确认这一张要让观众看见什么。";
+        }
         const framing = crop && /^([左右上下])[边侧面]?$/.exec(text.trim());
         const direction = framing?.[1] as CropEdge | undefined;
         const shortAnswer=crop && /^(?:一半|\d+(?:\.\d+)?(?:像素|px|%|[:：]\d+(?:\.\d+)?)|(?:只?留|保留)[左右上下][边侧面]?)$/u.test(text.trim());
@@ -275,6 +289,23 @@ export function BookMediaChat({
   const progress = work?.phase === "review" ? "待看图" : work?.phase === "sending" ? (busy || work.taskId ? "正在生成" : "等待回执") :
     work?.phase === "unknown" ? "待查回执" : work?.phase === "failed" ? "未完成" : work?.phase === "done" ? "已采用" :
     work?.phase === "crop" ? "待裁切后处理" : "待确认";
+  if (picturePlan) return <section className="my-1 space-y-2 rounded-lg border p-2 text-xs" aria-label={_ui("同镜多张图")}>
+    {picturePlan.descriptions.map((description, index) => <label key={index} className="block">
+      {picturePlan.mode === "append" ? _ui("补充画面") : _ui("第 {0} 张画面", [index + 1])}
+      <textarea className="mt-1 block w-full rounded border bg-transparent p-1" maxLength={2000}
+        value={description} disabled={busy}
+        onChange={event => setPicturePlan(plan => plan && ({ ...plan,
+          descriptions: plan.descriptions.map((row, i) => i === index ? event.target.value : row) }))} />
+    </label>)}
+    {error && <p role="alert">{_ui(error)}</p>}
+    <button type="button" className={button} disabled={busy || picturePlan.descriptions.some(text => !text.trim())}
+      onClick={() => void run(async () => {
+        await latestSession.current.addPicturePlan!(picturePlan.descriptions, picturePlan.mode);
+        setPicturePlan(null);
+        useBookMediaSession.getState().setSession(null);
+      })}>{_ui("加入本镜画面描述")}</button>
+    <button type="button" className={button} disabled={busy} onClick={() => setPicturePlan(null)}>{_ui("取消")}</button>
+  </section>;
   return (
     <section
       className="my-1 min-h-24 max-h-[40vh] overflow-y-auto space-y-2 rounded-lg border p-2"

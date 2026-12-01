@@ -11,6 +11,7 @@ export type BookModuleActions = {
   convert(id: string, kind: "image" | "music"): void;
   merge(ids: string[]): void;
   composeImage?(instruction?: string, ids?: string[]): Promise<void>;
+  applyPicturePlan?(descriptions: string[], mode: "split" | "append", target: { moduleId?: string; shotNo?: number }): Promise<void>;
   resumeImageComposition?(task: import('@shared/bookModuleImageTask').BookModuleImageTask): Promise<void>;
   captureRewrite?(module: LayoutModuleContext): BookRewriteTarget | undefined;
   chapterDocument?: { body: string; blocks: import('./chapterBlockTree').WritingBlock[]; chapterId: string };

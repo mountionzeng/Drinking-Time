@@ -1,18 +1,38 @@
-import { readBookShotChapter } from "../../shared/bookShotDocument";
+import { randomUUID } from "node:crypto";
+import { TRPCError } from "@trpc/server";
+import { readBookShotChapter, shotDirections, shotMediaDirections, type BookShotChapter } from "../../shared/bookShotDocument";
+import { numberedBookPictureSources, shotActionHeading } from "../../shared/bookShotActions";
+import { bookImageText, readBookImage } from "../../shared/bookImageBlock";
+import { chapterPackageBlockId } from "../../shared/chapterPackage";
+import { realignBlockIds } from "../../shared/chapterStore";
+import { normalizeWritingColumns } from "../../shared/bookWritingStyle";
+import { readProductionSeconds } from "../../shared/bookShotProduction";
+import { frameVersionName, keyframesByImage } from "../../shared/storyKeyframes";
+import { buildTimelineLayout, durationFramesForItem } from "../../shared/timelineLayout";
+import { STORY_TIMELINE_FPS, timelineImageClipStartFrame } from "../../shared/storyMaterial";
 import { moduleImageTasks } from "../repositories/bookModuleImageTasks";
-import { listChapters } from "../repositories/chapters";
+import { getChapter, listChapters, saveChapterContent } from "../repositories/chapters";
 import { getImageTaskStore } from "../repositories/imageGenerationTasks";
 import { getStoryById } from "../repositories/stories";
 import { jsonRecord } from "../repositories/storyValues";
 import { getStoryMaterialState } from "./storyMaterials";
+import { updateStoryTimeline } from "../repositories/timelines";
+import { adoptedBookPictureChanges } from "./bookPictureVersions";
+import { checkBookFrameTimes } from "./bookFrameClips";
+import { resolveImageAvailability } from "./imageAssets";
+import { syncLinkedShots } from "./bookShotSync";
+
+type Scope = { storyId: number; userId: number };
+const missing = () => new TRPCError({ code: "NOT_FOUND", message: "找不到本镜的图片。" });
+const conflict = () => new TRPCError({ code: "CONFLICT", message: "镜头或用图已有更新，请重新查看图片版本。" });
 
 /** Only explicit shot links, page images and owned book receipts establish membership. */
-export async function bookShotPictures(scope: { storyId: number; userId: number }) {
+async function pictureCatalog(scope: Scope) {
   const { storyId, userId } = scope;
   const story = await getStoryById(storyId, userId);
-  if (!story) throw new Error("无法读取本故事。");
+  if (!story) throw missing();
   const chapters = (await listChapters(storyId, userId, "storyboard")).filter(c => !c.blocks.shotTextOrigin);
-  if (!chapters.length) return [];
+  if (!chapters.length) return { rows: [], timeline: undefined };
   const [material, stored] = await Promise.all([
     getStoryMaterialState(storyId, userId),
     getImageTaskStore().then(store => store.listBookResults(userId, storyId)),
@@ -22,25 +42,364 @@ export async function bookShotPictures(scope: { storyId: number; userId: number 
   const links = (Array.isArray(body.shots) ? body.shots : []).map(jsonRecord);
   const tasks = [...moduleImageTasks(body).filter(t => t.status === "succeeded" && !t.composition), ...stored];
   const archive = (material.warehouseImages ?? []).filter(i => i.availability !== "missing" && i.status !== "rejected");
-  return chapters.flatMap(chapter => readBookShotChapter(chapter).shots.map(shot => {
+  const frames = keyframesByImage(material.keyframeFamilies);
+  const layout = new Map(buildTimelineLayout(material.timeline.items).map(row => [row.item.stableShotId, row]));
+  const baselines = jsonRecord(body.bookShotSourceHashes);
+  const rows = chapters.flatMap(chapter => {
+    const document = readBookShotChapter(chapter);
+    const rows = (chapter.blocks.writingStyle ?? []).map((row, index) => ({ ...row, text: document.texts[index] ?? "" }));
+    return document.shots.map(shot => {
     const linked = links.filter(row => jsonRecord(row.publishingVideo).draftShotId === shot.id);
     const link = linked.length === 1 ? linked[0] : undefined;
     const stableId = link && (link.stableShotId ?? link.shotIdentity ?? link.shotKey);
     const video = material.shots.find(s => s.stableShotId === stableId);
-    const pages = shot.images.filter(i => !i.videoUrl).map(i => i.url);
+    const stills = shot.images.filter(i => !i.videoUrl);
+    const pages = stills.map(i => i.url);
     const currentUrl = video?.currentImage?.imageUrl ?? pages[0];
     const sourceIds = new Set(shot.sourceModuleIds);
     const imageIds = new Set(video?.imageVersions.map(i => i.id));
+    const pictureSources = new Map<number, Set<string>>();
     for (const task of tasks) {
       if (task.chapterId !== chapter.id) continue;
       if (task.shotModuleId ? task.shotModuleId !== shot.moduleId : !sourceIds.has(chapter.id + ":" + task.moduleId)) continue;
-      for (const c of task.candidates ?? []) imageIds.add(c.imageId);
+      for (const c of task.candidates ?? []) {
+        imageIds.add(c.imageId);
+        if (!task.moduleId) continue;
+        const sources = pictureSources.get(c.imageId) ?? new Set<string>();
+        sources.add(task.moduleId);
+        pictureSources.set(c.imageId, sources);
+      }
     }
-    const choices = archive.filter(i => imageIds.has(i.id) || pages.includes(i.imageUrl) || i.imageUrl === currentUrl).map(i => ({
-      id: i.id, url: i.imageUrl, name: "#" + i.id,
-      status: i.imageUrl === currentUrl ? "current" as const : pages.includes(i.imageUrl) ? "page" as const : "candidate" as const,
-    }));
+    for (const image of archive) {
+      if (!pages.includes(image.imageUrl) && image.imageUrl !== currentUrl && !imageIds.has(image.id)) continue;
+      for (const revision of frames.get(image.id)?.versions ?? []) imageIds.add(revision);
+    }
+    const choices = archive.filter(i => imageIds.has(i.id) || pages.includes(i.imageUrl) || i.imageUrl === currentUrl).map(i => {
+      const frame = frames.get(i.id);
+      return {
+        id: i.id, url: i.imageUrl, name: frame ? frameVersionName(frame, i.id) : "#" + i.id,
+        ...(pictureSources.has(i.id) ? { sourceModuleIds: [...pictureSources.get(i.id)!] } : {}),
+        status: i.imageUrl === currentUrl ? "current" as const : pages.includes(i.imageUrl) ? "page" as const
+          : frame && frame.latestImageId !== i.id ? "previous" as const : "candidate" as const,
+      };
+    });
+    const plan = numberedBookPictureSources(rows, shot.moduleId).map(picture => {
+      const partIds = new Set([picture.moduleId, ...picture.parts.map(part => part.id)]);
+      const anchor = rows.findLastIndex(row => partIds.has(row.id));
+      const isLegacyFirst = picture.number === 1 && !/[｜|]\s*第\s*1\s*张/u.test(picture.label);
+      let adopted = isLegacyFirst && rows.slice(0, anchor + 1).some(row => row.parentId === shot.moduleId && Boolean(readBookImage(row.text)?.url));
+      for (const row of rows.slice(anchor + 1)) {
+        if (row.parentId !== shot.moduleId || shotActionHeading(row.text)) break;
+        const image = readBookImage(row.text);
+        if (image && !image.videoUrl) { adopted = true; break; }
+      }
+      const hasCandidates = tasks.some(task => task.chapterId === chapter.id && task.moduleId != null && partIds.has(task.moduleId)
+        && task.candidates.some(candidate => choices.some(image => image.id === candidate.imageId)));
+      return { number: picture.number, adopted, hasCandidates };
+    });
+    const videoRow = video && layout.get(video.stableShotId);
+    const appliedOffsets = jsonRecord(jsonRecord(video && baselines[video.stableShotId]).pictureOffsets);
+    const seconds = readProductionSeconds(shot.notes.split("\n"));
+    const durationFrames = videoRow ? durationFramesForItem(videoRow.item)
+      : seconds ? Math.round(seconds * STORY_TIMELINE_FPS) : undefined;
+    const placements = stills.map(image => {
+      const choice = choices.find(candidate => candidate.url === image.url);
+      const clip = videoRow?.item.imageClips?.find(candidate => candidate.id === "book-frame:" + image.moduleId && candidate.imageId === choice?.id);
+      return {
+        blockId: image.moduleId, url: image.url, imageId: choice?.id, name: choice?.name, authoredAtFrame: image.atFrame,
+        atFrame: clip && videoRow ? timelineImageClipStartFrame(clip, videoRow.startFrame) - videoRow.startFrame
+          : videoRow && appliedOffsets[image.moduleId] === image.atFrame ? undefined : image.atFrame,
+      };
+    });
     return { chapterId: chapter.id, moduleId: shot.moduleId, videoShotId: video?.stableShotId, title: shot.title,
-      pageUrl: pages[0], currentUrl, hasVideo: Boolean(video?.currentVideo), choices };
-  }));
+      revision: chapter.version, timelineVersion: video ? material.timeline.version : undefined, durationFrames, placements,
+      picture: shotMediaDirections(shotDirections(shot.notes), "").picture, pageUrl: pages[0], currentUrl,
+      hasVideo: Boolean(video?.currentVideo), choices, ...(plan.length ? { plan } : {}) };
+    });
+  });
+  return { rows, timeline: material.timeline };
+}
+
+export async function bookShotPictures(scope: Scope) {
+  return (await pictureCatalog(scope)).rows;
+}
+
+export async function validateBookPlacementDraft(scope: Scope, chapter: BookShotChapter, previous?: BookShotChapter) {
+  const style = chapter.blocks.writingStyle;
+  if (!style?.some(row=>row.format==="shot" || row.pictureAtFrame!==undefined)) return;
+  const draft = readBookShotChapter(chapter);
+  const durations = new Map(previous ? readBookShotChapter(previous).shots.map(s=>[s.id,readProductionSeconds([s.notes])]) : []);
+  const retimed = draft.shots.filter(s=>previous && durations.has(s.id) && readProductionSeconds([s.notes]) !== durations.get(s.id));
+  const timedPictures = style.some(row=>row.pictureAtFrame!==undefined);
+  if (!retimed.length && !timedPictures) return;
+  const {rows,timeline} = await pictureCatalog(scope);
+  const layout = buildTimelineLayout(timeline?.items ?? []);
+  for (const shot of retimed) {
+    const seconds = readProductionSeconds([shot.notes]);
+    if (!seconds) continue;
+    const id = rows.find(r=>r.chapterId===chapter.id && r.moduleId===shot.moduleId)?.videoShotId;
+    const row = layout.find(r=>r.item.stableShotId===id);
+    if (row?.item.anchors?.some(a=>a.timelineFrame >= row.startFrame + Math.round(seconds*STORY_TIMELINE_FPS)))
+      throw new TRPCError({code:"BAD_REQUEST",message:"新时长会越过本镜的位置锚点，请先移动锚点。"});
+  }
+  const stills = new Set(draft.shots.flatMap(shot=>shot.images.filter(i=>!i.videoUrl).map(i=>i.moduleId)));
+  if (style.some(row=>row.pictureAtFrame!==undefined && !stills.has(row.id)))
+    throw new TRPCError({code:"BAD_REQUEST",message:"出场时间需要绑定到本镜的一张图片。"});
+  for (const shot of draft.shots) {
+    const timed = shot.images.filter(i=>i.atFrame!==undefined);
+    if (!timed.length) continue;
+    const live = rows.find(r=>r.chapterId===chapter.id && r.moduleId===shot.moduleId);
+    const bookSeconds = readProductionSeconds(shot.notes.split("\n"));
+    const duration = bookSeconds && retimed.some(s=>s.id===shot.id) ? Math.round(bookSeconds*STORY_TIMELINE_FPS) : live?.durationFrames ?? (bookSeconds ? Math.round(bookSeconds*STORY_TIMELINE_FPS) : undefined);
+    checkBookFrameTimes(timed.map(i=>i.atFrame!),duration);
+  }
+}
+
+type PlacementAction = { kind:"remove"; blockId:string } | {kind:"time"; blockId:string; atFrame:number | null} | {kind:"append"; imageId:number} | {kind:"replace"; blockId:string; imageId:number};
+export async function editBookShotPlacement(input: Scope & {chapterId:number; moduleId:string; expectedVersion:number; editorName:string; action:PlacementAction}) {
+  const {action} = input;
+  const chapter = await getChapter(input.chapterId,input.userId);
+  if (!chapter || chapter.storyId !== input.storyId || chapter.blocks.manuscriptArchived) throw missing();
+  if (chapter.version !== input.expectedVersion) throw conflict();
+  const {rows} = await pictureCatalog(input);
+  const shot = rows.find(r => r.chapterId === input.chapterId && r.moduleId === input.moduleId);
+  if (!shot || shot.revision !== input.expectedVersion) throw conflict();
+  const doc = readBookShotChapter(chapter);
+  const style = [...chapter.blocks.writingStyle!], texts = [...doc.texts];
+  if (action.kind === "append") {
+    const choice = shot.choices.find(c => c.id === action.imageId);
+    if (!choice || await resolveImageAvailability(choice.url) === "missing") throw missing();
+    const at = style.findLastIndex(r => doc.nodes.get(r.id)?.shot === input.moduleId) + 1;
+    style.splice(at,0,{id:randomUUID(), parentId:input.moduleId, format:"text", collapsed:false});
+    texts.splice(at,0,bookImageText(choice.url));
+  } else {
+    if (!shot.placements.some(p => p.blockId === action.blockId)) throw missing();
+    const i = style.findIndex(r => r.id === action.blockId);
+    if (action.kind === "remove") { style.splice(i,1); texts.splice(i,1); }
+    else if (action.kind === "replace") {
+      const choice = shot.choices.find(c=>c.id===action.imageId);
+      if (!choice || await resolveImageAvailability(choice.url)==="missing") throw missing();
+      const previous = readBookImage(texts[i]);
+      texts[i] = bookImageText(choice.url, undefined, previous?.scale, previous?.frame);
+    }
+    else {
+      if (action.atFrame !== null && !shot.placements.find(p=>p.blockId===action.blockId)?.imageId)
+        throw new TRPCError({code:"BAD_REQUEST",message:"请先将这张图加入本镜素材，再设置出场时间。"});
+      if (action.atFrame !== null && (shot.durationFrames !== undefined && action.atFrame >= shot.durationFrames ||
+          shot.placements.some(p => p.blockId !== action.blockId && p.atFrame === action.atFrame)))
+        throw new TRPCError({code:"BAD_REQUEST",message:"请在镜头时长内选择一个空的时间点。"});
+      style[i] = {...style[i],pictureAtFrame:action.atFrame ?? undefined};
+    }
+  }
+  const body = texts.join("\n");
+  if (body.length > 200000 || style.length > 20000) throw new TRPCError({code:"BAD_REQUEST",message:"章节已达长度上限。"});
+  const writingStyle = normalizeWritingColumns(style);
+  const blocks = {...chapter.blocks, body, writingStyle, draftMirror:undefined,
+    blockIds:realignBlockIds(chapter.blocks.body,chapter.blocks.blockIds,body,()=>chapterPackageBlockId(["book-picture",randomUUID()]),chapter.blocks.writingStyle,writingStyle),
+    attribution:{...chapter.blocks.attribution, action:"edited" as const, editorName:input.editorName,editedAt:Date.now(),changeNote:"更新本镜关键帧"} };
+  await validateBookPlacementDraft(input, { id: chapter.id, blocks }, chapter);
+  const saved = await saveChapterContent({id:chapter.id,userId:input.userId,expectedVersion:chapter.version,content:{blocks},reason:"edit",
+    bookImageRevisions: await adoptedBookPictureChanges(input.storyId, input.userId, chapter.blocks, blocks)});
+  await syncLinkedShots(input, chapter);
+  return {version:saved.version};
+}
+
+/** Update just the primary still in the editable chapter. Other illustrations and saved editions keep their content. */
+export async function writeBookShotPicture(
+  input: Scope & {
+    chapterId: number;
+    moduleId: string;
+    url: string;
+    expectedVersion: number;
+    editorName: string;
+  }
+) {
+  const chapter = await getChapter(input.chapterId, input.userId);
+  if (
+    !chapter ||
+    chapter.storyId !== input.storyId ||
+    chapter.blocks.manuscriptArchived
+  )
+    throw missing();
+  const doc = readBookShotChapter(chapter);
+  if (!doc.shots.some(s => s.moduleId === input.moduleId)) throw missing();
+  const style = [...chapter.blocks.writingStyle!],
+    texts = [...doc.texts];
+  const index = style.findIndex(
+    (row, i) =>
+      doc.nodes.get(row.id)?.shot === input.moduleId &&
+      readBookImage(texts[i]) &&
+      !readBookImage(texts[i])!.videoUrl
+  );
+  const source = index >= 0 ? readBookImage(texts[index]) : null;
+  if (source?.url === input.url) return { version: chapter.version };
+  if (chapter.version !== input.expectedVersion) throw conflict();
+  const other = style.findIndex(
+    (row, i) =>
+      i !== index &&
+      doc.nodes.get(row.id)?.shot === input.moduleId &&
+      readBookImage(texts[i])?.url === input.url &&
+      !readBookImage(texts[i])?.videoUrl
+  );
+  if (index >= 0) {
+    if (other >= 0) [texts[index], texts[other]] = [texts[other], texts[index]];
+    else
+      texts[index] = bookImageText(
+        input.url,
+        undefined,
+        source?.scale,
+        source?.frame
+      );
+  } else {
+    const at = style.findIndex(r => r.id === input.moduleId) + 1;
+    style.splice(at, 0, {
+      id: randomUUID(),
+      parentId: input.moduleId,
+      format: "text",
+      collapsed: false,
+    });
+    texts.splice(at, 0, bookImageText(input.url));
+  }
+  const body = texts.join("\n");
+  if (body.length > 200000 || style.length > 20000)
+    throw new TRPCError({ code: "BAD_REQUEST", message: "章节已达长度上限。" });
+  const blocks = {
+    ...chapter.blocks,
+    body,
+    writingStyle: style,
+    draftMirror: undefined,
+    blockIds: realignBlockIds(
+      chapter.blocks.body,
+      chapter.blocks.blockIds,
+      body,
+      () => chapterPackageBlockId(["book-picture", randomUUID()]),
+      chapter.blocks.writingStyle,
+      style
+    ),
+    attribution: {
+      ...chapter.blocks.attribution,
+      action: "edited" as const,
+      editorName: input.editorName,
+      editedAt: Date.now(),
+      changeNote: "选择本镜图片",
+    },
+  };
+  const saved = await saveChapterContent({
+    id: chapter.id,
+    userId: input.userId,
+    expectedVersion: chapter.version,
+    content: { blocks },
+    reason: "edit",
+    bookImageRevisions: await adoptedBookPictureChanges(input.storyId, input.userId, chapter.blocks, blocks),
+  });
+  if (style.some(row => row.pictureAtFrame !== undefined)) await syncLinkedShots(input);
+  return { version: saved.version };
+}
+
+type BookSelection = Scope & {
+  chapterId: number;
+  moduleId: string;
+  imageId: number;
+  expectedVersion: number;
+  timelineVersion?: number;
+  editorName: string;
+};
+type Catalog = Awaited<ReturnType<typeof pictureCatalog>>;
+async function saveChoice(
+  input: BookSelection,
+  shot: Catalog["rows"][number] | undefined,
+  timeline: Catalog["timeline"]
+) {
+  const choice = shot?.choices.find(i => i.id === input.imageId);
+  if (
+    !shot ||
+    !choice ||
+    (await resolveImageAvailability(choice.url)) === "missing"
+  )
+    throw missing();
+  const item = shot.videoShotId
+    ? timeline?.items.find(i => i.stableShotId === shot.videoShotId)
+    : undefined;
+  const selected = shot.videoShotId
+    ? item?.referencedImageId === choice.id
+    : choice.status === "current";
+  if (selected && shot.pageUrl === choice.url)
+    return { version: shot.revision };
+  if (shot.revision !== input.expectedVersion) throw conflict();
+  if (shot.videoShotId && !selected) {
+    if (!timeline || input.timelineVersion !== timeline.version || !item)
+      throw conflict();
+    await updateStoryTimeline({
+      ...input,
+      expectedVersion: timeline.version,
+      recordVideoRevision: true,
+      items: timeline.items.map(i =>
+        i.stableShotId === shot.videoShotId
+          ? { ...i, referencedImageId: choice.id }
+          : i
+      ),
+      overlays: timeline.overlays,
+      visualLayerState: timeline.visualLayerState,
+    });
+  }
+  if (shot.videoShotId) {
+    await reflectVideoPictures(input, [shot.videoShotId]);
+    const chapter = await getChapter(input.chapterId, input.userId);
+    if (!chapter) throw missing();
+    return { version: chapter.version };
+  }
+  return writeBookShotPicture({ ...input, url: choice.url });
+}
+export async function chooseBookShotPicture(input: BookSelection) {
+  const { rows, timeline } = await pictureCatalog(input);
+  return saveChoice(
+    input,
+    rows.find(
+      s => s.chapterId === input.chapterId && s.moduleId === input.moduleId
+    ),
+    timeline
+  );
+}
+
+export async function reflectVideoPictures(
+  input: Scope & { editorName: string },
+  videoShotIds: string[]
+) {
+  if (!videoShotIds.length) return;
+  for (let pass = 0; pass < 3; pass++) {
+    const rows = await bookShotPictures(input);
+    const changes = rows.filter(
+      r =>
+        r.videoShotId &&
+        videoShotIds.includes(r.videoShotId) &&
+        r.currentUrl &&
+        r.pageUrl !== r.currentUrl
+    );
+    if (!changes.length) return;
+    const revisions = new Map<number, number>();
+    for (const row of changes) {
+      try {
+        const saved = await writeBookShotPicture({
+          ...input,
+          chapterId: row.chapterId,
+          moduleId: row.moduleId,
+          url: row.currentUrl!,
+          expectedVersion: revisions.get(row.chapterId) ?? row.revision,
+        });
+        revisions.set(row.chapterId, saved.version);
+      } catch (e) {
+        if (!(e instanceof TRPCError && e.code === "CONFLICT")) throw e;
+      }
+    }
+  }
+  const pending = (
+    await bookShotPictures(input)
+  ).some(
+    r =>
+      r.videoShotId &&
+      videoShotIds.includes(r.videoShotId) &&
+      r.currentUrl &&
+      r.pageUrl !== r.currentUrl
+  );
+  if (pending) throw conflict();
 }

@@ -138,6 +138,27 @@ export function requestsWrittenStoryboard(text: string) {
     text
   );
 }
+
+/** In the active storyboard, a request for a new version has a manuscript to refer to. */
+export function requestsWholeStoryboardRewrite(message: string, currentStoryboard = false) {
+  const text = trialInstruction(message.trim());
+  if (/[？?]$|^(?:如果|假如|先讨论|先聊)/u.test(text)) return false;
+  const clauses = text.split(/[。！？；;\n]/u).filter(clause =>
+    !/(?:先不|不(?:要|许|必|用|想)|别)[^，,]{0,24}(?:重写|重来|重做|重新|从头|新版本)/u.test(clause)
+  );
+  if (clauses.some(clause =>
+    /整(?:个|部|套)(?:《[^》]+》的?)?(?:剧本|分镜|影片|故事|片子|书稿)|全片|整片|全剧/u.test(clause) &&
+    /重写|重来|重做|重新(?:构思|编写|改写)|从头(?:写|来|做)/u.test(clause)
+  )) return true;
+  if (!currentStoryboard || new RegExp(shotOrdinal, "u").test(text) ||
+    /只(?:想)?(?:改|换|重写)|(?:生成|制作|导出|出)(?:一(?:个|条|张|段))?(?:视频|图片|图像|配音|音频|音乐)/u.test(text)) return false;
+  return clauses.some(clause =>
+    /(?:新版|版本|一版|新稿)/u.test(clause) &&
+    /(?:出|写|做|生成|给|来)/u.test(clause) &&
+    /(?:重|从)新|(?:另|再)(?:出|来|写|给|做)|新版本|新版|新稿/u.test(clause)
+  );
+}
+
 export function readingComparison(
   left: ConversionDraft,
   right: ConversionDraft

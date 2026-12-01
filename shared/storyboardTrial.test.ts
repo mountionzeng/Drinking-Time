@@ -6,6 +6,7 @@ import {
   pictureOnlyQuestion,
   pictureFollowup,
   requestsWrittenStoryboard,
+  requestsWholeStoryboardRewrite,
   trialChatAction,
   trialChoice,
 } from "./storyboardTrial";
@@ -28,6 +29,19 @@ it("separates reading, revision, comparison and production", () => {
   expect(requestsWrittenStoryboard("把刚才聊的整理成一份全片分镜稿")).toBe(
     true
   );
+});
+it("recognizes a new full version from the current storyboard without capturing shot revisions", () => {
+  const request = "你从新给我出一个版本，我觉得这个故事性不是特别强。";
+  expect(requestsWholeStoryboardRewrite(request, true)).toBe(true);
+  expect(requestsWholeStoryboardRewrite(request)).toBe(false);
+  expect(requestsWholeStoryboardRewrite("整个剧本全部重来。")).toBe(true);
+  expect(requestsWholeStoryboardRewrite("重新出一个故事性更强的版本", true)).toBe(true);
+  expect(requestsWholeStoryboardRewrite("整部影片分镜重做，书页只留出处，每张图写动作和站位。", true)).toBe(true);
+  expect(requestsWholeStoryboardRewrite("第04镜重新出一个版本", true)).toBe(false);
+  expect(requestsWholeStoryboardRewrite("只改结尾，重新给我一版", true)).toBe(false);
+  expect(requestsWholeStoryboardRewrite("不要把全片重写。", true)).toBe(false);
+  expect(requestsWholeStoryboardRewrite("重新生成一个视频版本", true)).toBe(false);
+  expect(requestsWholeStoryboardRewrite("看看之前的新版本", true)).toBe(false);
 });
 it("opens exactly the named review, with no implicit adoption", () => {
   const a = {

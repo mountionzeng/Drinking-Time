@@ -3,6 +3,7 @@ import type { CreationGapItem, CreationGapInput, CreationVideoGaps, ShotPictureS
 import {
   applyCreationNextStepToReply,
   conversationPursuesStoryFilm,
+  creationNextStep,
   missingPicturesForShot,
   shouldAskCreationNextStep,
 } from "../../shared/creationNextStep";
@@ -54,7 +55,11 @@ export function shotPicturesFromStoryBody(body: unknown): ShotPictureState[] {
 }
 
 export function gapsFromSources(input: {
-  bookPictures?: Array<{ chapterId: number; moduleId: string; videoShotId?: string | null; choices: readonly unknown[]; pageUrl?: string | null; hasVideo?: boolean }>;
+  bookPictures?: Array<{
+    chapterId: number; moduleId: string; videoShotId?: string | null; choices: readonly unknown[];
+    pageUrl?: string | null; currentUrl?: string | null; hasVideo?: boolean;
+    plan?: Array<{ number: number; adopted: boolean; hasCandidates: boolean }>;
+  }>;
   book?: { missingImages?: number; missingMusic?: number } | null;
   materialShots?: Array<{
     stableShotId: string;
@@ -67,10 +72,20 @@ export function gapsFromSources(input: {
   shotPictures?: ShotPictureState[];
 }): Omit<CreationGapInput, "pursuingStoryFilm"> {
   const missingImages: CreationGapItem[] = [];
+  const pendingPictureChoices: CreationGapItem[] = [];
   if (input.bookPictures?.length) {
     for (const [index, row] of input.bookPictures.entries()) {
-      if (!row.choices.length && !row.pageUrl && !row.hasVideo) {
-        missingImages.push({ id: row.videoShotId ?? `book-shot-${row.chapterId}-${row.moduleId}`, label: shotLabel({ shotNo: index + 1 }) });
+      const id = row.videoShotId ?? `book-shot-${row.chapterId}-${row.moduleId}`;
+      const label = shotLabel({ shotNo: index + 1 });
+      if (row.plan?.length) {
+        for (const picture of row.plan) {
+          if (picture.adopted) continue;
+          const pending = picture.hasCandidates ? pendingPictureChoices : missingImages;
+          pending.push({ id: `${id}:${picture.number}`, label: `${label}第 ${picture.number} 张` });
+        }
+      } else if (!row.currentUrl && !row.pageUrl && !row.hasVideo) {
+        const pending = row.choices.length ? pendingPictureChoices : missingImages;
+        pending.push({ id, label });
       }
     }
   } else if (input.materialShots?.length) {
@@ -102,10 +117,19 @@ export function gapsFromSources(input: {
   return {
     missingImages,
     missingImageCount,
+    pendingPictureChoices,
+    hasFilmPlan: Boolean(input.bookPictures?.length || input.materialShots?.length || input.currentShots?.length),
     missingMusic,
     videoGaps,
     missingShotPictures: shotPictures.flatMap(shot => missingPicturesForShot(shot)),
   };
+}
+
+export async function reviewCreationGaps(input: Parameters<typeof collectCreationGaps>[0], confirmedFilm = false) {
+  const gaps = await collectCreationGaps(input);
+  if (!gaps.hasFilmPlan && !confirmedFilm) return null;
+  const nextStep = creationNextStep({ ...gaps, pursuingStoryFilm: true });
+  return nextStep && { reply: nextStep.question, nextStep };
 }
 
 export async function collectCreationGaps(input: {

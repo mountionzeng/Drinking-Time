@@ -5,10 +5,12 @@ import { sceneLayoutText, type SceneAllowance, type SceneLayout } from "@shared/
 import { objectTargetsSchema, suggestObjectTargets } from "@shared/shotObjectTargets";
 import { useUiText } from "@/features/uiLanguage/UiLanguage";
 import { TextSceneIntentReview, useTextSceneIntent } from "./TextSceneIntent";
+import { suggestBookPictureSequence } from "@shared/bookShotActions";
 
-export function ShotScenePreparation({ storyId, stableShotId, shotNo, adjustment, disabled, compact, onReady }: {
+export function ShotScenePreparation({ storyId, stableShotId, shotNo, adjustment, disabled, compact, onReady, onPicturePlan }: {
   storyId: number; stableShotId: string; shotNo: number; adjustment: string; disabled: boolean; compact?: boolean;
   onReady(id: string, ready: boolean, allowance?: SceneAllowance): void;
+  onPicturePlan?(descriptions: string[]): Promise<void>;
 }) {
   const scope = { storyId, stableShotId };
   const ui = useUiText();
@@ -34,23 +36,42 @@ export function ShotScenePreparation({ storyId, stableShotId, shotNo, adjustment
     refetchInterval: q => q.state.data?.pending ? 6000 : false });
   const available = imageId ? quote.data?.layout : layout ?? quote.data?.layout;
   const review = useTextSceneIntent(JSON.stringify([storyId, stableShotId, basis.data?.basisKey]), basis.data?.source ?? "",
-    [basis.data?.facts, draft, adjustment].filter(Boolean).join("\n"), imageId ? undefined : available);
+    [basis.data?.facts, draft, adjustment].filter(Boolean).join("\n"), imageId ? undefined : available, adjustment);
   const ready = Boolean(usingSaved && !imageId && basis.data?.confirmed && draft === undefined && !review.direction);
-  const offer = !ready && !review.direction && draft === undefined && !analyze.isPending && !confirm.isPending && quote.isSuccess && !quote.isFetching && !quote.data.pending && quote.data;
+  const offer = !ready && !review.direction && draft === undefined && !analyze.isPending && !confirm.isPending && quote.isSuccess && !quote.isFetching && !quote.data.pending && !quote.data.unfinished && quote.data;
   const quoteKey = offer ? offer.key : undefined, readingCny = offer ? offer.estimatedCny : 0;
   useEffect(() => { onReady(stableShotId, ready || !!quoteKey, quoteKey ? { stableShotId, key: quoteKey, estimatedCny: readingCny,
     imageId: imageId || undefined, localTargets } : undefined); }, [onReady, stableShotId, ready, quoteKey, readingCny, imageId, localTargets]);
   const current = basis.data;
   if (!current) return <p role="status">{basis.error?.message ?? ui("正在读取本镜画面要素…")}</p>;
+  const recommendation = available?.picturePlan?.length
+    ? { descriptions: available.picturePlan, reason: available.picturePlanReason }
+    : (!adjustment.trim() && current.pictureSequence) || suggestBookPictureSequence([current.source, adjustment].filter(Boolean).join("\n"));
+  const recommendationView = recommendation && <div className="space-y-1 text-xs">
+    <p>{ui("建议用 {0} 张图交代本镜", [recommendation.descriptions.length])}{recommendation.reason ? " · " + ui(recommendation.reason) : ""}</p>
+    {recommendation.descriptions.length > 1 && <ol className="list-decimal pl-5">
+      {recommendation.descriptions.map((description, i) => <li key={i}>{description}</li>)}
+    </ol>}
+    {onPicturePlan && recommendation.descriptions.length > 1 && <button type="button" className="underline" disabled={busy} onClick={async () => {
+      if (lock.current) return;
+      lock.current = true;
+      try { await onPicturePlan(recommendation.descriptions); }
+      catch (e) { setError(e instanceof Error ? e.message : "未能保存画面描述。"); }
+      finally { lock.current = false; }
+    }}>{ui("把这几张加入本镜画面描述")}</button>}
+  </div>;
   const edit = (text?: string) => { setUsingSaved(false); setDraft(text); setDraftBasis(current.basisKey); setError(""); };
   if (ready) return <details className="text-sm"><summary>{ui("第 {0} 镜 · 已确认画面调度", [shotNo])}</summary>
     <p className="whitespace-pre-wrap">{current.confirmed}</p>
+    {recommendationView}
+    {error && <p role="alert">{ui(error)}</p>}
     <button type="button" className="underline" disabled={busy} onClick={() => edit()}>{ui("重新识图或调整")}</button></details>;
   const value = draft ?? current.confirmed;
   const title = ui("第 {0} 镜 · 出图前确认画面", [shotNo]);
   const controls = <fieldset aria-label={title} disabled={busy} className="space-y-2 rounded border p-2 text-sm">
     {!compact && <legend>{title}</legend>}
     <TextSceneIntentReview review={review} disabled={busy} />
+    {recommendationView}
     <label className="block">{ui("构图来源")} <select value={imageId} onChange={e => { setSelection(Number(e.target.value)); setLayout(undefined); edit(draft); }}>
       <option value={0}>{ui("本镜分镜文字")}</option>
       {current.images.map(i => <option key={i.id} value={i.id}>{ui("本镜图片 #{0}", [i.id])}</option>)}
@@ -69,8 +90,8 @@ export function ShotScenePreparation({ storyId, stableShotId, shotNo, adjustment
       </div>
     </>}
     {quote.data?.unfinished && <p role="status">{ui(quote.data.providerError === "insufficient_quota"
-      ? "识图服务商额度不足。可手动填写本镜调度，或在服务额度恢复后再生成。"
-      : quote.data.authFailed ? "上次识图请求被供应商拒绝。请联系站点管理员检查供应商令牌权限和额度。"
+      ? "识图服务商额度不足。可以沿用分镜原文出图，也可以手动填写本镜调度。"
+      : quote.data.authFailed ? "上次识图鉴权失败。可以沿用分镜原文出图。"
       : "上次分析未取得结果，可能已产生费用。重新分析会按本次报价计费。")}</p>}
     <button type="button" className="rounded border px-2 py-1" disabled={!quote.data || quote.isFetching || quote.data.pending} onClick={async () => {
       if (lock.current || !quote.data) return;
@@ -78,7 +99,7 @@ export function ShotScenePreparation({ storyId, stableShotId, shotNo, adjustment
       try {
         const result = await analyze.mutateAsync({ ...input, key: quote.data.key, estimatedCny: quote.data.estimatedCny, accepted: true });
         setLayout(result);
-        if (!imageId) edit(quote.data.cached && !quote.data.layout ? current.confirmed || current.source : sceneLayoutText(result));
+        if (!imageId) edit(sceneLayoutText(result) || current.confirmed || current.source);
         else setError("");
         await basis.refetch();
         await quote.refetch();
@@ -94,7 +115,7 @@ export function ShotScenePreparation({ storyId, stableShotId, shotNo, adjustment
       placeholder={ui("人物数量与装束、谁在哪里、谁向谁做动作、必要物件")}
       className="mt-1 w-full rounded border bg-transparent p-2" onChange={e => edit(e.target.value)} /></label>
     {!value && current.source && <details><summary>{ui("查看本镜原文")}</summary><p className="whitespace-pre-wrap">{current.source}</p></details>}
-    {draft !== undefined && <p role="status">{ui("请先确认本镜调度，再生成图片。")}</p>}
+    {draft !== undefined && <p role="status">{ui("确认后使用这份调度；未确认时沿用已保存的分镜原文。")}</p>}
     <button type="button" className="underline" onClick={async () => {
       if (lock.current) return;
       const text = [(value || current.source).trim(), review.direction].filter(Boolean).join("\n");

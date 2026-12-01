@@ -47,3 +47,30 @@ it("uses an explicitly requested layout, retaining the first composition questio
   expect(textSceneIntent("", "", layout)).toEqual({ beats: [{ subject: "纸船", evidence: "纸船 · 窗边" }],
     question: { kind: "model", focus: "要几只船？" } });
 });
+
+it("keeps the full authored upper and lower descriptions without asking about a sleeve or a gaze", () => {
+  const upper = "半截衣袖露在城垛上方，一只手朝城下举起。";
+  const lower = "墙脚只有一人一马。骑马的人仰起脸，目光落在挥手的人身上。";
+  const result = textSceneIntent(upper + lower);
+  expect(result.beats.map(b => b.evidence)).toEqual([upper, lower]);
+  expect(result.beats.map(b => b.positionLabel)).toEqual(["高处 · {0}", "低处 · {0}"]);
+  expect(result.beats.every(b => !b.subject)).toBe(true);
+  expect(result.question).toBeUndefined();
+});
+
+it("groups an everyday handover by side and retains the giver and receiver", () => {
+  const left = "左侧的父亲伸手接过。";
+  const right = "右侧的女孩把车票递给父亲。";
+  const result = textSceneIntent(right + left);
+  expect(result.beats.map(b => b.evidence)).toEqual([left, right]);
+  expect(result.beats.map(b => b.positionLabel)).toEqual(["左侧 · {0}", "右侧 · {0}"]);
+  expect(result.question).toBeUndefined();
+});
+
+it("keeps gaze and partial visibility as details in a scene without two explicit positions", () => {
+  const result = textSceneIntent("一截衣袖露在车窗外。小满站在门边，目光落在窗边的花上。");
+  expect(result.beats.map(b => b.subject)).toEqual(["", "小满", ""]);
+  expect(result.question).toBeUndefined();
+  expect(textSceneIntent("桥上的女孩挥手。桥下的男孩抬头。").question).toEqual({kind: "gaze", focus: "男孩"});
+  expect(textSceneIntent("桥上的女孩挥手。桥下的男孩抬头，目光落在女孩身上。").question).toBeUndefined();
+});

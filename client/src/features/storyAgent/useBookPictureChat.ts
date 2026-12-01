@@ -1,0 +1,166 @@
+import {
+  useBookVersionSelection,
+  useReadingSelection,
+} from "../publishingDraft/readingTrialSelection";
+import { useVideoStartMessage } from "../bookVideo/useVideoStartMessage";
+import type { PictureShot } from "../publishingAlbum/ShotPictureVersions";
+import { trpc } from "@/lib/trpc";
+import type { ChatMessage } from "./types";
+import { storySpineStore } from "./spine/storySpine";
+import { chineseBookNumber } from "@shared/bookBlockNumbering";
+import { prepareBookShotPictureEvent, recordBookProductionTurn, type BookShotPictureTarget } from "../publishingAlbum/bookProductionChat";
+
+export function receiptPictureShot(row: ChatMessage, shots: PictureShot[]) {
+  if (!row.id.startsWith("book-image-progress:")) return;
+  const quote = row.selectionQuote;
+  if (quote?.stableShotId)
+    return shots.find(
+      s => "book-shot-" + s.chapterId + "-" + s.moduleId === quote.stableShotId
+    );
+  if (!row.photoUrl) return;
+  const matches = shots.filter(s =>
+    s.choices.some(i => i.url === row.photoUrl)
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+const label = (n: number) => "第 " + String(n).padStart(2, "0") + " 镜";
+export function useBookPictureChat(
+  accountId: number | null,
+  storyId: number | null,
+  enabled: boolean,
+  manual: boolean,
+  messages: ChatMessage[]
+) {
+  const versionId = useBookVersionSelection(accountId, storyId ?? 0);
+  const reading = useReadingSelection(accountId, storyId);
+  const scope = {
+    accountId: accountId ?? 0,
+    storyId: storyId ?? 0,
+  };
+  const workflow = trpc.bookWorkflow.get.useQuery({storyId: scope.storyId}, {
+    enabled: Boolean(enabled && accountId && storyId && reading && !versionId),
+  });
+  const selected = workflow.data?.state.conversions.find(d => d.id === reading);
+  const working = enabled && !versionId && (!reading || (selected?.status === "adopted" &&
+    Boolean(selected.adoptedId) && selected.adoptedId === workflow.data?.state.current.storyboard));
+  const query = trpc.chapters.shotPictures.useQuery(scope, {
+    enabled: Boolean(
+      accountId && storyId && storyId > 0 && working
+    ),
+    retry: false,
+    refetchOnWindowFocus: "always",
+    refetchOnMount: "always",
+  });
+  const shots = working ? (query.data ?? []) : [];
+  const key =
+    "book-picture:" +
+    accountId +
+    ":" +
+    storyId +
+    ":" +
+    (versionId || "working") +
+    ":";
+  const invitation = useVideoStartMessage(
+    manual && shots.length > 0 && shots.every(s => s.picture.trim())
+      ? key + "invite"
+      : null,
+    messages,
+    "分镜文字已经齐了。要从第 01 镜开始整理已有图片吗？"
+  );
+  function atMessage(row: ChatMessage) {
+    if (!row.id.startsWith(key + "show:")) return;
+    return shots.find(s =>
+      row.id.startsWith(key + "show:" + s.chapterId + ":" + s.moduleId + ":")
+    );
+  }
+  function prepare(text: string): false | "opened" | "replied" {
+    if (!enabled || !accountId || !storyId) return false;
+    const request = /^(?:请\s*)?(?:帮我\s*)?(?:先做|制作|准备|渲染|生成)\s*第?\s*([\d一二三四五六七八九十百零]+)\s*镜(?:头)?\s*(?:的)?\s*(?:画面|图像|图片)[吧。！!]*$/u.exec(text.trim());
+    if (!request) return false;
+    const spine = storySpineStore.getState();
+    if (spine.accountId !== accountId || spine.activeStoryId !== storyId) return false;
+    const ordinal = request[1];
+    const shot = shots.find((_, index) => Number(ordinal) === index + 1 || chineseBookNumber(index + 1) === ordinal);
+    if (shot) {
+      const detail: BookShotPictureTarget = { ...scope, chapterId: shot.chapterId, moduleId: shot.moduleId, action: text };
+      const event = new CustomEvent(prepareBookShotPictureEvent, { detail, cancelable: true });
+      if (!window.dispatchEvent(event)) return "opened";
+    }
+    const reply = !working ? "请先切到可编辑的分镜工作稿，再制作画面。"
+      : query.isPending ? "正在读取分镜，请稍后再选这镜。"
+      : query.isError ? "分镜目录暂时没有读到，请重新打开当前分镜。"
+      : shot ? "请先回到可编辑的分镜正文，再制作这镜的画面。"
+      : "这份分镜里没有这个镜号。";
+    recordBookProductionTurn(storyId, text, reply);
+    return "replied";
+  }
+  function answer(text: string, latest?: ChatMessage) {
+    if (!manual || !shots.length) return false;
+    const focused = latest && atMessage(latest);
+    const invited = Boolean(latest && latest.id === invitation.messageId);
+    const specify = text.match(
+      /^(?:请|帮我|先|从|查看|整理|看看|打开|选)?\s*第?\s*(\d{1,3})\s*镜(?:开始)?(?:的)?(?:整理)?(?:已有)?(?:图片|图像|选图|用图|图片版本)(?:版本)?[吧。！!？?]?$/u
+    );
+    const accept =
+      /^(?:好[的啊]?|可以|行|开始(?:整理)?|是的|从第一镜开始|确认整理)[。！!]?$/u.test(
+        text
+      );
+    const later =
+      /^(?:稍后|稍后再说|先不了|先不整理|暂缓|不用了)[。！!]?$/u.test(text);
+    const next = Boolean(
+      focused && /^(?:下一镜|继续整理|继续下一镜)[。！!]?$/u.test(text)
+    );
+    if (!specify && !(invited && (accept || later)) && !next) return false;
+    const state = storySpineStore.getState();
+    if (state.accountId !== accountId || state.activeStoryId !== storyId)
+      return false;
+    const index = specify
+      ? Number(specify[1]) - 1
+      : next
+        ? shots.indexOf(focused!) + 1
+        : 0;
+    const shot = shots[index],
+      id = crypto.randomUUID(),
+      timestamp = Date.now();
+    const view = !(invited && later) && shot;
+    const content =
+      invited && later
+        ? "好，先把分镜留在这里。"
+        : !shot
+          ? next
+            ? "已经整理到最后一镜了。"
+            : "这份分镜里没有这个镜号。"
+          : label(index + 1) +
+            " · " +
+            shot.title +
+            "\n" +
+            shot.picture +
+            "\n" +
+            (shot.choices.length
+              ? "可以从本镜已有图片中选择。"
+              : "本镜还没有可用图片。可以说“制作" + label(index + 1) + "的画面”。") +
+            (index + 1 < shots.length ? " 也可以说“下一镜”。" : "");
+    state.setMessages(rows => [
+      ...rows,
+      { id, role: "user", content: text, timestamp },
+      {
+        id: view
+          ? key + "show:" + view.chapterId + ":" + view.moduleId + ":" + id
+          : key + "reply:" + id,
+        role: "assistant",
+        content,
+        timestamp: timestamp + 1,
+      },
+    ]);
+    return true;
+  }
+  return {
+    scope,
+    shots,
+    history: invitation.history,
+    invited: invitation.messageId,
+    atMessage,
+    prepare,
+    answer,
+  };
+}

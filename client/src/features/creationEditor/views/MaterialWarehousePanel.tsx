@@ -1244,6 +1244,8 @@ export default function MaterialWarehousePanel({
                             loading="lazy"
                           />
                         </button></PopoverTrigger>
+                        {!videoActions && <ImageRefToggleButton showLabel storyId={activeStoryId} imageId={item.image.id} imageUrl={item.image.imageUrl}
+                          label={imageNames.get(item.image.id) ?? warehouseImageRefLabel(item)} className="absolute right-0.5 top-0.5" />}
                         {caption && <p className="line-clamp-2 py-1 text-[10px] leading-4" title={caption}>{caption}{hasHistory && <span className="block text-muted-foreground">{_ui("版本")} · {frame!.versions.length}</span>}</p>}
                         <div className="absolute top-14 right-0 flex items-center bg-background/90 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
                           <span className="sr-only">

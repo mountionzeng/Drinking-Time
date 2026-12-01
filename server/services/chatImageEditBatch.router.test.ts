@@ -6,6 +6,8 @@ import type { Task } from './storyboardImageTask';
 import { jsonRecord } from '../repositories/storyValues';
 import { adjustedImageEditPlanId } from '../../shared/chatImageEditPlan';
 import { checkReviewedImageBalance } from './providerImageBalance';
+import { randomUUID } from 'node:crypto';
+import { estimateStoryboardMaskedEditCost } from '../../shared/imageRenderCost';
 vi.mock('./providerImageBalance', () => ({ checkReviewedImageBalance: vi.fn(async () => 'sufficient') }));
 const provider = vi.hoisted(() => ({ editImage: vi.fn(), resume302GptImageTask: vi.fn(), toPublicImageUrl: vi.fn(async (url: string) => url) }));
 vi.mock('./imageGen', async actual => ({ ...await actual<typeof import('./imageGen')>(), ...provider }));
@@ -32,6 +34,50 @@ async function fixture(count=2) {
   await updateStory(story.id, 123, { body: { shots: [{ shotNo: 3, stableShotId: 's3' }], videoWorkflow: { keep: 'draft' }, messages: [...board,{ id: 'plan', who: 's', timestamp: 1, imageEditPlan: plan, selectionQuote: { storyId: story.id, stableShotId: 's3' } }] } });
   return { story, images, c: caller(), input: { storyId: story.id, imageEditPlanOutput: { planMessageId: 'plan', imageId: images[0].id, copy: 1 } } };
 }
+it("book chat sends both owned originals for each output, honors the composition, and recovers each receipt without another edit", async () => {
+  const { story, images, c } = await fixture();
+  const [base, person] = images;
+  const instruction = "保留图1的构图和人物位置，图2的通讯员穿原衣装，坐在马上回头。";
+  const requests = [1, 2].map(index => ({
+    storyId: story.id, bookChatImageIds: [base.id, person.id], shotImageRequestId: randomUUID(),
+    explicitInstruction: instruction + "输出第" + index + "张。",
+    referenceImageUrl: "/wrong-base", referenceContextImageUrls: ["/wrong-reference"],
+    prompt: "错误场景", conversationShotId: "s3", autoSelect: true,
+  }));
+  const costConfirmation = { accepted: true as const, estimatedCny: estimateStoryboardMaskedEditCost().estimatedCny };
+  expect(await c.generateForMobile(requests[0])).toMatchObject({status:"error", error:expect.stringContaining("请先确认每张")});
+  const other = await fixture();
+  await expect(c.generateForMobile({...requests[0], costConfirmation, bookChatImageIds:[base.id,other.images[0].id]})).rejects.toThrow("当前故事");
+  await expect(caller(124).generateForMobile({...requests[0],costConfirmation})).rejects.toThrow();
+  expect(provider.editImage).not.toHaveBeenCalled();
+  provider.editImage.mockImplementation(async (_url, prompt, opts) => {
+    const id = prompt.includes("输出第1张") ? "book-1" : "book-2";
+    await opts.onProviderTaskAccepted(id);
+    return {status:"error", providerTaskId:id, errorCode:"timeout_pending"};
+  });
+  const results = await Promise.all(requests.map(request=>c.generateForMobile({...request,costConfirmation})));
+  expect(results.map(r => "providerTaskId" in r && r.providerTaskId)).toEqual(["book-1","book-2"]);
+  expect(provider.editImage).toHaveBeenCalledTimes(2);
+  for (const [index,request] of requests.entries()) {
+    const args = provider.editImage.mock.calls.find(call=>call[1].includes(request.explicitInstruction));
+    expect(args).toEqual([base.imageUrl, expect.stringContaining("图1（底图）"), expect.objectContaining({
+      provider:"gpt-image", gptImageModel:"gpt-image-2", referenceContextImageUrls:[person.imageUrl],
+      requireInputImage:true, aspectRatio:"1:1",
+    })]);
+    expect(args![1]).toContain("图2＝#"+person.id);
+    expect(args![1]).not.toContain("错误场景");
+    provider.resume302GptImageTask.mockResolvedValueOnce({status:"ok",imageUrl:"/book-"+index+".png", imageKey:"book-"+index});
+    expect(await c.recoverStoryboardImage({storyId:story.id,requestId:request.shotImageRequestId})).toMatchObject({status:"ok"});
+    expect(await c.generateForMobile({...request,costConfirmation})).toMatchObject({status:"ok"});
+  }
+  const outputs=(await getStoryGeneratedImages(story.id,123)).filter(i=>i.parentImageId===base.id);
+  expect(outputs).toHaveLength(2);
+  expect(outputs.every(i=>!i.isCurrent && i.shotNo===null && i.shotIdentity===null)).toBe(true);
+  expect(await c.chatImageRevisions({storyId:story.id})).toEqual([]);
+  expect(provider.editImage).toHaveBeenCalledTimes(2);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it.each([2,5])('requires current quote confirmation and resolves each base from a %i-target plan', async count => {
   const f = await fixture(count); const batch = await f.c.chatImageEditBatch({ storyId: f.story.id, planMessageId: 'plan' });
   expect(await f.c.generateForMobile(f.input)).toMatchObject({ status: 'error' });

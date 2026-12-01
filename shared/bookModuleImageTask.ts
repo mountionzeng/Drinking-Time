@@ -12,6 +12,8 @@ export type BookMjRecipe = {
   basisHash?: string;
   copyImageId?: number;
   styleImageId?: number;
+  characterImageId?: number;
+  sourceImageId?: number;
   reference?: import("./bookRenderReference").BookRenderReference;
   relatedImageIds?: number[];
   adjustment?: string;
