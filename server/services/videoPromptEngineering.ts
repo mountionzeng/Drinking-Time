@@ -15,10 +15,14 @@ export const VIDEO_PROMPT_ENGINEERING_VERSION =
 /** Single-image Vidu has a 2000-character limit. Omit repeated director scaffolding,
  * keep user requirements and visual constraints intact; adapter rejects overflow. */
 export function compileViduSinglePrompt(engineering: VideoPromptEngineering): string {
-  return [engineering.materialLock, `用户要求：${engineering.userRequirement}`,
+  const prompt = [engineering.materialLock, `用户要求：${engineering.userRequirement}`,
     `画面与动作：${engineering.editorHardConstraints}`, `运镜：${engineering.cameraPlan}`,
     `保持：${engineering.preservationPlan}`, `视觉：${engineering.visualContinuity}`,
     `避免：${engineering.negativeConstraints}`].filter(Boolean).join("\n");
+  const pacing = engineering.emotionPacing
+    ? `作品节拍，仅调节本段动作与停留，不生成声音或跨镜剪切：${engineering.emotionPacing}`
+    : "";
+  return pacing && prompt.length + pacing.length + 1 <= 2000 ? `${prompt}\n${pacing}` : prompt;
 }
 
 export type VideoPromptEngineeringShot = Partial<{
@@ -27,6 +31,7 @@ export type VideoPromptEngineeringShot = Partial<{
   cameraHeight: string;
   lens: string;
   intent: string;
+  emotionPacing: string;
   subject: string;
   action: string;
   performance: string;
@@ -56,6 +61,7 @@ export type VideoPromptEngineering = {
   cueCode: string;
   userRequirement: string;
   narrativeBeat: string;
+  emotionPacing?: string;
   editorHardConstraints: string;
   continuityIn: string;
   threeBeatMotion: string;
@@ -197,8 +203,18 @@ export function compileVideoPromptEngineering(
     ],
     fallbackDirection
   );
+  const emotionPacing = clean(current.emotionPacing, 240);
+  const clipPacing = clean(current.emotionPacing?.split("\n").filter(line =>
+    !/切镜|切换|硬切|切到|切回|就切|再切|跨镜|下一镜|上一镜|\b(?:cut|transition)\b/iu.test(line)
+  ).join(" "), 240);
   const narrativeBeat = join(
-    [current.intent, input.subtitle, current.dialogue],
+    [
+      current.intent,
+      input.subtitle,
+      current.dialogue,
+      labeled("作品情绪走势", emotionPacing),
+      labeled("两条视频之间的剪辑意图，仅作当前片段收束参考", current.transitionIntent),
+    ],
     "让这一镜的动作服务当前叙事节拍，不把台词直接画进画面"
   );
   const continuityIn = join(
@@ -297,6 +313,7 @@ export function compileVideoPromptEngineering(
     cueCode,
     userRequirement,
     narrativeBeat,
+    ...(clipPacing ? { emotionPacing: clipPacing } : {}),
     editorHardConstraints: editorIntent,
     continuityIn,
     threeBeatMotion,

@@ -1,13 +1,46 @@
 import { describe, expect, it } from "vitest";
+import { analyzeCreationEmotion } from "../../shared/creationEmotion";
+import { storyVideoContext } from "./videoShotContext";
 
 import {
   compileMjVideoProviderPrompt,
+  compileViduSinglePrompt,
   compileVideoPromptEngineering,
   finalizeVideoPromptEngineering,
   VIDEO_PROMPT_ENGINEERING_VERSION,
 } from "./videoPromptEngineering";
 
 describe("videoPromptEngineering", () => {
+  it("uses corrected story and shot pacing while keeping the cut outside the generated clip", () => {
+    const revision = (n: number, scope: {kind: "story"} | {kind: "shot"; id: string}, raw: string) => ({
+      revision: n, scope, intent: { raw }, reading: analyzeCreationEmotion(raw),
+      userId: 1, createdAt: "2026-12-02T00:00:00.000Z",
+    });
+    const context = storyVideoContext({
+      creationEmotion: { schemaVersion: 1, revision: 4, history: [
+        revision(1, {kind: "story"}, "先沉住气，后面才明白"),
+        revision(2, {kind: "shot", id: "inside"}, "在屋里多留一拍"),
+        revision(3, {kind: "shot", id: "outside"}, "另一个镜头的私有节拍"),
+        revision(4, {kind: "shot", id: "inside"}, "听完就切，把停留给门外"),
+      ] },
+      shots: [
+        { stableShotId: "inside", cameraMove: "固定机位", videoEnd: "靠门的人欠身听完", transitionIntent: "下一条才切出屋子" },
+        { stableShotId: "outside", action: "门外有人抬担架" },
+      ],
+    }, "inside", 1);
+    const prompt = compileVideoPromptEngineering({ ...context, shotNo: 1, draftPrompt: "", fallbackPrompt: "" });
+    expect(context.nextShot?.action).toBe("门外有人抬担架");
+    expect(prompt.narrativeBeat).toContain("先沉住气，后面才明白");
+    expect(prompt.narrativeBeat).toContain("听完就切，把停留给门外");
+    expect(prompt.narrativeBeat).not.toMatch(/在屋里多留一拍|另一个镜头的私有节拍/);
+    expect(prompt.narrativeBeat).toContain("两条视频之间的剪辑意图");
+    expect(prompt.continuityOut).toContain("靠门的人欠身听完");
+    expect(prompt.threeBeatMotion).not.toContain("下一条才切出屋子");
+    expect(prompt.cameraPlan).toContain("固定机位");
+    expect(compileViduSinglePrompt(prompt)).toContain("先沉住气，后面才明白");
+    expect(compileViduSinglePrompt(prompt)).not.toMatch(/下一条才切出屋子|听完就切/);
+  });
+
   it("turns the editor intent and neighboring shots into one causal prompt package", () => {
     const engineering = compileVideoPromptEngineering({
       shotNo: 9,

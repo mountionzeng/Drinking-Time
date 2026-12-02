@@ -29,6 +29,8 @@ export type VideoPromptShotContext = {
   cameraHeight?: string;
   lens?: string;
   intent?: string;
+  emotionPacing?: string;
+  location?: string;
   subject?: string;
   action?: string;
   performance?: string;
@@ -318,6 +320,7 @@ function systemPrompt(): string {
     "把时长拆成起势、中段、收束三个运动节拍，说明人物先做什么、摄影机何时响应、两者是否同向或反向、在什么画面状态停住以便接下一镜。避免全程匀速放大、缩小、漂移或无目的环绕。",
     "若提供前一镜尾帧和后一镜首帧，必须比较主体位置、朝向、视线、运动方向、景别、轴线、空间、明暗、色温、饱和度和材质。",
     "明确指出跳切、轴线错误、空间断裂或动作无法接续的风险，并选择动作匹配、视线匹配、形状匹配、声音桥、遮挡切或硬切。",
+    "按作品情绪走势及作者已定的切换意图区分画内动作与剪辑点。固定机位或原地停留可以承担节拍。明确在相邻两条视频之间发生的切换留在 transitionStrategy，finalPrompt 只写当前一条视频该达到的动作和末端状态，不把另一镜的场景融进当前画面。",
     "不要把台词、字幕、文字、UI、水印或抽象概念画进画面。",
     "不要编造首帧里看不到的人物、物件或事件。画面与剧本冲突时，以首帧可见事实为准。",
     "cameraRig、motionTimeline、cameraSubjectCoordination、preservationConstraints 用中文，具体且可执行。",

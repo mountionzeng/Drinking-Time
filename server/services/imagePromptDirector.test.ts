@@ -89,6 +89,7 @@ describe("directImagePrompt", () => {
     expect(init.headers.authorization).toBe("Bearer test-next-key");
     const body = JSON.parse(String(init.body));
     expect(body.model).toBe("qwen3-vl-plus");
+    expect(body.messages[0].content).toContain("为后一拍留出的信息只作取景依据");
     expect(body.messages[1].content[1].image_url.url).toBe(
       "data:image/png;base64,AAAA"
     );

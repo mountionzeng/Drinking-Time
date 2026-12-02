@@ -22,7 +22,7 @@ import { invokeAgent } from "../_core/agentChannel";
 import { parseJsonLoose } from "../_core/llmJson";
 import { stripAssistantReasoning } from "../../shared/assistantReplyText";
 import { creativeChatDirection } from "../../shared/creativeConversation";
-import { CREATIVE_EXPLORATION_RULE } from "../../shared/creativeExploration";
+import { CREATIVE_EXPLORATION_RULE, leaveRepeatedQuestionUnasked } from "../../shared/creativeExploration";
 import { BOOK_TEXT_FORMAT_RULE, generatedBookText } from "../../shared/bookTextFormat";
 import { WRITING_EXPLORATION_CONTEXT } from "./writingTechniqueLibrary";
 import {
@@ -486,7 +486,7 @@ export async function replyAsWritingCompanion(
     }
     const reply = plainReply(text);
     if (!reply) throw new Error("模型没有返回有效回答");
-    return { reply, modelLabel };
+    return { reply: leaveRepeatedQuestionUnasked(reply, input.history), modelLabel };
   }
   const opening = input.writingContext.openingQuestion?.trim();
   const hasSelection = Boolean(selectedText(input.writingContext));
@@ -545,7 +545,8 @@ export async function replyAsWritingCompanion(
   const { text, modelLabel } = await invoke(messages, COMPANION_MAX_TOKENS);
   const reply = plainReply(text);
   if (!reply) throw new Error("模型没有返回有效回答");
-  return { reply, modelLabel };
+  const asked = opening ? [...input.history, { role: "assistant", content: opening }] : input.history;
+  return { reply: leaveRepeatedQuestionUnasked(reply, asked), modelLabel };
 }
 
 export type WritingCompanionExchange = {
