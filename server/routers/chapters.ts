@@ -122,6 +122,8 @@ export const chaptersRouter = router({
       z.object({kind:z.literal("time"),blockId:z.string().min(1).max(100),atFrame:z.number().int().min(0).max(108000).nullable()}),
       z.object({kind:z.literal("append"),imageId:z.number().int().positive()}),
       z.object({kind:z.literal("replace"),blockId:z.string().min(1).max(100),imageId:z.number().int().positive()}),
+      z.object({kind:z.literal("assign"),shotNo:z.number().int().positive(),number:z.number().int().positive(),
+        pictureModuleId:z.string().min(1).max(100),imageId:z.number().int().positive(),versionId:z.string().min(1).max(100).optional()}),
     ]),
   })).mutation(({ctx,input})=>{
     requireEnabled();

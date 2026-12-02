@@ -81,18 +81,20 @@ export function WarehouseShotMenu({
   groupId,
   active,
   onGroupChange,
+  showUnassigned = true,
 }: {
   groups: WarehouseShotGroup[];
   groupId: string | null;
   active: boolean;
   onGroupChange: (id: string) => void;
+  showUnassigned?: boolean;
 }) {
   const ui = useUiText();
   const choices = groups.filter(g => g.id !== UNASSIGNED_MEDIA);
   const group = choices.find(g => g.id === groupId);
   const unassignedCount = groups.find(g => g.id === UNASSIGNED_MEDIA)?.items.length ?? 0;
   const label = (g: WarehouseShotGroup) =>
-    `${warehouseGroupName(g, ui)}${g.subject ? ` · ${g.subject}` : ""} · ${g.items.length}`;
+    `${warehouseGroupName(g, ui)}${g.subject ? ` · ${g.subject}` : ""}${showUnassigned ? ` · ${g.items.length}` : ""}`;
   return (
     <><Select
       value={active ? group?.id ?? "" : ""}
@@ -116,9 +118,9 @@ export function WarehouseShotMenu({
         ))}
       </SelectContent>
     </Select>
-    <button type="button" aria-pressed={active && groupId === UNASSIGNED_MEDIA}
+    {showUnassigned && <button type="button" aria-pressed={active && groupId === UNASSIGNED_MEDIA}
       className="h-7 rounded-md px-2 text-xs text-muted-foreground hover:bg-muted aria-pressed:bg-primary/10 aria-pressed:text-primary"
-      onClick={() => onGroupChange(UNASSIGNED_MEDIA)}>{ui("未归类")} {unassignedCount}</button></>
+      onClick={() => onGroupChange(UNASSIGNED_MEDIA)}>{ui("未归类")} {unassignedCount}</button>}</>
   );
 }
 

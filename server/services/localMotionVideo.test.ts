@@ -1,8 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import { buildLocalMotionFfmpegArgs } from "./localMotionVideo";
+import { buildBookPictureCutFfmpegArgs, buildLocalMotionFfmpegArgs } from "./localMotionVideo";
 
 describe("localMotionVideo", () => {
+  it("composes the original stills with a hard cut at frame 120 and a 300-frame total", () => {
+    const args = buildBookPictureCutFfmpegArgs({ firstPath: "first.webp", secondPath: "second.webp", outputPath: "preview.mp4",
+      durationSec: 10, atSec: 4, firstCamera: "push", aspectRatio: "1:1" });
+    expect(args.indexOf("first.webp")).toBeLessThan(args.indexOf("second.webp"));
+    const filter = args[args.indexOf("-filter_complex") + 1];
+    expect(filter).toContain("trim=end_frame=120");
+    expect(filter).toContain("trim=end_frame=180");
+    expect(filter).toContain("[v0][v1]concat=n=2:v=1:a=0");
+    expect(args[args.indexOf("-frames:v") + 1]).toBe("300");
+  });
   it("fits the full opening image in the book's vertical frame and writes ten seconds",()=>{
     const args=buildLocalMotionFfmpegArgs({imagePath:"frame.jpg",outputPath:"clip.mp4",durationSec:10,aspectRatio:"9:16",
       motion:{kind:"hold",zoomStart:1,zoomEnd:1,panStartX:0,panStartY:0,panEndX:0,panEndY:0}});

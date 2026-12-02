@@ -64,11 +64,11 @@ const tokenOf = ({ storyId, userId, name }: Person) =>
   "portrait:" + creationFingerprint([storyId, userId, name]);
 const invalid = (message: string) => new VisualAssetValidationError(message);
 
-async function outfitImage(input: {
+async function portraitReferenceImage(input: {
   storyId: number;
   userId: number;
   imageId: number;
-}) {
+}, role: "装束" | "面部") {
   const assets = await getStoryImageAssets(input.storyId, input.userId);
   const image = assets.find(
     i =>
@@ -78,7 +78,7 @@ async function outfitImage(input: {
       i.availability !== "missing"
   );
   if (!image?.imageUrl)
-    throw invalid("装束参考图已失效，请从本故事的仓库重新选择。");
+    throw invalid(role + "参考图已失效，请从本故事的仓库重新选择。");
   return image;
 }
 
@@ -87,7 +87,7 @@ export async function describeBookOutfit(input: {
   userId: number;
   imageId: number;
 }) {
-  const image = await outfitImage(input);
+  const image = await portraitReferenceImage(input,"装束");
   const source = await materializeImageInput(image.imageUrl, input.userId);
   const encoded = /^data:image\/[^;,]+;base64,/i.exec(source);
   const url = encoded
@@ -137,7 +137,7 @@ function portraitInputs(body: Record<string, unknown>, name: string) {
 }
 
 export async function quoteCharacterPortrait(
-  input: Person & { direction?: string }
+  input: Person & { direction?: string; identityImageId?: number }
 ) {
   const { story, body } = await ownedCreationStory(input);
   const person = storyCharactersForBook(body.characters).find(
@@ -155,8 +155,9 @@ export async function quoteCharacterPortrait(
     decisions: memory.decisions,
     fallback: squareBookImage,
   });
-  const source =
-    "单人定妆胸像，正面平视，头顶靠近画面上沿，下沿裁至胸口。脸部、衣领与肩线清晰，身后是均匀的浅色素底。";
+  const source = /全身|从头到脚/u.test(input.direction ?? "")
+    ? "单人全身定妆，正面平视，从头到脚完整入画，服装剪裁、鞋帽和配件清晰可见，浅色素底。"
+    : "单人定妆胸像，正面平视，头顶靠近画面上沿，下沿裁至胸口。脸部、衣领与肩线清晰，身后是均匀的浅色素底。";
   const compiled = await compileImagePrompt({
     prompt: source,
     storyImage: {
@@ -181,23 +182,28 @@ export async function quoteCharacterPortrait(
   });
   const outfit =
     person.outfitReference &&
-    (await outfitImage({ ...input, imageId: person.outfitReference.imageId }));
-  const useOutfitPixels = Boolean(outfit && supportsBookGptRatio(aspectRatio));
-  const prompt = useOutfitPixels
+    (await portraitReferenceImage({ ...input, imageId: person.outfitReference.imageId }, "装束"));
+  const faceId = input.identityImageId ?? person.identityImageId;
+  const face = faceId ? await portraitReferenceImage({...input,imageId:faceId}, "面部") : undefined;
+  const separateOutfit = outfit && outfit.id !== face?.id;
+  const useEdit = Boolean((face || outfit) && supportsBookGptRatio(aspectRatio));
+  const prompt = useEdit
     ? [
-        "创作另一位人物「" +
+        face ? "图1是「"+person.name+"」本人的面部参考。保留脸型、五官间距与个人特征。" : "创作另一位人物「" +
           person.name +
           "」的单人造型。图1提供帽子和衣服的款式、配色与质地。新人物有自己独立的五官、发型与神态。",
-        styleImageId && "图2提供画风、线条与色彩。",
+        face && separateOutfit && "图2提供服装、帽形与布料。",
+        face && outfit?.id === face.id && "图1同时提供人物的装束。",
+        styleImageId && (face && separateOutfit ? "图3" : "图2") + "提供画风、线条与色彩。",
         compiled.prompt,
       ]
         .filter(Boolean)
         .join("\n")
     : compiled.prompt;
-  const cost = useOutfitPixels
+  const cost = useEdit
     ? estimatePublishingCoverFallbackCost()
     : estimateStoryboardImageCost();
-  const model = useOutfitPixels
+  const model = useEdit
     ? ("gpt-image-2" as const)
     : ("legnext-v7-fast" as const);
   return {
@@ -206,6 +212,7 @@ export async function quoteCharacterPortrait(
     styleImageId,
     model,
     outfitImageId: outfit?.id,
+    identityImageId: face?.id,
     ...cost,
     sourceHash: portraitInputs(body, input.name),
     quoteId: creationFingerprint([
@@ -216,6 +223,7 @@ export async function quoteCharacterPortrait(
       cost,
       model,
       ...(outfit ? [outfit.id, outfit.imageUrl] : []),
+      ...(face ? ["character-identity", face.id, face.imageUrl] : []),
     ]),
   };
 }
@@ -275,6 +283,7 @@ async function transition(
 export async function generateCharacterPortrait(
   input: Person & {
     direction?: string;
+    identityImageId?: number;
     quoteId: string;
     shareStyleThumbnail: boolean;
   }
@@ -286,19 +295,19 @@ export async function generateCharacterPortrait(
     const quote = await quoteCharacterPortrait(input);
     if (quote.quoteId !== input.quoteId)
       throw invalid("人物或画风已变化，请重新核对报价。");
-    const useOutfitPixels = quote.model === "gpt-image-2";
-    if (useOutfitPixels && !ENV.api302Key.trim())
+    const useEdit = quote.model === "gpt-image-2";
+    if (useEdit && !ENV.api302Key.trim())
       throw invalid("GPT 图片服务暂未配置，本次未提交。");
-    if (!useOutfitPixels && !process.env.LEGNEXT_API_KEY?.trim())
+    if (!useEdit && !process.env.LEGNEXT_API_KEY?.trim())
       throw invalid("Legnext 暂未配置，本次未提交。");
-    let outfitSource: string | undefined;
-    if (useOutfitPixels && quote.outfitImageId) {
-      const image = await outfitImage({
-        ...input,
-        imageId: quote.outfitImageId,
-      });
-      outfitSource = await materializeImageInput(image.imageUrl, input.userId);
-    }
+    const pixels = async (imageId: number, role: "装束" | "面部") => {
+      const image = await portraitReferenceImage({...input,imageId},role);
+      return materializeImageInput(image.imageUrl,input.userId);
+    };
+    const faceSource = quote.identityImageId ? await pixels(quote.identityImageId,"面部") : undefined;
+    const outfitSource = useEdit && quote.outfitImageId && quote.outfitImageId !== quote.identityImageId
+      ? await pixels(quote.outfitImageId,"装束") : undefined;
+    const editBase = useEdit ? faceSource ?? outfitSource : undefined;
     let styleRef: string | undefined;
     if (quote.styleImageId) {
       if (!input.shareStyleThumbnail) throw invalid("请确认本次使用画风缩图。");
@@ -338,7 +347,7 @@ export async function generateCharacterPortrait(
         updatedAt: now,
         inputHash: quote.quoteId,
         portraitPrompt: quote.prompt + " --ar " + quote.aspectRatio,
-        ...(useOutfitPixels ? { portraitProvider: "gpt-image" as const } : {}),
+        ...(useEdit ? { portraitProvider: "gpt-image" as const } : {}),
         billingOperationId: operationId,
       });
       return { result: true, patch: { visualAssets: assets } };
@@ -391,24 +400,24 @@ export async function generateCharacterPortrait(
       persisted = id;
     };
     try {
-      const result = outfitSource
-        ? await editImage(outfitSource, quote.prompt, {
+      const result = editBase
+        ? await editImage(editBase, quote.prompt, {
             provider: "gpt-image",
             gptImageModel: "gpt-image-2",
             gptSubmitOnly: true,
             requireInputImage: true,
             aspectRatio: quote.aspectRatio,
-            referenceContextImageUrls: styleRef ? [styleRef] : [],
+            referenceContextImageUrls: [...(faceSource && outfitSource ? [outfitSource] : []), ...(styleRef ? [styleRef] : [])],
             onProviderTaskAccepted: accept,
           })
         : await submitBookMj(
             quote.prompt,
-            { aspectRatio: quote.aspectRatio, styleRef, inlinePoll: false },
+            { aspectRatio: quote.aspectRatio, styleRef, ...(faceSource && {characterRef:faceSource}), inlinePoll: false },
             accept,
             "legnext"
           );
       const receipt = result.providerTaskId ?? accepted;
-      if (useOutfitPixels && result.status === "ok" && result.imageUrl) {
+      if (useEdit && result.status === "ok" && result.imageUrl) {
         await finishPortrait(input, operationId, persisted, [
           { imageUrl: result.imageUrl, imageKey: result.imageKey },
         ]);

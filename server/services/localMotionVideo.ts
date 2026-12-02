@@ -1,5 +1,5 @@
 import { materializeImageInput } from "./imageAssets";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -18,6 +18,7 @@ import {
 } from "../db";
 import { localImagePathForUrl } from "./imageAssets";
 import { localVideoDir } from "./videoMedia";
+import { bookPictureCutModel, type BookPictureCutPlan } from "./bookPictureCutPreview";
 
 const LOCAL_MOTION_MODEL = "ffmpeg-camera-transform-v1";
 const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
@@ -42,20 +43,10 @@ function interpolation(start: number, end: number, frames: number): string {
   return `${numberArg(start)}+(${numberArg(end - start)})*on/${Math.max(1, frames - 1)}`;
 }
 
-export function buildLocalMotionFfmpegArgs(input: {
-  imagePath: string;
-  outputPath: string;
-  durationSec: number;
-  motion: LocalCameraMotion;
-  aspectRatio?: string;
-  size?: number;
-  fps?: number;
-}): string[] {
-  const size = input.size ?? 1080;
+function cameraFilter(input: { motion: LocalCameraMotion; aspectRatio?: string; size: number; fps: number; frames: number }) {
+  const { size, fps, frames } = input;
   const width = input.aspectRatio==="16:9" ? Math.round(size*16/9/2)*2 : size;
   const height = input.aspectRatio==="9:16" ? Math.round(size*16/9/2)*2 : size;
-  const fps = input.fps ?? 30;
-  const frames = Math.max(1, Math.round(input.durationSec * fps));
   const zoom = interpolation(
     input.motion.zoomStart,
     input.motion.zoomEnd,
@@ -71,23 +62,21 @@ export function buildLocalMotionFfmpegArgs(input: {
     input.motion.panEndY,
     frames
   );
-  const filter = [
+  return [
     input.aspectRatio ? `scale=${width}:${height}:force_original_aspect_ratio=decrease` : `scale=${size}:${size}:force_original_aspect_ratio=increase`,
     input.aspectRatio ? `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2` : `crop=${size}:${size}`,
     `zoompan=z='${zoom}':x='(iw-iw/zoom)*(0.5+(${panX})*0.5)':y='(ih-ih/zoom)*(0.5+(${panY})*0.5)':d=1:s=${width}x${height}:fps=${fps}`,
     "format=yuv420p",
     "setsar=1",
   ].join(",");
+}
+
+function stillInput(file: string, fps: number) {
+  return ["-loop", "1", "-framerate", String(fps), "-i", file];
+}
+
+function localVideoOutput(outputPath: string, frames: number) {
   return [
-    "-y",
-    "-loop",
-    "1",
-    "-framerate",
-    String(fps),
-    "-i",
-    input.imagePath,
-    "-vf",
-    filter,
     "-frames:v",
     String(frames),
     "-an",
@@ -99,8 +88,42 @@ export function buildLocalMotionFfmpegArgs(input: {
     "18",
     "-movflags",
     "+faststart",
-    input.outputPath,
+    outputPath,
   ];
+}
+
+export function buildLocalMotionFfmpegArgs(input: {
+  imagePath: string;
+  outputPath: string;
+  durationSec: number;
+  motion: LocalCameraMotion;
+  aspectRatio?: string;
+  size?: number;
+  fps?: number;
+}): string[] {
+  const fps = input.fps ?? 30;
+  const frames = Math.max(1, Math.round(input.durationSec * fps));
+  const filter = cameraFilter({ ...input, size: input.size ?? 1080, fps, frames });
+  return ["-y", ...stillInput(input.imagePath, fps), "-vf", filter, ...localVideoOutput(input.outputPath, frames)];
+}
+
+const hold: LocalCameraMotion = { kind: "hold", zoomStart: 1, zoomEnd: 1, panStartX: 0, panStartY: 0, panEndX: 0, panEndY: 0 };
+
+export function buildBookPictureCutFfmpegArgs(input: {
+  firstPath: string; secondPath: string; outputPath: string; aspectRatio: string;
+  durationSec: number; atSec: number; firstCamera: BookPictureCutPlan["firstCamera"]; size?: number;
+}): string[] {
+  const fps = 30;
+  const size = input.size ?? 1080;
+  const firstFrames = Math.round(input.atSec * fps);
+  const totalFrames = Math.round(input.durationSec * fps);
+  if (!Number.isFinite(totalFrames) || !(firstFrames > 0 && firstFrames < totalFrames)) throw new Error("切换时间必须在镜头时长内。");
+  const motions = [input.firstCamera === "push" ? { ...hold, kind: "zoom" as const, zoomEnd: 1.08 } : hold, hold];
+  const filter = [firstFrames, totalFrames - firstFrames].map((frames, index) =>
+    `[${index}:v]${cameraFilter({ ...input, size, fps, frames, motion: motions[index] })},trim=end_frame=${frames},setpts=PTS-STARTPTS[v${index}]`
+  ).concat("[v0][v1]concat=n=2:v=1:a=0[out]").join(";");
+  return ["-y", ...stillInput(input.firstPath, fps), ...stillInput(input.secondPath, fps), "-filter_complex_threads", "1",
+    "-filter_complex", filter, "-map", "[out]", ...localVideoOutput(input.outputPath, totalFrames)];
 }
 
 async function runFfmpeg(args: string[], timeoutMs = 120_000): Promise<void> {
@@ -195,7 +218,7 @@ export async function createLocalMotionVideoTake(input: {
   storyId: number;
   userId: number;
   stableShotId: string;
-  sourceImage: ImageAsset;
+  sourceImage: Pick<ImageAsset, "id" | "imageUrl">;
   promptCompilationId: number | null;
   prompt: string;
   subtitle?: string | null;
@@ -203,14 +226,13 @@ export async function createLocalMotionVideoTake(input: {
   aspectRatio?: string;
   decision: VideoRenderDecision;
   rerenderRequestId?: string;
+  pictureCut?: BookPictureCutPlan & { quoteFingerprint: string };
 }): Promise<
   | { status: "ok"; take: VideoTake }
   | { status: "error"; error: string; take?: VideoTake }
 > {
-  if (
-    input.decision.strategy !== "local-transform" ||
-    !input.decision.localMotion
-  ) {
+  const cut = input.pictureCut;
+  if (!cut && (input.decision.strategy !== "local-transform" || !input.decision.localMotion)) {
     return { status: "error", error: "当前镜头不符合本地变换条件" };
   }
   const idempotencyKey = `local-motion:${hashParts(
@@ -221,6 +243,7 @@ export async function createLocalMotionVideoTake(input: {
     input.durationSec,
     ...(input.aspectRatio ? [input.aspectRatio] : []),
     JSON.stringify(input.decision.localMotion),
+    ...(cut ? [cut.quoteFingerprint] : []),
     input.rerenderRequestId
   )}`;
   const reserved = await createVideoTakeIdempotently({
@@ -232,7 +255,7 @@ export async function createLocalMotionVideoTake(input: {
     status: "processing",
     taskId: null,
     provider: "local-ffmpeg",
-    model: LOCAL_MOTION_MODEL,
+    model: cut ? bookPictureCutModel : LOCAL_MOTION_MODEL,
     prompt: input.prompt,
     subtitle: input.subtitle ?? null,
     durationSec: input.durationSec,
@@ -241,37 +264,46 @@ export async function createLocalMotionVideoTake(input: {
     videoUrl: null,
     errorMessage: null,
     parameterSnapshot: {
-      kind: "local-camera-motion",
+      kind: cut ? "book-picture-cut-preview" : "local-camera-motion",
       version: 1,
       renderStrategy: input.decision.strategy,
       renderReason: input.decision.reason,
       localMotion: input.decision.localMotion,
       estimatedCny: 0,
       rerenderRequestId: input.rerenderRequestId,
+      ...(cut ? { quoteFingerprint: cut.quoteFingerprint, atSec: cut.atSec, firstCamera: cut.firstCamera, sourceImageIds: [input.sourceImage.id, cut.secondImage.id] } : {}),
     },
     idempotencyKey,
     extractionCapability: "unavailable",
   });
-  if (!reserved.created && reserved.take.status !== "failed") {
-    return { status: "ok", take: reserved.take };
+  if (!reserved.created) {
+    if (cut && reserved.take.status === "failed") return { status: "error", error: reserved.take.errorMessage ?? "本地切换预览失败。", take: reserved.take };
+    if (reserved.take.status !== "failed") return { status: "ok", take: reserved.take };
   }
 
   const take = reserved.take;
   const videoKey = `take-${take.id}.mp4`;
   const outputPath = path.join(localVideoDir(), videoKey);
+  const temporaryOutput = path.join(localVideoDir(), `local-${take.id}-${randomUUID()}.mp4`);
   let prepared: Awaited<ReturnType<typeof prepareImagePath>> | null = null;
+  let second: Awaited<ReturnType<typeof prepareImagePath>> | null = null;
   try {
     await fs.promises.mkdir(localVideoDir(), { recursive: true });
     prepared = await prepareImagePath(await materializeImageInput(input.sourceImage.imageUrl, input.userId));
-    await runFfmpeg(
-      buildLocalMotionFfmpegArgs({
+    if (cut) {
+      second = await prepareImagePath(await materializeImageInput(cut.secondImage.imageUrl, input.userId));
+      await runFfmpeg(buildBookPictureCutFfmpegArgs({ firstPath: prepared.imagePath, secondPath: second.imagePath,
+        outputPath: temporaryOutput, durationSec: input.durationSec, aspectRatio: input.aspectRatio ?? "1:1", atSec: cut.atSec, firstCamera: cut.firstCamera }));
+    } else {
+      await runFfmpeg(buildLocalMotionFfmpegArgs({
         imagePath: prepared.imagePath,
-        outputPath,
+        outputPath: temporaryOutput,
         durationSec: input.durationSec,
-        motion: input.decision.localMotion,
+        motion: input.decision.localMotion!,
         aspectRatio: input.aspectRatio,
-      })
-    );
+      }));
+    }
+    await fs.promises.rename(temporaryOutput, outputPath);
     const updated = await updateVideoTake(take.id, input.userId, {
       status: "available",
       videoKey,
@@ -289,7 +321,9 @@ export async function createLocalMotionVideoTake(input: {
     });
     return { status: "error", error: message, take: failed ?? take };
   } finally {
+    await fs.promises.rm(temporaryOutput, { force: true }).catch(() => undefined);
     await prepared?.cleanup().catch(() => undefined);
+    await second?.cleanup().catch(() => undefined);
   }
 }
 

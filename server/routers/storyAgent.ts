@@ -10,7 +10,7 @@ import { storyImageStyleOverride } from "../../shared/artSystem";
 import { withDeadline } from "../services/providerDeadline";
 import { sceneAllowanceSchema, sceneRenderTotal, type SceneAllowance } from "../../shared/shotSceneDirection";
 import { bookSceneStaging } from "../services/shotSceneReading";
-import { bindBookFrame, bookFrameSource, frameActionGuidance } from "../../shared/bookFrameBlocking";
+import { bindBookFrame, bookFrameSource, frameActionGuidance, frameSetting } from "../../shared/bookFrameBlocking";
 import { reviewBookFrameCandidates } from "../services/bookFrameCandidateReview";
 import { SCENE_ANALYSIS_FALLBACK_NOTICE } from "../../shared/imageFailureDescription";
 import { recoverChatImageRemix, readChatImageRemixQuote } from "../services/chatImageRemixRecovery";
@@ -123,6 +123,7 @@ export function legnextPendingMessage(message?: string) {
   return `图片任务已受理，${body.replace(/[。.]?\s*$/, "。")}请勿重复提交，稍后恢复该任务。`;
 }
 import { renderViaGate } from "../services/renderGate";
+import { bookMjFramePrompt, bookPicturePromptContext } from "../services/bookPicturePrompt";
 import { normalizeColorDesign } from "../../shared/colorHarmony";
 import {
   getStoryImageAssets,
@@ -1935,10 +1936,20 @@ export const storyAgentRouter = router({
   bookModuleVisualBasis: protectedProcedure
     .input(z.object({ storyId: z.number().int().positive(), chapterId: z.number().int().positive(), moduleId: z.string().min(1).max(240) }))
     .query(({ ctx, input }) => bookModuleVisualBasis({ ...input, userId: ctx.user.id })),
+  bookPicturePrompt: protectedProcedure.input(z.object({
+    storyId:z.number().int().positive(), chapterId:z.number().int().positive(), moduleId:z.string().min(1).max(240),
+    description:z.string().trim().min(1).max(200000), reference:bookRenderReference.optional(), useShotSource:z.boolean().optional(),
+  })).mutation(async ({ctx,input}) => {
+    // Read-only preview. Keep the manuscript in the request body, including long descriptions.
+    const basis = await bookModuleVisualBasis({...input,userId:ctx.user.id}, input);
+    if (!basis || !("promptPreview" in basis)) throw new Error("无法读取本镜的提示词。");
+    return {prompt:basis.promptPreview, aspectRatio:basis.aspectRatio};
+  }),
   bookModuleImageTask: protectedProcedure
-    .input(z.object({ storyId: z.number().int().positive(), chapterId: z.number().int().positive(), moduleId: z.string().min(1).max(240) }))
+    .input(z.object({ storyId: z.number().int().positive(), chapterId: z.number().int().positive(), moduleId: z.string().min(1).max(240),
+      attempt: z.object({requestId:z.string().uuid(), previousTaskId:z.string().uuid().optional()}).optional() }))
     .query(async ({ ctx, input }) => {
-      const task = await readModuleImageTask({ ...input, userId: ctx.user.id });
+      const task = await readModuleImageTask({ ...input, userId: ctx.user.id }, input.attempt);
       return task ? { ...task, hasBlockingReview: Boolean(task.mjRecipe?.blockingPair) } : null;
     }),
   bookFrameCandidateReview: protectedProcedure
@@ -1977,7 +1988,7 @@ export const storyAgentRouter = router({
         imageEditPlanOutput: z.object({ planMessageId: z.string().min(1).max(500), imageId: z.number().int().positive(), copy: z.number().int().min(1).max(4) }).optional(),
         conversationShotId: z.string().min(1).max(96).optional(),
         previewBatchId: z.string().uuid().optional(),
-        moduleTarget: z.object({ chapterId: z.number().int().positive(), moduleId: z.string().min(1).max(240), expectedText: z.string().max(200_000), shotPicture: z.literal(true).optional(), requestId: z.string().uuid(), sceneAllowance: sceneAllowanceSchema.optional(), followReceipt: z.literal(true).optional(), mjGateways: z.enum(["legnext-only", "legnext-and-302", "302-only"]).optional(), useCharacterReference: z.boolean().optional(), gptCharacterImageIds: z.array(z.number().int().positive()).max(4).optional(), characterImageId: z.number().int().positive().optional(), sourceImageId: z.number().int().positive().optional(), reference: bookRenderReference.optional(), relatedImageIds: z.array(z.number().int().positive()).max(3).optional(), basisHash: z.string().length(64).optional(), adjustment: z.string().trim().max(800).optional(), frameDirection: z.string().trim().min(1).max(800).optional(), allowPublicHosting: z.literal(true).optional(), copyImageId: z.number().int().positive().optional(), previousTaskId: z.string().uuid().optional() }).optional(),
+        moduleTarget: z.object({ chapterId: z.number().int().positive(), moduleId: z.string().min(1).max(240), expectedText: z.string().max(200_000), shotPicture: z.literal(true).optional(), naturalFrame: z.literal(true).optional(), requestId: z.string().uuid(), sceneAllowance: sceneAllowanceSchema.optional(), followReceipt: z.literal(true).optional(), mjGateways: z.enum(["legnext-only", "legnext-and-302", "302-only"]).optional(), useCharacterReference: z.boolean().optional(), gptCharacterImageIds: z.array(z.number().int().positive()).max(4).optional(), characterImageId: z.number().int().positive().optional(), sourceImageId: z.number().int().positive().optional(), sceneReferenceImageId: z.number().int().positive().optional(), reference: bookRenderReference.optional(), relatedImageIds: z.array(z.number().int().positive()).max(3).optional(), basisHash: z.string().length(64).optional(), adjustment: z.string().trim().max(800).optional(), frameDirection: z.string().trim().min(1).max(800).optional(), allowPublicHosting: z.literal(true).optional(), copyImageId: z.number().int().positive().optional(), previousTaskId: z.string().uuid().optional() }).optional(),
         renderReferences: shotRenderReferencesSchema.optional(),
         referenceRevision: z.boolean().optional(),
         conversationRevision: z.boolean().optional(),
@@ -2240,7 +2251,7 @@ export const storyAgentRouter = router({
         }
         const reading = input.moduleTarget?.sceneAllowance ?? previewReading;
         if (input.moduleTarget?.sceneAllowance && !input.moduleTarget.basisHash) throw new Error("请先核对本镜和合计报价。");
-        if (reading || input.explicitInstruction || input.editMaskImageUrl || input.gptImageModel || input.moduleTarget?.basisHash || input.moduleTarget?.reference || input.moduleTarget?.relatedImageIds?.length || input.moduleTarget?.sourceImageId || input.moduleTarget?.mjGateways === "302-only" || input.moduleTarget?.mjGateways === "legnext-only") {
+        if (reading || input.explicitInstruction || input.editMaskImageUrl || input.gptImageModel || input.moduleTarget?.basisHash || input.moduleTarget?.reference || input.moduleTarget?.relatedImageIds?.length || input.moduleTarget?.sourceImageId || input.moduleTarget?.sceneReferenceImageId || input.moduleTarget?.mjGateways === "302-only" || input.moduleTarget?.mjGateways === "legnext-only") {
           const estimate =
             fluxEdit ? estimateFluxKontextEditCost(fluxKontextEditModel(input.explicitInstruction)!) : input.editMaskImageUrl || input.imageProvider === "gpt-image"
               ? estimateStoryboardMaskedEditCost()
@@ -2547,12 +2558,13 @@ export const storyAgentRouter = router({
         const framePicture = modulePicture || "";
         // The old shot is useful for abbreviated picture notes. An explicit
         // arrangement in the selected picture also drives the candidate review.
-        const authoredPicture = moduleStyle?.separatePicture && bindBookFrame(framePicture)
+        const localSetting = module?.shotPicture && frameSetting(framePicture);
+        const authoredPicture = localSetting || moduleStyle?.separatePicture && bindBookFrame(framePicture)
           ? framePicture : moduleStyle?.placementPicture || framePicture;
         const authoredPlacement = moduleStyle && module?.shotPicture
           ? bookFrameSource(authoredPicture, module.frameDirection, module.adjustment) : "";
         const authoredBlocking = bindBookFrame(authoredPlacement);
-        const placement = moduleStyle && module?.shotPicture && !authoredBlocking && authoredPlacement === authoredPicture
+        const placement = moduleStyle && module?.shotPicture && !localSetting && !authoredBlocking && authoredPlacement === authoredPicture
           ? bookFrameSource(authoredPicture, undefined, undefined, staging || (moduleStyle.confirmedScene ? moduleStyle.sceneFacts : undefined))
           : authoredPlacement;
         const bookBlocking = authoredBlocking ?? bindBookFrame(placement);
@@ -2676,10 +2688,10 @@ export const storyAgentRouter = router({
 
         // 出图统一经美术网关。资产镜头不再读取旧故事参考池或旧人物锚点。
         const pinnedBookMj = input.moduleTarget?.mjGateways === "legnext-only";
-        const storyReferences = lockedAssets || input.renderReferences || pinnedBookMj
-          ? []
-          : compactStoryImage ? [] : storyArtReferenceImages(story);
-        const rawCharacterRef = pinnedBookMj || input.moduleTarget?.useCharacterReference !== undefined || input.moduleTarget?.gptCharacterImageIds !== undefined ? moduleStyle?.characterRef : lockedAssets || input.renderReferences
+        const pictureHasCast = moduleStyle?.confirmedCast !== undefined;
+        const storyReferences = lockedAssets || input.renderReferences || pinnedBookMj || compactStoryImage ? [] :
+          storyArtReferenceImages(story).filter(url => !pictureHasCast || !artDirection.references.some(ref => ref.role === "character" && ref.imageUrl === url));
+        const rawCharacterRef = pinnedBookMj || pictureHasCast || input.moduleTarget?.useCharacterReference !== undefined || input.moduleTarget?.gptCharacterImageIds !== undefined ? moduleStyle?.characterRef : lockedAssets || input.renderReferences
           ? undefined
           : characterReferenceOf(artDirection);
         const referencePlan = planImageGenerationReferences({
@@ -2692,7 +2704,7 @@ export const storyAgentRouter = router({
             ? undefined
             : input.storyStyleReferenceImageUrl,
         });
-        if (!confirmedFramePrompt && !lockedAssets && !input.renderReferences)
+        if (!confirmedFramePrompt && !lockedAssets && !input.renderReferences && !pictureHasCast)
           prompt = withCharacterContinuityPrompt(prompt, storyBody, {
             hasCharacterReference: Boolean(
               referencePlan.usesStoryboardFrames
@@ -2751,11 +2763,12 @@ export const storyAgentRouter = router({
             );
           }
         }
-        const storyCharacter = lockedAssets?.characterRef ?? (input.sceneAnalysis?.needsCharacterAnchor === false ? undefined : rawCharacterRef);
+        const storyCharacter = pictureHasCast && !input.renderReferences ? rawCharacterRef :
+          lockedAssets?.characterRef ?? (input.sceneAnalysis?.needsCharacterAnchor === false ? undefined : rawCharacterRef);
         const storyStyle = lockedAssets?.styleRef ??
           (!changesStyle && (coverStyleOnly || selectedStyleImage || !input.renderReferences)
             ? providerStyleReference : undefined);
-        const contentInjection = input.bookChatImageIds ? {} : compactStoryImage
+        const contentInjection = input.bookChatImageIds ? {} : compactStoryImage || (pictureHasCast && !input.renderReferences)
           ? {
               ...(storyCharacter ? { characterRef: storyCharacter } : {}),
               ...(storyStyle ? { styleRef: storyStyle } : {}),
@@ -2879,6 +2892,7 @@ export const storyAgentRouter = router({
           storyImage: memory ? {
             body: storyBody, memory: moduleStyle?.separatePicture || authoredBlocking ? { ...memory, staging: "" } : memory,
             shot: memoryShot, compact: compactStoryImage,
+            pictureDescription: module?.shotPicture ? (module.frameDirection || framePicture) : undefined,
             confirmedCast: moduleStyle?.confirmedCast,
             useShotSource: Boolean(moduleStyle?.sourceImage),
             source: [actorPlacement,
@@ -3037,7 +3051,10 @@ export const storyAgentRouter = router({
         let renderedFinalPrompt = prompt;
         // An explicit multi-image edit already has an ordered, server-verified manifest.
         // The edit adapter reads all original files before submitting the one-image request.
-        const finalContext = input.bookChatImageIds
+        const finalContext = module?.naturalFrame && module.shotPicture && moduleStyle && memory && plannedProvider === "midjourney"
+          ? bookPicturePromptContext(storyBody, memory, moduleStyle, module.chapterId, modulePicture || userAuthoredPrompt,
+              bookReferenceDescription, Boolean(moduleStyle.sourceImage))
+          : input.bookChatImageIds
           ? { prompt: input.prompt!, preservePrompt: true, longPrompt: true }
           : gateContext;
         const result = await renderViaGate(finalContext, async (renderedPrompt, compiled) => {
@@ -3115,11 +3132,8 @@ export const storyAgentRouter = router({
               conversationRevision: true, instruction: input.explicitInstruction });
           }
           // Captions live on the text track. Keep them out of the rendered film frame at both entries.
-          if (moduleStyle?.sourceImage) {
-            if (/黑白|灰阶|单色|\b(?:black.and.white|grayscale|monochrome)\b/iu.test(renderedFinalPrompt)) renderedFinalPrompt += " --no color";
-          } else if (plannedProvider === "midjourney" && (compactStoryImage || moduleStyle || storyboardImage && (usesPreviewArtBasis || unreferencedFramePrompt || composedFrame))) {
-            renderedFinalPrompt += " --no text, lettering, typography, captions, borders, frames";
-            if (monochromePreview) renderedFinalPrompt += ", color";
+          if (moduleStyle?.sourceImage || plannedProvider === "midjourney" && (compactStoryImage || moduleStyle || storyboardImage && (usesPreviewArtBasis || unreferencedFramePrompt || composedFrame))) {
+            renderedFinalPrompt = bookMjFramePrompt(renderedFinalPrompt, Boolean(moduleStyle?.sourceImage), monochromePreview);
           }
           if (storyboardImage) {
             const chatBase = input.imageEditPlanOutput ? await readImageDimensions(input.referenceImageUrl!) : undefined;
@@ -3155,6 +3169,7 @@ export const storyAgentRouter = router({
               styleImageId: moduleStyle?.styleImageId ?? undefined,
               characterImageId: target.useCharacterReference ? target.characterImageId : undefined,
               sourceImageId: moduleStyle?.sourceImage?.id,
+              sceneReferenceImageId: target.sceneReferenceImageId,
               blockingPair: bookBlocking?.pair ?? null,
               ...(bookBlocking?.pair && bookBlocking.axis === "horizontal" ? { blockingAxis: "horizontal" as const } : {}),
               reference: bookReference, relatedImageIds: target.relatedImageIds, adjustment: target.adjustment,

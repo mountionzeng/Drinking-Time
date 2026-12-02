@@ -22,6 +22,20 @@ import { storyMemoryImageContext } from "../../shared/storyMemoryDocument";
 
 
 describe("renderViaGate（出图网关）", () => {
+  it("keeps the story's palette, medium and default light when moving indoors without the earlier shot's lighting or staging", async () => {
+    const body = {artDirection:{phase:"locked",recipe:{version:1,style:["套色木刻"],material:["印纸纤维"],
+      palette:["靛蓝色与青灰色建筑块面"],composition:["俯拍码头"],light:[],negative:[],system:{name:"套色木刻",confirmedAt:1}}},
+      messages:[{role:"user",content:"全片光线改成柔光。",timestamp:2},
+        {role:"user",content:"第 01 镜光线改成橙红逆光。",timestamp:3}]};
+    const source="病房内，几个病人并肩坐着。";
+    const shot={shotNo:2};
+    const memory=storyMemoryImageContext(body,[],shot);
+    const seen=await renderViaGate({prompt:source,storyImage:{body,memory,shot,source,compact:true,
+      descriptionFirst:true,aspectRatio:"4:3",staging:"码头上的人正在撑伞。"}}, async (prompt,compiled)=>({prompt,ratio:compiled.aspectRatio}));
+    expect(seen.ratio).toBe("4:3");
+    for (const expected of [source,"套色木刻","印纸纤维","靛蓝色与青灰色","柔光"]) expect(seen.prompt).toContain(expected);
+    expect(seen.prompt).not.toMatch(/码头|撑伞|建筑块面|橙红逆光/u);
+  });
   it("keeps the locked medium and story memory when an explicitly reviewed image supplies the composition", async () => {
     const body = { artDirection: { phase: "locked", recipe: { version: 1, style: ["木刻插画"], material: ["木纹压印"],
       palette: [], light: [], composition: ["鸟瞰构图"], negative: [], system: { name: "木刻插画", confirmedAt: 1 } } },

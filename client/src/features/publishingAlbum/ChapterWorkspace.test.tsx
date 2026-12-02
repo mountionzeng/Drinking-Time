@@ -10,6 +10,17 @@ import { SavedManuscriptReader } from "./BookManuscriptPicker";
 import { shotCueSourceKey } from "./savedShotCue";
 import * as shareArticle from "./bookShareArticle";
 import type { Chapter } from "./useChapters";
+import { emptyBookWorkflow, type ManuscriptVersion } from "@shared/bookWorkflow";
+import { castBasis, pictureCastKey } from "@shared/bookCharacters";
+import type { RouterOutputs } from "@/lib/trpc";
+const savedView = vi.hoisted(() => ({
+  versionId: "", workflow: undefined as RouterOutputs["bookWorkflow"]["get"] | undefined,
+  chapters: [] as Chapter[], pictures: [] as RouterOutputs["chapters"]["shotPictures"],
+}));
+vi.mock("../publishingDraft/readingTrialSelection", async importOriginal => ({
+  ...await importOriginal<typeof import("../publishingDraft/readingTrialSelection")>(),
+  useBookVersionSelection: () => savedView.versionId,
+}));
 vi.stubGlobal("React", React);
 const deliveryState = vi.hoisted(() => ({ enabled: false, externalVersion: null as number | null, inbox: [] as any[], candidates: [] as any[], inboxOptions: null as any, candidateOptions: null as any }));
 const chapter: Chapter = {
@@ -33,7 +44,7 @@ const chapter: Chapter = {
 };
 vi.mock("./useChapters", () => ({
   useChapters: () => ({
-    chapters: [chapter],
+    chapters: savedView.chapters.length ? savedView.chapters : [chapter],
     active: chapter,
     imageUrls: {},
     error: "",
@@ -52,7 +63,7 @@ vi.mock("./useChapters", () => ({
 vi.mock("@/lib/trpc", () => ({
   trpc: {
     storyAgent: { storyMaterialState: { useQuery: () => ({ data: undefined }) } },
-    bookWorkflow: { get: { useQuery: () => ({ data: undefined }) }, organizeReading: {useMutation: () => ({mutateAsync: vi.fn()})} },
+    bookWorkflow: { get: { useQuery: () => ({ data: savedView.workflow }) }, organizeReading: {useMutation: () => ({mutateAsync: vi.fn()})} },
     creationAgent: { importStoryMaterial: { useMutation: () => ({ mutateAsync: vi.fn() }) } },
     chapterDelivery: {
       status: { useQuery: () => ({ data: { enabled: deliveryState.enabled } }) },
@@ -86,7 +97,7 @@ vi.mock("@/lib/trpc", () => ({
         {
           useMutation: () => ({ mutateAsync: vi.fn() }),
           useQuery: (_input: unknown, options: unknown) => {if(name === "candidates") deliveryState.candidateOptions = options; return ({
-            data: ["list", "versions", "sharingHistory", "shotPictures"].includes(name) ? [] : { candidates: deliveryState.candidates },
+            data: name === "shotPictures" ? savedView.pictures : ["list", "versions", "sharingHistory"].includes(name) ? [] : { candidates: deliveryState.candidates },
             refetch: vi.fn(),
           }); },
         },
@@ -99,6 +110,48 @@ vi.mock("@/features/writingCompanion/DesktopWritingContext", () => ({ DesktopWri
 vi.mock("./BookImageGenerator", () => ({BookImageGenerator: () => <button>生成图片</button>}));
 vi.mock("./ChapterComparison", () => ({ ChapterComparison: () => null }));
 describe("chapter workspace", () => {
+  it("opens cast from the current saved image in its own chapter and keeps a changed picture and history read-only", () => {
+    const description = "她站在窗前。";
+    const blocks = {...chapter.blocks, body: ["归来", "画面描述｜第1张：" + description, "视频：走近。"].join("\n"),
+      writingStyle: [{id:"shot",parentId:null,format:"shot" as const,collapsed:false},
+        ...["pic","motion"].map(id=>({id,parentId:"shot",format:"text" as const,collapsed:false}))]};
+    const content = {title:"第二场", layout:null, blocks};
+    const actor = {userId:9,name:"作者"};
+    const version: ManuscriptVersion = {id:"current",kind:"storyboard",number:2,chapters:[content],
+      name:"新稿",summary:"",intent:{purpose:"",audience:"",platform:""},createdAt:1,author:actor,confirmedBy:actor,aiAssisted:false,fingerprint:"new"};
+    const state = emptyBookWorkflow();
+    state.versions = [version, {...version,id:"older",number:1}];
+    state.current.storyboard = version.id;
+    state.pictureCast = {[pictureCastKey(8,"pic")]:{basis:castBasis(description),names:["小禾"]}};
+    const draft = {count:1, fingerprint:"new",dirty:false,version:null};
+    savedView.workflow = {state,characters:[{name:"小禾",role:"",oneLiner:"灰布衣"}],preferredKind:"storyboard",drafts:{storyboard:draft,text:draft}};
+    savedView.chapters = [chapter, {...chapter,...content,id:8}];
+    const url = "/api/images/current-frame.png";
+    savedView.pictures = [{moduleId:"shot", chapterId:8, title:"归来", revision:1, placements:[], picture:"", hasVideo:false,
+      videoShotId:undefined, timelineVersion:undefined, durationFrames:undefined, pageUrl:"", currentUrl:"",
+      plan:[{moduleId:"pic",number:1,url,adopted:true,hasCandidates:false}], choices:[]}];
+    const read = () => renderToStaticMarkup(<ChapterWorkspace scope="book" storyId={1} accountId={9} versionId="v1" hasAlbum={false}
+      title="分镜" body="" assets={[]} adoptedCoverId={null} coverBusy={false} mode="text" render={()=>null}/>);
+    try {
+      savedView.versionId = version.id;
+      const html = read();
+      expect(html).toContain("核对人物");
+      expect(html.split('<article aria-label="分镜版 V2"')[1].split("</article>")[0]).toMatch(/data-book-picture-cue="pic".*?已确认本图人物 · 小禾.*?data-book-character="pic"/s);
+      expect(html.split("data-book-edit-image")[1].split("</button>")[0]).toContain('src="'+url+'"');
+      expect(html.split('data-book-picture-cue="pic"')[1].split("</button>")[0]).toContain("她站在窗前。");
+      savedView.chapters.push({...chapter,...content,id:9});
+      expect(read()).not.toContain('data-book-character="pic"');
+      expect(read()).not.toContain(url);
+      savedView.chapters.pop();
+      savedView.chapters[1] = {...savedView.chapters[1],blocks:{...blocks,body:blocks.body.replace(description,"空窗。")}};
+      expect(read()).not.toContain('data-book-character="pic"');
+      expect(read()).not.toContain(url);
+      savedView.chapters[1] = {...chapter,...content,id:8};
+      savedView.versionId = "older";
+      expect(read()).not.toContain('data-book-character="pic"');
+      expect(read()).not.toContain(url);
+    } finally { savedView.workflow = undefined; savedView.versionId = ""; savedView.chapters = []; savedView.pictures = []; }
+  });
   it("checks the saved spoken line, including a separate dialogue row, against the same live shot", () => {
     const rows = [
       {id:"shot", parentId:null, format:"shot", text:"清晨"},

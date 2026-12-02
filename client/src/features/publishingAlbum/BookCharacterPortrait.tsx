@@ -10,7 +10,7 @@ type Portrait = RouterOutputs["visualAssets"]["characterPortrait"];
 export function BookCharacterPortrait({
   storyId,
   name,
-  confirmed, needsSave, castInputs, importing, saveSelection,
+  confirmed, needsSave, castInputs, importing, saveSelection, identityImageId, onChangeIdentity,
 }: {
   storyId: number;
   name: string;
@@ -18,6 +18,8 @@ export function BookCharacterPortrait({
   needsSave: boolean;
   castInputs: string;
   importing: boolean;
+  identityImageId?: number;
+  onChangeIdentity(id: number | undefined): void;
   saveSelection(): Promise<boolean>;
 }) {
   const ui = useUiText();
@@ -29,6 +31,11 @@ export function BookCharacterPortrait({
   const refresh = trpc.visualAssets.refreshCharacterPortrait.useMutation();
   const select = trpc.visualAssets.selectCharacterPortrait.useMutation();
   const [direction, setDirection] = useState("");
+  const [showReferences, setShowReferences] = useState(false);
+  const warehouse = trpc.storyAgent.storyMaterialState.useQuery({storyId}, {enabled:showReferences});
+  const references = showReferences ? warehouse.data?.warehouseImages?.filter(image =>
+    image.storyId === storyId && image.imageUrl && image.status !== "rejected" && image.availability !== "missing") : undefined;
+  const identity = identityImageId ? {identityImageId} : {};
   const [quotedInputs, setQuotedInputs] = useState("");
   const requesting = useRef(false);
   const state = read.data;
@@ -65,7 +72,7 @@ export function BookCharacterPortrait({
     };
   }, [storyId, name, state?.status, utils]);
   const error = read.error || select.error || refresh.error || generate.error || quote.error;
-  const inputs = JSON.stringify([castInputs, direction]);
+  const inputs = JSON.stringify([castInputs, direction, identityImageId]);
   const plan = !importing && !needsSave && quotedInputs === inputs ? quote.data : undefined;
   async function requestQuote() {
     if (!name || importing || requesting.current) return;
@@ -74,7 +81,7 @@ export function BookCharacterPortrait({
     try {
       if (needsSave && !(await saveSelection())) return;
       setQuotedInputs(inputs);
-      await quote.mutateAsync({...input, direction});
+      await quote.mutateAsync({...input, direction, ...identity});
     } catch {
       // The mutation exposes its error next to the retry button.
     } finally {
@@ -90,7 +97,7 @@ export function BookCharacterPortrait({
       )}
       {(!state || state.status === "idle") && (
           <>
-            <details>
+            <details onToggle={event=>setShowReferences(event.currentTarget.open)}>
               <summary className="cursor-pointer text-muted-foreground">{ui("本轮造型要求（可选）")}</summary>
               <input
                 aria-label={ui("本轮造型要求（可选）")}
@@ -103,6 +110,17 @@ export function BookCharacterPortrait({
                   quote.reset();
                 }}
               />
+              {showReferences && <label className="mt-2 block">{ui("本人面部参考图")}
+                <select className="mt-1 block w-full rounded border bg-background p-1.5" value={identityImageId ?? ""}
+                  disabled={generate.isPending || quote.isPending} onChange={event=>{
+                    onChangeIdentity(Number(event.target.value) || undefined); quote.reset();
+                  }}>
+                  <option value="">{ui("不指定")}</option>
+                  {references?.map(image=><option key={image.id} value={image.id}>#{image.id} {image.prompt?.slice(0,45)}</option>)}
+                </select>
+                {references?.filter(image=>image.id === identityImageId).map(image=><img key={image.id} src={image.imageUrl}
+                  alt={ui("本人面部参考图")} className="mt-1 h-16 rounded object-contain"/>)}
+              </label>}
             </details>
             {plan ? (
               <>
@@ -112,6 +130,7 @@ export function BookCharacterPortrait({
                 {plan.outfitImageId && <p>{plan.model === "gpt-image-2"
                   ? ui("本轮发送装束参考图 #{0}，为新人物沿用帽子和服装。",[plan.outfitImageId])
                   : ui("当前画幅由 Legnext 使用已保存的装束描述生成。")}</p>}
+                {plan.identityImageId && <p>{ui("本轮使用本人面部参考图 #{0}。",[plan.identityImageId])}</p>}
                 {plan.styleImageId && (
                   <p>
                     {ui("确认后将画风缩图发送给图片服务，持有缩图链接的人可查看。")} #{plan.styleImageId}
@@ -130,6 +149,7 @@ export function BookCharacterPortrait({
                       {
                         ...input,
                         direction,
+                        ...identity,
                         quoteId: plan.quoteId,
                         shareStyleThumbnail: Boolean(plan.styleImageId),
                       },

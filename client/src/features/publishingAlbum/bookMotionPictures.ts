@@ -1,6 +1,6 @@
 import { chineseBookNumber } from "@shared/bookBlockNumbering";
 import { readBookImage } from "@shared/bookImageBlock";
-import { resolveShotAction, shotActionHeading } from "@shared/bookShotActions";
+import { bookPictureSlots, resolveShotAction, shotActionHeading } from "@shared/bookShotActions";
 import { readShotField } from "@shared/bookShotFormat";
 import type { PicturePage } from "@shared/pictureSourcePages";
 import type { WritingBlock } from "./chapterBlockTree";
@@ -8,7 +8,7 @@ import { pictureCastDescription } from "@shared/bookCharacters";
 
 export type MotionPicture = {
   moduleId: string; shotId: string; number: number; description: string;
-  partIds: string[]; editId: string; url?: string; pages: PicturePage[];
+  partIds: string[]; editId: string; url?: string; placementId?: string; pages: PicturePage[];
 };
 type Position = { picture: MotionPicture; offset: number; replace: number };
 
@@ -52,6 +52,7 @@ export function bookMotionPictures(rows: WritingBlock[]) {
   }
   const anchoredHosts = new Set(rows.flatMap(row => row.pictureTextAnchor ? [row.pictureTextAnchor.moduleId] : []));
   for (const [shotId, members] of shots) {
+    const slots = bookPictureSlots(members,shotId);
     const pictures: MotionPicture[] = [];
     const motion: { id: string; text: string; start: number }[] = [];
     const absorbed = new Set<string>();
@@ -77,10 +78,9 @@ export function bookMotionPictures(rows: WritingBlock[]) {
         const partIds = [...new Set([row.id, ...source.parts.map(p => p.id)])];
         if (members.some(r => partIds.includes(r.id) && (r.columnGroup || anchoredHosts.has(r.id)))) { complete = false; continue; }
         const number = Number(cue.detail.match(/第\s*(\d+)\s*张/u)?.[1]) || pictures.length + 1;
-        const after = members.findLastIndex(r => partIds.includes(r.id)) + 1;
-        const inserted = members[after] && readBookImage(members[after].text);
+        const placed = slots.find(slot => slot.moduleId === row.id)?.placed;
         pictures.push({ moduleId: row.id, shotId, number, ...pictureCastDescription(source.parts,source.prompt), partIds, editId:source.parts[0].id,
-          url: inserted && !inserted.videoUrl ? inserted.url : undefined });
+          url: placed ? readBookImage(placed.text)?.url : undefined, placementId: placed?.id });
         partIds.forEach(id => absorbed.add(id));
       } else complete = false;
     }

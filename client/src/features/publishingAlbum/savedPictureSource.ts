@@ -31,11 +31,13 @@ export function revisePictureDescription(rows: WritingBlock[], source: PictureSe
     if (value !== values[i]) next[at] = { ...row, text: row.text.slice(0,start) + values[i] + row.text.slice(start+value.length) };
   }
   const revised = shotOutputSource(next, index, "image", true);
-  if (!revised?.prompt || revised.parts.length !== parts.length || !revised.parts.every((p,i) => p.id === parts[i].id)
-    || revised.pictureFields?.length !== fields.length || !revised.pictureFields.every((field,i) => {
-      const value = values[i].trim();
-      return field.id === fields[i].id && field.value.trim() === value.slice(pictureSourcePages(value).leading).trim();
-    })) throw new Error("请在原段落中填写画面描述。");
+  const expectedFields = fields.flatMap((field,i) => {
+    const value = values[i].trim();
+    return value ? [[field.id,value.slice(pictureSourcePages(value).leading).trim()]] : [];
+  });
+  const actualFields = revised?.pictureFields?.filter(field=>field.value.trim()).map(field=>[field.id,field.value.trim()]);
+  if (!revised?.prompt || !expectedFields.length || !revised.parts.every(p=>parts.some(part=>part.id===p.id)) ||
+      JSON.stringify(actualFields) !== JSON.stringify(expectedFields)) throw new Error("请在原段落中填写画面描述。");
   const newParts = revised.parts.map(({id,text}) => ({id,text}));
   return { rows: next, selection: { ...source, ...newParts[0], parts: newParts.length > 1 ? newParts : undefined,
     prompt: revised.prompt, pictureFields: revised.pictureFields } };

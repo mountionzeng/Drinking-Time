@@ -1779,6 +1779,17 @@ export function CreationEditorProvider({
       refetchOnWindowFocus: false,
     }
   );
+  const bookVideoProjection = storyMaterialQuery.data && JSON.stringify([
+    activeId, storyMaterialQuery.data.timeline.version,
+    storyMaterialQuery.data.shots.flatMap(shot => shot.currentVideo ? [[shot.stableShotId, shot.currentVideo.id, shot.currentVideo.selectedRangeId]] : []),
+  ]);
+  const previousBookVideoProjection = useRef(bookVideoProjection);
+  useEffect(() => {
+    const previous = previousBookVideoProjection.current;
+    previousBookVideoProjection.current = bookVideoProjection;
+    if (activeId && previous && bookVideoProjection && previous !== bookVideoProjection)
+      void utils.chapters.shotPictures.invalidate({ storyId: activeId });
+  }, [activeId, bookVideoProjection, utils]);
   const promptLineageQuery = trpc.promptLineage.getStoryProjection.useQuery(
     { storyId: activeId ?? 0 },
     {

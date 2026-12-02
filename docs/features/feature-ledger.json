@@ -475,6 +475,7 @@
         "历史对话定位目前覆盖frameReview候选、imageRevision与助手frameReferences；纯文字旧回执、独立视频/音频gallery尚无统一消息输出引用，不靠文本编号猜关联。"
       ],
       "history": [
+        {"date": "2026-12-02", "kind": "improvement", "summary": "书稿仓库按分镜版本显示对应图位及人物造型历史。"},
         {"date": "2026-11-26", "kind": "improvement", "summary": "仓库默认折叠往日失败记录，可展开查看日期、原因和原有重报入口。"},
         {
           "date": "2026-11-24",
@@ -1769,6 +1770,7 @@
       "replaces": [],
       "knownGaps": [],
       "history": [
+        {"date": "2026-12-02", "kind": "improvement", "summary": "env:status --latest 核实当前监听工作树及远端 main。"},
         {
           "date": "2026-06-12",
           "kind": "feature",
@@ -2409,6 +2411,7 @@
         "视频历史入口目前只记录既有成品模型的视频素材与截取范围，不支持字幕、音轨、变换的整条时间线恢复；无可记录视频时禁用记录。"
       ],
       "history": [
+        {"date": "2026-12-02", "kind": "improvement", "summary": "书稿聊聊可打开排版和分享设置，分享沿用显式授权。"},
         {
           "date": "2026-10-27",
           "kind": "fix",
@@ -5286,6 +5289,7 @@
         "Story 1187 已用同一张图片 #1680 分别建立人物、场景和美术风格资产并完成刷新读回。人物修复后的 identity-detail #1753 与标准板 #1754 已人工原像素验收通过；场景四视角 #1755-#1758 与标准板 #1759 已人工验收通过。风格任务继续复用 token visual-board-b2f2e4b6…：人物样例 #1761、场景样例 #1762 已生成并人工确认风格一致，object-sample 再次 fetch failed，closeup-sample 尚未开始，未合成标准板。该同步接口的失败是否计费不可确认；按最坏口径当前可能为 ¥22.35，已在用户批准的 ¥23.84 上限内停止。人物、场景与风格版本均保持未锁定。"
       ],
       "history": [
+        {"date": "2026-12-02", "kind": "improvement", "summary": "人物可编辑、合并、保留别名并独立选择本人原照或造型。"},
         {
           "date": "2026-09-17",
           "kind": "fix",
@@ -13106,6 +13110,7 @@
         "微信章节包仍有未携带全部writingStyle的既有缺口；旧客户端需刷新后再编辑新格式。"
       ],
       "history": [
+        {"date": "2026-12-02", "kind": "improvement", "summary": "支持两图本地硬切预览、校验第二图和回看剪辑采用片段的裁剪范围。出图提示词按本镜描述、出场和画幅编译。"},
         {"date":"2026-12-01","kind":"improvement","summary":"书稿行内画面标签默认展示这张图的完整描述，长文自动换行。已有图同时显示缩略图，点击仍进入对应画面的制作窗口。"},
         {"date":"2026-12-01","kind":"feature","summary":"采用文字稿或分镜稿后可核对人物或选稍后。图片标签后列出本图出场候选，可逐图确认或指定空镜。已确认身份回写本故事人物表并派生 MEMORY.md。出图按画面模块读取本图的指派，改写原文会使旧指派失效。"},
         {"date":"2026-12-01","kind":"improvement","summary":"分镜工作稿的画面描述可在图片制作窗口直接修改，点保存或关闭窗口会写回对应段落。正文标签悬停和下次制作均使用新版文字，标签旁的编辑铅笔已移除。保留稳定模块、出处页码与旧稿内其他栏目，保存不会下单。"},
@@ -13397,6 +13402,7 @@
         "视频转书本地原片字幕路径已在3001生成、校对、采用V1并刷新验证；艺术字体OCR仍需校对，不代表完整旁白或约500字创作改编。付费改编operation255超时费用未知、旧预占1.56092算力待核对，禁止自动重购；Linux OCR/生产环境未验收。"
       ],
       "history": [
+        {"date": "2026-12-02", "kind": "improvement", "summary": "缩略图支持放大与进入书内改图，画面参考和人物参考分别选择。"},
         {"date":"2026-12-01","kind":"improvement","summary":"书稿聊天可按镜号打开当前工作稿的画面制作。有多张时列出逐张原文，支持中文序号，越界可重选；单张直接打开，聊天保留操作记录。测试覆盖上一镜选图、当前故事和版本隔离、单张和多张选择。真实右侧标签页的操作仍待验证。","evidence":["client/src/features/storyAgent/useBookPictureChat.test.ts","client/src/features/publishingAlbum/BookWritingContext.test.tsx"]},
         {"date":"2026-12-01","kind":"improvement","summary":"整片报价、写稿和选中试稿的续改从本故事来源档案取材；同一次写稿复用已经核对的图片与页文，引用页使用紧凑摘录。","evidence":["server/services/bookWorkflow.test.ts","server/services/bookPageReading.test.ts"]},
         {"date": "2026-12-01", "kind": "improvement", "summary": "整片重写以主分镜稿为来源，重排全片节奏、每镜所需图数和各图内容。沿用编号画面制作栏目，运镜和现场声独立，史料摘录独立为出处。编号图的明确站位优先于旧整镜调度；旧稿、原素材与预览确认保留。3000 实点聊天发送进入文字报价，目录按发送时段回到同一生成记录。", "evidence": ["server/services/bookWorkflow.test.ts", "server/routers.storyAgent.test.ts", "client/src/features/storyAgent/views/StoryChatContents.test.tsx"]},

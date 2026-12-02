@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ChatMessage } from "./types";
-import { useBookPictureChat } from "./useBookPictureChat";
+import { bookPicturePlacementRequest, useBookPictureChat } from "./useBookPictureChat";
 import { prepareBookShotPictureEvent } from "../publishingAlbum/bookProductionChat";
 
 const state = vi.hoisted(() => ({
@@ -24,6 +24,7 @@ vi.mock("../bookVideo/useVideoStartMessage", () => ({
 }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
+    useUtils: () => ({}),
     bookWorkflow: {get: {useQuery: () => ({data: {state: {
       current: {storyboard: "current"}, conversions: [{id: "trial", status: state.status, adoptedId: state.adoptedId}]
     }}})}},
@@ -43,6 +44,12 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 const open = () => useBookPictureChat(4, 7, true, true, []);
+it("separates placing a selected warehouse image from requesting an edit or a new render",()=>{
+  expect(bookPicturePlacementRequest("这个放入02镜的第二张图")).toEqual({shot:"02",picture:"二"});
+  expect(bookPicturePlacementRequest("请把第 2 镜的第 3 张换成这张图")).toEqual({shot:"2",picture:"3"});
+  for (const text of ["重新生成第二镜的第二张图","这张图作为参考让人物骑马","别放入02镜的第二张图","这个放入02镜的第二张图吗？"])
+    expect(bookPicturePlacementRequest(text)).toBeNull();
+});
 const reply = (id: string) => ({ id, role: "assistant" }) as ChatMessage;
 const latest = () =>
   state.setMessages.mock.lastCall?.[0]([]).at(-1) as ChatMessage;
@@ -84,8 +91,8 @@ it.each(["制作第二镜的画面", "先做第 02 镜的图片", "帮我渲染�
     const chat = useBookPictureChat(4, 7, true, false, []);
     expect(chat.prepare(text)).toBe("opened");
     expect(receive).toHaveBeenCalledOnce();
-    expect((receive.mock.calls[0][0] as CustomEvent).detail).toEqual({
-      accountId: 4, storyId: 7, chapterId: 1, moduleId: "b", action: text,
+    expect((receive.mock.calls[0][0] as CustomEvent).detail).toMatchObject({
+      accountId: 4, storyId: 7, shot:expect.stringMatching(/^(二|02|2)$/), action: text,
     });
     expect(chat.prepare("确认生成两张")).toBe(false);
     expect(chat.prepare("把第二张的光线调暗")).toBe(false);
@@ -110,7 +117,23 @@ it("gives the next step when the editor is closed and never targets a different 
     expect(useBookPictureChat(5, 7, true, true, []).prepare("制作第一镜的图片")).toBe(false);
     state.activeStoryId = 9;
     expect(open().prepare("制作第一镜的图片")).toBe(false);
-    expect(receive).toHaveBeenCalledOnce();
+    expect(receive).toHaveBeenCalledTimes(3);
+  } finally { vi.unstubAllGlobals(); }
+});
+it("takes the saved storyboard's image menu and an explicit picture command through the same event", () => {
+  state.version="saved";
+  const events = new EventTarget();
+  const targets:unknown[] = [];
+  events.addEventListener(prepareBookShotPictureEvent, event => { targets.push((event as CustomEvent).detail); event.preventDefault(); });
+  vi.stubGlobal("window",events);
+  try {
+    const chat=open();
+    expect(chat.prepare("屋内，三人围坐。",{menu:true})).toBe("opened");
+    expect(chat.prepare("生成第03镜第2张图")).toBe("opened");
+    expect(chat.prepare("生成图片",{hasImageReferences:true})).toBe(false);
+    expect(chat.prepare("不要生成图片")).toBe(false);
+    expect(targets).toMatchObject([{action:"文字生成图片：屋内，三人围坐。",description:"屋内，三人围坐。"},
+      {shot:"03",picture:"2",storyId:7,accountId:4}]);
   } finally { vi.unstubAllGlobals(); }
 });
 it("keeps an adopted reading link on the current working manuscript and excludes trials and older adoptions", () => {

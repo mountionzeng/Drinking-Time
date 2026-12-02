@@ -45,7 +45,7 @@ import {
 } from "../services/bookCharacterPortrait";
 
 const portrait = z.object({storyId:z.number().int().positive(), name:z.string().trim().min(1).max(100)}).strict();
-const portraitPlan = portrait.extend({direction:z.string().trim().max(300).optional()});
+const portraitPlan = portrait.extend({direction:z.string().trim().max(300).optional(), identityImageId:z.number().int().positive().optional()});
 
 const mutationEnvelope = z
   .object({

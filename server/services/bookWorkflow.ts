@@ -1,6 +1,6 @@
 import { manuscriptReadings, pagesAsSources } from "./manuscriptPageReadings";
 import { storySourceMemory, storySourceReferenceRule, withStoryMemory } from "../../shared/storyMemoryDocument";
-import { castBasis, characterReviewBasis, pictureCastDescription, pictureCastKey, storyCharactersForBook, type BookCharacter, type PictureCastTarget } from "../../shared/bookCharacters";
+import { castBasis, characterReviewBasis, pictureCastDescription, pictureCastKey, storyCharactersForBook, type BookCharacter, type BookCharacterEdit, type PictureCastTarget } from "../../shared/bookCharacters";
 import { resolveShotAction } from "../../shared/bookShotActions";
 import { beginLiveManuscript } from "./liveManuscript";
 import { namedTrialLabel, requestsWholeStoryboardRewrite } from "../../shared/storyboardTrial";
@@ -148,13 +148,15 @@ export async function getBookWorkflow(input: Owner) {
   };
 }
 
-export async function confirmBookCharacters(input: Owner & { expected: string; people: BookCharacter[]; versionId?: string; picture?: PictureCastTarget }) {
-  const ids = new Set(input.people.flatMap(p => p.outfitReference ? [p.outfitReference.imageId] : []));
+export async function confirmBookCharacters(input: Owner & { expected: string; people: BookCharacter[]; versionId?: string; picture?: PictureCastTarget; profileOnly?: boolean; pictureEdit?: {name:string;restoreAt?:number} }) {
+  if (input.profileOnly && (!input.versionId || input.picture || input.people.length !== 1)) throw bad("请从当前稿件选择一个人物。");
+  if (input.pictureEdit && (!input.picture || input.profileOnly || input.people.length)) throw bad("请指定要调整人物的画面。");
+  const ids = new Set(input.people.flatMap(p => [p.outfitReference?.imageId, p.identityImageId].filter((id): id is number => Boolean(id))));
   if (ids.size) {
     const { loadAuthorizedStoryImage } = await import("../persistence/storyVisualPersistence");
     for (const imageId of ids) {
       const image = await loadAuthorizedStoryImage({...input,imageId});
-      if (!image?.imageUrl || image.userId !== input.userId) throw bad("这张装束参考图不属于当前故事。");
+      if (!image?.imageUrl || image.userId !== input.userId) throw bad("这张人物参考图不属于当前故事。");
     }
   }
   return mutateBookWorkflow(input, ({body,state,rows}) => {
@@ -172,27 +174,102 @@ export async function confirmBookCharacters(input: Owner & { expected: string; p
         throw conflict("这张图的描述已变化，请重新核对人物。");
     }
     const roster = storyCharactersForBook(body.characters);
-    const priorSelection = key ? state.pictureCast?.[key] : version && state.characterReviewedVersions?.[version.kind];
+    const priorSelection = input.profileOnly ? undefined : key ? state.pictureCast?.[key] : version && state.characterReviewedVersions?.[version.kind];
     if (characterReviewBasis(roster,priorSelection) !== input.expected)
       throw conflict("人物资料已有更新，请重新核对。");
     const names = input.people.map(p=>p.name);
     if (new Set(names).size !== names.length) throw bad("人物称呼重复，请合并后确认。");
+    const alias = roster.find(person => person.aliases?.some(name=>names.includes(name)));
+    if (alias) throw bad("请使用该人物的主称呼「"+alias.name+"」。");
     const records = Array.isArray(body.characters) ? [...body.characters] : [];
     for (const person of input.people) {
       const at = records.findIndex(r=>r?.name?.trim?.() === person.name);
       const before = records[at];
       const previous = roster.find(row => row.name === person.name);
       const confirmedAt = previous?.confirmedAt && previous.role === person.role && previous.oneLiner === person.oneLiner &&
-        (person.outfitReference === undefined || previous.outfitReference?.imageId === person.outfitReference?.imageId)
+        (person.outfitReference === undefined || previous.outfitReference?.imageId === person.outfitReference?.imageId) &&
+        (person.identityImageId === undefined || (previous.identityImageId ?? null) === person.identityImageId)
         ? previous.confirmedAt : Date.now();
       const next = {...before, ...person, ...(before?.description !== undefined ? {description:person.oneLiner} : {}), confirmedAt};
+      if (before?.bookArchived) delete next.bookArchived;
       if (at < 0) records.push(next); else records[at] = next;
     }
-    body.characters = records;
-    Object.assign(body, withStoryMemory(body));
-    if (target && key) (state.pictureCast ??= {})[key] = {basis:castBasis(target.description),names};
-    if (version && !target) (state.characterReviewedVersions ??= {})[version.kind] = {versionId: version.id, names};
+    if (!input.pictureEdit) {
+      body.characters = records;
+      if (state.removedCharacterNames) {
+        const restored = new Set(storyCharactersForBook(records).filter(p=>names.includes(p.name)).flatMap(p=>[p.name,...(p.aliases ?? [])]));
+        state.removedCharacterNames = state.removedCharacterNames.filter(name=>!restored.has(name));
+      }
+      Object.assign(body, withStoryMemory(body));
+    }
+    if (target && key) {
+      const previous = state.pictureCast?.[key];
+      const basis = castBasis(target.description);
+      const excluded = new Set(previous?.excludedNames);
+      let selected: string[] | undefined = names;
+      const edit = input.pictureEdit;
+      if (edit) {
+        selected = previous?.basis === basis ? previous.names?.filter(n=>n!==edit.name) : undefined;
+        if (edit.restoreAt !== undefined) {
+          if (!excluded.delete(edit.name)) throw conflict("这项移除操作已有更新。");
+          selected?.splice(edit.restoreAt,0,edit.name);
+        } else excluded.add(edit.name);
+      } else {
+        if (!names.length) excluded.clear(); // The author confirmed the whole picture has no cast.
+        for (const name of names) excluded.delete(name);
+      }
+      if (selected || excluded.size) (state.pictureCast ??= {})[key] = {basis,...(selected && {names:selected}),...(excluded.size ? {excludedNames:[...excluded]} : {})};
+      else if (state.pictureCast) delete state.pictureCast[key];
+    }
+    if (version && !target && !input.profileOnly) (state.characterReviewedVersions ??= {})[version.kind] = {versionId: version.id, names};
     return {result:{revision:state.revision + 1, characters:storyCharactersForBook(records), pictureCast:state.pictureCast, characterReviewedVersions:state.characterReviewedVersions}};
+  });
+}
+
+/** Edit the story identity while keeping the original words and artwork intact. */
+export async function editBookCharacter(input: Owner & { expected: number; edit: BookCharacterEdit }) {
+  return mutateBookWorkflow(input, ({body,state}) => {
+    if (state.revision !== input.expected) throw conflict("人物资料已有更新，请重新核对。");
+    const edit = input.edit;
+    const records = Array.isArray(body.characters) ? [...body.characters] : [];
+    const roster = storyCharactersForBook(records);
+    const from = roster.find(p=>p.name===edit.from || p.aliases?.includes(edit.from));
+    if (!from) throw bad("找不到人物「"+edit.from+"」。");
+    const sourceIndex = records.findIndex(p=>p?.name?.trim?.() === from.name && !p.bookArchived);
+    const source = records[sourceIndex];
+    const names = new Set([from.name,...(from.aliases ?? [])]);
+    let kept: string | undefined;
+    if (edit.kind === "remove") {
+      records[sourceIndex] = {...source,bookArchived:true};
+      state.removedCharacterNames = [...new Set([...(state.removedCharacterNames ?? []),...names])];
+    } else {
+      const to = roster.find(p=>p.name===edit.to || p.aliases?.includes(edit.to));
+      if (edit.kind === "merge" && !to) throw bad("找不到要保留的人物「"+edit.to+"」。");
+      if (edit.kind === "rename" && to && to !== from) throw bad("这个称呼已有档案，请选择合并。");
+      if (edit.kind === "rename" && records.some(p=>p?.bookArchived && p.name===edit.to)) throw bad("这个称呼已有已移除的档案。");
+      kept = edit.kind === "merge" ? to!.name : edit.to;
+      const targetIndex = to && to !== from ? records.findIndex(p=>p?.name?.trim?.() === to.name && !p.bookArchived) : sourceIndex;
+      const target = records[targetIndex];
+      const aliases = [...new Set([...(to?.aliases ?? []),...names])].filter(name=>name!==kept);
+      records[targetIndex] = {...source,...target,name:kept,aliases,
+        role:to?.role || from.role,
+        oneLiner:to?.oneLiner || from.oneLiner,
+        ...(target.description !== undefined || source.description !== undefined ? {description:to?.oneLiner || from.oneLiner} : {}),
+        identityImageId:to?.identityImageId ?? from.identityImageId ?? null,
+        outfitReference:to?.outfitReference ?? from.outfitReference ?? null,
+        confirmedAt:to?.confirmedAt ?? from.confirmedAt ?? Date.now()};
+      if (targetIndex !== sourceIndex) records.splice(sourceIndex,1);
+      if (state.removedCharacterNames) state.removedCharacterNames = state.removedCharacterNames.filter(name=>name!==kept && !aliases.includes(name));
+    }
+    const update = (list: string[]) => [...new Set(list.flatMap(name=>names.has(name) ? kept ? [kept] : [] : [name]))];
+    for (const cast of Object.values(state.pictureCast ?? {})) {
+      if (cast.names) cast.names = update(cast.names);
+      if (cast.excludedNames) cast.excludedNames = update(cast.excludedNames).filter(name=>!cast.names?.includes(name));
+    }
+    for (const review of Object.values(state.characterReviewedVersions ?? {})) review.names = update(review.names);
+    body.characters = records;
+    Object.assign(body, withStoryMemory({...body,bookWorkflow:state}));
+    return {result:{revision:state.revision+1,from:from.name,kept}};
   });
 }
 export async function saveManuscriptVersion(

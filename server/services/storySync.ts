@@ -502,9 +502,11 @@ export function prepareStoryBody(
   const reviewed = storedPeople.filter(p => p?.confirmedAt > 0);
   if (reviewed.length || Array.isArray(prepared.characters)) {
     const incoming = Array.isArray(prepared.characters) ? prepared.characters : storedPeople;
-    const people = incoming.map(person => {
-      if (!person?.confirmedAt) return person;
-      const {confirmedAt, ...legacy} = person;
+    const names = new Set(reviewed.map(person=>person.name));
+    const aliases = new Set(reviewed.flatMap(person=>Array.isArray(person.aliases) ? person.aliases : []));
+    const people = incoming.filter(person=>!aliases.has(person?.name) || names.has(person?.name)).map(person => {
+      if (!person || typeof person !== "object") return person;
+      const {confirmedAt,aliases,bookArchived,...legacy} = person;
       return legacy;
     });
     for (const person of reviewed) {
@@ -512,6 +514,7 @@ export function prepareStoryBody(
       if (at < 0) people.push(person);
       else people[at] = {...person, ...people[at], name: person.name, role: person.role, oneLiner: person.oneLiner,
         ...(person.description !== undefined || people[at].description !== undefined ? {description:person.description ?? person.oneLiner} : {}),
+        aliases:person.aliases,bookArchived:person.bookArchived,
         confirmedAt:person.confirmedAt};
     }
     prepared.characters = people;

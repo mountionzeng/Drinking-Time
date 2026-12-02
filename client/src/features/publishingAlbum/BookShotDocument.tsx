@@ -23,7 +23,7 @@ function fieldText(lines: string[]) {
   }).filter(Boolean).join("\n");
 }
 
-export type BookShotEditTarget = { chapterId: number; moduleId: string; offset: number; output?: ShotOutput; savedSourceKey?: string; chatAction?: string };
+export type BookShotEditTarget = { chapterId: number; moduleId: string; offset: number; output?: ShotOutput; savedSourceKey?: string; chatSourceKey?:string; chatAction?: string; initialDescription?:string; editImageUrl?: string };
 export function BookShotDocument({ chapters, storyId, sourceStoryId = storyId, showScenes, preceding = 0, initiallyOpen = false, onEdit, onPicture, pictureVersions }: { chapters: BookShotChapter[]; storyId?: number; sourceStoryId?: number; showScenes?: boolean; initiallyOpen?: boolean; preceding?: number; onEdit?(target: BookShotEditTarget): void; onPicture?(chapterId: number, picture: MotionPicture): void; pictureVersions?(chapterId: number, moduleId: string): ReactNode }) {
   const ui = useUiText();
   const [open, setOpen] = useState(initiallyOpen);

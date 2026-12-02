@@ -3,6 +3,7 @@ import type { TrpcContext } from "../_core/context";
 const mocks = vi.hoisted(() => ({
   current: vi.fn(),
   start: vi.fn(),
+  local: vi.fn(),
   takes: vi.fn(),
   story: vi.fn(), images: vi.fn(), chapter:vi.fn(), assets:vi.fn(), material:vi.fn(),
 }));
@@ -15,12 +16,14 @@ vi.mock("../services/bookMediaTarget", () => ({
   bookMediaTargetIsCurrent: mocks.current,
 }));
 vi.mock("../services/videoJobs", () => ({ startShotVideoJob: mocks.start }));
+vi.mock("../services/localMotionVideo", () => ({ createLocalMotionVideoTake: mocks.local }));
 vi.mock("../repositories/videos", () => ({ getStoryVideoTakes: mocks.takes }));
 vi.mock("../services/videoGen", () => ({
   getShotVideoProviderStatus: () => ({ motion: "low" }),
 }));
 import { bookMediaRouter } from "./bookMedia";
 import { estimateShotVideoCost } from "../../shared/shotDirector";
+import type { BookWritingStyle } from "../../shared/bookWritingStyle";
 const caller = bookMediaRouter.createCaller({
   user: { id: 7 },
   req: {},
@@ -36,6 +39,22 @@ const input = {
   estimatedCny: estimateShotVideoCost({ durationSec: 5, motion: "low" })
     .estimatedCny,
 };
+function mockStoryboardCutSource({ secondPicture, secondImage, nearbyShot = false }: {
+  secondPicture: boolean; secondImage: boolean; nearbyShot?: boolean;
+}) {
+  const rows: Array<BookWritingStyle[number] & { text: string }> = [
+    { id: "shot", text: "展台上的书", format: "shot", parentId: null, collapsed: false },
+    { id: "picture-1", text: "画面｜第 1 张：讲解员合上书。", format: "text", parentId: "shot", collapsed: false },
+    { id: input.moduleId, text: "![图片](/api/images/frame.jpg)", format: "text", parentId: "shot", collapsed: false },
+  ];
+  if (secondPicture) rows.push({ id: "picture-2", text: "画面｜第 2 张：隔壁展厅的灯亮起。", format: "text", parentId: "shot", collapsed: false });
+  if (nearbyShot) rows.push({ id: "nearby-shot", text: "旁边的一镜", format: "shot", parentId: null, collapsed: false });
+  if (secondImage) rows.push({ id: "image-2", text: "![图片](/api/images/frame-2.jpg)", format: "text", parentId: nearbyShot ? "nearby-shot" : "shot", collapsed: false });
+  mocks.chapter.mockResolvedValue({ storyId: 1, version: 2, blocks: {
+    body: rows.map(row => row.text).join("\n"),
+    writingStyle: rows.map(({ text, ...style }) => style),
+  }});
+}
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.current.mockResolvedValue(true);
@@ -43,6 +62,7 @@ beforeEach(() => {
   mocks.assets.mockResolvedValue([{id:3,imageUrl:"/api/images/frame.jpg",userId:7,storyId:1}]);
   mocks.material.mockResolvedValue({timeline:{extensions:{chatCutMigration:{canvas:{width:900,height:1600}}}},shots:[]});
   mocks.start.mockResolvedValue({ status: "ok" });
+  mocks.local.mockResolvedValue({ status: "ok", take: { videoUrl: "/api/videos/take-1.mp4" } });
 });
 it("reads historical feedback only from the owner's story and exact saved user instructions",async()=>{
   mocks.story.mockResolvedValue(null);
@@ -85,6 +105,66 @@ describe("book media video boundary", () => {
     expect(quote.videoCost).toBe(0);
     await caller.video({...input,prompt:"缓缓推近",durationSec:10,estimatedCny:0,quoteFingerprint:quote.videoQuoteFingerprint});
     expect(mocks.start.mock.calls[0][0]).toMatchObject({durationSec:10,prompt:"缓缓推近"});
+  });
+  it("does not quote or submit a one-image video for an explicit cut to another storyboard image", async () => {
+    const prompt = "前四秒推近展品。工作人员合上书时切第二张。镜头在展厅后方短暂停留。";
+    const quote = await caller.resolve({ ...input, videoPrompt: prompt, durationSec: 10 });
+    expect(quote).toMatchObject({
+      image: { id: 3 },
+      videoCost: null,
+      videoIssue: expect.stringContaining("两张已放入本镜的图片"),
+    });
+    expect(quote).toHaveProperty("videoQuoteFingerprint", undefined);
+    await expect(caller.video({ ...input, prompt, durationSec: 10 })).rejects.toThrow("两张已放入本镜的图片");
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+  it("still quotes if the author explicitly keeps the current picture", async () => {
+    const quote = await caller.resolve({ ...input, videoPrompt: "不切到第二张，留在起始画面。", durationSec: 10 });
+    expect(quote).toMatchObject({ videoQuoteFingerprint: expect.any(String) });
+  });
+  it.each([
+    { secondPicture: true, secondImage: true, prompt: "前三秒定在展品标签上。灯一亮就切远景，机位留在原地，让观众慢慢走远。" },
+    { secondPicture: true, secondImage: false, prompt: "工作人员走过镜头，借这一遮切到门外，停在展厅招牌上。" },
+    { secondPicture: false, secondImage: true, prompt: "脚步声起时切换到远处的画面。" },
+  ])("blocks a cut inferred from the other pictures of the same shot ($prompt)", async ({ prompt, ...source }) => {
+    mockStoryboardCutSource(source);
+    const quote = await caller.resolve({ ...input, videoPrompt: prompt, durationSec: 8 });
+    expect(quote).toMatchObject({ image: { id: 3 }, videoCost: null, videoIssue: expect.any(String), videoQuoteFingerprint: undefined });
+    await expect(caller.video({ ...input, prompt, durationSec: 8 })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    await expect(caller.video({ ...input, prompt })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+  it.each([
+    { secondPicture: true, secondImage: true, prompt: "前半段缓缓拉到远景。" },
+    { secondPicture: true, secondImage: true, prompt: "不切远景，留在起始画面。" },
+    { secondPicture: true, secondImage: true, prompt: "声尾切到下一镜。" },
+    { secondPicture: false, secondImage: true, nearbyShot: true, prompt: "灯一亮就切远景。" },
+  ])("keeps a valid single-image quote ($prompt)", async ({ prompt, ...source }) => {
+    mockStoryboardCutSource(source);
+    const quote = await caller.resolve({ ...input, videoPrompt: prompt, durationSec: 8 });
+    expect(quote).toMatchObject({ videoQuoteFingerprint: expect.any(String), videoIssue: undefined });
+  });
+  it.each([
+    { durationSec: 10, atSec: 4, firstCamera: "push", prompt: "前四秒推近展品。工作人员合上书时切第 2 张。镜头在展厅后方短暂停留。" },
+    { durationSec: 8, atSec: 3, firstCamera: "hold", prompt: "前三秒定在展品标签上。灯一亮就切远景，机位留在原地。" },
+    { durationSec: 8, atSec: 3, firstCamera: "hold", prompt: "机位固定。第 3 秒切到第 2 张。" },
+  ])("quotes a free local cut and binds both authorized stills and the cut at $atSec seconds", async ({ prompt, durationSec, atSec, firstCamera }) => {
+    mockStoryboardCutSource({ secondPicture: true, secondImage: true });
+    const first = { id: 3, imageUrl: "/api/images/frame.jpg", userId: 7, storyId: 1 };
+    const second = { ...first, id: 4, imageUrl: "/api/images/frame-2.jpg" };
+    mocks.assets.mockResolvedValue([first, second]);
+    const quote = await caller.resolve({ ...input, durationSec, videoPrompt: prompt });
+    expect(quote).toMatchObject({ videoCost: 0, videoCutPreview: { atSec, secondImageId: 4 }, videoQuoteFingerprint: expect.any(String) });
+    if (!quote.image) throw Error("missing image");
+    const request = { ...input, durationSec, prompt, estimatedCny: 0, quoteFingerprint: quote.videoQuoteFingerprint };
+    await expect(caller.video(request)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    await expect(caller.video({ ...request, pictureCutPreview: true })).resolves.toMatchObject({ status: "ok" });
+    expect(mocks.local).toHaveBeenCalledWith(expect.objectContaining({ sourceImage: { id: 3, imageUrl: first.imageUrl },
+      pictureCut: expect.objectContaining({ atSec, firstCamera, secondImage: { id: 4, imageUrl: second.imageUrl } }) }));
+    expect(mocks.start).not.toHaveBeenCalled();
+    mocks.assets.mockResolvedValue([first, { ...second, id: 5 }]);
+    await expect(caller.video({ ...request, pictureCutPreview: true })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(mocks.local).toHaveBeenCalledTimes(1);
   });
   it("preserves request identity for retries and binds to this book module", async () => {
     await caller.video(input);

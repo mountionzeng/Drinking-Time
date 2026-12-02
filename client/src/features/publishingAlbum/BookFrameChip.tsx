@@ -1,5 +1,4 @@
 import { createContext, useContext, useEffect, useState, type DragEvent } from "react";
-import { createPortal } from "react-dom";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { STORY_TIMELINE_FPS } from "@shared/storyMaterial";
 import type { RouterOutputs } from "@/lib/trpc";
@@ -18,26 +17,42 @@ type PictureShot = RouterOutputs["chapters"]["shotPictures"][number] & {
 
 export const BookFrameCatalog = createContext<readonly PictureShot[]>([]);
 
-export function MotionPictureChip({ picture, onOpen, chapterId }: {
-  picture: MotionPicture; onOpen?: () => void; chapterId?: number;
+export type BookPictureChatSource = { blockId?: string; url: string; imageId?: number };
+
+export function MotionPictureChip({ picture, onOpen, onEditImage, chapterId, currentEdition }: {
+  picture: MotionPicture; onOpen?: () => void; onEditImage?(source: BookPictureChatSource): void; chapterId?: number; currentEdition?:boolean;
 }) {
   const ui = useUiText();
   const storyId = useStorySpine(state => state.activeStoryId);
-  const shot = useContext(BookFrameCatalog).find(s => s.moduleId === picture.shotId && (chapterId === undefined || s.chapterId === chapterId));
+  const catalog = useContext(BookFrameCatalog);
+  const shot = currentEdition && chapterId === undefined ? undefined :
+    catalog.find(s => s.moduleId === picture.shotId && (chapterId === undefined || s.chapterId === chapterId));
   const candidates = shot?.choices.filter(c => c.sourceModuleIds?.some(id => picture.partIds.includes(id)));
   const candidate = candidates?.find(c => c.status === "current" || c.status === "page") ?? candidates?.[0];
-  const url = picture.url ?? candidate?.url;
+  const slot = currentEdition && chapterId ? shot?.plan?.find(slot=>slot.moduleId===picture.moduleId) : undefined;
+  const placedUrl = slot ? slot.url : picture.url;
+  const url = placedUrl ?? candidate?.url;
   const displayed = url && shot?.choices.find(image => image.url === url);
   const reference = storyId && displayed ? <ImageRefToggleButton showLabel storyId={storyId} imageId={displayed.id}
     imageUrl={displayed.url} label={picture.description || displayed.name}/> : null;
-  const hint = ui(url ? "画面内容" : "渲染成画面");
+  const isCandidate = Boolean(!placedUrl && candidate);
+  const hint = ui(isCandidate ? "候选图，尚未采用" : url ? "画面内容" : "渲染成画面");
   const label = picture.description;
   const caption = label.trim() || hint;
-  const contents = <>{url ? <img src={url} alt="" loading="lazy" draggable={false} className="h-8 max-w-16 shrink-0 rounded-sm object-contain"/> :
-    <ImageIcon aria-hidden="true" size={15} className="shrink-0 text-muted-foreground"/>}<span className="min-w-0 whitespace-pre-line [overflow-wrap:anywhere]">{caption}</span></>;
+  const thumbnail = url && <img src={url} alt={displayed ? hint+" #"+displayed.id : hint} loading="lazy" draggable={false} className="h-8 max-w-16 shrink-0 rounded-sm object-contain"/>;
+  const edit = url && onEditImage ? <button type="button" aria-label={ui("在对话中编辑第 {0} 张图片",[picture.number])}
+    data-book-edit-image className="ml-1 inline-flex shrink-0 rounded align-middle focus-visible:outline"
+    onClick={event => {
+      event.stopPropagation();
+      const placements = shot?.placements?.filter(p => p.url === placedUrl);
+      const blockId = placedUrl && (placements?.length === 1 ? placements[0].blockId : picture.placementId) || undefined;
+      onEditImage({ blockId, url, imageId: displayed ? displayed.id : undefined });
+    }}>{thumbnail}</button> : null;
+  const contents = <>{url ? (edit ? null : thumbnail) :
+    <ImageIcon aria-hidden="true" size={15} className="shrink-0 text-muted-foreground"/>}<span className="min-w-0 whitespace-pre-line [overflow-wrap:anywhere]">{isCandidate && <small className="mr-1 text-muted-foreground">{ui("候选图")}</small>}{caption}</span></>;
   const style = "mx-1 inline-flex max-w-[min(36em,calc(100%_-_0.5rem))] items-center gap-1.5 rounded-md border border-[var(--panel-border)] bg-background px-2 py-1 align-middle text-left text-sm leading-snug";
-  if (!onOpen) return <><span className={style} title={label}>{contents}</span>{reference}</>;
-  return <><Tooltip><TooltipTrigger asChild><button type="button" className={style + " min-w-0 hover:border-current focus-visible:outline"}
+  if (!onOpen) return <>{edit}<span className={style} title={label}>{contents}</span>{reference}</>;
+  return <>{edit}<Tooltip><TooltipTrigger asChild><button type="button" className={style + " min-w-0 hover:border-current focus-visible:outline"}
     data-book-picture-cue={picture.moduleId} aria-label={hint + " · " + label} aria-haspopup="dialog"
     onKeyDown={event => { if (event.key === "Delete" || event.key === "Backspace") { event.preventDefault(); event.stopPropagation(); } }}
     onClick={event => { event.stopPropagation(); onOpen(); }}>{contents}</button></TooltipTrigger>
@@ -55,6 +70,7 @@ type Props = {
 };
 
 export function BookFrameChip(props: Props) {
+  const ui = useUiText();
   const catalog = useContext(BookFrameCatalog);
   const shot = catalog.find(s => s.moduleId === props.shotId);
   const placement = shot?.placements?.find(p => p.blockId === props.blockId && p.url === props.url);
@@ -67,25 +83,10 @@ export function BookFrameChip(props: Props) {
   const code = name?.match(/^(\d+) · V\d+$/)?.[1];
   const versions = (props.versions ?? shot?.choices)?.filter(c=>code && c.name.startsWith(code+" · V"));
   const [open, setOpen] = useState(false);
-  const [hover, setHover] = useState<{left:number;top:number;width:number;height:number} | null>(null);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
-  function preview(button: HTMLElement) {
-    const rect = button.getBoundingClientRect();
-    const w=window.innerWidth, h=window.innerHeight, gap=8;
-    const image=button.querySelector("img");
-    const aspect=image?.naturalHeight ? image.naturalWidth/image.naturalHeight : 1;
-    const regions=[
-      {left:gap,top:gap,width:w-2*gap,height:rect.top-2*gap},
-      {left:gap,top:rect.bottom+gap,width:w-2*gap,height:h-rect.bottom-2*gap},
-      {left:gap,top:gap,width:rect.left-2*gap,height:h-2*gap},
-      {left:rect.right+gap,top:gap,width:w-rect.right-2*gap,height:h-2*gap},
-    ];
-    const usableWidth=(area:typeof regions[number])=>Math.min(area.width,area.height*aspect);
-    setHover(regions.sort((a,b)=>usableWidth(b)-usableWidth(a))[0]);
-  }
   function toggle(value: boolean) {
-    setHover(null); setOpen(value); setError("");
+    setOpen(value); setError("");
     setDraft(atFrame == null ? "" : seconds(atFrame));
   }
   useEffect(()=>{ if(props.openTiming) { toggle(true); props.onTimingShown?.(); } },[props.openTiming]);
@@ -99,27 +100,29 @@ export function BookFrameChip(props: Props) {
     }
     props.onTime?.(frame); toggle(false);
   }
-  return <span className="inline-flex shrink-0 self-start items-center rounded-md border bg-background text-[11px] leading-none text-foreground" data-book-frame={props.blockId}>
+  const thumbnail = <img src={props.url} alt="" loading="lazy" draggable={false} className="size-7 rounded object-contain"/>;
+  const drag = { draggable: Boolean(props.onDragStart), onDragStart: props.onDragStart, onDragEnd: props.onDragEnd };
+  return <span className="inline-flex shrink-0 self-start items-center rounded-md border bg-background text-[11px] leading-none text-foreground" data-book-frame={props.blockId}
+    onKeyDown={e=>{
+      if(props.onRemove && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && ["Delete","Backspace"].includes(e.key)) {
+        e.preventDefault(); e.stopPropagation(); props.onRemove();
+      }
+    }}>
+    {props.onEdit && <button type="button" data-book-edit-image data-book-image-ref={props.blockId} {...drag}
+      aria-label={ui("在对话中编辑图片 {0}", [label])}
+      className="shrink-0 rounded p-1 focus-visible:outline"
+      onClick={e=>{e.stopPropagation();toggle(false);props.onEdit?.();}}>{thumbnail}</button>}
     <Popover open={open} onOpenChange={toggle}><PopoverTrigger asChild>
       <button type="button" data-book-image-ref={props.blockId} aria-label={label+"，"+timing}
-        draggable={Boolean(props.onDragStart)} title={props.onDragStart ? "拖到文字中间，设置画面出场位置" : undefined}
-        onDragStart={event=>{setHover(null);props.onDragStart?.(event);}} onDragEnd={props.onDragEnd}
-        className={"inline-flex items-center gap-1.5 rounded p-1 text-left focus-visible:outline"+(props.onDragStart ? " cursor-grab active:cursor-grabbing" : "")}
-        onPointerEnter={e=>{if(e.pointerType==="mouse")preview(e.currentTarget);}} onPointerLeave={()=>setHover(null)}
-        onFocus={e=>{if(e.currentTarget.matches(":focus-visible"))preview(e.currentTarget);}} onBlur={()=>setHover(null)}
-        onKeyDown={e=>{
-          if(e.key==="Escape")setHover(null);
-          if(props.onRemove && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && ["Delete","Backspace"].includes(e.key)) {
-            e.preventDefault(); e.stopPropagation(); props.onRemove();
-          }
-        }}>
-        <img src={props.url} alt="" loading="lazy" draggable={false} className="size-7 rounded object-contain"/>
+        {...drag} title={props.onDragStart ? "拖到文字中间，设置画面出场位置" : undefined}
+        className={"inline-flex items-center gap-1.5 rounded p-1 text-left focus-visible:outline"+(props.onDragStart ? " cursor-grab active:cursor-grabbing" : "")}>
+        {!props.onEdit && thumbnail}
         <span className="whitespace-nowrap">{label}<small className="mt-1 block text-muted-foreground">{timing}</small></span>
       </button></PopoverTrigger>
       <PopoverContent align="start" collisionPadding={8} className="z-[201] w-auto max-w-[calc(100vw-16px)] p-2 text-sm"
         onOpenAutoFocus={e=>e.preventDefault()}
         onKeyDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()} onFocusCapture={e=>e.stopPropagation()}>
-        <img src={props.url} alt={label} className="mx-auto max-h-[65dvh] max-w-full object-contain"/>
+        <img src={props.url} alt={label} data-thumbnail-preview-own className="mx-auto max-h-[65dvh] max-w-full object-contain"/>
         {props.onTime && !canTime && <p className="mt-2">这张图仅作参考。加入本镜素材后可设置出场秒数。</p>}
         {props.onTime && canTime && <form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={e=>{e.preventDefault();saveTime();}}>
           <label>出场（秒） <input type="number" min="0" step="any" placeholder="仅作素材" value={draft} onChange={e=>setDraft(e.target.value)} className="w-24 rounded border px-2 py-1"/></label>
@@ -134,8 +137,5 @@ export function BookFrameChip(props: Props) {
     </Popover>
     {props.onRemove && <button type="button" aria-label={"从本镜移除 "+label} title="从本镜移除"
       className="self-stretch rounded px-1.5 text-muted-foreground hover:text-destructive" onClick={e=>{e.stopPropagation();props.onRemove?.();}}>×</button>}
-    {!open && hover && createPortal(<div role="tooltip" className="pointer-events-none fixed z-[205] flex items-center justify-center" style={hover}>
-      <img src={props.url} alt={label} className="max-h-full max-w-full rounded bg-background object-contain shadow-lg"/>
-    </div>,document.body)}
   </span>;
 }

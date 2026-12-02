@@ -1,5 +1,4 @@
 import { formatComputeQuote } from "@shared/computeMoney";
-import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Check,
@@ -50,6 +49,7 @@ import VisualAssetCreationDialog, {
 } from "./VisualAssetCreationDialog";
 import ShotAssetBindingPanel, { type BindingShotContext } from "./ShotAssetBindingPanel";
 import { useVisualAssetGenerationDraft } from "./useVisualAssetGenerationDraft";
+import { WarehouseCharacterPortrait } from "./WarehouseCharacterPortrait";
 
 const KIND_ICON = {
   character: UserRound,
@@ -183,6 +183,7 @@ export default function VisualAssetLibrary({
   onRequestImport,
   initialInstruction = "",
   initialIncludeTopView = false,
+  showCharacterPortraitHistory = false,
 }: {
   storyId: number | null;
   images: VisualAssetImageOption[];
@@ -194,6 +195,7 @@ export default function VisualAssetLibrary({
   onRequestImport?: () => void;
   initialInstruction?: string;
   initialIncludeTopView?: boolean;
+  showCharacterPortraitHistory?: boolean;
 }) {
   const utils = trpc.useUtils();
   const [activeBoard, setActiveBoard] = useState<{ storyId: number; versionId: string; token: string; total: number;
@@ -228,13 +230,6 @@ export default function VisualAssetLibrary({
   const [processingVersionId, setProcessingVersionId] = useState<string | null>(null);
   const [conflictResolutions, setConflictResolutions] = useState<Record<string, string>>({});
   const [expandedCompactAssetId, setExpandedCompactAssetId] = useState<string | null>(null);
-  const [hoverPreview, setHoverPreview] = useState<{ src: string; title: string; left: number; top: number } | null>(null);
-  const showHover = (event: React.MouseEvent<HTMLImageElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    setHoverPreview({ src: event.currentTarget.src, title: event.currentTarget.alt,
-      left: Math.max(8, Math.min(window.innerWidth - 488, rect.left)),
-      top: Math.max(8, rect.top - 330) });
-  };
   const [imagePreview, setImagePreview] = useState<{
     src: string;
     title: string;
@@ -636,7 +631,6 @@ export default function VisualAssetLibrary({
 
   return (
     <section className="min-w-0" aria-label="视觉资产库">
-      {hoverPreview && createPortal(<div role="tooltip" aria-label="素材悬停大图" className="pointer-events-none fixed z-[100] w-[480px] max-w-[calc(100vw-16px)] rounded-lg border border-border bg-background p-2 shadow-2xl" style={{ left: hoverPreview.left, top: hoverPreview.top }}><img src={hoverPreview.src} alt={hoverPreview.title} className="h-[300px] w-full object-contain" /></div>, document.body)}
       {!compact ? (
         <div className="mb-2 flex justify-end" aria-label="资产操作">
           {createAssetButton}
@@ -703,9 +697,10 @@ export default function VisualAssetLibrary({
               view => requiredVisualAssetViewRoles(asset.kind).includes(view.role) && view.status !== "pass" && view.failureReason
             );
             const compactExpanded = compact && expandedCompactAssetId === asset.id;
+            const portraitHistory = showCharacterPortraitHistory && asset.kind === "character";
             const assetIdentity = (
               <>
-                {boardImage ? <img src={boardImage.imageUrl} alt={`${asset.name} 缩略图`} onMouseEnter={showHover} onMouseLeave={() => setHoverPreview(null)} className="h-10 w-16 shrink-0 rounded bg-muted object-contain" /> : null}
+                {boardImage && !portraitHistory ? <img src={boardImage.imageUrl} alt={`${asset.name} 缩略图`} className="h-10 w-16 shrink-0 rounded bg-muted object-contain" /> : null}
                 <span className={`flex shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary ${compact ? "h-7 w-7" : "h-8 w-8"}`}>
                   <Icon className="h-4 w-4" />
                 </span>
@@ -724,6 +719,7 @@ export default function VisualAssetLibrary({
                 className="min-w-0 overflow-hidden rounded-lg border border-border bg-background"
               >
                 <div className={`flex flex-wrap items-start justify-between gap-2 ${compact ? "px-2 py-1.5" : "border-b border-border p-3"}`}>
+                  {portraitHistory && <WarehouseCharacterPortrait asset={asset} images={imageById} />}
                   {compact ? (
                     <button
                       type="button"
@@ -750,6 +746,7 @@ export default function VisualAssetLibrary({
                   )}
                   {compact && asset.kind === "pet" && version.status !== "superseded" && version.views.some(view => view.role === "identity-detail") ? <button type="button" onClick={() => void useForStory(asset, version)} disabled={processing || lockingVersionId === version.id || aggregate?.defaultPet?.versionId === version.id} className="h-7 rounded bg-primary px-2 text-xs text-primary-foreground disabled:opacity-60">{aggregate?.defaultPet?.versionId === version.id ? "整场默认 ✓" : "设为整场默认"}</button> : null}
                   <select
+                    hidden={portraitHistory && compact && !compactExpanded}
                     value={version.id}
                     onChange={event =>
                       setSelectedVersionIds(current => ({
@@ -831,7 +828,6 @@ export default function VisualAssetLibrary({
                         className="group relative block w-full cursor-zoom-in bg-muted/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
                       >
                         <img
-                          onMouseEnter={showHover} onMouseLeave={() => setHoverPreview(null)}
                           src={boardImage.imageUrl}
                           alt={
                             asset.kind === "character" || asset.kind === "pet"
@@ -894,7 +890,7 @@ export default function VisualAssetLibrary({
                                 aria-label={`查看 ${asset.name} ${view.role} 大图`}
                                 className="group relative block w-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
                               >
-                                <img onMouseEnter={showHover} onMouseLeave={() => setHoverPreview(null)} src={image.imageUrl} alt={view.role} className={compact && !spacious ? "h-20 w-full object-contain" : "aspect-square w-full object-contain"} />
+                                <img src={image.imageUrl} alt={view.role} className={compact && !spacious ? "h-20 w-full object-contain" : "aspect-square w-full object-contain"} />
                                 <Maximize2 className="absolute right-1.5 top-1.5 h-3 w-3 text-white drop-shadow" />
                               </button>
                             ) : (

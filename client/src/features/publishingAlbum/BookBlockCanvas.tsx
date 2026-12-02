@@ -1,5 +1,5 @@
 import { BookPageOrImage, useBookPageReadings } from "./BookPageExcerpt";
-import { BookFrameChip, MotionPictureChip } from "./BookFrameChip";
+import { BookFrameChip, MotionPictureChip, type BookPictureChatSource } from "./BookFrameChip";
 import { bookMotionPictures } from "./bookMotionPictures";
 import { PictureSourceLinks } from "./PictureSourceLinks";
 import { BookAddFrame } from "./BookAddFrame";
@@ -33,10 +33,11 @@ const cornerNames = { nw: '左上角', ne: '右上角', sw: '左下角', se: '�
 
 const action = 'min-h-11 w-full rounded px-3 py-2 text-left text-sm hover:bg-accent focus-visible:outline focus-visible:outline-2 disabled:opacity-40';
 
-export function BookBlockCanvas({ sourceStoryId, storyboard = false, shotMenu, onAddShotPicture, onGenerateShotPicture, showScenes = false, inlineReviewKey, precedingShots, importedChapterIds, blocks, disabled, onCommit, children, activeId, onSelect, onSelectionChange, onConvert, onConvertSelection, onComposeImage, textSelectionIds }: {
+export function BookBlockCanvas({ sourceStoryId, storyboard = false, shotMenu, onEditPicture, onAddShotPicture, onGenerateShotPicture, showScenes = false, inlineReviewKey, precedingShots, importedChapterIds, blocks, disabled, onCommit, children, activeId, onSelect, onSelectionChange, onConvert, onConvertSelection, onComposeImage, textSelectionIds }: {
   sourceStoryId?: number;
   storyboard?: boolean;
   shotMenu?(index:number,kind:ShotOutput):void;
+  onEditPicture?(source: BookPictureChatSource): void;
   onAddShotPicture?(shotId: string): void;
   onGenerateShotPicture?(shotId: string): void;
   onComposeImage?(ids: string[]): void;
@@ -343,7 +344,7 @@ export function BookBlockCanvas({ sourceStoryId, storyboard = false, shotMenu, o
   for (const [host, cues] of planned?.hosts ?? []) {
     inlineFrames.set(host, cues.map(({ picture, offset, replace }, i) => ({
       id: "cue:" + picture.moduleId + ":" + i, offset, replace,
-      chip: <><MotionPictureChip picture={picture} onOpen={!disabled && shotMenu ? () => {
+      chip: <><MotionPictureChip picture={picture} onEditImage={onEditPicture} onOpen={!disabled && shotMenu ? () => {
         const index = rowIndex.get(picture.moduleId);
         if (index !== undefined) shotMenu(index, "image");
       } : undefined}/>{sourceStoryId && picture.pages.length > 0 && <PictureSourceLinks storyId={sourceStoryId} pages={picture.pages}/>}</>,
@@ -372,7 +373,11 @@ export function BookBlockCanvas({ sourceStoryId, storyboard = false, shotMenu, o
       }}
       onDragEnd={() => { movingFrame.current = null; }}
       onRemove={disabled ? undefined : () => removeImage(image.id)}
-      onEdit={disabled ? undefined : () => { setExpandedImage(image.id); setSelectedIds([image.id]); onSelect(image.id); }}
+      onEdit={disabled ? undefined : () => {
+        setSelectedIds([image.id]);
+        if (onEditPicture) onEditPicture({ blockId: image.id, url: image.url });
+        else { setExpandedImage(image.id); onSelect(image.id); }
+      }}
       onVersion={disabled ? undefined : version => {
         const old = readBookImage(sourceById.get(image.id)?.text ?? "");
         apply(blocks.map(block => block.id === image.id ? {

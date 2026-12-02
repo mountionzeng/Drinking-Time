@@ -2,7 +2,7 @@ import { useSeparateFilmStyle, type BookRenderReference } from "../../shared/boo
 import { needsProviderImageCopy } from "../../shared/providerImageUrl";
 import { readBookShotChapter, shotDirections, shotMediaDirections } from "../../shared/bookShotDocument";
 import { numberedBookPictureSources, resolveShotAction, shotActionHeading, shotOutputSource } from "../../shared/bookShotActions";
-import { adoptedBookPortraits, castBasis, characterSuggestions, pictureCastDescription, pictureCastKey, storyCharactersForBook } from "../../shared/bookCharacters";
+import { bookCastPortraits, castBasis, characterSuggestions, pictureCastNames, readChapterCast, pictureCastKey, storyCharactersForBook, type PictureCast } from "../../shared/bookCharacters";
 import { MAX_CHAT_IMAGE_REFS } from "../../shared/chatImageRefs";
 import { readPreviewResults } from "./artPreview";
 import { confirmedShotScene, shotSceneFacts } from "../../shared/shotSceneDirection";
@@ -25,7 +25,10 @@ import { characterReferenceOf, normalizeStoryArtDirection } from "../../shared/a
 import { storyImageAspectRatio } from "../../shared/storyCreativeMemory";
 import { withStoryMemory } from "../../shared/storyMemoryDocument";
 import { readStoryImageMemory } from "../repositories/storyMemoryDocument";
-import { reviewBookShotSource } from "./bookRenderReference";
+import { resolveBookRenderReference, reviewBookShotSource } from "./bookRenderReference";
+import { bookMjFramePrompt, bookPicturePromptContext } from "./bookPicturePrompt";
+import { getStoryImageAssets, materializeImageInput } from "./imageAssets";
+import { renderViaGate } from "./renderGate";
 
 type Scope = { storyId: number; userId: number; chapterId: number; moduleId: string };
 
@@ -54,7 +57,7 @@ export async function setBookImageFrame(input: Pick<Scope,"storyId"|"userId"> & 
   throw new Error("书稿正在同步，请稍后再改画幅。");
 }
 
-export async function bookModuleVisualBasis(scope: Scope) {
+export async function bookModuleVisualBasis(scope: Scope, preview?: {description:string; reference?:BookRenderReference; useShotSource?:boolean}) {
   const { story, body } = await ownedCreationStory(scope);
   const allShots = Array.isArray(body.shots) ? body.shots.map(creationRecord) : [];
   const linked = (moduleId: string) => allShots.filter(shot => {
@@ -87,29 +90,21 @@ export async function bookModuleVisualBasis(scope: Scope) {
   const rows = chapter.blocks.writingStyle.map((row, index) => ({
     ...row, text: document.texts[index] ?? "",
   }));
-  const picture = bookShot && numberedBookPictureSources(rows, bookShot)
-    .find(plan => plan.moduleId === scope.moduleId || plan.parts.some(part => part.id === scope.moduleId));
+  const picture = bookShot ? numberedBookPictureSources(rows, bookShot)
+    .find(plan => plan.moduleId === scope.moduleId || plan.parts.some(part => part.id === scope.moduleId)) : undefined;
   const shotPicture = picture ? picture.prompt : bookSource && shotMediaDirections(shotDirections(bookSource.notes), "").picture;
-  const castByPicture = creationRecord(creationRecord(body.bookWorkflow).pictureCast);
-  let confirmedCast: string[] | undefined;
-  let confirmedNames: string[] | undefined;
-  if (bookShot && Object.keys(castByPicture).length) {
-    for (const [index, row] of rows.entries()) {
-      if (row.parentId !== bookShot) continue;
-      const saved = creationRecord(castByPicture[pictureCastKey(scope.chapterId, row.id)]);
-      if (!Array.isArray(saved.names)) continue;
-      const cue = resolveShotAction(rows, index);
-      if (cue?.output !== "image" || (row.id !== scope.moduleId && !cue.parts.some(p => p.id === scope.moduleId))) continue;
-      if (saved.basis !== castBasis(pictureCastDescription(cue.parts, cue.prompt).description)) continue;
-      const roster = storyCharactersForBook(body.characters);
-      confirmedNames = saved.names.filter((name): name is string => typeof name === "string");
-      confirmedCast = saved.names.flatMap(name => {
-        const person = roster.find(p => p.name === name);
-        return person ? [[...new Set([person.name, person.role, person.oneLiner].filter(Boolean))].join("，")] : [];
-      });
-      break;
-    }
-  }
+  const characterState = creationRecord(body.bookWorkflow);
+  const castByPicture = creationRecord(characterState.pictureCast);
+  const removed = Array.isArray(characterState.removedCharacterNames) ? characterState.removedCharacterNames : [];
+  const roster = storyCharactersForBook(body.characters);
+  const savedFor = (id:string)=>castByPicture[pictureCastKey(scope.chapterId,id)] as PictureCast | undefined;
+  const sceneCast = readChapterCast(rows, roster, savedFor, preview && {moduleId:scope.moduleId, description:preview.description}, removed);
+  // The render menu may point at the picture heading or one of its continuation paragraphs.
+  const castRow = picture?.moduleId ?? (sceneCast.has(scope.moduleId) ? scope.moduleId :
+    rows.find((row,i)=>row.parentId===bookShot && sceneCast.has(row.id) &&
+      resolveShotAction(rows,i)?.parts.some(part=>part.id===scope.moduleId))?.id);
+  const reading = castRow ? sceneCast.get(castRow) : undefined;
+  const savedCast = castRow ? savedFor(castRow) : undefined;
   // A new numbered picture supplies the framing. The original visual field
   // still describes which actor occupies which position in this shot.
   const originalPictureIndex = picture ? rows.findIndex(row => {
@@ -120,7 +115,7 @@ export async function bookModuleVisualBasis(scope: Scope) {
   const memory = await readStoryImageMemory(story, { shotNo, shotId: stableShotId });
   const styleOverride = storyImageStyleOverride(body, memory.decisions, { shotNo, shotId: stableShotId });
   const aspectRatio = storyImageAspectRatio({ decisions: memory.decisions, shot: { shotNo, shotId: stableShotId },
-    shotRatio: preference, shotSource: shotPicture, fallback: squareBookImage });
+    shotRatio: preference, shotSource: preview?.description ?? shotPicture, fallback: squareBookImage });
   // Linkage supplies video-only staging. The manuscript already belongs to the film before import.
   if (!bookShot && !shots.length && !film && !isBookImageRatio(preference) && !memory.decisions.length &&
       !normalizeStoryArtDirection(body.artDirection).recipe) return null;
@@ -131,10 +126,12 @@ export async function bookModuleVisualBasis(scope: Scope) {
   const ref = styleImageId ? await getGeneratedImageById(styleImageId) : null;
   if (styleImageId && (!ref || ref.storyId !== scope.storyId || ref.userId !== scope.userId || !ref.imageUrl))
     throw new Error("本片的画风参考已失效，请重新选择");
-  const inspection = ref ? await inspectFilmStyleImage({
-    storyId: scope.storyId, userId: scope.userId, imageId: styleImageId, imageUrl: ref.imageUrl,
-  }) : { needsCopy: false, readable: true as const };
-  if (ref && !inspection.readable) throw new Error(inspection.error ?? FILM_STYLE_UNREADABLE);
+  if (ref && !preview) {
+    const inspection = await inspectFilmStyleImage({
+      storyId: scope.storyId, userId: scope.userId, imageId: styleImageId, imageUrl: ref.imageUrl,
+    });
+    if (!inspection.readable) throw new Error(inspection.error ?? FILM_STYLE_UNREADABLE);
+  }
   const notes = shots.length === 1 ? [shots[0].colorPalette, shots[0].materialTexture, shots[0].lighting].filter(v => typeof v === "string" && v).join("；") : "";
   const ownedImages = (material.warehouseImages ?? []).filter(i => i.storyId === scope.storyId && i.userId === scope.userId);
   const artImageIds = styleOverride ? [] : film?.system?.referenceImageIds ?? [];
@@ -149,14 +146,28 @@ export async function bookModuleVisualBasis(scope: Scope) {
   const workflow = creationRecord(body.bookWorkflow);
   const review = creationRecord(creationRecord(workflow.characterReviewedVersions).storyboard);
   const reviewed = review.versionId && review.versionId === creationRecord(workflow.current).storyboard && Array.isArray(review.names) ? review.names : undefined;
-  const names = confirmedNames ?? characterSuggestions(shotPicture || "", storyCharactersForBook(body.characters))
-    .map(p => p.name).filter(name => !reviewed || reviewed.includes(name));
-  const portraits = adoptedBookPortraits(material,scope.storyId,scope.userId);
-  const characterPictures = names.flatMap(name => {
-    const portrait = portraits.find(p => p.name === name);
-    return portrait && portrait.imageId !== styleImageId && !artImageIds.includes(portrait.imageId) ? [portrait] : [];
+  const description = reading?.description ?? preview?.description ?? shotPicture ?? "";
+  const suggested = reading?.people ?? characterSuggestions(description, roster, true, removed);
+  const names = pictureCastNames(description,savedCast,suggested.map(p=>p.name).filter(name=>!reviewed || reviewed.includes(name)));
+  const adjusted = Boolean(savedCast?.excludedNames?.length || savedCast?.names && savedCast.basis===castBasis(description));
+  const profiles = names.flatMap(name=>{
+    const person=roster.find(p=>p.name===name);
+    if (person && (adjusted || person.confirmedAt)) return [[...new Set([person.name,person.role,person.oneLiner].filter(Boolean))].join("，")];
+    return adjusted ? [name] : [];
   });
-  const characterPicture = characterPictures[0] ?? (confirmedNames?.length === 0 ? undefined : legacyPicture);
+  const explicitEmpty = savedCast?.basis === castBasis(description) && savedCast.names?.length === 0 && !savedCast.excludedNames?.length;
+  const confirmedCast = explicitEmpty ? ["空镜，无人入画"] : profiles.length || adjusted ? profiles : undefined;
+  const portraits = bookCastPortraits(material, scope.storyId, scope.userId, roster, true);
+  const preferredPortraits = portraits.filter(p => p.source !== "version");
+  const isPortrait = (id: number) => id !== styleImageId && !artImageIds.includes(id);
+  const characterPictures = names.flatMap(name => {
+    const portrait = preferredPortraits.find(p => p.name === name);
+    return portrait && isPortrait(portrait.imageId) ? [portrait] : [];
+  });
+  const characterVersions = portraits
+    .filter(p => names.includes(p.name) && isPortrait(p.imageId) &&
+      !characterPictures.some(current => current.name === p.name && current.imageId === p.imageId));
+  const characterPicture = characterPictures[0] ?? (adjusted ? undefined : legacyPicture);
   const pictures = bookShot && (document.shots.some(s => s.images.length) || artImageIds.length) ? await bookPictureLookup(scope.userId, scope.storyId) : null;
   const pageShots = pictures ? document.shots.map(s => ({ ...s, images: s.images.map(i => ({ ...i, url: pictures.urls.get(i.url) ?? i.url })) })) : document.shots;
   const characters = Array.isArray(body.characters) ? body.characters.map(c => creationRecord(c).name)
@@ -175,6 +186,7 @@ export async function bookModuleVisualBasis(scope: Scope) {
   const sourceImage = ownedImages.find(image => image.id === sourceId && image.status !== "rejected" && image.availability !== "missing");
   const basis = {
     ...(characterPictures.length ? {characterPictures} : {}),
+    ...(characterVersions.length ? { characterVersions } : {}),
     ...(characterPicture ? { characterPicture } : {}),
     ...(confirmedCast && {confirmedCast}),
     shotNumbers: shots.map(s => Number(s.shotNo)),
@@ -197,37 +209,43 @@ export async function bookModuleVisualBasis(scope: Scope) {
     const image = ownedImages.find(i => i.id === c.imageId && i.availability !== "missing" && i.status !== "rejected");
     return image ? [{ imageId: image.id, imageUrl: image.imageUrl }] : [];
   }) ?? [];
-  return { ...basis, legnextAvailable: Boolean(process.env.LEGNEXT_API_KEY?.trim()), stableShotId, shotNo, shotPicture, placementPicture, separatePicture: Boolean(picture), sceneFacts, confirmedScene, fingerprint,
+  const result = { ...basis, styleImageUrl:ref?.imageUrl, legnextAvailable: Boolean(process.env.LEGNEXT_API_KEY?.trim()), stableShotId, shotNo, shotPicture, placementPicture, separatePicture: Boolean(picture), sceneFacts, confirmedScene, fingerprint,
     previewVersion: picture ? undefined : latest?.version, previewImages: picture ? [] : previewImages };
+  if (!preview) return result;
+  const reference = preview.reference && await resolveBookRenderReference(scope, preview.reference);
+  const context = bookPicturePromptContext(body, memory, result, scope.chapterId, preview.description, reference, preview.useShotSource);
+  const promptPreview = await renderViaGate(context, async text => bookMjFramePrompt(text, Boolean(preview.useShotSource)));
+  return {...result, promptPreview};
 }
 
-export async function bookModuleRenderStyle(scope: Scope, options: { requestId: string; basisHash?: string; copyImageId?: number; allowPublicHosting?: boolean; relatedImageIds?: number[]; adjustment?: string; gpt?: boolean; reference?: Pick<BookRenderReference, "use" | "imageId">; sourceImageId?: number; mjGateways?: "legnext-only" | "302-only" | "legnext-and-302"; useCharacterReference?: boolean; characterImageId?: number; gptCharacterImageIds?: number[] }) {
+export async function bookModuleRenderStyle(scope: Scope, options: { requestId: string; basisHash?: string; copyImageId?: number; allowPublicHosting?: boolean; relatedImageIds?: number[]; adjustment?: string; gpt?: boolean; reference?: Pick<BookRenderReference, "use" | "imageId">; sourceImageId?: number; sceneReferenceImageId?: number; mjGateways?: "legnext-only" | "302-only" | "legnext-and-302"; useCharacterReference?: boolean; characterImageId?: number; gptCharacterImageIds?: number[] }) {
   const basis = await bookModuleVisualBasis(scope);
   if ((basis?.fingerprint ?? undefined) !== options.basisHash)
     throw new Error("本镜画幅或画风已变化，请重新打开窗口确认后再生成。");
   const pinned = options.mjGateways === "legnext-only";
   if (pinned && (options.sourceImageId || options.gpt)) throw new Error("所选生成方式与 Legnext 不一致。本次未提交生成。");
   const autoMj = options.mjGateways === "legnext-and-302";
-  if (options.useCharacterReference && ((!pinned && !autoMj) || options.gpt || options.sourceImageId || !basis?.characterPicture || !options.basisHash))
+  const portraitOptions = [...basis?.characterPictures ?? [], ...basis?.characterVersions ?? []];
+  if (options.useCharacterReference && ((!pinned && !autoMj) || options.gpt || options.sourceImageId || (!basis?.characterPicture && !options.characterImageId) || !options.basisHash))
     throw new Error("本镜人物参考已变化，请重新核对。本次未提交生成。");
   const selectedPerson = options.characterImageId === undefined ? basis?.characterPicture :
-    basis?.characterPictures?.find(p => p.imageId === options.characterImageId);
+    portraitOptions.find(p => p.imageId === options.characterImageId);
   if (options.characterImageId !== undefined && (!options.useCharacterReference || !selectedPerson))
-    throw new Error("请选择本镜出场人物已采用的造型。本次未提交生成。");
+    throw new Error("请选择本镜出场人物已保存的参考图。本次未提交生成。");
   const ids = options.relatedImageIds ?? [];
   const selected = basis?.relatedPictures.filter(p => ids.includes(p.imageId) && p.imageId !== options.reference?.imageId &&
     (!options.gpt || p.kind !== "style" || useSeparateFilmStyle(options.reference, basis.styleImageId))) ?? [];
   if (selected.length !== ids.length) throw new Error("镜头参考图已变化，请重新核对。");
   const gptIds = options.gptCharacterImageIds ?? [];
-  const people = basis?.characterPictures?.filter(p => gptIds.includes(p.imageId)) ?? [];
-  if (gptIds.length && (!options.gpt || !options.basisHash || people.length !== gptIds.length || options.sourceImageId))
-    throw new Error("请重新核对本镜出场人物及其已采用的造型。");
-  if (people.length && people.length + selected.length + Number(Boolean(basis?.styleImageId && useSeparateFilmStyle(options.reference,basis.styleImageId))) > MAX_CHAT_IMAGE_REFS)
+  const people = gptIds.flatMap(id => portraitOptions.find(p => p.imageId === id) ?? []);
+  if (gptIds.length && (!options.gpt || !options.basisHash || people.length !== gptIds.length || new Set(people.map(p => p.name)).size !== people.length || options.sourceImageId))
+    throw new Error("请重新核对本镜出场人物及其参考图。");
+  if (options.gpt && (people.length || options.sceneReferenceImageId) && people.length + selected.length + Number(Boolean(options.sceneReferenceImageId)) + Number(Boolean(basis?.styleImageId && useSeparateFilmStyle(options.reference,basis.styleImageId))) > MAX_CHAT_IMAGE_REFS)
     throw new Error("GPT Image 2 一次最多接收四张参考图，请减少本轮勾选的参考图。");
   const aspectRatio = bookRoundRatio(options.adjustment) ?? basis?.aspectRatio ?? squareBookImage;
   if (options.gpt && !supportsBookGptRatio(aspectRatio)) throw new Error("GPT 图片支持 1:1、3:2 和 2:3，可在转换要求里指定比例或选择 MJ。");
   if (options.sourceImageId !== undefined) {
-    if (options.gpt || basis?.sourceImage?.id !== options.sourceImageId || ids.length || options.reference)
+    if (options.gpt || basis?.sourceImage?.id !== options.sourceImageId || ids.length || options.reference || options.sceneReferenceImageId)
       throw new Error("请重新确认本镜原图及其用途。本次未提交生成。");
     const sourceImage = await reviewBookShotSource(scope, basis.sourceImage);
     return { aspectRatio, related: [], direction: "", styleImageId: null, styleRef: undefined,
@@ -235,7 +253,23 @@ export async function bookModuleRenderStyle(scope: Scope, options: { requestId: 
       confirmedScene: basis.confirmedScene, stableShotId: basis.stableShotId, shotNo: basis.shotNo, shotPicture: basis.shotPicture,
       separatePicture: basis.separatePicture, placementPicture: basis.placementPicture, confirmedCast: basis.confirmedCast };
   }
-  if (!basis) return null;
+  if (!basis) {
+    if (options.sceneReferenceImageId) throw new Error("请重新打开本镜确认参考图。");
+    return null;
+  }
+  let sceneReference: { kind: "content"; use: string; url: string } | undefined;
+  if (options.sceneReferenceImageId !== undefined) {
+    const available = await getStoryImageAssets(scope.storyId, scope.userId);
+    const scene = available.find(image => image.id === options.sceneReferenceImageId && image.storyId === scope.storyId &&
+      image.userId === scope.userId && image.status !== "rejected" && image.availability !== "missing" && image.imageUrl);
+    if (!scene || options.reference || selected.some(p => p.imageId === scene.id))
+      throw new Error("请重新选择本故事仓库中的画面参考图。");
+    sceneReference = {
+      kind: "content",
+      use: "参考画面中的场景与构图",
+      url: await materializeImageInput(scene.imageUrl, scope.userId),
+    };
+  }
   let styleRef: string | undefined;
   let coverCopy: { source: string; url: string } | undefined;
   async function thumbnail(imageId: number, sourceUrl: string, allowPublicHosting?: boolean) {
@@ -268,7 +302,7 @@ export async function bookModuleRenderStyle(scope: Scope, options: { requestId: 
         characterRef = (await thumbnail(person.imageId, person.imageUrl)).url;
       } else characterRef = person.imageUrl;
     }
-  } else {
+  } else if (basis.confirmedCast === undefined) {
     const { body } = await ownedCreationStory(scope);
     characterRef = characterReferenceOf(normalizeStoryArtDirection(body.artDirection));
   }
@@ -276,7 +310,7 @@ export async function bookModuleRenderStyle(scope: Scope, options: { requestId: 
     name:person.name, imageId:person.imageId, url:needsProviderImageCopy(person.imageUrl)
       ? (await thumbnail(person.imageId,person.imageUrl)).url : person.imageUrl,
   })));
-  return { aspectRatio, related, direction: basis.direction, styleImageId: basis.styleImageId, styleRef, characterRef, coverCopy, sourceImage: undefined,
+  return { aspectRatio, related: sceneReference ? [sceneReference, ...related] : related, direction: basis.direction, styleImageId: basis.styleImageId, styleRef, characterRef, coverCopy, sourceImage: undefined,
     gptPortraits,
     sceneFacts: basis.sceneFacts, confirmedScene: basis.confirmedScene, stableShotId: basis.stableShotId, shotNo: basis.shotNo, shotPicture: basis.shotPicture,
     separatePicture: basis.separatePicture, placementPicture: basis.placementPicture, confirmedCast: basis.confirmedCast };

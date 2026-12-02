@@ -1,3 +1,4 @@
+import { useContext, useMemo } from "react";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger } from "@/components/ui/select";
 import { MediaPlayer } from "@/components/ui/media-player";
 import { useUiText } from "@/features/uiLanguage/UiLanguage";
@@ -8,13 +9,16 @@ import { readBookImage } from "@shared/bookImageBlock";
 import { readBookAudio } from "@shared/bookAudioBlock";
 import { readShotField } from "@shared/bookShotFormat";
 import { BookInlineImage } from "./BookImageCrop";
-import { BookFrameChip, MotionPictureChip } from "./BookFrameChip";
+import { BookFrameCatalog, BookFrameChip, MotionPictureChip, type BookPictureChatSource } from "./BookFrameChip";
 import { bookMotionPictures } from "./bookMotionPictures";
 import { inlineFrameText, type InlineFrame } from "./BookFrameText";
 import { trialComparisonLabel } from "./ManuscriptComparison";
-import { shotActionHeading, type ShotOutput } from "@shared/bookShotActions";
+import { resolveShotAction, shotActionHeading, type ShotOutput } from "@shared/bookShotActions";
+import { pictureCastDescription } from "@shared/bookCharacters";
+import { PictureCharacterChips } from "./BookCharacterReview";
 import { ShotCueButton } from "./ShotCueButton";
-import { shotCueSourceKey } from "./savedShotCue";
+import { BookConfirmedShotVideo } from "./BookConfirmedShotVideo";
+import { savedStoryboardChapterLookup, shotCueSourceKey } from "./savedShotCue";
 
 type PickerProps = {
   value: string;
@@ -63,13 +67,17 @@ export function BookManuscriptPicker({ value, kind, versions, readings, disabled
 
 export type SavedShotCue = { moduleId: string; output: ShotOutput; sourceKey: string; originTrialId?: string };
 
-export function SavedManuscriptReader({ version, onProduce, busy, pictureVersions }: {
+export function SavedManuscriptReader({ version, onProduce, onEditImage, busy, pictureVersions, castChapters }: {
   pictureVersions?(moduleId:string,chapterId?:number,inlineIds?:ReadonlySet<string>):React.ReactNode;
+  castChapters?: Parameters<typeof savedStoryboardChapterLookup>[0];
   version: ManuscriptVersion;
   onProduce?(cue: SavedShotCue): void;
+  onEditImage?(source: BookPictureChatSource): void;
   busy?: boolean;
 }) {
   const ui = useUiText();
+  const pictureChapter = useMemo(() => castChapters && savedStoryboardChapterLookup(castChapters), [castChapters]);
+  const catalog = useContext(BookFrameCatalog);
   let preceding = 0;
   const label = ui(version.kind === "text" ? "文字版" : "分镜版") + " V" + version.number;
   return <article aria-label={label} className="space-y-6 break-words">
@@ -79,6 +87,10 @@ export function SavedManuscriptReader({ version, onProduce, busy, pictureVersion
       const { body, writingStyle, shotTextOrigin } = chapter.blocks;
       const texts = writingModuleTexts(body, writingStyle);
       const rows = (writingStyle ?? []).map((row, index) => ({...row, text: texts[index]}));
+      const liveShots = new Map(rows.filter(row => row.format === "shot").map(row => {
+        const chapterId = pictureChapter?.(shotTextOrigin?.trialId,row.id,row.parentId,row.text);
+        return [row.id,catalog.find(shot => shot.chapterId === chapterId && shot.moduleId === row.id)];
+      }));
       const parents = new Map<string,string>();
       const slots = new Map<string,{index:number;url:string}[]>();
       rows.forEach((row,index)=>{
@@ -88,7 +100,10 @@ export function SavedManuscriptReader({ version, onProduce, busy, pictureVersion
         const image=readBookImage(row.text);
         if (!image || image.videoUrl) return;
         const images=slots.get(shot) ?? [];
-        images.push({index,url:image.url});
+        const live = liveShots.get(shot);
+        const placement = live?.placements.find(p => p.blockId === row.id);
+        if (live && !placement) return;
+        images.push({index,url:placement?.url ?? image.url});
         slots.set(shot,images);
       });
       const anchored = new Map<string, InlineFrame[]>();
@@ -96,7 +111,7 @@ export function SavedManuscriptReader({ version, onProduce, busy, pictureVersion
       for (const [id, cues] of planned?.hosts ?? []) {
         anchored.set(id, cues.map(({picture, offset, replace}) => ({
           id: picture.moduleId + ":" + offset, offset, replace,
-          chip: <MotionPictureChip picture={picture} onOpen={!busy && onProduce ? () => {
+          chip: <MotionPictureChip picture={picture} onEditImage={busy ? undefined : onEditImage} currentEdition={Boolean(pictureChapter)} chapterId={pictureChapter?.(shotTextOrigin?.trialId, picture.moduleId, picture.shotId, picture.description)} onOpen={!busy && onProduce ? () => {
             const sourceKey = shotCueSourceKey(rows, rows.findIndex(row => row.id === picture.moduleId), "image");
             if (sourceKey) onProduce({moduleId: picture.moduleId, sourceKey, output: "image", originTrialId: shotTextOrigin?.trialId});
           } : undefined}/>
@@ -108,11 +123,12 @@ export function SavedManuscriptReader({ version, onProduce, busy, pictureVersion
           const image = rows[index], anchor = image.pictureTextAnchor;
           if (!anchor || !rows.some(r=>r.id===anchor.moduleId) || (parents.has(anchor.moduleId) && parents.get(anchor.moduleId)!==shot)) return;
           const frames = anchored.get(anchor.moduleId) ?? [];
-          frames.push({id:image.id,offset:anchor.offset,chip:<BookFrameChip blockId={image.id} url={url} index={i} atFrame={image.pictureAtFrame}/>});
+          frames.push({id:image.id,offset:anchor.offset,chip:<BookFrameChip blockId={image.id} url={url} index={i} atFrame={image.pictureAtFrame}
+            onEdit={!busy && onEditImage ? () => onEditImage({ blockId: image.id, url }) : undefined}/>});
           anchored.set(anchor.moduleId,frames); inlineIds.add(image.id);
         });
       }
-      const placed = new Map(rows.filter(r=>r.format==="shot").map(r=>[r.id,!shotTextOrigin && pictureVersions?.(r.id,undefined,inlineIds)]));
+      const placed = new Map([...liveShots].map(([id,shot])=>[id,shot && pictureVersions?.(id,shot.chapterId,inlineIds)]));
       const prose = (id:string|undefined, text:string, offset=0) => id && anchored.has(id)
         ? inlineFrameText(text,offset,anchored.get(id)!) : text;
       const numbers = bookBlockNumbers(writingStyle ?? [], shotTextOrigin ? (shotTextOrigin.shotNo ?? 1) - 1 : preceding);
@@ -127,10 +143,16 @@ export function SavedManuscriptReader({ version, onProduce, busy, pictureVersion
           const owner = row && parents.get(row.id);
           const still = readBookImage(text);
           if (version.kind==="storyboard" && owner && row && still && !still.videoUrl) {
-            if (placed.get(owner) || inlineIds.has(row.id)) return null;
-            return <BookFrameChip key={key} blockId={row.id} url={still.url}
-              index={slots.get(owner)?.findIndex(i=>i.index===index) ?? 0} atFrame={row.pictureAtFrame}/>;
+            const live = liveShots.get(owner);
+            const placement = live?.placements.find(p=>p.blockId===row.id);
+            if (placed.get(owner) || inlineIds.has(row.id) || (live && !placement)) return null;
+            return <BookFrameChip key={key} blockId={row.id} url={placement?.url ?? still.url}
+              index={slots.get(owner)?.findIndex(i=>i.index===index) ?? 0} atFrame={row.pictureAtFrame}
+              onEdit={!busy && onEditImage ? () => onEditImage({ blockId: row.id, url: placement?.url ?? still.url }) : undefined}/>;
           }
+          if (still && !still.videoUrl && !busy && onEditImage) return <button key={key} type="button" data-book-edit-image
+            aria-label={ui("在对话中编辑图片")} className="block h-48 max-w-md rounded focus-visible:outline"
+            onClick={() => onEditImage({ blockId: row?.id, url: still.url })}><BookInlineImage text={text}/></button>;
           if (still) return <div key={key} className="h-48 max-w-md"><BookInlineImage text={text}/></div>;
           const audio = readBookAudio(text);
           if (audio) return <MediaPlayer key={key} kind="audio" controls preload="none" aria-label={audio.title} src={audio.url}/>;
@@ -139,11 +161,16 @@ export function SavedManuscriptReader({ version, onProduce, busy, pictureVersion
             row.parentId && rows.some(parent => parent.id === row.parentId && parent.format === "shot") && shotActionHeading(text);
           if (cue && (row?.videoRole !== "dialogue" || cue.output === "narration")) {
             const label = cue.label.split(/[｜|（(]/u)[0];
+            const source = pictureChapter && cue.output === "image" ? resolveShotAction(rows,index) : undefined;
+            const description = source && pictureCastDescription(source.parts,source.prompt).description;
+            const castChapter = description && pictureChapter?.(shotTextOrigin?.trialId,row.id,row.parentId,description);
             return <div key={key} className="whitespace-pre-wrap leading-relaxed">
               <ShotCueButton label={label} detail={cue.detail} output={cue.output} disabled={busy} onClick={() => {
-                const sourceKey = shotCueSourceKey(rows, index, cue.output);
+                const sourceKey = shotCueSourceKey(rows, index, cue.output, liveShots.get(row.parentId!)?.placements);
                 if (sourceKey) onProduce({moduleId: row.id, output: cue.output, sourceKey, originTrialId: shotTextOrigin?.trialId});
               }}/>
+              {cue.output === "video" && <BookConfirmedShotVideo video={liveShots.get(row.parentId!)?.confirmedVideo}/>}
+              {castChapter && description && <PictureCharacterChips chapterId={castChapter} moduleId={row.id} description={description}/>}
               {cue.inline && <p>{prose(row.id,cue.inline,text.lastIndexOf(cue.inline))}</p>}
             </div>;
           }

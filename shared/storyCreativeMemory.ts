@@ -322,7 +322,7 @@ export function extractCreativeDecisions(input: {
   return decisions;
 }
 
-function sameShot(decision: CreativeDecision, shot: ShotMemoryRef): boolean {
+export function sameShot(decision: CreativeDecision, shot: ShotMemoryRef): boolean {
   if (shot.shotId && decision.shotId && decision.shotId === shot.shotId)
     return true;
   if (

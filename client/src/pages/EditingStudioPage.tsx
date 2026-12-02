@@ -18,6 +18,7 @@ import { useFrameRegionReviewChat } from "@/features/storyAgent/useFrameRegionRe
 import { ReviewedVideoDialog } from "@/features/storyAgent/views/ReviewedVideoDialog";
 import { OPEN_SHOT_WAREHOUSE } from "@/features/creationEditor/warehouseShotMedia";
 import { useWarehouseRenderActivity } from "@/features/creationEditor/useWarehouseRenderActivity";
+import type { WarehouseRenderJob } from "@/features/creationEditor/warehouseRenderActivity";
 import { SHOT_CHAT_FOCUS_EVENT } from "@/features/storyAgent/shotChatFocus";
 import { browserStoryViewStorage, readStoryView, saveStoryView } from "./storyWorkspacePreference";
 import { useImageRevisionChat } from "@/features/storyAgent/useImageRevisionChat";
@@ -64,6 +65,8 @@ import { VideoVersionHistory } from "@/features/creationEditor/VideoVersionHisto
 import { BookVideoWorkspace, BookVideoWorkspaceProvider } from "@/features/bookVideo/BookVideoWorkspace";
 import EditingNleWorkspace from "@/features/creationEditor/views/EditingNleWorkspace";
 import MaterialWarehousePanel from "@/features/creationEditor/views/MaterialWarehousePanel";
+import { ThumbnailPreviewScope } from "@/components/ui/thumbnail-preview";
+import { useBookWarehouse } from "@/features/creationEditor/bookWarehouse";
 import PromptTablePanel from "@/features/creationEditor/views/PromptTablePanel";
 import {
   parseLocalEditingChatCommand,
@@ -172,7 +175,7 @@ function EditingStudioBody({
     setConfirmedIntent,
   } = useStoryAgentActions();
   const [chatCollapsed, setChatCollapsed] = useState(false);
-  type WarehouseFocus = { storyId: number; groupId: string | null; tab?: "images" | "videos" | "music" };
+  type WarehouseFocus = { storyId: number; groupId: string | null; tab?: "images" | "videos" | "music"; bookPicture?:WarehouseRenderJob["bookPicture"] };
   const [previewFocus, setPreviewFocus] = useState<WarehouseFocus>();
   const [requestedFocus, setRequestedFocus] = useState<WarehouseFocus>();
   const followPreview = useCallback((storyId: number, groupId: string | null) => {
@@ -205,12 +208,22 @@ function EditingStudioBody({
     window.addEventListener(SHOT_CHAT_FOCUS_EVENT, open);
     return () => window.removeEventListener(SHOT_CHAT_FOCUS_EVENT, open);
   }, [activeStoryId]);
+  useEffect(() => {
+    const open = (event: Event) => {
+      const detail = (event as CustomEvent<{ storyId?: number; focusComposer?: boolean }>).detail;
+      if (detail?.storyId === activeStoryId && detail.focusComposer) setChatCollapsed(false);
+    };
+    window.addEventListener("dt:open-creation-chat", open);
+    return () => window.removeEventListener("dt:open-creation-chat", open);
+  }, [activeStoryId]);
   const [videoStartHost, setVideoStartHost] = useState<HTMLDivElement | null>(null);
   const [createRequest, setCreateRequest] = useState<StudioCreateRequest | null>(null);
   const { user: creationUser } = useAuth();
+  const bookWarehouse = useBookWarehouse(activeStoryId ?? 0,
+    materialVisible && workspace === "publishing" ? creationUser?.id : undefined);
   const renderJobs = useWarehouseRenderActivity(creationUser?.id, activeStoryId, job => {
-    if (job.storyId !== activeStoryId) return;
-    setRequestedFocus({ storyId: job.storyId, groupId: job.shotId ?? null,
+    if (job.storyId !== activeStoryId || job.bookPicture && workspace !== "publishing") return;
+    setRequestedFocus({ storyId: job.storyId, groupId: job.shotId ?? null, bookPicture:job.bookPicture,
       tab: job.shotId ? undefined : job.kind === "audio" ? "music" : job.kind === "video" ? "videos" : "images" });
     onMaterialVisibleChange(true);
   });
@@ -475,7 +488,7 @@ function EditingStudioBody({
       <StoryActivityTracker storyId={activeStoryId} userId={creationUser?.id ?? null} enabled={!accountMemoriesOpen} />
       <DesktopMemorySpace open={accountMemoriesOpen} onOpenChange={onAccountMemoriesOpenChange} onOpenWriting={() => onWorkspaceChange("publishing")} />
       <MemoryWarehouse onOpenWriting={() => onWorkspaceChange("publishing")} />
-      <div data-story-activity={activeStoryId} className="flex h-full min-h-0">
+      <ThumbnailPreviewScope key={activeStoryId} data-story-activity={activeStoryId} className="flex h-full min-h-0">
         {/* 左：聊聊创作对话（与工作区同一折叠交互） */}
         <div
           data-tour="chat-column"
@@ -599,9 +612,11 @@ function EditingStudioBody({
           )}
           </div>
           {materialVisible && pendingStoryRequestId === null && (
-            activeStoryId !== null ? <MaterialWarehousePanel key={activeStoryId}
+            activeStoryId !== null ? <MaterialWarehousePanel
+              key={`${activeStoryId}:${bookWarehouse?.edition ?? (workspace === "editing" ? "video" : "default")}`}
               variant="drawer" videoActions={workspace === "editing"} insertIntoLayout={workspace === "images"}
-              focus={workspace === "editing" && warehouseFocus?.storyId === activeStoryId ? warehouseFocus : undefined}
+              bookWarehouse={bookWarehouse}
+              focus={(workspace === "editing" || workspace === "publishing" && warehouseFocus?.bookPicture) && warehouseFocus?.storyId === activeStoryId ? warehouseFocus : undefined}
               renderJobs={renderJobs}
               onClose={() => onMaterialVisibleChange(false)} />
             : <section id="editing-material-warehouse" aria-label={_ui("素材仓库抽屉")} className="flex min-h-32 items-center justify-between gap-3 border-t p-4 text-sm text-muted-foreground">
@@ -610,7 +625,7 @@ function EditingStudioBody({
               </section>
           )}
         </div>
-      </div>
+      </ThumbnailPreviewScope>
       <Dialog
         open={pendingStoryAction !== null}
         onOpenChange={open => !open && setPendingStoryAction(null)}

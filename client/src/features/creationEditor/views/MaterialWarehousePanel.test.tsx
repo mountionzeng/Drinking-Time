@@ -1,4 +1,5 @@
 vi.mock('@/lib/trpc', () => ({ trpc: {
+  useQueries: () => [],
   useUtils: () => ({}),
   creationAgent: { chatFrameReferences: { useMutation: () => ({ mutateAsync: vi.fn() }) } },
   storyAgent: { chatImageRevisions: { useQuery: () => ({ data: [] }) }, warehouseImageAttempts: { useQuery: () => ({ data: [] }) } },
@@ -36,6 +37,24 @@ function draw(videoActions: boolean, insertIntoLayout = false) {
   const html = renderToStaticMarkup(<MaterialWarehousePanel variant="drawer" videoActions={videoActions} insertIntoLayout={insertIntoLayout} onClose={close} />);
   return { html, close, select: () => select!(), edit: () => edit!({preventDefault: vi.fn()}), preview: () => preview!(), hover: () => hover!({pointerType:"mouse"}) };
 }
+
+it("shows the pending book render under its picture and gives existing candidates their archive time",()=>{
+  const chapter={id:21,blocks:{body:"车站\n画面：屋里。",writingStyle:[
+    {id:"shot",format:"shot" as const,parentId:null,collapsed:false,lineCount:1},
+    {id:"cue",format:"text" as const,parentId:"shot",collapsed:false,lineCount:1}]}};
+  mock.images=[{id:19,storyId:7,imageUrl:"/19.png",createdAt:"2026-12-02T07:14:57Z"}];
+  const book={edition:"working",trial:false,loading:false,chapters:[chapter],liveChapters:[chapter],
+    livePictures:[{chapterId:21,moduleId:"shot",title:"车站",revision:2,videoShotId:undefined,timelineVersion:undefined,
+      durationFrames:undefined,picture:"屋里。",pageUrl:"",currentUrl:"",hasVideo:false,placements:[],
+      plan:[{number:1,moduleId:"cue",url:undefined,adopted:false,hasCandidates:true}],
+      choices:[{id:19,url:"/19.png",name:"#19",status:"candidate" as const,sourceModuleIds:["cue"]}]}]};
+  const job={id:"mine",kind:"image" as const,state:"rendering" as const,storyId:7,startedAt:1,bookPicture:{chapterId:21,moduleId:"cue"}};
+  const html=renderToStaticMarkup(<MaterialWarehousePanel variant="drawer" videoActions={false} bookWarehouse={book}
+    renderJobs={[job,{...job,id:"other-picture",bookPicture:{chapterId:21,moduleId:"other"}},{...job,id:"other-story",storyId:8}]}/>);
+  expect(html.match(/data-render-state="rendering"/g)).toHaveLength(1);
+  expect(html).toContain("第 1 张 · 生成中");
+  expect(html).toContain("入库时间");
+});
 
 it('keeps dated failures in history while showing saved images, current failures and pending jobs', () => {
   const midnight = new Date().setHours(0, 0, 0, 0);

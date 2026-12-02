@@ -5,6 +5,8 @@ import { wholeBookSoundSchema, narrationSegments } from "../../shared/bookSound"
 import { translateBookModule } from "../services/bookModuleTranslation";
 import { generateBookImageComposition, readBookImageComposition, refreshBookImageComposition, listBookImageCompositions } from '../services/bookImageComposition';
 import { writingModuleTexts } from "../../shared/bookWritingStyle";
+import type { BookShotChapter } from "../../shared/bookShotDocument";
+import type { ImageAsset } from "../../shared/imageAsset";
 import { quoteStoryNarration } from "../services/storyNarration";
 import { insertMemoryCard } from "../repositories/memoryCards";
 import { randomUUID } from "node:crypto";
@@ -27,6 +29,8 @@ import { readBookImage } from "../../shared/bookImageBlock";
 import { estimateShotVideoCost } from "../../shared/shotDirector";
 import { getShotVideoProviderStatus } from "../services/videoGen";
 import { startShotVideoJob } from "../services/videoJobs";
+import { bookPictureCutModel, inspectBookPictureCut, planBookPictureCut, type BookPictureCutPlan } from "../services/bookPictureCutPreview";
+import { createLocalMotionVideoTake } from "../services/localMotionVideo";
 
 const target = z.object({
   storyId: z.number().int().positive(),
@@ -47,15 +51,25 @@ function bookVideoQuote(prompt: string | undefined, seconds: number | undefined)
   }).estimatedCny;
   return { durationSec, renderMode, motion: provider.motion, estimatedCny };
 }
-async function videoTerms(scope: {storyId:number; chapterId:number; moduleId:string}, userId:number, imageId:number, prompt:string, seconds:number|undefined, revision:number) {
-  const video=bookVideoQuote(prompt,seconds);
-  if (seconds===undefined) return {...video,aspectRatio:undefined,quoteFingerprint:undefined};
+async function videoTerms(scope: {storyId:number; chapterId:number; moduleId:string}, userId:number, imageId:number, prompt:string, seconds:number|undefined, chapter: { version: number; blocks: BookShotChapter["blocks"] }, assets?: ImageAsset[]) {
+  const cut = inspectBookPictureCut(prompt, chapter.blocks, scope.moduleId);
+  let pictureCut: BookPictureCutPlan | undefined;
+  if (cut) {
+    if (seconds === undefined) return { status: "blocked", videoIssue: "请先确认视频总时长，再预览双图切换。" } as const;
+    const planned = planBookPictureCut({ ...scope, userId, imageId, cut, prompt, durationSec: seconds,
+      assets: assets ?? await getStoryImageAssets(scope.storyId, userId) });
+    if ("issue" in planned) return { status: "blocked", videoIssue: planned.issue } as const;
+    pictureCut = planned.plan;
+  }
+  const video = pictureCut ? { durationSec: seconds!, renderMode: undefined, motion: "low" as const, estimatedCny: 0 } : bookVideoQuote(prompt,seconds);
+  if (seconds===undefined) return {status: "ready" as const,...video,aspectRatio:undefined,quoteFingerprint:undefined,pictureCut};
   const material=await getStoryMaterialState(scope.storyId,userId);
   if (!material) throw new TRPCError({code:"NOT_FOUND",message:"无法读取本片画幅。"});
   const aspectRatio=resolveVideoExportAspectRatio(material);
-  const quoteFingerprint=createHash("sha256").update(JSON.stringify([userId,scope.storyId,scope.chapterId,scope.moduleId,revision,
-    imageId,prompt.trim(),seconds,video.renderMode,video.motion,video.estimatedCny,aspectRatio])).digest("hex");
-  return {...video,aspectRatio,quoteFingerprint};
+  const quoteFingerprint=createHash("sha256").update(JSON.stringify([userId,scope.storyId,scope.chapterId,scope.moduleId,chapter.version,
+    imageId,prompt.trim(),seconds,video.renderMode,video.motion,video.estimatedCny,aspectRatio,
+    ...(pictureCut ? [bookPictureCutModel, pictureCut] : [])])).digest("hex");
+  return {status: "ready" as const,...video,aspectRatio,quoteFingerprint,pictureCut};
 }
 import { shotPictureHistory } from "../services/bookModuleImageRecovery";
 
@@ -127,18 +141,21 @@ export const bookMediaRouter = router({
     const motionCues = brief?.at(-1)?.beats.flatMap(beat =>
       beat.suggestions.video ? [{ text: beat.text, motion: beat.suggestions.video }] : []);
 
-    const video = await videoTerms(input,ctx.user.id,asset.id,input.videoPrompt ?? "",input.durationSec,chapter.version);
+    const video = await videoTerms(input,ctx.user.id,asset.id,input.videoPrompt ?? "",input.durationSec,chapter,assets);
+    const quote = video.status === "ready" ? video : undefined;
     return {
       image: { id: asset.id, url: asset.imageUrl, noteOwnerId: ctx.user.id,
         editNote: asset.storyId === input.storyId && asset.userId === ctx.user.id && asset.generationType === "initial" &&
           asset.rawShotNo == null && asset.prompt && asset.prompt.length <= 2000 ? asset.prompt : null },
       ...(motionCues?.length ? { motionCues } : {}),
-      videoCost: video.estimatedCny,
-      videoDurationSec: video.durationSec, videoQuoteFingerprint:video.quoteFingerprint, videoAspectRatio:video.aspectRatio,
+      videoCost: quote?.estimatedCny ?? null,
+      videoIssue: video.status === "blocked" ? video.videoIssue : undefined,
+      videoCutPreview: quote?.pictureCut && { atSec: quote.pictureCut.atSec, secondImageId: quote.pictureCut.secondImage.id },
+      videoDurationSec: quote?.durationSec, videoQuoteFingerprint:quote?.quoteFingerprint, videoAspectRatio:quote?.aspectRatio,
     };
   }),
   latestVideo: protectedProcedure
-    .input(target.extend({ imageId: z.number().int().positive() }))
+    .input(target.extend({ imageId: z.number().int().positive(), pictureCutQuote: z.string().length(64).optional() }))
     .query(async ({ ctx, input }) => {
       if (!(await bookMediaTargetIsCurrent({ ...input, userId: ctx.user.id })))
         return null;
@@ -147,7 +164,10 @@ export const bookMediaRouter = router({
           take =>
             take.stableShotId ===
               videoIdentity(input.chapterId, input.moduleId) &&
-            take.sourceImageId === input.imageId
+            take.sourceImageId === input.imageId &&
+            (input.pictureCutQuote ? take.model === bookPictureCutModel &&
+              (take.parameterSnapshot as { quoteFingerprint?: string } | null)?.quoteFingerprint === input.pictureCutQuote :
+              take.model !== bookPictureCutModel)
         ) ?? null
       );
     }),
@@ -158,6 +178,7 @@ export const bookMediaRouter = router({
         prompt: z.string().trim().min(1).max(2000),
         durationSec: durationInput,
         quoteFingerprint:z.string().length(64).optional(),
+        pictureCutPreview: z.literal(true).optional(),
         operationToken: z.string().min(8).max(128),
         estimatedCny: z.number().nonnegative(),
       })
@@ -168,9 +189,13 @@ export const bookMediaRouter = router({
           code: "CONFLICT",
           message: "这张图片已变化，请重新点选",
         });
-      const chapter = input.durationSec!==undefined ? await getChapter(input.chapterId,ctx.user.id) : undefined;
-      if (input.durationSec!==undefined && chapter?.storyId!==input.storyId) throw new TRPCError({code:"NOT_FOUND"});
-      const {durationSec,renderMode,motion,estimatedCny:cost,aspectRatio,quoteFingerprint} = await videoTerms(input,ctx.user.id,input.imageId,input.prompt,input.durationSec,chapter?.version ?? 0);
+      const chapter = await getChapter(input.chapterId,ctx.user.id);
+      if (chapter?.storyId!==input.storyId) throw new TRPCError({code:"NOT_FOUND"});
+      const terms = await videoTerms(input,ctx.user.id,input.imageId,input.prompt,input.durationSec,chapter);
+      if (terms.status === "blocked") throw new TRPCError({code:"PRECONDITION_FAILED",message:terms.videoIssue});
+      const {durationSec,renderMode,motion,estimatedCny:cost,aspectRatio,quoteFingerprint,pictureCut} = terms;
+      if (Boolean(pictureCut) !== Boolean(input.pictureCutPreview))
+        throw new TRPCError({code:"PRECONDITION_FAILED",message:"请先核对双图切换预览。"});
       if (quoteFingerprint!==input.quoteFingerprint)
         throw new TRPCError({code:"CONFLICT",message:"本镜要求或报价已变化，请重新确认。"});
       if (Math.abs(cost - input.estimatedCny) > 0.001)
@@ -178,6 +203,13 @@ export const bookMediaRouter = router({
           code: "BAD_REQUEST",
           message: "视频费用已变化，请重新确认",
         });
+      if (pictureCut && quoteFingerprint) {
+        return createLocalMotionVideoTake({ storyId: input.storyId, userId: ctx.user.id,
+          stableShotId: videoIdentity(input.chapterId, input.moduleId), sourceImage: pictureCut.firstImage, promptCompilationId: null,
+          prompt: input.prompt, durationSec, aspectRatio, rerenderRequestId: input.operationToken,
+          decision: { strategy: "local-transform", reason: "按已放入分镜的两张原图和切点剪接", localMotion: null },
+          pictureCut: { ...pictureCut, quoteFingerprint } });
+      }
       return startShotVideoJob(
         {
           storyId: input.storyId,

@@ -5,6 +5,7 @@ vi.mock('react',async()=>({...await vi.importActual<typeof import('react')>('rea
 vi.mock('@/lib/trpc',()=>({trpc:{bookMedia:{translate:{useMutation:()=>({mutateAsync:m.translate})},quoteNarration:{useMutation:()=>({mutateAsync:m.price})},describe:{useMutation:()=>({mutateAsync:m.describe})}},storyAgent:{generateForMobile:{useMutation:()=>({mutateAsync:m.image})},bookModuleReferenceImages:{useQuery:()=>({data:m.refChoices})},bookModuleVisualBasis:{useQuery:()=>({data:m.basis,refetch:m.refetch})},bookModuleImageTask:{useQuery:(_i:any,o:any)=>(m.queryOptions=o,{data:m.task,isFetchedAfterMount:!m.taskLoading,dataUpdatedAt:m.updatedAt,isLoading:m.taskLoading,isFetching:false,error:m.taskError,refetch:m.refetch})},recoverBookModuleImage:{useMutation:()=>({mutateAsync:m.recover})}},timelineMedia:{generateNarrationCandidate:{useMutation:()=>({mutateAsync:m.music})},quoteSceneAudio:{useMutation:()=>({mutateAsync:m.price})},generateSceneAudio:{useMutation:()=>({mutateAsync:m.music})}},useUtils:()=>({memoryWarehouse:{forStory:{invalidate:m.invalidate}},storyAgent:{storyMaterialState:{invalidate:m.invalidate}},timelineMedia:{audioAssetLibrary:{invalidate:m.invalidate}}})}}));
 import {useBookRenderReference} from "./BookRenderReferencePicker";
 import {BookModuleConvert} from './BookModuleConvert';
+import {BookPicturePromptLink} from './BookPicturePromptLink';
 import { storySpineStore } from '../storyAgent/spine/storySpine';
 import { trpc } from '@/lib/trpc';
 import {TextSceneIntentReview} from '../bookVideo/TextSceneIntent';
@@ -17,6 +18,45 @@ it("automatically reuses the neighbouring shot for composition while keeping the
 function nodes(n:any):any[]{return !n||typeof n!=='object'?[]:Array.isArray(n)?n.flatMap(nodes):[n,...nodes(n.props?.children)];}
 beforeEach(()=>{vi.clearAllMocks();m.refChoices=[];m.states=[];m.refs=[];m.index=0;m.ref=0;m.task=null;m.basis=null;m.updatedAt=1;m.recover.mockReset().mockResolvedValue({status:"error",pending:true});m.taskLoading=false;m.taskError=null;vi.stubGlobal('React',React);m.invalidate.mockResolvedValue(undefined);m.refetch.mockResolvedValue(undefined);});
 async function settle(){for(let i=0;i<15;i++)await Promise.resolve();}
+it("closes on confirmation before preparation and submits the selected slot once without adopting a candidate", async () => {
+  const source={id:"part",pictureModuleId:"slot",shotOwner:"shot",heading:"第 2 张",kind:"image" as const,text:"门外。",prompt:"门外。"};
+  m.basis={shotNumbers:[],separatePicture:true,aspectRatio:"3:2",relatedPictures:[],fingerprint:"basis"};
+  m.task={id:"old-round",status:"succeeded",inserted:false,candidates:[{imageUrl:"/old.png"}]};
+  let release!:()=>void;
+  const prepare=vi.fn(()=>new Promise<void>(resolve=>{release=resolve;}));
+  const onClose=vi.fn(),onInsert=vi.fn();
+  m.image.mockResolvedValueOnce({status:"ok",candidates:[{imageUrl:"/new.png"}]});
+  const button=nodes(BookModuleConvert({source,storyId:3,chapterId:2,prepare,onClose,onInsert}))
+    .find(n=>n.type==="button" && String(n.props.children).startsWith("生成 4 张"));
+  button.props.onClick(); button.props.onClick();
+  expect(onClose).toHaveBeenCalledOnce(); expect(prepare).toHaveBeenCalledOnce(); expect(m.image).not.toHaveBeenCalled();
+  release(); await settle();
+  expect(m.image).toHaveBeenCalledOnce();
+  expect(m.image.mock.calls[0][0]).toMatchObject({storyId:3,autoSelect:false,moduleTarget:{chapterId:2,moduleId:"part",previousTaskId:"old-round",followReceipt:true}});
+  expect(onInsert).not.toHaveBeenCalled();
+});
+it("edits a named storyboard picture as one description and previews the draft before any order", async () => {
+  const source = {id:"first", kind:"image" as const, shotOwner:"shot", pictureModuleId:"first", heading:"画面描述｜第 1 张",
+    text:"屋里。", prompt:"屋里。\n\n众人围坐。", pictureFields:[{id:"first",start:0,value:"屋里。"},{id:"second",start:0,value:"众人围坐。"}]};
+  m.basis = {shotNumbers:[],separatePicture:true,aspectRatio:"3:2",relatedPictures:[],fingerprint:"basis"};
+  const save = vi.fn().mockResolvedValue(undefined);
+  const render = () => {m.index=m.ref=0;return nodes(BookModuleConvert({source,storyId:1,chapterId:4,
+    prepare:vi.fn(),onClose:vi.fn(),onInsert:vi.fn(),onSaveDescription:save}));};
+  const initial = render();
+  const boxes = initial.filter(n => n.type==="textarea");
+  expect(boxes).toHaveLength(1);
+  expect(boxes[0].props.value).toBe(source.prompt);
+  expect(initial.some(n=>n.type===TextSceneIntentReview)).toBe(false);
+  expect(initial.some(n=>n.type==="details")).toBe(true);
+  boxes[0].props.onChange({currentTarget:{value:"屋里，几个人挨着坐在桌旁。"}});
+  const editing = render();
+  expect(editing.find(n=>n.type===BookPicturePromptLink)?.props.description).toBe("屋里，几个人挨着坐在桌旁。");
+  expect(save).not.toHaveBeenCalled();
+  expect(m.image).not.toHaveBeenCalled();
+  editing.find(n=>n.type==="button" && n.props.children==="保存修改").props.onClick();
+  await settle();
+  expect(save).toHaveBeenCalledWith(["屋里，几个人挨着坐在桌旁。",""]);
+});
 it("saves the description in the render window, refreshes its basis, and uses the new text only on an explicit generation", async () => {
   let source = {id:"image-edit",text:"画面｜第 1 张：旧描述。",kind:"image" as const,
     heading:"画面描述｜第 1 张",prompt:"旧描述。",pictureFields:[{id:"image-edit",start:9,value:"旧描述。"}]};

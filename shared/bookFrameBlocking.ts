@@ -91,6 +91,37 @@ const relationalAction =
 export function frameActionGuidance(picture: string) {
   return relationalAction.test(picture) ? actionRoles(picture) : "";
 }
+
+/** Establish the viewpoint and collective pose only when the picture states them.
+ * A place seen through the door is not necessarily the camera's location. */
+export function frameSetting(picture: string) {
+  const clauses = picture.trim().split(/[，,。；;！!\n]+/u).map(s => s.trim()).filter(Boolean);
+  for (const clause of clauses) {
+    if (/如果|也许|不在|不再|并非|不是|想起|想象|[？?]/u.test(clause)) continue;
+    const place = clause.replace(/^(?:而是|改为|改成|切到|换到|转到)?(?:(?:本镜|镜头|画面|场景|机位|摄影机)(?:(?:设|位)?在|中)?[：:\s]*|仍?从|在)?/u, "");
+    if (/^(?:门槛外|门外|窗外)(?:的)?[^，。]{0,8}(?:声|传来)/u.test(place)) continue;
+    if (/^(?:车厢|船舱|机舱)(?:内|里)/u.test(place)) return "cabin";
+    if (/^(?:内景|室内|屋里|屋内|房内|厅内|(?:房间|屋子|木屋|房屋|教室|病房|厨房|客厅|卧室|会议室|办公室|车间|大厅|仓库)(?:里|内))|^(?:INT\.|indoors?\b|interior\b)/iu.test(place)) return "interior";
+    if (/^(?:门槛外|门外)/u.test(place)) return "doorway";
+    if (/^(?:外景|屋外|室外|城外|窗外往里|窗外向内|院子里|院内|院中|街上|街道上|露天|山顶|河岸上|海边)|^(?:EXT\.|outdoors?\b|exterior\b)/iu.test(place)) return "exterior";
+    if (/^(?:场景|地点|换到|切到|转到|改到)[：:\s]*[^，。]+/u.test(clause)) return "specified";
+    // An explicitly placed subject also establishes the space ("两人坐在室内").
+    if (/^[^看望听想从向朝走进出]{1,14}(?:坐在|站在|身处|位于)(?:室内|屋内|屋里|房间里)/u.test(place)) return "interior";
+  }
+}
+export function frameSpaceGuidance(picture: string, setting = frameSetting(picture)) {
+  const clauses = picture.split(/[，,。；;！!\n]+/u);
+  const tightCrop = /(?:只拍|只见|只露出|极特写|大特写|\bextreme close.up\b)/iu.test(picture);
+  const groupSeated = !tightCrop && clauses.some(clause =>
+    /(?:众人|大家|(?:屋里|室内|门外|在场)的人|[几数多两三四五六七八九十\d]+(?:个|名|位)?人)[^，。；]{0,10}?(?:坐得(?:很|非常)?近|紧挨着坐|挨着坐|并肩坐|挤坐)/u.test(clause)
+    && !/没|不|并非|并未|如果|是否|希望/u.test(clause));
+  const standing = /(?:^|[。；\n])\s*([\p{Script=Han}]{2,6})站在桌(?:边|旁)[，,]\s*([\p{Script=Han}]{2,6})在[他她]身侧/u.exec(picture);
+  return [setting === "interior" ? (groupSeated ? "Interior view, the enclosing walls visible behind the subjects." : "Interior view.") :
+    setting === "cabin" ? "View inside the cabin." : setting === "doorway" ? "View from outside the doorway." :
+    setting === "exterior" ? "Exterior view." : "",
+    groupSeated && "Group shot, people seated close together in the same frame.",
+    groupSeated && standing && `${standing[1]} stands at the table, ${standing[2]} at their side.`].filter(Boolean).join(" ");
+}
 export function stagedStillDescription(picture: string, adjustment?: string) {
   return (
     bindBookFrame(picture, adjustment)?.prompt ??

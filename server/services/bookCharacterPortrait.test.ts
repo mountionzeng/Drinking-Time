@@ -115,6 +115,42 @@ beforeEach(async () => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
+it("sends the specified person's own photo as identity and the story art separately, once", async () => {
+  const photo = await createGeneratedImage({...scope,imageUrl:"https://example.com/person.png"});
+  const input = {...scope,identityImageId:photo.id};
+  const q = await quoteCharacterPortrait(input);
+  expect(q).toMatchObject({identityImageId:photo.id,model:"gpt-image-2",styleImageId:31,aspectRatio:"3:2"});
+  expect(q.prompt).toContain("图1");
+  expect(q.prompt).not.toContain("自己独立的五官");
+  const another = await fixture("别人","油画","3:2",28);
+  await expect(quoteCharacterPortrait({...another,identityImageId:photo.id})).rejects.toThrow("面部参考图");
+  await expect(generateCharacterPortrait({...scope,quoteId:q.quoteId,shareStyleThumbnail:true})).rejects.toThrow("报价");
+  provider.edit.mockResolvedValue({status:"ok",imageUrl:"/api/images/portrait.png",imageKey:"portrait.png"});
+  const order = {...input,quoteId:q.quoteId,shareStyleThumbnail:true};
+  await generateCharacterPortrait(order);
+  await generateCharacterPortrait(order);
+  expect(provider.edit).toHaveBeenCalledOnce();
+  expect(provider.edit).toHaveBeenCalledWith(photo.imageUrl,q.prompt,expect.objectContaining({
+    requireInputImage:true,aspectRatio:"3:2",referenceContextImageUrls:["https://example.invalid/swatch"],
+  }));
+  expect(provider.submit).not.toHaveBeenCalled();
+});
+
+it("reopens a saved face with separate character and style references for a wide canvas", async () => {
+  const owner = await fixture("水手","版画","16:9",38);
+  const image = await createGeneratedImage({...owner,imageUrl:"https://example.com/sailor.png"});
+  const story = (await getStoryById(owner.storyId,owner.userId))!;
+  await updateStory(owner.storyId,owner.userId,{body:{...(story.body as object),characters:[
+    {name:owner.name,role:"船员",oneLiner:"眉浓",confirmedAt:1,identityImageId:image.id},
+  ]}});
+  const direction = "从头到脚完整的全身定妆";
+  const quote = await quoteCharacterPortrait({...owner,direction});
+  expect(quote).toMatchObject({identityImageId:image.id,styleImageId:38,model:"legnext-v7-fast",aspectRatio:"16:9"});
+  expect(quote.prompt).not.toContain("裁至胸口");
+  await generateCharacterPortrait({...owner,direction,quoteId:quote.quoteId,shareStyleThumbnail:true});
+  expect(provider.submit).toHaveBeenCalledWith(quote.prompt,expect.objectContaining({characterRef:image.imageUrl,styleRef:"https://example.invalid/swatch",aspectRatio:"16:9"}),expect.any(Function),"legnext");
+  expect(provider.edit).not.toHaveBeenCalled();
+});
 it.each(["receipt", "immediate"])(
   "reads the outfit pixels and stores the new GPT portrait once (%s)",
   async mode => {

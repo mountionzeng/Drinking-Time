@@ -53,6 +53,7 @@ export function useWarehouseRenderActivity(
       publish([...jobsRef.current.filter(j => j.id !== job.id), job]);
       if (started) onStartRef.current(job);
       if (job.state === "ready" || job.state === "failed") {
+        if (job.bookPicture) void utils.chapters.shotPictures.invalidate({storyId:job.storyId, accountId});
         // Refresh only this story. Finishing a background job must not switch the editor.
         void utils.storyAgent.storyMaterialState.invalidate({ storyId: job.storyId });
         void utils.timelineMedia.audioAssetLibrary.invalidate({ storyId: job.storyId });
@@ -103,7 +104,15 @@ export function useWarehouseRenderActivity(
             if (result.take) next = renderJobResult(job,result);
             if (next.takeId && ["rendering","unknown"].includes(next.state)) next = renderJobResult(next,await refreshVideo({takeId:next.takeId}));
           }
-          if (job.requestId && !job.sequence) {
+          if (job.bookPicture && job.requestId) {
+            const {chapterId,moduleId,previousTaskId} = job.bookPicture;
+            const receipt = await utils.storyAgent.bookModuleImageTask.fetch({storyId,chapterId,moduleId,
+              attempt:{requestId:job.requestId,previousTaskId}}, {staleTime:0});
+            if (receipt) next = renderJobResult(job, receipt);
+            if (!stopped && receipt?.status === "succeeded" && job.state !== "ready") {
+              await utils.chapters.shotPictures.invalidate({storyId,accountId});
+            }
+          } else if (job.requestId && !job.sequence) {
             const revision = revisions.find(r => r.requestId === job.requestId);
             if (revision) next = renderJobResult(job, revision);
             else {

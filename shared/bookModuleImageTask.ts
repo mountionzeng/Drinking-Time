@@ -14,6 +14,7 @@ export type BookMjRecipe = {
   styleImageId?: number;
   characterImageId?: number;
   sourceImageId?: number;
+  sceneReferenceImageId?: number;
   reference?: import("./bookRenderReference").BookRenderReference;
   relatedImageIds?: number[];
   adjustment?: string;

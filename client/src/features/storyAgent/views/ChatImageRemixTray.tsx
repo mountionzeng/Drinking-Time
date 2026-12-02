@@ -13,10 +13,11 @@ import { writeStoryImageDragPayload } from "../storyImageDrag";
  * 才能一直看得见；生成出来的新图也停在这里，直接拖去时间轴或镜头设计表。
  */
 export default function ChatImageRemixTray({
-  remix, onReference,
+  remix, onReference, book,
 }: {
   onReference?: (id: number, shot?: string) => void;
   remix: ChatImageRemixController;
+  book?: boolean;
 }) {
   const _ui = useDesktopUiText();
   const { refs, status, draft, result, error } = remix;
@@ -72,7 +73,7 @@ export default function ChatImageRemixTray({
                   />
                 </button>
                 <span className="absolute bottom-0.5 left-0.5 rounded bg-black/65 px-1 text-[8px] font-mono text-white">
-                  {index === 0 ? _ui("图1底") : _ui("图{0}", [index + 1])}
+                  {book && refs.length===1 ? "#"+ref.imageId : index === 0 ? _ui("图1底") : _ui("图{0}", [index + 1])}
                 </span>
                 <button
                   type="button"
@@ -86,7 +87,8 @@ export default function ChatImageRemixTray({
             ))}
           </div>
           <p className="mt-0.5 truncate text-[9.5px] text-muted-foreground">
-            {_ui("引用")}{" "}{refs.length} {_ui("张 · 图1 是底图（画幅和构图从它来）· 说清楚从每张取什么")}</p>
+            {book && refs.length===1 ? _ui("直接用这张图，可以说“放入第 2 镜的第 2 张”。") :
+              <>{_ui("引用")}{" "}{refs.length} {_ui("张 · 图1 是底图（画幅和构图从它来）· 说清楚从每张取什么")}</>}</p>
         </>
       ) : null}
 

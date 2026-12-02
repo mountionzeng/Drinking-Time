@@ -45,16 +45,29 @@ export function writtenActorSubjects(visual: string): string[] {
   const subjects = clauses(visual).flatMap(clause => {
     const {subject} = readBeat(clause, castingAction);
     if (!subject || pronoun.test(subject)) return [];
-    const name = subject.replace(/(?:正在|已经|轻轻|慢慢|侧身|转身|向前|倒着)$/u,"");
-    if (!name || name.length > 24 || /[，。]|先露|留着|看见|听见|伸出|衣摆|影子|^仍从/u.test(name)) return [];
-    return [name.endsWith("的人") ? name : name.replace(/^.{1,12}的(?=.{1,8}$)/u,"")];
+    const name = subject.replace(/(?:(?:正在|已经|轻轻|慢慢|侧身|转身|向前|倒着|并肩|刚刚))+$/u,"")
+      .replace(/(队员|战士|同伴|队友|同事|同学|学生|士兵)刚$/u,"$1");
+    if (!name || name.length > 24 || /[，。]|先露|留着|看见|听见|伸出|衣摆|影子|^仍从|^[把给]|的人$|^(?:人|众人|大家|两人|一行人|两个人)$/u.test(name)) return [];
+    const actor = name.replace(/^.{1,12}的(?=.{1,8}$)/u,"");
+    // A segmented conjunction joins two actors. 和 inside 张和平 belongs to the name.
+    if (!/[和与]/u.test(actor)) return [actor];
+    let first = 0;
+    const names = [];
+    for (const word of actorWords.segment(actor)) {
+      if (/^[和与]$/u.test(word.segment) && word.index - first >= 2 && actor.length - word.index > 2) {
+        names.push(actor.slice(first,word.index));
+        first = word.index + 1;
+      }
+    }
+    return [...names,actor.slice(first)];
   });
   return [...new Set(subjects)];
 }
+const actorWords = new Intl.Segmenter("zh", {granularity:"word"});
 
 // Candidate identities require a human action or an explicit position beside another person.
 // Keep the broader scene parser (which also tracks objects) independent.
-const castingAction = /骑着|骑马|骑车|(?:[向朝].{1,10}?)?(?:挥手|招手|摆手|摆了.{0,3}手)|举手|抬手|点头|抬头|回头|低头|探出(?:半个)?身|仰起(?:脸|头)|欠着身|伸出双手|抬起|把.{1,8}举高|看着|望向|看向|注视|走向|走进|走到|走出|走过|站在|坐在|坐得|蹲在|在[他她]身(?:侧|边|后|旁)|递给|交给|接过|推开|牵着|搬运|指向|\b(?:rides?|waves?|stands?|sits?|walks?|hands?|gives?)\b/iu;
+const castingAction = /先跑进|还在(?=[^，。]{1,8}(?:下|上|旁|边|里))|侧身停在|骑着|骑马|骑车|(?:[向朝].{1,10}?)?(?:挥手|招手|摆手|摆了.{0,3}手)|举手|抬手|点头|抬头|回头|低头|探出(?:半个)?身|仰起(?:脸|头)|欠着身|伸出双手|抬起|把.{1,8}举高|看着|望向|看向|注视|走向|走进|走到|走出|走过|站在|坐在|坐得|蹲在|在[他她]身(?:侧|边|后|旁)|递给|交给|接过|推开|牵着|搬运|指向|\b(?:rides?|waves?|stands?|sits?|walks?|hands?|gives?)\b/iu;
 
 /** This unmetered reading quotes written evidence. Use a richer layout only if the user requested it. */
 export function textSceneIntent(source: string, established = "", layout?: SceneLayout): TextSceneIntent {

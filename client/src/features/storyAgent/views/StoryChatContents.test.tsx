@@ -56,6 +56,8 @@ describe("电脑故事聊天目录", () => {
     const version = { ...messages[1], id: "reading-new:21:u1", content: "整片分镜 · 生成记录" };
     expect(storyChatHistoryEntries([messages[0], version], "")[0].entries).toEqual([messages[0], version]);
     expect(storyChatHistoryEntries([messages[0], version], "整片分镜")[0].entries).toEqual([version]);
+    const plan = {...version, id:"reading-plan:working:u1", content:"把候车段拆成两镜。"};
+    expect(storyChatHistoryEntries([messages[0], plan], "")[0].entries).toEqual([messages[0], plan]);
   });
   it("searches only visible assistant replies", () => {
     const reply = { ...messages[1], content: "<think>内部推理片段</think>还记得那把旧伞吗？" };

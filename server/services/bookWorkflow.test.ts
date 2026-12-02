@@ -182,6 +182,25 @@ it("saves an inline outfit reference in the confirmed character, keeps readable 
   expect(cleared.characters[0].outfitReference).toBeUndefined();
   expect(storyMemoryMarkdown((await getStoryById(storyId,userId))!.body)).not.toContain("装束参考 · 守门人");
 });
+it("remembers a person's own photo without replacing the manuscript or picture cast", async () => {
+  const {storyId,userId,version} = await fixture();
+  const target = {storyId,userId,versionId:version.id};
+  const {createGeneratedImage} = await import("../repositories/images");
+  const face = await createGeneratedImage({storyId,userId,imageUrl:"https://example.com/face.png"});
+  const person = {name:"船长",role:"",oneLiner:"方脸"};
+  const cast = await service.confirmBookCharacters({...target,expected:characterReviewBasis([]),people:[person]});
+  const expected = characterReviewBasis(cast.characters);
+  const profile = {...person,name:"水手",identityImageId:face.id};
+  const updated = await service.confirmBookCharacters({...target,profileOnly:true,expected,people:[profile]});
+  expect(updated.characterReviewedVersions).toEqual(cast.characterReviewedVersions);
+  expect(updated.pictureCast).toEqual(cast.pictureCast);
+  expect(updated.characters.find(p=>p.name==="水手")).toMatchObject(profile);
+  const {storyMemoryMarkdown} = await import("../../shared/storyMemoryDocument");
+  expect(storyMemoryMarkdown((await getStoryById(storyId,userId))?.body)).toContain("面部参考 · 水手 · 图片 #"+face.id);
+  await expect(service.confirmBookCharacters({...target,profileOnly:true,expected,people:[profile]})).rejects.toThrow("已有更新");
+  const other = await fixture();
+  await expect(service.confirmBookCharacters({...other,versionId:other.version.id,profileOnly:true,expected:characterReviewBasis([]),people:[profile]})).rejects.toThrow("当前故事");
+});
 it("confirms only the chosen people in this story and binds them to the specified picture independently of the manuscript review", async () => {
   const { storyId, userId, version } = await fixture();
   const other = await fixture();
@@ -207,7 +226,48 @@ it("confirms only the chosen people in this story and binds them to the specifie
   const body = (await getStoryById(storyId,userId))?.body as {storyMemoryMarkdown:string};
   expect(body.storyMemoryMarkdown).toContain("林舟，船工，白眉，蓝布衫");
   expect((await service.getBookWorkflow(other)).characters).toEqual([]);
+  // Remove just this picture's identity, undo it and reject a stale tab. The roster and version retain it.
+  const previous = again.state.pictureCast?.[pictureCastKey(chapter.id,moduleId)];
+  const modify = (basis:string,restoreAt?:number)=>service.confirmBookCharacters({...owner,picture,expected:basis,people:[],pictureEdit:{name:"林舟",restoreAt}});
+  const removed = await modify(characterReviewBasis(again.characters,previous));
+  const key = pictureCastKey(chapter.id,moduleId);
+  expect(removed.pictureCast?.[key]).toEqual({basis:castBasis(description),names:[],excludedNames:["林舟"]});
+  expect(removed.characters).toEqual(again.characters);
+  expect(removed.characterReviewedVersions).toEqual(again.state.characterReviewedVersions);
+  await expect(modify(characterReviewBasis(again.characters,previous),0)).rejects.toThrow("已有更新");
+  const restored = await modify(characterReviewBasis(removed.characters,removed.pictureCast?.[key]),0);
+  expect(restored.pictureCast?.[key]).toEqual(previous);
   expect(compute).not.toHaveBeenCalled();
+});
+it("merges two profiles, rewrites picture selections and keeps the alias available after renaming", async () => {
+  const { storyId, userId, version } = await fixture();
+  const owner = {storyId,userId};
+  const initial = [
+    {name:"守军",role:"",oneLiner:"灰布短衫"},
+    {name:"伪军",role:"驻城士兵",oneLiner:""},
+  ];
+  const blocks = {...source.blocks, manuscriptKind:"storyboard" as const, body:"城门\n画面：守军把门推开。",
+    writingStyle:[{id:"gate",format:"shot" as const,parentId:null,collapsed:false},{id:"picture",format:"text" as const,parentId:"gate",collapsed:false}]};
+  const chapter = await chapters.insertChapter({...owner,content:{...source,blocks}});
+  const picture = {chapterId:chapter.id, moduleId:"picture", description:"守军把门推开。"};
+  const review = await service.confirmBookCharacters({...owner,versionId:version.id,expected:characterReviewBasis([]),people:initial});
+  const cast = await service.confirmBookCharacters({...owner,picture,expected:characterReviewBasis(review.characters),people:initial});
+  const key = pictureCastKey(chapter.id,"picture");
+  const merged = await service.editBookCharacter({...owner,expected:cast.revision,edit:{kind:"merge",from:"守军",to:"伪军"}});
+  const saved = await service.getBookWorkflow(owner);
+  expect(saved.characters).toMatchObject([{name:"伪军",aliases:["守军"],role:"驻城士兵",oneLiner:"灰布短衫"}]);
+  expect(saved.state.pictureCast?.[key]?.names).toEqual(["伪军"]);
+  expect(saved.state.characterReviewedVersions?.text?.names).toEqual(["伪军"]);
+  await expect(service.editBookCharacter({...owner,expected:cast.revision,edit:{kind:"remove",from:"伪军"}})).rejects.toThrow("已有更新");
+  const renamed = await service.editBookCharacter({...owner,expected:merged.revision,edit:{kind:"rename",from:"伪军",to:"城门值守"}});
+  const next = await service.getBookWorkflow(owner);
+  expect(next.characters[0].aliases).toEqual(["伪军","守军"]);
+  expect(next.state.pictureCast?.[key]?.names).toEqual(["城门值守"]);
+  await service.editBookCharacter({...owner,expected:renamed.revision,edit:{kind:"remove",from:"城门值守"}});
+  const removed = await service.getBookWorkflow(owner);
+  expect(removed.characters).toEqual([]);
+  expect(removed.state.pictureCast?.[key]?.names).toEqual([]);
+  expect(removed.state.removedCharacterNames).toEqual(["城门值守","伪军","守军"]);
 });
 it("accepts a media reference without redundant text while retaining the original image", () => {
   const modules = generated.chapters[0].modules.map(module => ({ ...module }));

@@ -34,6 +34,18 @@ it("preserves split headings and paragraph IDs on save and retry", () => {
   expect(revisePictureDescription(edit.rows,edit.selection,edit.selection.pictureFields!,["岸边的树。","船头的灯熄灭。"]).rows.every((r,i)=>r===edit.rows[i])).toBe(true);
 });
 
+it("merges two paragraphs in one description without consuming the next picture or losing its ID", () => {
+  const rows = ["渡口","画面｜第 1 张","岸边的树。","船头的灯。","画面｜第 2 张：船进港。"].map((text,i)=>({
+    ...style[i ? 1 : 0],id:["shot","picture","a","b","next"][i],text,
+  }));
+  const image = shotOutputSource(rows,1,"image",true)!;
+  const selected = {id:"a",text:rows[2].text,parts:image.parts,prompt:image.prompt,selectionId:"picture",shotOwner:"shot"};
+  const edit = revisePictureDescription(rows,selected,image.pictureFields!,["船灯照亮岸边的树。",""]);
+  expect(edit.selection.prompt).toBe("船灯照亮岸边的树。");
+  expect(edit.rows.map(r=>r.id)).toEqual(rows.map(r=>r.id));
+  expect(edit.rows.at(-1)).toEqual(rows.at(-1));
+});
+
 it("requires the source shot's saved setting to match even when the destination text did not change",()=>{
   const raw = "画面：同一条步道。";
   const doc={body:["步道","画面：清晨的公园步道。","树荫",raw].join("\n"), writingStyle:[

@@ -27,7 +27,7 @@ type RunScope = Scope & { creation?: BookModuleImageTask["creation"]; previousTa
 
 export function bookImageReferenceIds(task: Pick<BookModuleImageTask, "mjRecipe">) {
   const recipe = task.mjRecipe;
-  return [...new Set([recipe?.sourceImageId, recipe?.styleImageId, recipe?.copyImageId, recipe?.characterImageId, recipe?.reference?.imageId, ...(recipe?.relatedImageIds ?? [])].filter((id): id is number => typeof id === "number"))];
+  return [...new Set([recipe?.sourceImageId, recipe?.sceneReferenceImageId, recipe?.styleImageId, recipe?.copyImageId, recipe?.characterImageId, recipe?.reference?.imageId, ...(recipe?.relatedImageIds ?? [])].filter((id): id is number => typeof id === "number"))];
 }
 
 function moduleRequestId(scope: Scope, attempt: ModuleAttempt) {
@@ -367,7 +367,7 @@ export async function shotPictureHistory(scope: Scope) {
   const needsStoredPrompt = rounds.some(t=>!t.creation?.description && !t.mjRecipe?.prompt && t.candidates.length);
   const storedPrompts = new Map((needsStoredPrompt ? await getStoryGeneratedImages(scope.storyId,scope.userId) : []).map(i=>[i.id,i.prompt]));
   const publicText = (s?:string | null) => s?.replace(/https?:\/\/[^\s<>）)]+/giu,"[参考链接]").trim();
-  return rounds.map((t,i)=>({ id:t.id, round:i+1, date:t.createdAt, provider:t.provider, status:t.status,
+  return rounds.map((t,i)=>({ id:t.id, moduleId:t.moduleId, round:i+1, date:t.createdAt, provider:t.provider, status:t.status,
     failureReason:t.status === "failed" ? imageFailureDescription(t.error, { referenceImageIds: bookImageReferenceIds(t) }) : undefined,
     description:publicText(t.creation?.description || t.mjRecipe?.prompt || t.candidates.map(c=>storedPrompts.get(c.imageId)).find(Boolean)),
     adjustment:publicText(t.creation?.adjustment ?? t.mjRecipe?.adjustment),

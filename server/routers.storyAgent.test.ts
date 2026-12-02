@@ -477,8 +477,9 @@ describe("storyAgent tRPC router", () => {
     const legacy = "半截衣袖露在城垛上方，一只手朝城下举起。墙脚只有一人一马。骑马的人仰起脸，目光落在挥手的人身上。";
     const pictures = ["城墙上的人物", "城墙下的人和马"];
     const restaged = "左侧穿红外套的女孩递出车票。右侧穿蓝外套的男孩伸手接过。";
-    const lines = ["墙上，墙下", `画面：${legacy}`, ...[...pictures, restaged].map((p, i) => `画面｜第 ${i + 1} 张：${p}`)];
-    const ids = ["shot", "whole", "top", "bottom", "restaged"];
+    const interior = "教室里，几个人挨着坐。小李站在桌边，小王在他身侧。";
+    const lines = ["墙上，墙下", `画面：${legacy}`, ...[...pictures, restaged, interior].map((p, i) => `画面｜第 ${i + 1} 张：${p}`)];
+    const ids = ["shot", "whole", "top", "bottom", "restaged", "interior"];
     const chapter = await insertChapter({ userId, storyId: story.id, content: { title: "墙", layout: null, blocks: {
       body: lines.join("\n"), writingStyle: ids.map((id, i) => ({ id, parentId: i ? "shot" : null,
         format: i ? "text" : "shot", lineCount: 1, collapsed: false })), blockIds: ids,
@@ -488,12 +489,15 @@ describe("storyAgent tRPC router", () => {
       const scope = { storyId: story.id, chapterId: chapter.id, moduleId: ids[index + 2] };
       const basis = await caller.storyAgent.bookModuleVisualBasis(scope);
       expect(basis).toMatchObject({ placementPicture: legacy, shotPicture: picture });
+      const preview = await caller.storyAgent.bookPicturePrompt({...scope,description:picture});
       legnextMocks.generateLegnextImage.mockResolvedValueOnce({ status: "ok", imageUrl: `https://storage.example/placement-${index}.png` });
       const result = await caller.storyAgent.generateForMobile({ storyId: story.id, mode: "final", imageProvider: "midjourney", prompt: picture,
-        moduleTarget: { ...scope, requestId: crypto.randomUUID(), expectedText: lines[index + 2], shotPicture: true, followReceipt: true, basisHash: basis!.fingerprint },
+        moduleTarget: { ...scope, requestId: crypto.randomUUID(), expectedText: lines[index + 2], naturalFrame:true, shotPicture: true, followReceipt: true, basisHash: basis!.fingerprint },
         costConfirmation: { accepted: true, estimatedCny: estimateStoryboardImageCost().estimatedCny } });
       expect(result).toMatchObject({ status: "ok" });
       const [sent] = legnextMocks.generateLegnextImage.mock.lastCall!;
+      expect(sent).toBe(preview.prompt);
+      expect(legnextMocks.generateLegnextImage.mock.lastCall![2]?.aspectRatio).toBe(preview.aspectRatio);
       expect(sent).toContain(picture);
       expect(sent).toContain("半截衣袖露在城垛上方");
       expect(sent).toContain("墙脚只有一人一马");
@@ -501,6 +505,18 @@ describe("storyAgent tRPC router", () => {
       expect(sent).not.toContain(pictures[1 - index]);
     }
     const scope = { storyId: story.id, chapterId: chapter.id, moduleId: "top" };
+    const indoorScope = {...scope,moduleId:"interior"};
+    const indoorBasis = await caller.storyAgent.bookModuleVisualBasis(indoorScope);
+    const indoorPreview = await caller.storyAgent.bookPicturePrompt({...indoorScope,description:interior});
+    expect(indoorPreview.prompt).toMatch(/^Interior view.*people seated close together/u);
+    expect(indoorPreview.prompt).toContain(interior);
+    expect(indoorPreview.prompt).not.toMatch(/马|城垛|墙脚/u);
+    legnextMocks.generateLegnextImage.mockResolvedValueOnce({status:"ok",imageUrl:"https://storage.example/indoor.png"});
+    await caller.storyAgent.generateForMobile({storyId:story.id,mode:"final",imageProvider:"midjourney",prompt:interior,
+      moduleTarget:{...indoorScope,requestId:crypto.randomUUID(),expectedText:lines[5],naturalFrame:true,shotPicture:true,followReceipt:true,basisHash:indoorBasis!.fingerprint},
+      costConfirmation:{accepted:true,estimatedCny:estimateStoryboardImageCost().estimatedCny}});
+    expect(legnextMocks.generateLegnextImage.mock.lastCall![0]).toBe(indoorPreview.prompt);
+    expect((await caller.storyAgent.bookModuleImageTask(indoorScope))?.hasBlockingReview).toBe(false);
     const basis = await caller.storyAgent.bookModuleVisualBasis(scope);
     const previousTaskId = (await caller.storyAgent.bookModuleImageTask(scope))!.id;
     const correction = "左侧的女孩把车票递给父亲。右侧的父亲伸手接过。";
@@ -635,6 +651,39 @@ describe("storyAgent tRPC router", () => {
     expect(prompt).toContain("侧身扶住栏杆");
     expect(options).toMatchObject({styleRef:style.imageUrl,characterRef:identity,aspectRatio:"1:1"});
     expect(options.referenceImageUrl).toBeUndefined();
+  });
+
+  it("honours a picture removal in the default book request without inserting an empty scene or a legacy face", async () => {
+    const userId = 54906;
+    const caller = appRouter.createCaller(createAuthContext(userId)).storyAgent;
+    const {createStory,updateStory} = await import("./repositories/stories");
+    const {insertChapter} = await import("./repositories/chapters");
+    const {castBasis,pictureCastKey} = await import("../shared/bookCharacters");
+    const story = await createStory({userId,title:"交班",body:{}});
+    const source = "他侧身站在窗前。";
+    const raw = "画面："+source;
+    const chapter = await insertChapter({storyId:story.id,userId,content:{title:"夜班",layout:null,blocks:{
+      body:"值夜\n"+raw,writingStyle:[{id:"shot",format:"shot",collapsed:false,parentId:null},
+        {id:"pic",format:"text",collapsed:false,parentId:"shot"}],blockIds:[],containsAiText:false,settings:null,
+      coverKey:null,bodyTextureKey:null,images:{},illustrations:[]}}});
+    const art = await createGeneratedImage({storyId:story.id,userId,imageUrl:"https://files.example.com/night.jpg",isCurrent:false});
+    const oldFace = "https://files.example.com/old-face.jpg";
+    await updateStory(story.id,userId,{body:{characters:[{name:"船长",confirmedAt:1,description:"左眉有疤"}],
+      bookWorkflow:{pictureCast:{[pictureCastKey(chapter.id,"pic")]:{basis:castBasis(source),excludedNames:["船长"]}}},
+      artDirection:{references:[{id:"face",label:"船长",role:"character",selected:true,imageUrl:oldFace}],
+        recipe:{version:1,system:{name:"炭笔",confirmedAt:1,filmStyleImageId:art.id}}}}});
+    const scope = {storyId:story.id,chapterId:chapter.id,moduleId:"pic"};
+    const basis = await caller.bookModuleVisualBasis(scope);
+    legnextMocks.generateLegnextImage.mockResolvedValueOnce({status:"ok",imageUrl:"https://files.example.com/pic.png"});
+    const result = await caller.generateForMobile({storyId:story.id,mode:"final",imageProvider:"midjourney",prompt:source,
+      costConfirmation:{accepted:true,estimatedCny:estimateStoryboardImageCost().estimatedCny},
+      moduleTarget:{...scope,requestId:crypto.randomUUID(),expectedText:raw,shotPicture:true,basisHash:basis!.fingerprint}});
+    expect(result).toMatchObject({status:"ok"});
+    const [prompt,,opts] = legnextMocks.generateLegnextImage.mock.lastCall!;
+    expect(prompt).toContain(source);
+    expect(prompt).not.toMatch(/无人入画|左眉有疤/u);
+    expect(opts?.characterRef).toBeUndefined();
+    expect(opts?.styleRef).toBe(art.imageUrl);
   });
 
   it.each(["midjourney","gpt-image"] as const)("keeps a new manuscript shot in the film style before it is linked to the edit (%s)", async provider => {

@@ -63,7 +63,8 @@ import { parseArtSystemChat } from "@shared/artSystemChat";
 import { parseArtPreviewChat } from "@shared/artPreview";
 import { ArtPreviewGallery } from "./ArtPreviewGallery";
 import { useVideoStartMessage } from "@/features/bookVideo/useVideoStartMessage";
-import { receiptPictureShot, useBookPictureChat } from "../useBookPictureChat";
+import { bookPicturePlacementRequest, receiptPictureShot, useBookPictureChat } from "../useBookPictureChat";
+import { parseBookCharacterMerge } from "@shared/bookCharacters";
 import { ShotPictureVersions } from "../../publishingAlbum/ShotPictureVersions";
 import { storySpineStore } from "../spine/storySpine";
 import { useBookVideoWorkspace } from "@/features/bookVideo/BookVideoWorkspace";
@@ -78,7 +79,7 @@ import { focusWarehouseConversation, useWarehouseConversationFocus } from "@/fea
 import { BookVideoChat, type BookVideoChatHandle } from "@/features/bookVideo/BookVideoChat";
 import { useBookVideoSession } from "@/features/bookVideo/bookVideoSession";
 import { bookImageRatioRequest } from "@shared/bookImageFrame";
-import { answerProductionQuestion, listenForProductionTurns } from "../../publishingAlbum/bookProductionChat";
+import { answerProductionQuestion, listenForProductionTurns, recordBookProductionTurn } from "../../publishingAlbum/bookProductionChat";
 import { BookMediaChat, type BookMediaChatHandle } from "@/features/publishingAlbum/BookMediaChat";
 import { useBookMediaSession } from "@/features/publishingAlbum/bookMediaSession";
 import { useBookModuleActions } from '@/features/publishingAlbum/bookModuleActions';
@@ -155,7 +156,7 @@ import { layoutModuleLabel } from "@shared/layoutModuleContext";
 import { LayoutMemoryDetails } from "@/features/publishingAlbum/LayoutMemoryDetails";
 import { useStorySpine } from "../spine/storySpine";
 import { TextDraftVersions } from "@/features/publishingDraft/TextDraftVersions";
-import { StudioCreateMenu } from "@/features/publishingDraft/StudioCreateMenu";
+import { OPEN_BOOK_SHARE_SETTINGS, StudioCreateMenu, STUDIO_CREATE_EVENT } from "@/features/publishingDraft/StudioCreateMenu";
 import { stripAssistantReasoning } from "@shared/assistantReplyText";
 import { requestMemoryCard } from "@/features/memoryWarehouse/memoryWarehouseEvents";
 import {
@@ -845,6 +846,7 @@ export default function StoryAgentChat({
   const freeConversation = !currentIntent && !hasStudioShots && !writingSession?.snapshot.draft?.length &&
     !activeSelection && !pendingMedia.length && !soundDirector.active && !bookMedia;
   const inputPlaceholder =
+    workspaceContext === "book" && remix.refs?.length === 1 ? _ui("放入哪一镜的第几张，或说说想怎么改图…") :
     workspaceContext === "book" && remix.refs?.length ? _ui("说说从每张图取什么，以及想生成几张…") :
     freeConversation ? _ui("想聊什么？") :
     composition ? '说说这张图还想怎么改…' :
@@ -1295,12 +1297,68 @@ export default function StoryAgentChat({
       resizeAndFocusInput();
     }
   }
+  const mergingBookPerson = useRef(false);
   const handleSubmit = async () => {
     draftEpoch.current++;
     const submittedInput = input;
     const filmRequest = submittedInput.trim();
+    const merge = workspaceContext === "book" && !pendingMedia.length && parseBookCharacterMerge(filmRequest);
+    if (merge && activeStoryId) {
+      if (mergingBookPerson.current) return;
+      mergingBookPerson.current = true;
+      const epoch = storySpineStore.getState().storyScopeEpoch;
+      try {
+        const before = await trialUtils.client.bookWorkflow.get.query({storyId:activeStoryId});
+        if (storySpineStore.getState().storyScopeEpoch !== epoch) return;
+        const result = await trialUtils.client.bookWorkflow.editCharacter.mutate({storyId:activeStoryId,expected:before.state.revision,edit:merge});
+        await Promise.all([
+          trialUtils.bookWorkflow.get.invalidate({storyId:activeStoryId}),
+          trialUtils.storyAgent.bookModuleVisualBasis.invalidate({storyId:activeStoryId}),
+        ]);
+        if (storySpineStore.getState().storyScopeEpoch !== epoch) return;
+        const receipt = result.from === result.kept
+          ? _ui("这两个称呼已共用「{0}」的人物档案。",[result.from])
+          : _ui("已将「{0}」合并到「{1}」。原称呼保留为别名，已更新各图位的出场人物。",[result.from,result.kept ?? ""]);
+        recordBookProductionTurn(activeStoryId,filmRequest,receipt);
+        setInput(value=>value===submittedInput ? "" : value);
+      } catch (cause) {
+        if (storySpineStore.getState().storyScopeEpoch === epoch)
+          toast.error(cause instanceof Error ? cause.message : _ui("人物暂未合并，请重试。"));
+      } finally { mergingBookPerson.current = false; resizeAndFocusInput(); }
+      return;
+    }
+    const placement = workspaceContext==="book" && bookPicturePlacementRequest(filmRequest);
+    if (placement && activeStoryId) {
+      if (addingBookPicture.current) return;
+      const basket=chatImageRefsStore.getState();
+      const refs=basket.storyId===activeStoryId ? basket.refs : [];
+      if (refs.length!==1 || pendingMedia.length || isImportingMedia) {
+        recordBookProductionTurn(activeStoryId,filmRequest,"请在对话框保留一张要放入该位置的仓库图片，再发送这条指令。");
+        return;
+      }
+      const epoch=storySpineStore.getState().storyScopeEpoch;
+      addingBookPicture.current=true;
+      try {
+        const receipt=await pictures.assign(placement,refs[0].imageId);
+        if (storySpineStore.getState().storyScopeEpoch!==epoch) return;
+        recordBookProductionTurn(activeStoryId,filmRequest,receipt);
+        const latest=chatImageRefsStore.getState();
+        if (latest.storyId===activeStoryId && latest.refs===refs) latest.remove(refs[0].imageId);
+        setInput(value=>value===submittedInput?"":value);
+        resizeAndFocusInput();
+      } catch (cause) {
+        if (storySpineStore.getState().storyScopeEpoch===epoch) recordBookProductionTurn(activeStoryId,filmRequest,
+          cause instanceof Error ? cause.message : "未能核对保存结果，请重新打开这张画面。");
+      } finally { addingBookPicture.current=false; }
+      return;
+    }
+    const writingToBook = workspaceContext === "book" && !pendingMedia.length && !hasInlineChatImages(filmRequest);
+    const bookSnapshot = writingToBook ? writingSession?.getSnapshot() : undefined;
     if (workspaceContext === "book" && !voice.isBusy && !pendingMedia.length && !isImportingMedia) {
-      const prepared = !isReplying && !composition && pictures.prepare(filmRequest);
+      const references = chatImageRefsStore.getState();
+      const prepared = !isReplying && !composition && pictures.prepare(filmRequest,{
+        hasImageReferences:references.storyId===activeStoryId && references.refs.length>0,
+      });
       if (prepared) {
         if (prepared === "opened") {
           if (bookPair?.status === "confirming") twoImages.dismiss();
@@ -1325,8 +1383,6 @@ export default function StoryAgentChat({
         return;
       }
     }
-    const writingToBook = workspaceContext === "book" && !pendingMedia.length && !hasInlineChatImages(filmRequest);
-    const bookSnapshot = writingToBook ? writingSession?.getSnapshot() : undefined;
     const explicitRewrite = requestsWholeStoryboardRewrite(filmRequest);
     const rewriteChapter = bookSnapshot?.manuscriptKind === "storyboard" &&
       (explicitRewrite || !bookSnapshot.selection && !bookSnapshot.module?.selection) &&
@@ -3556,7 +3612,7 @@ export default function StoryAgentChat({
         {!selectedChatShot && workspaceContext === "video" && contentEdits.statusMessage && composerActivity}
 
         {(interactionMode === "story" || workspaceContext === "book") && workspaceContext !== "video" ? (
-          <ChatImageRemixTray remix={remix} />
+          <ChatImageRemixTray remix={remix} book={workspaceContext==="book"} />
         ) : null}
         {workspaceContext === "book" && remix.refs?.length >= 2 && !pendingMedia.length &&
           (!bookPair || bookPair.status === "confirming" && (!sameBookRefs() || Boolean(input.trim())) || (bookPair.status === "done" && !bookPair.error)) &&
@@ -3861,6 +3917,17 @@ export default function StoryAgentChat({
           input={input}
           blocked={creationBlocked}
           hasShots={hasStudioShots}
+          onShareSettings={workspaceContext === "book" && activeStoryId && (remoteStoryId ?? activeStoryId) === activeStoryId
+            ? () => window.dispatchEvent(new CustomEvent(OPEN_BOOK_SHARE_SETTINGS, { detail: { storyId: activeStoryId } }))
+            : undefined}
+          onCreate={request=>{
+            if (workspaceContext==="book" && request.storyId===activeStoryId && request.kind==="image" &&
+                pictures.prepare(request.instruction,{menu:true})) {
+              setInput(value=>value.trim()===request.instruction ? "" : value);
+              return;
+            }
+            window.dispatchEvent(new CustomEvent(STUDIO_CREATE_EVENT,{detail:request}));
+          }}
         />}
         </div>
 

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { trpc, type RouterOutputs } from "@/lib/trpc";
-import { BookFrameChip } from "./BookFrameChip";
+import { BookFrameChip, type BookPictureChatSource } from "./BookFrameChip";
 import { BookPageOrImage } from "./BookPageExcerpt";
 import { bookActionReceipt } from "./bookProductionChat";
 
@@ -17,11 +17,13 @@ export function ShotPictureVersions({
   shot,
   inlineIds,
   showPlacements = false,
+  onEditImage,
 }: {
   scope: PictureScope;
   shot: PictureShot;
   showPlacements?: boolean;
   inlineIds?:ReadonlySet<string>;
+  onEditImage?(source: BookPictureChatSource): void;
 }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
@@ -79,6 +81,7 @@ export function ShotPictureVersions({
           <BookFrameChip {...p} index={index} durationFrames={shot.durationFrames}
             usedFrames={shot.placements.filter(other=>other.blockId!==p.blockId).map(other=>other.atFrame)}
             primary={index===0 && shot.currentUrl===p.url} versions={shot.choices}
+            onEdit={onEditImage ? () => onEditImage(p) : undefined}
             onVersion={busy ? undefined : v=>void change({kind:"replace",blockId:p.blockId,imageId:v.id})}
             onRemove={busy ? undefined : ()=>void change({kind:"remove",blockId:p.blockId})}
             onTime={busy || !p.imageId ? undefined : atFrame=>void change({kind:"time",blockId:p.blockId,atFrame})}/>

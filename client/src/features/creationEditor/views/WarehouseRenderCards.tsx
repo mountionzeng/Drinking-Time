@@ -23,10 +23,11 @@ export function WarehouseReceiptStatus({ jobs }: { jobs: readonly WarehouseRende
   </p>;
 }
 
-export function WarehouseRenderCards({ jobs, shots, inline = false, onReference }: {
+export function WarehouseRenderCards({ jobs, shots, inline = false, onReference, label }: {
   jobs: readonly WarehouseRenderJob[];
   shots: readonly CreationEditorShot[];
   inline?: boolean;
+  label?: string;
   onReference?: (id: number, stableShotId?: string) => void;
 }) {
   const ui = useUiText();
@@ -44,7 +45,7 @@ export function WarehouseRenderCards({ jobs, shots, inline = false, onReference 
       const Icon = job.kind === "image" ? Image : job.kind === "video" ? Video : Music2;
       const shot = shots.find(s => (s.stableShotId ?? s.shotIdentity) === job.shotId);
       const kind = ui(job.kind === "image" ? "图片" : job.kind === "video" ? "视频" : "声音");
-      const name = `${shot ? ui("第 {0} 镜", [displayShotCode(shot)]) : ui("新素材")} · ${kind}`;
+      const name = label ?? `${shot ? ui("第 {0} 镜", [displayShotCode(shot)]) : ui("新素材")} · ${kind}`;
       const status = ui(job.state === "rendering" ? "生成中 / Generating" : job.state === "unknown" ? "状态待确认 / Checking" : job.state === "failed" ? "生成失败 / Failed" : "已生成 / Ready");
       const id = job.assetId;
       const photo = <img src={job.url} alt={name} className="h-full w-full object-contain" />;

@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { BookCharacterPortrait } from "./BookCharacterPortrait";
 
 const mock = vi.hoisted(() => ({
-  read: vi.fn(), generate: vi.fn(), quote: vi.fn(), reset: vi.fn(), states: [] as any[], index: 0, plan: undefined as object | undefined,
+  read: vi.fn(), generate: vi.fn(), quote: vi.fn(), reset: vi.fn(), materials: vi.fn(), states: [] as any[], index: 0, plan: undefined as object | undefined,
 }));
 vi.mock("react", async original => ({
   ...(await original<typeof import("react")>()),
@@ -25,6 +25,7 @@ vi.mock("@/lib/trpc", () => {
   return {
     trpc: {
       useUtils: () => ({}),
+      storyAgent: {storyMaterialState:{useQuery:mock.materials}},
       visualAssets: {
         characterPortrait: { useQuery: mock.read },
         quoteCharacterPortrait: {useMutation:()=>({mutateAsync:mock.quote,reset:mock.reset,data:mock.plan})},
@@ -37,10 +38,11 @@ vi.mock("@/lib/trpc", () => {
 });
 const render = (needsSave = false) =>
   renderToStaticMarkup(<BookCharacterPortrait storyId={42} name="林舟" confirmed={!needsSave}
-    needsSave={needsSave} importing={false} castInputs="basis" saveSelection={vi.fn()} />);
+    needsSave={needsSave} importing={false} castInputs="basis" saveSelection={vi.fn()} onChangeIdentity={vi.fn()} />);
 beforeEach(() => {
   vi.resetAllMocks();
   mock.states=[]; mock.index=0; mock.plan=undefined;
+  mock.materials.mockReturnValue({data:undefined});
   mock.reset.mockImplementation(()=>{mock.plan=undefined;});
 });
 it("opens the existing character's warehouse before offering to generate", () => {
@@ -55,13 +57,14 @@ it("opens the existing character's warehouse before offering to generate", () =>
   expect(mock.generate).not.toHaveBeenCalled();
 });
 it("saves once before quoting, keeps retries free, and invalidates a quote on edits", async () => {
-  let needsSave=true, castInputs="外观 #81";
+  let needsSave=true, castInputs="外观 #81", identityImageId: number | undefined;
   const saveSelection=vi.fn(async()=>{needsSave=false; return true;});
   mock.read.mockReturnValue({data:{status:"idle",candidates:[]}});
   mock.quote.mockImplementation(async()=>{mock.plan={quoteId:"current",estimatedCny:1.43,model:"gpt-image-2",outfitImageId:81};});
   function tree() {
     mock.index=0;
-    const result=BookCharacterPortrait({storyId:77,name:"舟子",needsSave,confirmed:!needsSave,importing:false,castInputs,saveSelection});
+    const result=BookCharacterPortrait({storyId:77,name:"舟子",needsSave,confirmed:!needsSave,importing:false,castInputs,saveSelection,identityImageId,
+      onChangeIdentity:id=>{identityImageId=id;needsSave=true;}});
     function nodes(n:any):any[] {
       return !n || typeof n !== "object" ? [] : Array.isArray(n) ? n.flatMap(nodes) : [n,...nodes(n.props?.children)];
     }
@@ -86,9 +89,19 @@ it("saves once before quoting, keeps retries free, and invalidates a quote on ed
   expect(button("确认渲染")).toBeUndefined();
   await button("渲染报价").props.onClick();
   expect(mock.quote).toHaveBeenLastCalledWith({storyId:77,name:"舟子",direction:"侧脸"});
+  tree().find(n=>n.type==="details").props.onToggle({currentTarget:{open:true}});
+  mock.materials.mockReturnValue({data:{warehouseImages:[
+    {storyId:77,id:33,imageUrl:"/33.png",prompt:"原照"},
+    {storyId:78,id:44,imageUrl:"/44.png",prompt:"别的故事"},
+  ]}});
+  expect(tree().filter(n=>n.type==="option").map(n=>n.props.value)).toEqual(["",33]);
+  tree().find(n=>n.type==="select").props.onChange({target:{value:"33"}});
+  expect(button("确认渲染")).toBeUndefined();
+  await button("渲染报价").props.onClick();
+  expect(mock.quote).toHaveBeenLastCalledWith({storyId:77,name:"舟子",direction:"侧脸",identityImageId:33});
   button("确认渲染").props.onClick();
   expect(mock.generate).toHaveBeenCalledTimes(1);
-  expect(mock.generate.mock.calls[0][0]).toEqual({storyId:77,name:"舟子",direction:"侧脸",quoteId:"current",shareStyleThumbnail:false});
+  expect(mock.generate.mock.calls[0][0]).toEqual({storyId:77,name:"舟子",direction:"侧脸",identityImageId:33,quoteId:"current",shareStyleThumbnail:false});
 });
 it("shows a separate thumbnail and adoption action for every candidate and identifies the chosen face", () => {
   mock.read.mockReturnValue({

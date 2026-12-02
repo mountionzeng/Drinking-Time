@@ -1,4 +1,5 @@
 import { pictureDirections } from "../../shared/stillVisualDescription";
+import { frameSetting, frameSpaceGuidance } from "../../shared/bookFrameBlocking";
 import { pictureSourcePages } from "../../shared/pictureSourcePages";
 import { activeArtSystemRecipe, storyImageStyleOverride } from "../../shared/artSystem";
 import { normalizeStoryArtDirection } from "../../shared/artDirection";
@@ -6,6 +7,7 @@ import {
   applyInheritedDecisionsToPrompt,
   imageCreativeDecisions,
   inheritedCharacterIdentity,
+  sameShot,
   type ShotMemoryRef,
 } from "../../shared/storyCreativeMemory";
 import type { storyMemoryImageContext } from "../../shared/storyMemoryDocument";
@@ -65,6 +67,8 @@ export type RenderContext = {
     instruction?: string;
     aspectRatio: string;
     compact: boolean;
+    descriptionFirst?: boolean;
+    pictureDescription?: string;
     useShotSource?: boolean;
     confirmedCast?: string[];
   };
@@ -437,7 +441,6 @@ function visualPhrases(text: string, limit: number) {
 function compileStoryImage(ctx: RenderContext, budget: number): CompiledImagePrompt {
   const frame = ctx.storyImage!;
   const memory = frame.memory;
-  const decisions = imageCreativeDecisions(memory.decisions, frame.shot, frame.instruction);
   const corrections = [...memory.corrections, frame.instruction ?? ""];
   const replacements = corrections.flatMap(line => [...line.matchAll(
     /(?:不是([^，,。；]{1,30})[，,]?\s*而是|(?:把|将)([^，,。；]{1,30}?)(?:改成|换成|改为|替换为))([^，,。；\n]{1,40})/gu
@@ -445,6 +448,12 @@ function compileStoryImage(ctx: RenderContext, budget: number): CompiledImagePro
   const corrected = (text: string) => replacements.reduce((value, [before, after]) =>
     before && after ? value.replaceAll(before, after) : value, text);
   const original = corrected(frame.source || ctx.prompt);
+  const currentPicture = corrected(frame.pictureDescription ?? (frame.descriptionFirst ? ctx.prompt : ""));
+  const setting = frameSetting(currentPicture);
+  const space = currentPicture && frameSpaceGuidance(currentPicture, setting);
+  const applicable = setting ? memory.decisions.filter(d => !["lighting","timeOfDay"].includes(d.kind)
+    || (!d.shotId && d.shotNo == null) || sameShot(d, frame.shot ?? {})) : memory.decisions;
+  const decisions = imageCreativeDecisions(applicable, frame.shot, frame.instruction);
   const supplied = [frame.instruction, original].filter(Boolean).join("\n");
   const mono = monochrome.test(supplied);
   const inherited = decisions.flatMap(decision => {
@@ -481,7 +490,11 @@ function compileStoryImage(ctx: RenderContext, budget: number): CompiledImagePro
   const tone = /^(?:安静|平静|温柔|克制|紧张|冷峻|明快|庄重|忧郁|朴素|肃穆|atmospheric|quiet|somber|tense|playful|serene)$/iu.test(memory.tone) ? memory.tone : "";
   const applied = applyInheritedDecisionsToPrompt("", inherited)
     .replace(/^继承自此前镜头（本镜改口除外）：/u, "");
-  const palette = recipe?.palette.join("；").replace(/原采用画面的|已采用画面的/gu, "") ?? "";
+  const paletteText = recipe?.palette.join("；").replace(/原采用画面的|已采用画面的/gu, "") ?? "";
+  // A swatch can specify a colour by naming the object it was sampled from.
+  // The object itself belongs to the source image, not to the new setting.
+  const palette = setting ? paletteText.replace(/(色)(?:的)?(建筑|城墙|外墙|屋顶|天空|街道|石墙)(?:块面)?/gu,
+    (sample, color: string, object: string) => original.includes(object) ? sample : color) : paletteText;
   const shotPalette = shotLight.test(supplied) || shotTime.test(supplied)
     ? palette.replace(/(?:^|(?<=[、；，]))[^、；，]{1,16}(?:光线|暖光|冷光|金光)(?:[、，]|$)/gu, "")
     : palette;
@@ -489,16 +502,17 @@ function compileStoryImage(ctx: RenderContext, budget: number): CompiledImagePro
     visualPhrases(recipe.style.join("；"), 170),
     !mono && visualPhrases(shotPalette, 135),
     !mono && !shotLight.test(supplied) && !shotTime.test(supplied) &&
-      !inherited.some(item => item.kind === "lighting") && visualPhrases(recipe.light.join("；"), 105),
-    !frame.useShotSource && !frame.staging && visualPhrases(recipe.composition.join("；"), 105),
+      !inherited.some(item => item.kind === "lighting") && visualPhrases(recipe.light.join("；")
+        .replace(/^沿用原片/u, "").replace(/[，,]不改变[^。；]*/gu, ""), 105),
+    !setting && !space && !frame.useShotSource && !frame.staging && visualPhrases(recipe.composition.join("；"), 105),
     visualPhrases(recipe.material.join("；"), 135),
-    !mono && !shotTime.test(supplied) && !shotLight.test(supplied) &&
+    !(setting && recipe.style.length && recipe.material.length) && !mono && !shotTime.test(supplied) && !shotLight.test(supplied) &&
       visualPhrases(storyRecipe?.system?.englishPrompt ?? "", 150),
   ] : [];
   const correctionPhrases = memory.corrections.slice().reverse().map(line =>
     visualPhrases(corrected(line.replace(/^.*?不是[^。；]{1,45}而是/u, ""))
       .replace(/^(?:请)?(?:纠正|更正)[：:\s]*/u, ""), 125));
-  const staging = frame.useShotSource ? "" : frame.staging || memory.staging;
+  const staging = frame.useShotSource || setting ? "" : frame.staging || memory.staging;
   const emotion = ctx.creationEmotion?.layers.flatMap(layer =>
     layer.intent ? [layer.intent.mediumDirections.art || layer.intent.raw] : []).join("；");
   const essentials = [
@@ -510,12 +524,12 @@ function compileStoryImage(ctx: RenderContext, budget: number): CompiledImagePro
   ].filter(Boolean).join("\n");
   const instruction = visualPhrases(frame.instruction ?? "", 300);
   const correctionsText = [...new Set(correctionPhrases.filter(Boolean))].join(" ").slice(0, 240);
-  const cast = frame.confirmedCast && visualPhrases(corrected(frame.confirmedCast.join("；") || "空镜，无人入画"), 260);
+  const cast = frame.confirmedCast && visualPhrases(corrected(frame.confirmedCast.join("；")), 260);
   const authored = [instruction, cast, correctionsText].filter(Boolean).join("\n");
-  const source = visualPhrases(original, Math.max(300, budget - essentials.length - authored.length - 4));
+  const source = [space, visualPhrases(original, Math.max(300, budget - essentials.length - authored.length - (space || "").length - 5))].filter(Boolean).join("\n");
   const scene = visualPhrases(corrected(staging), Math.min(320, Math.max(0, budget - source.length - authored.length - essentials.length - 4)));
   return { aspectRatio: frame.aspectRatio,
-    prompt: [...new Set([authored, source, scene, essentials].filter(Boolean))].join("\n").slice(0, budget).trim() };
+    prompt: [...new Set((frame.descriptionFirst ? [source, authored, scene, essentials] : [authored, source, scene, essentials]).filter(Boolean))].join("\n").slice(0, budget).trim() };
 }
 
 function withoutPreviousColorSection(prompt: string): string {

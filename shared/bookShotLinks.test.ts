@@ -1,5 +1,10 @@
 import {expect,it} from "vitest";
 import {bookShotLinks,linkedScenePrompt} from "./bookShotLinks";
+
+it("an explicit new setting wins even with an existing same-scene link", () => {
+ const picture = "室内，三个人挨着坐。";
+ expect(linkedScenePrompt(picture,{sourceId:"pier",sourceNumber:1,sourceTitle:"渡口",reason:"同一场景",sourcePicture:"渡口露天，行人撑伞。"})).toBe(picture);
+});
 const shot=(id:string,picture:string,video="",images:string[]=[],scene?:string)=>({id,title:id,picture,video,images,scene});
 it("links the same path across a cutaway before any image exists and uses current source text",()=>{
  const garden=shot("garden","午后的公园步道，近处是树荫。");

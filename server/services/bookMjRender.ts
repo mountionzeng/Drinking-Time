@@ -19,12 +19,14 @@ export function bookMjOptions(
   inlinePoll: boolean
 ): BookMjOptions {
   if (style?.sourceImage) return { aspectRatio, inlinePoll, reviewedSourceImage: style.sourceImage.input };
+  const sceneReference = style?.related.find(ref => ref.kind === "content");
   const styles = (style?.related ?? [])
     .filter(ref => ref.kind === "style")
     .map(ref => ref.url);
   return {
     aspectRatio,
     inlinePoll,
+    ...(sceneReference ? { referenceImageUrl: sceneReference.url } : {}),
     ...(styles.length ? { additionalStyleRefs: styles } : {}),
     ...(style?.styleRef ? { styleRef: style.styleRef } : {}),
     ...(style?.characterRef ? { characterRef: style.characterRef } : {}),

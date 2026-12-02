@@ -1,8 +1,9 @@
 import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
 import { useState } from "react";
-import { ChevronDown, ImagePlus, Music2, Video } from "lucide-react";
+import { ChevronDown, ImagePlus, Music2, Video, LayoutTemplate, Shield } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
+export const OPEN_BOOK_SHARE_SETTINGS = "dt:open-book-share-settings";
 export const STUDIO_CREATE_EVENT = "dt:studio-create";
 export type StudioCreateRequest = {
   id: string;
@@ -15,12 +16,13 @@ export type StudioCreateRequest = {
 };
 
 export function StudioCreateMenu({
-  storyId, input, blocked, onCreate,
+  storyId, input, blocked, onCreate, onShareSettings,
 }: {
   storyId: number | null;
   input: string;
   blocked: boolean;
   hasShots: boolean;
+  onShareSettings?: () => void;
   onCreate?: (request: StudioCreateRequest) => void;
 }) {
   const _ui = useDesktopUiText();
@@ -45,8 +47,9 @@ export function StudioCreateMenu({
           ["image", "图片", ImagePlus],
           ["video", "视频", Video],
           ["music", "音乐", Music2],
+          ["layout", "图文排版", LayoutTemplate],
         ] as const).map(([kind, label, Icon]) => (
-          <button key={kind} type="button" disabled={!hasStory || blocked}
+          <button key={kind} type="button" disabled={!hasStory || (kind !== "layout" && blocked)}
             onClick={() => {
               if (!storyId || storyId <= 0) return;
               const request = { id: crypto.randomUUID(), storyId, kind, instruction: input.trim() };
@@ -58,6 +61,11 @@ export function StudioCreateMenu({
             <Icon className="h-4 w-4" />{_ui(label)}
           </button>
         ))}
+        {onShareSettings && <button type="button" disabled={!hasStory || blocked}
+          className="mt-1 flex w-full items-center gap-2 rounded-md border-t px-2 py-2.5 text-left text-sm hover:bg-muted focus-visible:ring-2 disabled:opacity-45"
+          onClick={() => { setOpen(false); onShareSettings(); }}>
+          <Shield className="h-4 w-4" />{_ui("分享权限")}
+        </button>}
       </PopoverContent>
     </Popover>
   );

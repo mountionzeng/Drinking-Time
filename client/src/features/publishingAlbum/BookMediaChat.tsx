@@ -87,7 +87,9 @@ export function BookMediaChat({
     retry: false,
     refetchInterval: query => (query.state.data?.image?.url === session.imageUrl ? false : 3000),
   });
-  const imageId = source.data?.image?.id;
+  const resolved = source.data?.image && source.data.image.url === session.imageUrl ? source.data : undefined;
+  const imageId = resolved?.image.id;
+  const videoCutPreview = mode === "video" ? resolved?.videoCutPreview : undefined;
   const maskTarget = {
     storyId: session.storyId,
     imageId: imageId ?? 0,
@@ -115,8 +117,8 @@ export function BookMediaChat({
   const video = trpc.bookMedia.video.useMutation();
   const refresh = trpc.creationAgent.refreshShotVideoStatus.useMutation();
   const latestVideo = trpc.bookMedia.latestVideo.useQuery(
-    { ...target, imageId: imageId ?? 0 },
-    { enabled: Boolean(imageId), retry: false }
+    { ...target, imageId: imageId ?? 0, pictureCutQuote: videoCutPreview ? resolved?.videoQuoteFingerprint : undefined },
+    { enabled: mode === "video" && Boolean(imageId), retry: false }
   );
   const previousImage = trpc.creationAgent.latestInpaintCandidate.useQuery(
     { ...maskTarget, sourceImageId: imageId ?? 0 },
@@ -268,11 +270,10 @@ export function BookMediaChat({
   }
   const cost =
     mode === "video"
-      ? source.isFetching || !source.data?.image || !source.data.videoQuoteFingerprint || source.data.videoDurationSec !== durationSec ? undefined : source.data.videoCost
+      ? source.isFetching || !resolved?.videoQuoteFingerprint || resolved.videoDurationSec !== durationSec ? undefined : resolved.videoCost
       : mode === "region" ? estimateLocalImagePatchCost().estimatedCny : estimateStoryboardMaskedEditCost().estimatedCny;
-  const ready = Boolean(
-    imageId && source.data?.image?.url === session.imageUrl
-  );
+  const ready = Boolean(imageId);
+  const videoIssue = mode === "video" ? resolved?.videoIssue : undefined;
   useEffect(() => {
     // Recover a completed edit from the earlier panel only after resolving the exact adopted image.
     if (ready && work?.phase === "done") {
@@ -312,7 +313,8 @@ export function BookMediaChat({
       aria-label={_ui("书内图片编辑")}
     >
       <div className="flex items-center justify-between text-xs">
-        <span>{mode === "video" ? [_ui("视频 · {0} 秒", [durationSec]), source.data?.image && source.data.videoAspectRatio].filter(Boolean).join(" · ") : _ui("正在编辑这张图片")}</span>
+        <span>{mode === "video" ? [_ui("视频 · {0} 秒", [durationSec]), resolved?.videoAspectRatio,
+          imageId && _ui("起始图 #{0}", [imageId])].filter(Boolean).join(" · ") : _ui("正在编辑这张图片")}</span>
         <button
           className={button}
           onClick={() => useBookMediaSession.getState().setSession(null)}
@@ -391,7 +393,7 @@ export function BookMediaChat({
           ref={image}
           src={session.imageUrl}
           onLoad={e=>setSize({width:e.currentTarget.naturalWidth,height:e.currentTarget.naturalHeight})}
-          alt={_ui("当前书内图片")}
+          alt={mode==="video" && imageId ? _ui("起始图 #{0}",[imageId]) : _ui("当前书内图片")}
           draggable={false}
           className="block max-h-40 max-w-full object-contain"
         />
@@ -558,7 +560,8 @@ export function BookMediaChat({
       {instruction && !crop && (
         <div className="space-y-1 text-xs">
           {mode !== "image" && <p>{instruction}</p>}
-          <button
+          {videoCutPreview && <p>{_ui("第 {0} 秒切到 #{1}。本地剪接原图，无需算力。人物和物体保持静止，无声。", [videoCutPreview.atSec, videoCutPreview.secondImageId])}</p>}
+          {videoIssue ? <p role="status">{videoIssue}</p> : <button
             className={button}
             disabled={
               busy || (uncertain && !recoverable) ||
@@ -603,14 +606,22 @@ export function BookMediaChat({
                     imageId: imageId!,
                     prompt: instruction,
                     durationSec,
-                    quoteFingerprint:source.data?.image ? source.data.videoQuoteFingerprint : undefined,
+                    quoteFingerprint:resolved?.videoQuoteFingerprint,
+                    pictureCutPreview: videoCutPreview ? true : undefined,
                     operationToken: token.current,
                     estimatedCny: cost!,
                   });
-                  if (reply.status !== "ok") throw new Error(reply.error);
+                  if (reply.status !== "ok") {
+                    if (videoCutPreview) token.current = crypto.randomUUID();
+                    throw new Error(reply.error);
+                  }
                   if (reply.take.videoUrl)
                     setResult({ videoUrl: reply.take.videoUrl });
                   else setTakeId(reply.take.id);
+                  if (videoCutPreview) {
+                    void latestVideo.refetch();
+                    return;
+                  }
                 } else {
                   // This legacy endpoint has no durable request token. Do not offer an
                   // immediate retry after an ambiguous transport failure.
@@ -652,8 +663,8 @@ export function BookMediaChat({
               : uncertain && recoverable ? _ui("查询生成结果")
               : mode === "region" && quote?.status !== "ok"
                 ? _ui("核对局部修改费用")
-                : cost == null ? _ui("等待读取费用") : _ui("确认生成 · {0}", [formatComputeQuote(mode === "region" && quote?.status === "ok" ? quote.quote.estimatedCny : (cost ?? 0)).replace(/算力$/, _ui("算力"))])}
-          </button>
+                : cost == null ? _ui("等待读取费用") : videoCutPreview ? _ui("生成切换预览 · 0 算力") : _ui("确认生成 · {0}", [formatComputeQuote(mode === "region" && quote?.status === "ok" ? quote.quote.estimatedCny : (cost ?? 0)).replace(/算力$/, _ui("算力"))])}
+          </button>}
         </div>
       )}
       {work && pauseAt && !busy && (

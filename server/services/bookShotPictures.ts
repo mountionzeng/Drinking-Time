@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import { readBookShotChapter, shotDirections, shotMediaDirections, type BookShotChapter } from "../../shared/bookShotDocument";
-import { numberedBookPictureSources, shotActionHeading } from "../../shared/bookShotActions";
+import { bookPictureSlots } from "../../shared/bookShotActions";
+import { currentManuscript, readBookWorkflow } from "../../shared/bookWorkflow";
 import { bookImageText, readBookImage } from "../../shared/bookImageBlock";
 import { chapterPackageBlockId } from "../../shared/chapterPackage";
 import { realignBlockIds } from "../../shared/chapterStore";
@@ -32,7 +33,7 @@ async function pictureCatalog(scope: Scope) {
   const story = await getStoryById(storyId, userId);
   if (!story) throw missing();
   const chapters = (await listChapters(storyId, userId, "storyboard")).filter(c => !c.blocks.shotTextOrigin);
-  if (!chapters.length) return { rows: [], timeline: undefined };
+  if (!chapters.length) return { rows: [], timeline: undefined, archive:[], workflow:undefined };
   const [material, stored] = await Promise.all([
     getStoryMaterialState(storyId, userId),
     getImageTaskStore().then(store => store.listBookResults(userId, storyId)),
@@ -83,21 +84,22 @@ async function pictureCatalog(scope: Scope) {
           : frame && frame.latestImageId !== i.id ? "previous" as const : "candidate" as const,
       };
     });
-    const plan = numberedBookPictureSources(rows, shot.moduleId).map(picture => {
-      const partIds = new Set([picture.moduleId, ...picture.parts.map(part => part.id)]);
-      const anchor = rows.findLastIndex(row => partIds.has(row.id));
-      const isLegacyFirst = picture.number === 1 && !/[｜|]\s*第\s*1\s*张/u.test(picture.label);
-      let adopted = isLegacyFirst && rows.slice(0, anchor + 1).some(row => row.parentId === shot.moduleId && Boolean(readBookImage(row.text)?.url));
-      for (const row of rows.slice(anchor + 1)) {
-        if (row.parentId !== shot.moduleId || shotActionHeading(row.text)) break;
-        const image = readBookImage(row.text);
-        if (image && !image.videoUrl) { adopted = true; break; }
-      }
+    const plan = bookPictureSlots(rows, shot.moduleId).map(({partIds,number,moduleId,placed,singleUnnumbered}) => {
       const hasCandidates = tasks.some(task => task.chapterId === chapter.id && task.moduleId != null && partIds.has(task.moduleId)
         && task.candidates.some(candidate => choices.some(image => image.id === candidate.imageId)));
-      return { number: picture.number, adopted, hasCandidates };
+      return { number, moduleId, ...(partIds.size > 1 ? {partIds: [...partIds]} : {}), url: placed && readBookImage(placed.text)?.url,
+        adopted: Boolean(placed || singleUnnumbered && (currentUrl || video?.currentVideo)),
+        hasCandidates: hasCandidates || singleUnnumbered && choices.length > 0 };
     });
     const videoRow = video && layout.get(video.stableShotId);
+    const take = video?.currentVideo;
+    const edition = videoRow?.item.primaryVideoEdit;
+    const range = take?.ranges.find(entry => entry.id === take.selectedRangeId);
+    const edit = edition?.takeId === take?.id ? edition : undefined;
+    const confirmedVideo = take?.videoUrl ? { takeId: take.id, url: take.videoUrl, poster: currentUrl,
+      startSec: edit?.sourceStartSec ?? range?.startSec ?? 0,
+      endSec: edit?.sourceEndSec ?? range?.endSec ?? take.durationSec,
+      playbackRate: edit?.effects.playbackRate ?? 1, muted: edit?.effects.muted ?? false } : undefined;
     const appliedOffsets = jsonRecord(jsonRecord(video && baselines[video.stableShotId]).pictureOffsets);
     const seconds = readProductionSeconds(shot.notes.split("\n"));
     const durationFrames = videoRow ? durationFramesForItem(videoRow.item)
@@ -114,10 +116,10 @@ async function pictureCatalog(scope: Scope) {
     return { chapterId: chapter.id, moduleId: shot.moduleId, videoShotId: video?.stableShotId, title: shot.title,
       revision: chapter.version, timelineVersion: video ? material.timeline.version : undefined, durationFrames, placements,
       picture: shotMediaDirections(shotDirections(shot.notes), "").picture, pageUrl: pages[0], currentUrl,
-      hasVideo: Boolean(video?.currentVideo), choices, ...(plan.length ? { plan } : {}) };
+      hasVideo: Boolean(video?.currentVideo), choices, ...(plan.length ? { plan } : {}), ...(confirmedVideo ? { confirmedVideo } : {}) };
     });
   });
-  return { rows, timeline: material.timeline };
+  return { rows, timeline: material.timeline, archive, workflow:body.bookWorkflow };
 }
 
 export async function bookShotPictures(scope: Scope) {
@@ -155,18 +157,47 @@ export async function validateBookPlacementDraft(scope: Scope, chapter: BookShot
   }
 }
 
-type PlacementAction = { kind:"remove"; blockId:string } | {kind:"time"; blockId:string; atFrame:number | null} | {kind:"append"; imageId:number} | {kind:"replace"; blockId:string; imageId:number};
+type PlacementAction = { kind:"remove"; blockId:string } | {kind:"time"; blockId:string; atFrame:number | null} | {kind:"append"; imageId:number} | {kind:"replace"; blockId:string; imageId:number}
+  | {kind:"assign"; imageId:number; shotNo:number; number:number; pictureModuleId:string; versionId?:string};
 export async function editBookShotPlacement(input: Scope & {chapterId:number; moduleId:string; expectedVersion:number; editorName:string; action:PlacementAction}) {
   const {action} = input;
   const chapter = await getChapter(input.chapterId,input.userId);
   if (!chapter || chapter.storyId !== input.storyId || chapter.blocks.manuscriptArchived) throw missing();
   if (chapter.version !== input.expectedVersion) throw conflict();
-  const {rows} = await pictureCatalog(input);
+  const {rows,archive,workflow} = await pictureCatalog(input);
   const shot = rows.find(r => r.chapterId === input.chapterId && r.moduleId === input.moduleId);
   if (!shot || shot.revision !== input.expectedVersion) throw conflict();
   const doc = readBookShotChapter(chapter);
   const style = [...chapter.blocks.writingStyle!], texts = [...doc.texts];
-  if (action.kind === "append") {
+  if (action.kind === "assign") {
+    if (rows[action.shotNo-1]!==shot) throw conflict();
+    const modules=style.map((row,i)=>({...row,text:texts[i]}));
+    const slots=bookPictureSlots(modules,shot.moduleId).filter(p=>p.number===action.number);
+    const slot=slots[0];
+    if (slots.length!==1 || slot.moduleId!==action.pictureModuleId) throw conflict();
+    if (action.versionId) {
+      const current=currentManuscript(readBookWorkflow(workflow),"storyboard");
+      if (current?.id!==action.versionId) throw conflict();
+      const saved=current.chapters.filter(c=>!c.blocks.shotTextOrigin).flatMap(c=>{
+        const doc=readBookShotChapter({id:0,blocks:c.blocks});
+        const modules=(c.blocks.writingStyle??[]).map((row,i)=>({...row,text:doc.texts[i]}));
+        return doc.shots.map(s=>({shot:s,modules}));
+      })[action.shotNo-1];
+      const matches=saved && bookPictureSlots(saved.modules,saved.shot.moduleId).filter(p=>p.number===action.number);
+      if (saved?.shot.moduleId!==shot.moduleId || matches?.length!==1 || matches[0].moduleId!==slot.moduleId || matches[0].prompt!==slot.prompt)
+        throw conflict();
+    }
+    const image=archive.find(i=>i.id===action.imageId);
+    if (!image || await resolveImageAvailability(image.imageUrl)==="missing") throw missing();
+    const previous=slot.placed && readBookImage(slot.placed.text);
+    if (previous?.url===image.imageUrl) return {version:chapter.version};
+    const text=bookImageText(image.imageUrl,undefined,previous?.scale,previous?.frame);
+    if (slot.placed) texts[style.findIndex(row => row.id === slot.placed?.id)] = text;
+    else {
+      style.splice(slot.anchor+1,0,{id:randomUUID(),parentId:shot.moduleId,format:"text",collapsed:false});
+      texts.splice(slot.anchor+1,0,text);
+    }
+  } else if (action.kind === "append") {
     const choice = shot.choices.find(c => c.id === action.imageId);
     if (!choice || await resolveImageAvailability(choice.url) === "missing") throw missing();
     const at = style.findLastIndex(r => doc.nodes.get(r.id)?.shot === input.moduleId) + 1;

@@ -83,6 +83,7 @@ describe("运镜中的画面标签", () => {
       choices:[{id:3, name:"#3", status:"candidate", url:"/api/images/ridge.png", sourceModuleIds:[ridge.id]}]}];
     const html = (picture:typeof a) => renderToStaticMarkup(<BookFrameCatalog.Provider value={catalog}><MotionPictureChip picture={picture}/></BookFrameCatalog.Provider>);
     expect(html(a)).toContain("ridge.png");
+    expect(html(a)).toContain("候选图，尚未采用");
     expect(html(b)).not.toContain("ridge.png");
     expect(html(b)).not.toContain("unrelated.png");
     const store = spine.storySpineStore.getState();
@@ -92,6 +93,23 @@ describe("运镜中的画面标签", () => {
       expect(html(b)).not.toContain('image-ref-toggle-3');
       expect(html({...a,url:"/another-version.png"})).not.toContain('image-ref-toggle-3');
     } finally { active.mockRestore(); }
+  });
+  it("当前稿显示该画面新采用的图，历史稿保留保存时的图", () => {
+    const picture = {...sequence.pictures[1], url: "/api/images/original.png"};
+    const catalog: React.ContextType<typeof BookFrameCatalog> = [{
+      moduleId: shot.id, chapterId: 7, title: "山路", revision: 2, picture: "", hasVideo: false,
+      placements: [], choices: [], pageUrl: "", currentUrl: "", videoShotId: undefined,
+      timelineVersion: undefined, durationFrames: undefined,
+      plan: [{moduleId: bridge.id, number: 2, url: "/api/images/replacement.png", adopted: true, hasCandidates: false}],
+    }];
+    const show = (currentEdition: boolean, chapterId: number) => renderToStaticMarkup(
+      <BookFrameCatalog.Provider value={catalog}>
+        <MotionPictureChip picture={picture} chapterId={chapterId} currentEdition={currentEdition}/>
+      </BookFrameCatalog.Provider>
+    );
+    expect(show(true, 7)).toContain('src="/api/images/replacement.png"');
+    expect(show(false, 7)).toContain('src="/api/images/original.png"');
+    expect(show(true, 8)).toContain('src="/api/images/original.png"');
   });
   it("已保存版本内联显示且沿用原稿的模块ID", () => {
     const version = { kind:"storyboard",number:1,summary:"山路",chapters:[{title:"章",blocks:{body:blockBody(rows),writingStyle:writingStyleOf(rows)}}] } as ManuscriptVersion;

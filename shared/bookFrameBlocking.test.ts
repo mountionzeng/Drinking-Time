@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { bindBookFrame, compareFrameLevels } from "./bookFrameBlocking";
+import { bindBookFrame, compareFrameLevels, frameSetting, frameSpaceGuidance } from "./bookFrameBlocking";
 import { bookFrameSource, stagedStillDescription } from "./bookFrameBlocking";
+
+it("keeps the camera's side of the door and assigns a collective pose only to the seated figures", () => {
+  const words = frameSpaceGuidance("屋里的人坐得很近。小李站在桌边，小王在他身侧。");
+  expect(words).toMatch(/Interior view.*people seated close together.*小李 stands at the table, 小王 at their side/);
+  expect(frameSpaceGuidance("从门外向屋里看，两个人站着。")).toBe("View from outside the doorway.");
+  expect(frameSetting("门外传来雨声。两个人坐在室内。")).toBe("interior");
+  expect(frameSetting("不是室外，而是在室内。")).toBe("interior");
+  expect(frameSetting("镜头在车厢内，乘客望向站台。")).toBe("cabin");
+  expect(frameSpaceGuidance("她想起屋里的人。")).toBe("");
+  expect(frameSpaceGuidance("屋里，大家并没有挨着坐。")).not.toContain("seated");
+});
 
 it("keeps the authored blocking for a change of color alone", () => {
   const frame = "左侧女孩递出纸船。右侧男孩接住纸船。";

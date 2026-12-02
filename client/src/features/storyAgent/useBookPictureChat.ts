@@ -1,14 +1,16 @@
 import {
   useBookVersionSelection,
   useReadingSelection,
+  selectedBookVersion,
+  selectedReading,
 } from "../publishingDraft/readingTrialSelection";
 import { useVideoStartMessage } from "../bookVideo/useVideoStartMessage";
-import type { PictureShot } from "../publishingAlbum/ShotPictureVersions";
+import { pictureChosenEvent, type PictureShot } from "../publishingAlbum/ShotPictureVersions";
 import { trpc } from "@/lib/trpc";
 import type { ChatMessage } from "./types";
 import { storySpineStore } from "./spine/storySpine";
-import { chineseBookNumber } from "@shared/bookBlockNumbering";
-import { prepareBookShotPictureEvent, recordBookProductionTurn, type BookShotPictureTarget } from "../publishingAlbum/bookProductionChat";
+import { prepareBookShotPictureEvent, recordBookProductionTurn } from "../publishingAlbum/bookProductionChat";
+import { matchesBookOrdinal, pictureChatRequest, pictureChatAnswer, type BookShotPictureTarget } from "../publishingAlbum/bookPictureChatCue";
 
 export function receiptPictureShot(row: ChatMessage, shots: PictureShot[]) {
   if (!row.id.startsWith("book-image-progress:")) return;
@@ -24,6 +26,14 @@ export function receiptPictureShot(row: ChatMessage, shots: PictureShot[]) {
   return matches.length === 1 ? matches[0] : undefined;
 }
 const label = (n: number) => "第 " + String(n).padStart(2, "0") + " 镜";
+const ordinal = "([0-9一二两三四五六七八九十百零]+)";
+const frameTarget = "第?\\s*"+ordinal+"\\s*镜(?:头)?\\s*(?:的)?\\s*第\\s*"+ordinal+"\\s*[张幅](?:图片|画面|图像|图)?";
+const assignImage = new RegExp("^(?:请|帮我|请帮我)?\\s*(?:把|将)?\\s*(?:这个|这张(?:图片|图)?|这幅图|选中的(?:图片|图)|引用的(?:图片|图))?\\s*(?:放入|放进|放到|插入|用作|用在|放在|作为)\\s*"+frameTarget+"[吧。！!]*$","u");
+const replaceImage = new RegExp("^(?:请|帮我|请帮我)?\\s*(?:把|将)?\\s*"+frameTarget+"\\s*(?:换成|改用|替换为|用)\\s*(?:这个|这张(?:图片|图)?|选中的(?:图片|图))[吧。！!]*$","u");
+export function bookPicturePlacementRequest(text:string) {
+  const match=assignImage.exec(text.trim()) ?? replaceImage.exec(text.trim());
+  return match && {shot:match[1], picture:match[2]};
+}
 export function useBookPictureChat(
   accountId: number | null,
   storyId: number | null,
@@ -33,6 +43,7 @@ export function useBookPictureChat(
 ) {
   const versionId = useBookVersionSelection(accountId, storyId ?? 0);
   const reading = useReadingSelection(accountId, storyId);
+  const utils = trpc.useUtils();
   const scope = {
     accountId: accountId ?? 0,
     storyId: storyId ?? 0,
@@ -52,6 +63,26 @@ export function useBookPictureChat(
     refetchOnMount: "always",
   });
   const shots = working ? (query.data ?? []) : [];
+  async function assign(target:NonNullable<ReturnType<typeof bookPicturePlacementRequest>>, imageId:number) {
+    if (!enabled || !accountId || !storyId) throw new Error("请先打开这篇分镜稿。");
+    if (reading && !working) throw new Error("请先打开已采用的分镜，再为它选图。");
+    const before=storySpineStore.getState();
+    const catalog=await utils.client.chapters.shotPictures.query(scope);
+    const shotIndex=catalog.findIndex((_,i)=>matchesBookOrdinal(target.shot,i+1));
+    const shot=catalog[shotIndex];
+    const slots=shot?.plan?.filter(p=>matchesBookOrdinal(target.picture,p.number));
+    if (!shot || slots?.length!==1) throw new Error("当前分镜里找不到唯一的第"+target.shot+"镜第"+target.picture+"张画面。");
+    const now=storySpineStore.getState();
+    if (now.accountId!==accountId || now.activeStoryId!==storyId || now.storyScopeEpoch!==before.storyScopeEpoch ||
+      selectedBookVersion(accountId,storyId)!==versionId || selectedReading(accountId,storyId)!==reading) throw new Error("稿件已切换，请重新选择。");
+    const slot=slots[0];
+    const {version}=await utils.client.chapters.editShotPlacement.mutate({...scope,chapterId:shot.chapterId,
+      moduleId:shot.moduleId,expectedVersion:shot.revision,action:{kind:"assign",shotNo:shotIndex+1,number:slot.number,
+        pictureModuleId:slot.moduleId,imageId,versionId:versionId||undefined}});
+    window.dispatchEvent(new CustomEvent(pictureChosenEvent,{detail:{...scope,chapterId:shot.chapterId,version}}));
+    await utils.chapters.shotPictures.invalidate(scope);
+    return "图片 #"+imageId+" 已放入"+label(shotIndex+1)+"「"+shot.title+"」的第 "+slot.number+" 张。";
+  }
   const key =
     "book-picture:" +
     accountId +
@@ -73,24 +104,26 @@ export function useBookPictureChat(
       row.id.startsWith(key + "show:" + s.chapterId + ":" + s.moduleId + ":")
     );
   }
-  function prepare(text: string): false | "opened" | "replied" {
+  function prepare(text: string, options:{menu?:boolean; hasImageReferences?:boolean} = {}): false | "opened" | "replied" {
     if (!enabled || !accountId || !storyId) return false;
-    const request = /^(?:请\s*)?(?:帮我\s*)?(?:先做|制作|准备|渲染|生成)\s*第?\s*([\d一二三四五六七八九十百零]+)\s*镜(?:头)?\s*(?:的)?\s*(?:画面|图像|图片)[吧。！!]*$/u.exec(text.trim());
-    if (!request) return false;
     const spine = storySpineStore.getState();
     if (spine.accountId !== accountId || spine.activeStoryId !== storyId) return false;
-    const ordinal = request[1];
-    const shot = shots.find((_, index) => Number(ordinal) === index + 1 || chineseBookNumber(index + 1) === ordinal);
-    if (shot) {
-      const detail: BookShotPictureTarget = { ...scope, chapterId: shot.chapterId, moduleId: shot.moduleId, action: text };
-      const event = new CustomEvent(prepareBookShotPictureEvent, { detail, cancelable: true });
-      if (!window.dispatchEvent(event)) return "opened";
+    if (!options.menu && spine.messages?.at(-1)?.id.startsWith("book-draw|") && /^(?:取消|稍后|先不做|算了)[。！!]*$/u.test(text.trim())) {
+      recordBookProductionTurn(storyId,text,"已收起这次文字出图。");
+      return "replied";
     }
+    const direct = pictureChatRequest(text);
+    // A bare "生成图片" with selected photos belongs to the existing reference-image conversation.
+    if (options.hasImageReferences && direct && !direct.shot && !options.menu && !/文(?:字|生)/u.test(text)) return false;
+    const action = options.menu && !direct ? "文字生成图片"+(text.trim() ? "："+text.trim() : "") : text;
+    const request = direct ?? (options.menu ? pictureChatRequest(action) : pictureChatAnswer(text,spine.messages ?? []));
+    if (!request) return false;
+    const detail: BookShotPictureTarget = { ...scope, ...request, action };
+    const event = new CustomEvent(prepareBookShotPictureEvent, { detail, cancelable: true });
+    if (!window.dispatchEvent(event)) return "opened";
+    if (options.menu || !request.shot && !("basis" in request)) return false;
     const reply = !working ? "请先切到可编辑的分镜工作稿，再制作画面。"
-      : query.isPending ? "正在读取分镜，请稍后再选这镜。"
-      : query.isError ? "分镜目录暂时没有读到，请重新打开当前分镜。"
-      : shot ? "请先回到可编辑的分镜正文，再制作这镜的画面。"
-      : "这份分镜里没有这个镜号。";
+      : "请先回到可编辑的分镜正文，再制作这镜的画面。";
     recordBookProductionTurn(storyId, text, reply);
     return "replied";
   }
@@ -161,6 +194,7 @@ export function useBookPictureChat(
     invited: invitation.messageId,
     atMessage,
     prepare,
+    assign,
     answer,
   };
 }

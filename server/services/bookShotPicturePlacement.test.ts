@@ -17,6 +17,34 @@ import { bookImageText } from "../../shared/bookImageBlock";
 import { resolveTimelineVisualFrame } from "../../shared/timelineLayout";
 
 const userId = 7861;
+it("places an owned warehouse image into the requested numbered picture without switching the first still",async()=>{
+  vi.stubEnv("CHAPTER_PACKAGE_ENABLED","true");
+  const story=await createStory({userId,title:"码头",body:{}});
+  const scope={userId,storyId:story.id};
+  const make=(s:string)=>createGeneratedImage({...scope,imageUrl:"/uploads/"+story.id+s+".png",isCurrent:false});
+  const first=await make("first"), chosen=await make("new"), next=await make("other");
+  const texts=["归来","画面｜第 1 张：门外",bookImageText(first.imageUrl),"画面｜第 2 张：门内","视频：从门外切到门内"];
+  const writingStyle=texts.map((_,i)=>({id:"b"+i,format:i?"text" as const:"shot" as const,parentId:i?"b0":null,collapsed:false}));
+  const chapter=await insertChapter({...scope,content:{title:"黄昏",layout:null,blocks:{body:texts.join("\n"),writingStyle,
+    manuscriptKind:"storyboard",blockIds:[],containsAiText:false,settings:null,coverKey:null,bodyTextureKey:null,images:{},illustrations:[]}}});
+  const api=caller().chapters, request={storyId:story.id,accountId:userId};
+  const read=async()=>(await api.shotPictures(request))[0];
+  const set=(imageId:number,expectedVersion:number, overrides:Record<string,unknown>={})=>api.editShotPlacement({...request,
+    chapterId:chapter.id,moduleId:"b0",expectedVersion,action:{kind:"assign",shotNo:1,number:2,pictureModuleId:"b3",imageId,...overrides}});
+  expect((await read()).choices.find(c=>c.id===chosen.id)).toBeUndefined();
+  const v=await set(chosen.id,chapter.version);
+  expect((await read()).plan?.[1]).toMatchObject({number:2,moduleId:"b3",url:chosen.imageUrl});
+  expect((await set(chosen.id,v.version)).version).toBe(v.version);
+  await expect(set(next.id,chapter.version)).rejects.toThrow();
+  await expect(set(next.id,v.version,{pictureModuleId:"b1"})).rejects.toThrow();
+  await expect(set(next.id,v.version,{versionId:"old"})).rejects.toThrow();
+  const foreign=await createStory({userId,title:"另一故事",body:{}});
+  const other=await createGeneratedImage({userId,storyId:foreign.id,imageUrl:"/uploads/other.png",isCurrent:false});
+  await expect(set(other.id,v.version)).rejects.toThrow();
+  await set(next.id,v.version);
+  expect((await read()).placements.map(p=>p.imageId)).toEqual([first.id,next.id]);
+  expect((await getChapter(chapter.id,userId))?.blocks.body.split("\n")).toEqual([...texts.slice(0,4),bookImageText(next.imageUrl),texts[4]]);
+});
 const caller = (id = userId) =>
   appRouter.createCaller({
     user: { id, openId: "picture-test-" + id, role: "user", name: "作者" },

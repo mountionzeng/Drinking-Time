@@ -9,6 +9,7 @@ export type WarehouseRenderJob = {
   state: "rendering" | "unknown" | "failed" | "ready";
   startedAt: number;
   requestId?: string;
+  bookPicture?: { chapterId: number; moduleId: string; previousTaskId?: string };
   imageTaskId?: string;
   compositionId?: string;
   mediaTaskId?: string;
@@ -67,10 +68,14 @@ export function renderJobFromMutation(mutation: Pick<Mutation, "mutationId" | "o
   if (input.recoverOnly === true) return null;
   const storyId = positive(input.storyId);
   if (!kind || !storyId || mutation.state.status === "idle") return null;
+  const target = record(input.moduleTarget);
+  const chapterId = positive(target.chapterId), moduleId = string(target.moduleId);
   const job: WarehouseRenderJob = {
     id: `render:${mutation.state.submittedAt}:${mutation.mutationId}`,
     sequence: Array.isArray(path) && path.join(".") === "warehouseVideoSequence.submit" ? true : undefined,
     storyId, kind, state: "rendering", startedAt: mutation.state.submittedAt,
+    ...(kind === "image" && target.naturalFrame === true && chapterId && moduleId
+      ? {bookPicture:{chapterId, moduleId, previousTaskId:string(target.previousTaskId)}} : {}),
     shotId: string(input.conversationShotId) ?? string(input.stableShotId) ?? string(input.shotIdentity),
     requestId: string(input.shotImageRequestId) ?? string(input.requestId) ?? string(record(input.moduleTarget).requestId),
   };
@@ -96,7 +101,7 @@ export function renderJobResult(job: WarehouseRenderJob, value: unknown): Wareho
     url: string(take.videoUrl) ?? string(result.videoUrl) ?? string(result.imageUrl) ?? string(result.audioUrl) ?? string(candidate.audioUrl) ?? string(asset.audioUrl) ?? string(first.imageUrl) ?? job.url,
   };
   // Some legacy image APIs return HTTP success + status:error for accepted work.
-  if (result.pending === true || (result.providerTaskId && ["error", "accepted"].includes(String(state)))) {
+  if (result.pending === true || result.recoveryPending === true || (result.providerTaskId && ["error", "accepted"].includes(String(state)))) {
     return { ...next, state: next.imageTaskId || next.requestId || next.compositionId ? "rendering" : "unknown" };
   }
   if (result.submissionUncertain === true || (typeof result.error === "string" && result.error.startsWith("配音结果待确认"))) return { ...next, state: "unknown" };

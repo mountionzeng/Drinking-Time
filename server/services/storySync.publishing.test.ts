@@ -21,6 +21,18 @@ it("does not accept forged manuscript/video version history from generic browser
   expect(prepareStoryBody(incoming, 1, { shots: [] }).bookWorkflow).toBeUndefined();
 });
 
+it("keeps aliases and archived profiles authoritative even when an older tab saves its roster", () => {
+  const canonical = {name:"伪军",role:"",oneLiner:"",confirmedAt:30,aliases:["守军"]};
+  const archived = {name:"旧人物",confirmedAt:10,bookArchived:true};
+  const server = {characters:[canonical,archived], shots:[]};
+  const incoming = {characters:[{name:"守军"},{name:"伪军",aliases:[]},{name:"旧人物",bookArchived:false}],shots:[]};
+  for (const result of [prepareStoryBody(incoming,3,server),mergeStaleStoryBody(server,incoming,3)]) {
+    expect(result.characters).not.toContainEqual(expect.objectContaining({name:"守军"}));
+    expect(result.characters).toContainEqual(expect.objectContaining(canonical));
+    expect(result.characters).toContainEqual(expect.objectContaining(archived));
+  }
+});
+
 it("preserves server text history during a stale browser save without accepting forged history", () => {
   const textDraftHistory = { revision: 2, versions: [{ id: "paid-generation", status: "ready" }] };
   const server = { _revision: 3, shots: [], textDraftHistory };

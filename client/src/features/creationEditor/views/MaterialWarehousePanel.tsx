@@ -14,6 +14,7 @@ import { useStorySpine, storySpineStore } from "@/features/storyAgent/spine/stor
 import { useUiLanguage, useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
 import { WarehouseBookMedia } from "./WarehouseBookMedia";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
+import { THUMBNAIL_PREVIEW_DELAY_MS } from "@/components/ui/thumbnail-preview";
 import { WarehouseImageActions } from "./WarehouseImageActions";
 import { FloatingWarehouse } from "./FloatingWarehouse";
 import {
@@ -63,11 +64,13 @@ import OneClickEditAssistant from "./OneClickEditAssistant";
 import VisualAssetLibrary from "../visualAssets/VisualAssetLibrary";
 import ArtSystemLibrary from "../visualAssets/ArtSystemLibrary";
 import { ArtPreviewGallery } from "@/features/storyAgent/views/ArtPreviewGallery";
+import { bookRenderSlot, bookWarehouseGroups, type BookWarehouse } from "../bookWarehouse";
+import { BookWarehouseReferences } from "./BookWarehouseReferences";
 
 type WarehouseImage = Pick<
   ImageAsset,
   "id" | "imageUrl" | "shotIdentity" | "prompt" | "storyId"
-> & Partial<Pick<ImageAsset, "availability">>;
+> & Partial<Pick<ImageAsset, "availability" | "createdAt">>;
 type WarehouseImageItem = {
   image: WarehouseImage;
   shotNo: number | null;
@@ -528,13 +531,15 @@ export default function MaterialWarehousePanel({
   insertIntoLayout = false,
   focus,
   renderJobs = [],
+  bookWarehouse,
 }: {
   variant?: "page" | "drawer";
   videoActions?: boolean;
   insertIntoLayout?: boolean;
   onClose?: () => void;
-  focus?: { groupId: string | null; tab?: "images" | "videos" | "music" };
+  focus?: { groupId: string | null; tab?: "images" | "videos" | "music"; bookPicture?:WarehouseRenderJob["bookPicture"] };
   renderJobs?: readonly WarehouseRenderJob[];
+  bookWarehouse?: BookWarehouse;
 } = {}) {
   const _ui = useDesktopUiText();
   const sourceFrameCapture = trpc.creationAgent.chatFrameReferences.useMutation();
@@ -580,15 +585,22 @@ export default function MaterialWarehousePanel({
   const historyAnchor = useRef<number | null>(null);
   const [historyImageId, setHistoryImageId] = useState<number | null>(null);
   const hoverClose = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverOpen = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const previewLocked = useRef(false);
   const cancelPreviewClose = () => { if (hoverClose.current) clearTimeout(hoverClose.current); };
   const closePreviewSoon = () => { cancelPreviewClose(); hoverClose.current = setTimeout(() => { if (!previewLocked.current && historyAnchor.current === null) setPreviewImage(null); }, 220); };
   useEffect(() => {
     if (previewImage?.image.id !== historyAnchor.current) { historyAnchor.current = null; setHistoryImageId(null); }
   }, [previewImage?.image.id]);
-  useEffect(() => () => cancelPreviewClose(), []);
+  useEffect(() => () => { cancelPreviewClose(); clearTimeout(hoverOpen.current); }, []);
 
-  const [drawerTab, setDrawerTab] = useState<"shots" | "images" | "videos" | "assets" | "music" | "text">(videoActions ? "shots" : "images");
+  const [drawerTab, setDrawerTab] = useState<"shots" | "book-shots" | "images" | "videos" | "assets" | "music" | "text">(
+    bookWarehouse ? "book-shots" : videoActions ? "shots" : "images"
+  );
+  const [bookGroupId, setBookGroupId] = useState<string>();
+  const bookGroups = useMemo(() => bookWarehouse ? bookWarehouseGroups(bookWarehouse, materialState, _ui) : [],
+    [bookWarehouse, materialState, _ui]);
+  const bookGroup = bookGroups.find(group => group.id === bookGroupId) ?? bookGroups[0];
   const [groupId, setGroupId] = useState<string | null | undefined>(focus?.groupId);
   const grouped = useWarehouseShotGroups(activeStoryId, shots, materialState);
   const libraryUtils = trpc.useUtils();
@@ -620,19 +632,26 @@ export default function MaterialWarehousePanel({
   const latestRender = renderJobs[renderJobs.length - 1];
   const latestRenderSeen = useRef(0);
   useEffect(() => {
+    if (bookWarehouse) return;
     if (!latestRender || latestRender.storyId !== activeStoryId || latestRender.startedAt <= latestRenderSeen.current) return;
     latestRenderSeen.current = latestRender.startedAt;
     setDrawerTab(latestRender.shotId && videoActions ? "shots" : latestRender.kind === "audio" ? "music" : latestRender.kind === "video" ? "videos" : "images");
     if (latestRender.shotId) setGroupId(latestRender.shotId);
-  }, [latestRender?.id, activeStoryId, videoActions]);
+  }, [latestRender?.id, activeStoryId, videoActions, bookWarehouse?.edition]);
+  const focusedBookGroup = focus?.bookPicture && bookGroups.find(group => bookRenderSlot(group, focus.bookPicture))?.id;
   useEffect(() => {
     if (!focus) return;
+    if (focus.bookPicture) {
+      if (focusedBookGroup) { setBookGroupId(focusedBookGroup); setDrawerTab("book-shots"); setPreviewImage(null); }
+      return;
+    }
     setGroupId(focus.groupId);
     setConversationFocus(null);
     setDrawerTab(focus.tab ?? "shots");
     setPreviewImage(null);
-  }, [focus]);
+  }, [focus, focusedBookGroup]);
   useEffect(() => {
+    if (bookWarehouse) return;
     const open = (event: Event) => {
       const detail = (event as CustomEvent<{ storyId: number; groupId?: string; stableShotId?: string }>).detail;
       if (detail?.storyId !== activeStoryId) return;
@@ -642,7 +661,7 @@ export default function MaterialWarehousePanel({
     window.addEventListener(OPEN_SHOT_WAREHOUSE, open);
     window.addEventListener(SHOT_CHAT_FOCUS_EVENT, open);
     return () => { window.removeEventListener(OPEN_SHOT_WAREHOUSE, open); window.removeEventListener(SHOT_CHAT_FOCUS_EVENT, open); };
-  }, [activeStoryId]);
+  }, [activeStoryId, bookWarehouse?.edition]);
   // 导入暂存区：拖入的文件先在这里交代目标镜头 + 运动/场景/道具说明，再入库。
   const [pendingImports, setPendingImports] = useState<PendingImportItem[]>([]);
 
@@ -1207,7 +1226,7 @@ export default function MaterialWarehousePanel({
                     }
 
                     const frame = framesByImage.get(item.image.id);
-                    const hasHistory = Boolean(frame && frame.versions.length > 1 && drawerTab !== "images");
+                    const hasHistory = Boolean(frame && frame.versions.length > 1 && drawerTab !== "images" && drawerTab !== "book-shots");
                     const preview = hasHistory && frame && historyAnchor.current === item.image.id && historyImageId && frame.versions.includes(historyImageId)
                       ? imageItems.find(row => row.image.id === historyImageId) ?? item : item;
                     const busy = busyKey === `image:${item.image.id}`;
@@ -1220,16 +1239,25 @@ export default function MaterialWarehousePanel({
                       >
                         <PopoverTrigger asChild><button
                           type="button"
-                          onPointerEnter={event => { if(event.pointerType === 'mouse' && !previewLocked.current) {cancelPreviewClose(); setPreviewImage(item);} }}
-                          onPointerLeave={closePreviewSoon}
+                          onPointerEnter={event => {
+                            if (event.pointerType !== "mouse" || event.buttons || previewLocked.current) return;
+                            cancelPreviewClose();
+                            clearTimeout(hoverOpen.current);
+                            const trigger = event.currentTarget;
+                            hoverOpen.current = setTimeout(() => {
+                              if (trigger.isConnected && trigger.matches(":hover") && !previewLocked.current) setPreviewImage(item);
+                            }, THUMBNAIL_PREVIEW_DELAY_MS);
+                          }}
+                          onPointerLeave={() => { clearTimeout(hoverOpen.current); closePreviewSoon(); }}
                           onFocus={() => {cancelPreviewClose(); setPreviewImage(item);}}
-                          onClick={event => { recordOpen(event,item.image.id); if (hasHistory) {
+                          onClick={event => { clearTimeout(hoverOpen.current); recordOpen(event,item.image.id); if (hasHistory) {
                             event.preventDefault(); cancelPreviewClose(); historyAnchor.current = item.image.id; setHistoryImageId(item.image.id); setPreviewImage(item);
                           } else if (videoActions) { event.preventDefault(); selectImageMaterial(item); } else setPreviewImage(item); }}
                           aria-label={_ui(videoActions ? "编辑图片 / Edit image {0}" : "预览图片 {0}", [frame ? frameVersionName(frame, item.image.id) : item.image.id])}
                           className="h-[84px] w-full shrink-0 overflow-hidden bg-muted/30 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
                         >
                           <img
+                            data-thumbnail-preview-own
                             src={item.image.imageUrl}
                             alt={caption ?? imageNames.get(item.image.id) ?? _ui("图片")}
                             draggable
@@ -1247,11 +1275,15 @@ export default function MaterialWarehousePanel({
                         {!videoActions && <ImageRefToggleButton showLabel storyId={activeStoryId} imageId={item.image.id} imageUrl={item.image.imageUrl}
                           label={imageNames.get(item.image.id) ?? warehouseImageRefLabel(item)} className="absolute right-0.5 top-0.5" />}
                         {caption && <p className="line-clamp-2 py-1 text-[10px] leading-4" title={caption}>{caption}{hasHistory && <span className="block text-muted-foreground">{_ui("版本")} · {frame!.versions.length}</span>}</p>}
+                        {drawerTab === "book-shots" && item.image.createdAt && <time className="text-[10px] text-muted-foreground"
+                          title={_ui("入库时间") + " · " + new Date(item.image.createdAt).toLocaleString()}>
+                          {new Date(item.image.createdAt).toLocaleString(undefined,{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false})}
+                        </time>}
                         <div className="absolute top-14 right-0 flex items-center bg-background/90 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
                           <span className="sr-only">
                             {displayImageMentions(item.image.prompt?.trim() || caption || _ui("图片"), imageNames)}
                           </span>
-                          {!videoActions && <button type="button" aria-label={_ui("使用图片 {0}", [frame ? frameVersionName(frame, item.image.id) : item.image.id])} onClick={() => selectImageMaterial(item)} className="shrink-0 rounded px-2 py-1 text-xs text-primary hover:bg-primary/10">{_ui("使用")}</button>}
+                        {!videoActions && !bookWarehouse && <button type="button" aria-label={_ui("使用图片 {0}", [frame ? frameVersionName(frame, item.image.id) : item.image.id])} onClick={() => selectImageMaterial(item)} className="shrink-0 rounded px-2 py-1 text-xs text-primary hover:bg-primary/10">{_ui("使用")}</button>}
                           {videoActions && <button
                             type="button"
                             onClick={() => void bindImage(item.image)}
@@ -1274,13 +1306,13 @@ export default function MaterialWarehousePanel({
                         onOpenAutoFocus={event => event.preventDefault()}
                         onCloseAutoFocus={event => event.preventDefault()}
                         onInteractOutside={event => {if(previewLocked.current) event.preventDefault();}}
-                        className="w-[300px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-24px)] overflow-y-auto p-2 space-y-2" aria-label={_ui("仓库图片预览")}>
+                        className="w-[460px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-24px)] overflow-y-auto p-2 space-y-2" aria-label={_ui("仓库图片预览")}>
               {frame && <div className="flex items-center gap-2 text-xs"><span className="min-w-0 flex-1">{frame.code} {frame.label}</span>
                 {hasHistory && <select aria-label={frame.code + " 图片版本"} value={preview.image.id} onChange={event => {
                   historyAnchor.current = item.image.id; setHistoryImageId(Number(event.target.value));
                 }} className="max-w-40 rounded border bg-background px-1 py-1">{[...frame.versions].reverse().map(id => <option key={id} value={id} disabled={!imageItems.some(i => i.image.id === id)}>{frameVersionName(frame,id)}{id === frame.latestImageId ? "（最新）" : ""}</option>)}</select>}</div>}
-              <img src={preview.image.imageUrl} alt={imageNames.get(preview.image.id) ?? _ui("所选图片")}
-                className="mx-auto block w-full max-h-[min(42vh,300px)] rounded object-contain" draggable
+              <img src={preview.image.imageUrl} alt={imageNames.get(preview.image.id) ?? _ui("所选图片")} data-thumbnail-preview-own
+                className="mx-auto block w-full max-h-[min(62vh,440px)] rounded object-contain" draggable
                 onDragStart={event => writeStoryImageDragPayload(event.dataTransfer,{imageId:preview.image.id,imageUrl:preview.image.imageUrl,label:imageNames.get(preview.image.id) ?? warehouseImageRefLabel(preview)})}/>
               <div className="grid grid-cols-2 items-center gap-1.5">
                 <details className="col-span-2 min-w-0 text-xs text-muted-foreground">
@@ -1313,7 +1345,8 @@ export default function MaterialWarehousePanel({
       relatedStableShotIds: [], isCurrent: false,
     };
     const frame = framesByImage.get(media.id);
-    return renderDrawerImage(shot ? { ...item, stableShotId: group.id, shotNo: shot.shotNo, cueCode: shot.cueCode ?? null } : item, frame ? frameVersionName(frame,media.id) : name);
+    return renderDrawerImage(shot ? { ...item, stableShotId: group.id, shotNo: shot.shotNo, cueCode: shot.cueCode ?? null } : item,
+      frame && drawerTab !== "book-shots" ? frameVersionName(frame, media.id) : name);
   };
   const imageCaption = (id: number) => {
     const frame = framesByImage.get(id);
@@ -1324,7 +1357,7 @@ export default function MaterialWarehousePanel({
   };
 
   if (variant === "drawer") {
-    const matchingJobs = mergeImageAttempts(renderJobs, attempts.data ?? []).filter(job => job.storyId === activeStoryId &&
+    const matchingJobs = mergeImageAttempts(renderJobs, attempts.data ?? []).filter(job => drawerTab !== "book-shots" && job.storyId === activeStoryId &&
       (drawerTab === "shots" ? (job.shotId ?? UNASSIGNED_MEDIA) === activeGroupId
         : job.kind === (drawerTab === "music" ? "audio" : drawerTab === "videos" ? "video" : "image")) &&
       // Archived results use their ordinary, chronologically sorted tiles.
@@ -1339,19 +1372,27 @@ export default function MaterialWarehousePanel({
     const drawerItems =
       drawerTab === "images" ? imageItems : drawerTab === "videos" ? videoItems : [];
     const drawer = (
-      <FloatingWarehouse expanded={warehouseExpanded} compact={(drawerTab === "images" || drawerTab === "shots" || drawerTab === "videos") && pendingImports.length === 0}>
+      <FloatingWarehouse expanded={warehouseExpanded} compact={(drawerTab === "images" || drawerTab === "shots" || drawerTab === "book-shots" || drawerTab === "videos") && pendingImports.length === 0}>
         <div data-warehouse-handle role="toolbar" tabIndex={0} aria-label={_ui("仓库工具栏 / Warehouse toolbar")}
           title={_ui("拖动位置")} className="flex shrink-0 flex-nowrap items-center gap-1 border-b border-border p-1.5 cursor-grab active:cursor-grabbing">
           <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>button]:shrink-0 [&>button]:whitespace-nowrap">
               {videoActions && <WarehouseShotMenu groups={grouped.groups} groupId={activeGroupId} active={drawerTab === "shots"}
                 onGroupChange={id => {setConversationFocus(null); setGroupId(id); setDrawerTab("shots"); setPreviewImage(null);}} />}
+              {bookWarehouse && <>
+                <span className="shrink-0 whitespace-nowrap px-1.5 text-xs text-muted-foreground" data-book-warehouse-edition={bookWarehouse.edition}>
+                  {bookWarehouse.version === undefined ? _ui(bookWarehouse.trial ? "分镜试稿" : "分镜版 · 当前工作稿")
+                    : _ui("分镜版 V{0}", [bookWarehouse.version])}
+                </span>
+                <WarehouseShotMenu groups={bookGroups} groupId={bookGroup?.id ?? null} active={drawerTab === "book-shots"} showUnassigned={false}
+                  onGroupChange={id => { setBookGroupId(id); setDrawerTab("book-shots"); setPreviewImage(null); }} />
+              </>}
               <button
                 type="button"
                 onClick={() => {setDrawerTab("images"); setPreviewImage(null);}}
                 aria-pressed={drawerTab === "images"}
                 className={`inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium transition ${drawerTab === "images" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}
               >
-                <ImageIcon className="h-3.5 w-3.5" /> {_ui(videoActions ? "全部图片" : "图片")}{" "}{imageItems.length}
+                <ImageIcon className="h-3.5 w-3.5" /> {_ui(videoActions || bookWarehouse ? "全部图片" : "图片")}{" "}{imageItems.length}
               </button>
               <button
                 type="button"
@@ -1359,7 +1400,7 @@ export default function MaterialWarehousePanel({
                 aria-pressed={drawerTab === "videos"}
                 className={`inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium transition ${drawerTab === "videos" ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}
               >
-                <Video className="h-3.5 w-3.5" /> {_ui(videoActions ? "全部视频" : "视频")}{" "}{videoItems.length}
+                <Video className="h-3.5 w-3.5" /> {_ui(videoActions || bookWarehouse ? "全部视频" : "视频")}{" "}{videoItems.length}
               </button>
               <button
                 type="button"
@@ -1373,7 +1414,7 @@ export default function MaterialWarehousePanel({
                 <Layers3 className="h-3.5 w-3.5" /> {_ui("资产")}{" "}{visualAssetCount}
               </button>
               {([['music','音乐'],['text','文字 / 文件']] as const).map(([kind,label])=><button key={kind} type="button" aria-pressed={drawerTab===kind} className={`h-7 rounded-md px-2 text-xs ${drawerTab===kind?'bg-primary/10 text-primary':'text-muted-foreground'}`} onClick={()=>{setDrawerTab(kind);setPreviewImage(null);}}>{_ui(label)}</button>)}
-            {drawerTab === "assets" ? (
+            {drawerTab === "assets" && !bookWarehouse ? (
               <label className="flex shrink-0 items-center gap-1 text-xs">
                 {_ui("目标镜头")}<select
                   aria-label={_ui("资产关联目标镜头")}
@@ -1481,7 +1522,27 @@ export default function MaterialWarehousePanel({
               </div>
             </details>
           )}
-          {pendingImports.length > 0 ? importQueue : drawerTab === "shots" ? <WarehouseShotGroups
+          {pendingImports.length > 0 ? importQueue : drawerTab === "book-shots" && bookWarehouse ? (
+            <section aria-label={_ui("本镜素材")} key={bookGroup?.id}>
+              <div className="flex flex-nowrap items-start gap-1.5 overflow-x-auto overflow-y-hidden pb-1 custom-scrollbar" data-testid="book-warehouse-shot-strip">
+                {bookGroup && renderJobs.map(job => {
+                  const slot = bookRenderSlot(bookGroup,job.bookPicture);
+                  if (!slot || job.storyId !== activeStoryId || job.state === "ready" && bookGroup.items.some(item => item.id === job.assetId)) return null;
+                  return <WarehouseRenderCards key={job.id} jobs={[job]} shots={shots} inline
+                    label={_ui("第 {0} 张",[slot.number])}/>;
+                })}
+                {bookGroup?.items.map(item => renderGroupedImage(item, bookGroup, `${item.role} · ${item.version}`))}
+                {bookGroup?.live ? <BookWarehouseReferences storyId={activeStoryId ?? 0} shot={bookGroup}
+                  imageUrl={id => imageItems.find(item => item.image.id === id)?.image.imageUrl}
+                  renderImage={item => renderGroupedImage(item, bookGroup, `${item.role} · ${item.version}`)} /> : null}
+              </div>
+              {bookWarehouse.error ? <p role="status" className="px-1.5 py-2 text-xs text-muted-foreground">{_ui("部分素材暂未读到，正在重试。")}</p>
+                : bookWarehouse.loading ? <p role="status" className="px-1.5 py-2 text-xs text-muted-foreground">{_ui("正在读取素材…")}</p>
+                : !bookGroup ? <p className="px-1.5 py-2 text-xs text-muted-foreground">{_ui("这份分镜稿还没有镜头")}</p>
+                : !bookGroup.live && !bookGroup.items.length ? <p className="px-1.5 py-2 text-xs text-muted-foreground">{_ui("这版没有记录本镜素材")}</p>
+                : null}
+            </section>
+          ) : drawerTab === "shots" ? <WarehouseShotGroups
             key={`${activeStoryId}:${warehouseOpenRevision}`}
             leading={renderCards} storyId={activeStoryId ?? 0} focusedKeys={conversationFocus?.mediaKeys}
             {...grouped} error={grouped.error} groupId={activeGroupId}
@@ -1495,13 +1556,14 @@ export default function MaterialWarehousePanel({
               compact
               spacious={warehouseExpanded}
               currentShotLabel={shotLabel(currentShot ?? selectedShotNo)}
-              currentShotContext={{
+              currentShotContext={bookWarehouse ? undefined : {
                 imageUrl: currentMaterial?.currentImage?.imageUrl ?? currentShot?.imageUrl,
                 dialogue: currentShot?.dialogue,
                 action: currentShot?.action,
                 imagePrompt: currentShot?.imagePrompt || currentShot?.promptDraft,
               }}
-              currentStableShotId={currentStableShotId}
+              currentStableShotId={bookWarehouse ? undefined : currentStableShotId}
+              showCharacterPortraitHistory={Boolean(bookWarehouse)}
               onRequestImport={() => inputRef.current?.click()}
             />
             </>

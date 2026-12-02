@@ -12,6 +12,7 @@ export type BookModuleActions = {
   merge(ids: string[]): void;
   composeImage?(instruction?: string, ids?: string[]): Promise<void>;
   applyPicturePlan?(descriptions: string[], mode: "split" | "append", target: { moduleId?: string; shotNo?: number }): Promise<void>;
+  selectVideoFrame?(shotNo: number, sourceKey: string, ordinal: string): Promise<string | undefined>;
   resumeImageComposition?(task: import('@shared/bookModuleImageTask').BookModuleImageTask): Promise<void>;
   captureRewrite?(module: LayoutModuleContext): BookRewriteTarget | undefined;
   chapterDocument?: { body: string; blocks: import('./chapterBlockTree').WritingBlock[]; chapterId: string };

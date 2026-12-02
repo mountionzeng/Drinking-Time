@@ -14,7 +14,8 @@ import { BookModuleConvert, type ModuleConversion } from "./BookModuleConvert";
 import { readBookAudio } from "@shared/bookAudioBlock";
 import { BookMusicInsert } from "./BookMusicInsert";
 import { normalizeWritingColumns } from '@shared/bookWritingStyle';
-import { useBookMediaSession } from "./bookMediaSession";
+import { focusBookPictureChat, referenceBookPictureForEdit, useBookMediaSession } from "./bookMediaSession";
+import type { BookPictureChatSource } from "./BookFrameChip";
 import { bookBlockNumbers, chineseBookNumber } from "@shared/bookBlockNumbering";
 import { storySpineStore } from "@/features/storyAgent/spine/storySpine";
 import type { BookWritingStyle } from '@shared/bookWritingStyle';
@@ -49,14 +50,16 @@ import { PictureSourceLinks } from "./PictureSourceLinks";
 import { continuesShotHeading, insertShotPictureFields, shotParagraphs } from "./bookShotParagraph";
 import { readShotField } from "@shared/bookShotFormat";
 import { ShotSubtitlePreview } from "./ShotSubtitlePreview";
-import { selectedReading } from "../publishingDraft/readingTrialSelection";
-import { askProductionQuestion, bookActionReceipt, clearProductionQuestion, recordBookProductionTurn } from "./bookProductionChat";
+import { openReading, selectedBookVersion, selectedReading } from "../publishingDraft/readingTrialSelection";
+import { selectionContentFingerprint } from "@shared/selectionContext";
+import { askProductionQuestion, bookActionReceipt, clearProductionQuestion, recordBookProductionTurn, videoFrameOrdinal } from "./bookProductionChat";
 import { answeredSeconds, productionTurnHint, productionLabels, readProductionSeconds } from "@shared/bookShotProduction";
 import { motionTextPrefix, readMotionDraft } from "./bookShotMotion";
-import { numberedBookPictureSources, requestsSilentTrack, shotActionHeading, shotOutputLabels, shotOutputSource, type ShotOutput } from "@shared/bookShotActions";
+import { bookPictureSlots, numberedBookPictureSources, requestsSilentTrack, shotActionHeading, shotOutputLabels, shotOutputSource, type ShotOutput } from "@shared/bookShotActions";
 
 import { matchesPictureScene, revisePictureDescription, type PictureSelection } from "./savedPictureSource";
 import { ShotCueButton } from "./ShotCueButton";
+import { BookConfirmedShotVideoForShot } from "./BookConfirmedShotVideo";
 import { shotCueSourceKey } from "./savedShotCue";
 
 type Snapshot = TextPosition & { blocks: WritingBlock[] };
@@ -129,7 +132,7 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
   const questionOwner = useRef<string | null>(null);
   useEffect(() => () => clearProductionQuestion(formatScope), [formatScope]);
   const shotSeconds = (rows: WritingBlock[], id: string) => readProductionSeconds(rows.filter(b=>b.parentId===id).map(b=>b.text));
-  async function prepareShotVideo(shotId:string, prompt:string, durationSec:number, image:WritingBlock) {
+  async function prepareShotVideo(shotId:string, prompt:string, durationSec:number, image:Pick<WritingBlock,"id"|"text">) {
     const scope = mountedScope.current, request = ++pendingMotion.current;
     const latest = mediaLatest.current;
     if (!scope || latest.disabled || !latest.prepareMedia) return;
@@ -138,13 +141,35 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
     if (mountedScope.current !== scope || request !== pendingMotion.current || mediaLatest.current.disabled) return;
     const current = mediaLatest.current.blocks;
     if (readMotionDraft(current,shotId).values.map(s=>s.trim()).filter(Boolean).join("\n\n") !== prompt ||
-        shotSeconds(current,shotId) !== durationSec || !current.some(b=>b.parentId===shotId && b.id===image.id && b.text===image.text))
+        shotSeconds(current,shotId) !== durationSec || !current.some(b=>b.id===image.id && b.text===image.text) ||
+        !blockAncestors(current,image.id).includes(shotId))
       throw Error("本镜已变化，请重新选择。");
     motion.current={id:image.id,prompt,durationSec}; setSelectedModuleIds([]); setActiveId(image.id); setMediaSelection(n=>n+1);
+    return true;
   }
-  function produceShot(index:number,kind:ShotOutput,selectedImage?:string,fromSavedVersion=false,chatAction?:string) {
+  function videoFrameKey(rows: WritingBlock[], shotIndex: number) {
+    const { accountId, activeStoryId } = storySpineStore.getState();
+    return selectionContentFingerprint(JSON.stringify([accountId, activeStoryId, contextSource?.scope, contextSource?.chapterId,
+      selectedReading(accountId, activeStoryId), activeStoryId && selectedBookVersion(accountId, activeStoryId),
+      shotCueSourceKey(rows, shotIndex, "video")]));
+  }
+  async function selectVideoFrame(shotNo: number, sourceKey: string, ordinal: string) {
     const rows = mediaLatest.current.blocks;
-    const source=shotOutputSource(rows,index,kind,kind === "image" && !fromSavedVersion);
+    const numbers = bookBlockNumbers(writingStyleOf(rows), precedingShots);
+    const index = rows.findIndex(row => row.format === "shot" && numbers.get(row.id)?.shotNumber === shotNo);
+    if (index < 0 || videoFrameKey(rows, index) !== sourceKey) return "本镜内容已变化，请重新点视频标签选择起始图。";
+    const shot = rows[index];
+    const frames = shotOutputSource(rows, index, "video")?.images ?? [];
+    const frameIndex = frames.findIndex((_, i) => Number(ordinal) === i + 1 || ordinal === chineseBookNumber(i + 1));
+    if (frameIndex < 0) return;
+    const prompt = readMotionDraft(rows, shot.id).values.map(value => value.trim()).filter(Boolean).join("\n\n");
+    const seconds = shotSeconds(rows, shot.id);
+    if (!seconds || !await prepareShotVideo(shot.id, prompt, seconds, frames[frameIndex])) return "本镜已切换，请重新选择。";
+    return `第 ${String(shotNo).padStart(2, "0")} 镜已选第 ${frameIndex + 1} 张作起始画面，请核对视频报价。`;
+  }
+  function produceShot(index:number,kind:ShotOutput,selectedImage?:string,fromSavedVersion=false,chatAction?:string,initialDescription?:string) {
+    const rows = mediaLatest.current.blocks;
+    const source=shotOutputSource(rows,index,kind,kind === "image");
     if(!source || !contextSource || disabled || comparison)return;
     clearProductionQuestion(formatScope);
     questionOwner.current = source.owner.id;
@@ -161,8 +186,8 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
     const fingerprint = (items:WritingBlock[])=>JSON.stringify(items.filter(b=>b.id===ownerId || b.parentId===ownerId).map(b=>[b.id,b.text,b.videoRole]));
     const original = fingerprint(rows);
     const current = () => sameScope() && fingerprint(mediaLatest.current.blocks)===original;
-    const ask = (prompt:string, answer:(text:string)=>Promise<string>)=>{
-      askProductionQuestion({storyId,scope:formatScope ?? scope,current,answer},title+" · "+prompt,chatAction ?? "制作"+title+"的"+(kind==="sfx"||kind==="subtitle"?shotOutputLabels[kind].name:productionLabels[kind]));
+    const ask = (prompt:string, answer:(text:string)=>Promise<string>, frame?: {shotNo:number;sourceKey:string})=>{
+      askProductionQuestion({storyId,scope:formatScope ?? scope,current,answer,frame},title+" · "+prompt,chatAction ?? "制作"+title+"的"+(kind==="sfx"||kind==="subtitle"?shotOutputLabels[kind].name:productionLabels[kind]));
       window.dispatchEvent(new CustomEvent("dt:open-creation-chat",{detail:{focusComposer:true,preserveSelection:true}}));
     };
     const appendCue = async(label:string,value:string)=>{
@@ -201,22 +226,27 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
       if (seconds===undefined) { collect("duration","这段视频总共几秒？当前可制作 1–10 秒。");return; }
       if (!Number.isInteger(seconds) || seconds<1 || seconds>10) {toast.info("当前只支持 1–10 整秒，请在原文调整视频时长。");return;}
       const chosen = selectedImage ?? (bookImageUrl(rows[index].text) ? rows[index].id : undefined);
-      const image = chosen ? source.images.find(b=>b.id===chosen) : source.images.length===1 ? source.images[0] : undefined;
+      // An explicitly opened video block may reuse its own poster. The shot picker lists only placed stills.
+      const image = chosen ? source.images.find(b=>b.id===chosen) ?? (chosen===rows[index].id && bookImageUrl(rows[index].text) ? rows[index] : undefined)
+        : source.images.length===1 ? source.images[0] : undefined;
       if (!image) {
         const options = source.images;
+        const frame = options.length ? {shotNo, sourceKey:videoFrameKey(rows, rows.findIndex(row => row.id === ownerId))} : undefined;
         const question=options.length ? "本镜有 "+options.length+" 张图片。按正文顺序，用第几张做起始画面？" : "本镜还缺起始图。回复「先做画面」准备一张，或将已有图片插入本镜。";
         const choose=async(text:string):Promise<string>=>{
-          const result=text.match(/^(?:用|选)?第?\s*(\d+)\s*(?:张|幅)?[。！!]?$/u);
-          const choice=result && options[Number(result[1])-1];
+          const ordinal = videoFrameOrdinal(text);
+          if (frame && ordinal) {
+            const receipt = await selectVideoFrame(shotNo, frame.sourceKey, ordinal);
+            if (receipt) return receipt;
+          }
           const at=mediaLatest.current.blocks.findIndex(b=>b.id===ownerId);
-          if (choice) produceShot(at,"video",choice.id);
-          else if (/^(?:先做画面|先出图|生成图片)[。！!]?$/u.test(text)) produceShot(at,"image");
-          else ask(question,choose);
+          if (/^(?:先做画面|先出图|生成图片)[。！!]?$/u.test(text)) produceShot(at,"image");
+          else ask(question,choose,frame);
           return "";
         };
-        ask(question,choose);return;
+        ask(question,choose,frame);return;
       }
-      void prepareShotVideo(ownerId,prompt,seconds,image as WritingBlock).catch(error=>toast.error(error.message));
+      void prepareShotVideo(ownerId,prompt,seconds,image).catch(error=>toast.error(error.message));
       return;
     }
     if (kind === "image") {
@@ -250,14 +280,16 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
     }
     const parts=source.parts.map(({id,text})=>({id,text}));
     const linkPicture = kind === "image" && storyboard;
+    const slot = linkPicture && bookPictureSlots(rows,ownerId).find(p=>p.partIds.has(parts[0].id));
     const sceneLink = linkPicture ? (rows === blocks ? shotRelations :
       readEditorShots(rows, Number(contextSource.chapterId), showScenes, precedingShots)).find(s => s.moduleId === ownerId)?.link : undefined;
     if (chatAction && sameScope()) {
-      recordBookProductionTurn(storyId, chatAction, title + "的画面已打开，可以在渲染窗口核对描述和参考图。");
+      recordBookProductionTurn(storyId, chatAction, title + (slot ? "第 "+slot.number+" 张" : "") + "的画面已打开，可以在渲染窗口核对描述、提示词和参考图。");
     }
     setConversion({
       ...parts[0], kind, selectionId: rows[index].id, prompt: source.prompt, fromSavedVersion,
-      pictureFields: source.pictureFields,
+      pictureFields: source.pictureFields, initialDescription,
+      ...(slot ? {pictureModuleId:slot.moduleId} : {}),
       heading: _ui(shotOutputLabels[kind].name) + (shotActionHeading(source.label)?.detail ?? ""),
       ...(linkPicture ? { shotOwner: ownerId, precedingShots, sceneLink: sceneLink?.reason === "同一场景" ? sceneLink : undefined } : {}),
       ...(parts.length > 1 ? { parts } : {}),
@@ -280,6 +312,24 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
     return () => cancelAnimationFrame(frame);
   }, [latestReviewId, latestReviewBlock, textRange.root]);
   const [mediaSelection, setMediaSelection] = useState(0);
+  function editPictureInChat(source: BookPictureChatSource) {
+    if (!contextSource || !prepareMedia || disabled || comparison) return;
+    const block = blocks.find(item => item.id === source.blockId && bookImageUrl(item.text) === source.url);
+    if (block) {
+      motion.current = null;
+      setSelectedModuleIds([]);
+      setMediaSelection(value => value + 1);
+      setActiveId(block.id);
+      focusBookPictureChat(contextSource.storyId);
+    } else if (source.imageId) {
+      setActiveId(null);
+      try {
+        referenceBookPictureForEdit(contextSource.storyId, { imageId: source.imageId, imageUrl: source.url, label: "#" + source.imageId });
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : _ui("这张图片暂时无法加入对话"));
+      }
+    } else toast.info(_ui("书稿图片已变化，请重新选择。"));
+  }
   const module = useMemo(() => contextSource && blockBody(blocks) === value
     ? (selectedModuleIds.length > 1 ? bookSelectionContext(blocks, selectedModuleIds, contextSource) : bookBlockContext(blocks, activeId, contextSource)) : null,
     [blocks, activeId, selectedModuleIds, value, contextSource?.storyId, contextSource?.scope, contextSource?.chapterId]);
@@ -357,6 +407,7 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
       scope: contextSource.scope, storyId: contextSource.storyId,
       chapterId:Number(contextSource.chapterId),
       chapterDocument: { body: value, blocks, chapterId: contextSource.chapterId },
+      selectVideoFrame,
       composeImage: (instruction?: string, ids?: string[]) => composeLatest.current(instruction, ids),
       applyPicturePlan: async (descriptions: string[], mode: "split" | "append", target: { moduleId?: string; shotNo?: number }) => {
         assertCurrent();
@@ -454,8 +505,9 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
     const spine = storySpineStore.getState();
     const motionPrompt = motion.current?.id === block.id ? motion.current.prompt : undefined;
     const shotNumbers = bookBlockNumbers(writingStyleOf(blocks),precedingShots);
-    const shotNo = blockAncestors(blocks,block.id).map(id=>shotNumbers.get(id)?.shotNumber).find(n=>n !== undefined);
-    const owner = blocks.find(b=>b.id===block.parentId && b.format==="shot");
+    const ancestors = blockAncestors(blocks,block.id);
+    const owner = ancestors.map(id=>blocks.find(row=>row.id===id)).find(row=>row?.format==="shot");
+    const shotNo = owner && shotNumbers.get(owner.id)?.shotNumber;
     const durationSec = owner ? shotSeconds(blocks,owner.id) : undefined;
     const currentPrompt = owner && motionPrompt ? readMotionDraft(blocks,owner.id).values.map(s=>s.trim()).filter(Boolean).join("\n\n") : undefined;
     if (motionPrompt && (currentPrompt!==motionPrompt || durationSec!==motion.current?.durationSec)) {
@@ -505,13 +557,21 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
   useLayoutEffect(() => {
     if (!shotTarget || disabled || comparison) return;
     const index = blocks.findIndex(block => block.id === shotTarget.moduleId);
-    if (shotTarget.output && shotTarget.savedSourceKey && shotCueSourceKey(blocks, index, shotTarget.output) !== shotTarget.savedSourceKey) {
-      toast.info(_ui("这版的制作要求与工作稿已不同。请先在版本对比中核对要制作的内容。"));
+    if (shotTarget.editImageUrl) {
+      editPictureInChat({ blockId: shotTarget.moduleId, url: shotTarget.editImageUrl });
+      onShotFocused?.();
+      return;
+    }
+    const sourceKey = shotTarget.savedSourceKey ?? shotTarget.chatSourceKey;
+    if (shotTarget.output && sourceKey && shotCueSourceKey(blocks, index, shotTarget.output) !== sourceKey) {
+      const message = _ui("这版的制作要求与工作稿已不同。请先在版本对比中核对要制作的内容。");
+      if (shotTarget.chatAction && contextSource) recordBookProductionTurn(contextSource.storyId,shotTarget.chatAction,message);
+      else toast.info(message);
       onShotFocused?.();
       return;
     }
     if (index < 0) { onShotFocused?.(); return; }
-    if (shotTarget.output) { produceShot(index,shotTarget.output,undefined,Boolean(shotTarget.savedSourceKey),shotTarget.chatAction); onShotFocused?.(); return; }
+    if (shotTarget.output) { produceShot(index,shotTarget.output,undefined,Boolean(shotTarget.savedSourceKey),shotTarget.chatAction,shotTarget.initialDescription); onShotFocused?.(); return; }
     const open = new Set([...blockAncestors(blocks, shotTarget.moduleId), shotTarget.moduleId]);
     if (blocks.some(b => open.has(b.id) && b.collapsed)) {
       commit(blocks.map(b => open.has(b.id) ? { ...b, collapsed: false } : b), writingBlockOffset(blocks, index) + shotTarget.offset);
@@ -612,7 +672,10 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
         commit(next, writingBlockOffset(next, Math.min(index, next.length - 1)));
         return;
       }
-      if(event.key === 'Enter') { event.preventDefault(); const next = [...blocks]; next.splice(index+1,0,newWritingBlock('',block.parentId)); commit(next,writingBlockOffset(next,index+1)); }
+      if (event.key === " " && !comparison && !readBookImage(block.text)?.videoUrl) {
+        event.preventDefault();
+        editPictureInChat({ blockId: block.id, url: imageUrl });
+      } else if(event.key === 'Enter') { event.preventDefault(); const next = [...blocks]; next.splice(index+1,0,newWritingBlock('',block.parentId)); commit(next,writingBlockOffset(next,index+1)); }
     }} onClick={event => {
       if (disabled || (event.target as Element).closest('video')) return;
       event.currentTarget.focus({preventScroll:true});
@@ -621,6 +684,10 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
       setActiveId(block.id);
       const start = writingBlockOffset(blocks,index); selection.current = {start,end:start};
       window.dispatchEvent(new Event('dt:writing-selection-change'));
+      if (!comparison && !readBookImage(block.text)?.videoUrl && contextSource && prepareMedia) {
+        setSelectedModuleIds([]);
+        focusBookPictureChat(contextSource.storyId);
+      }
     }}><BookInlineImage text={block.text}/></div></BookPageOrImage>;
     const review = inlineReviews?.get(block.id);
     if (review) {
@@ -740,6 +807,8 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
       return <div className="h-full overflow-auto"><div data-book-prompt-preview={block.id} className="break-words px-1">
       {!joinedHeading && <ShotCueButton label={name} detail={heading.detail} output={heading.output}
         disabled={disabled || !hasShot || !prepareMedia || !contextSource} onClick={() => produceShot(index,heading.output)}/>}
+      {!joinedHeading && storyboard && heading.output === "video" && block.parentId && contextSource &&
+        <BookConfirmedShotVideoForShot moduleId={block.parentId} chapterId={Number(contextSource.chapterId)}/>}
       {heading.output==="image" && block.parentId && shotRelations.flatMap((shot,i)=>{
         const outgoing=shot.moduleId===block.parentId ? shot.link : undefined;
         const incoming=shot.link?.sourceId===block.parentId;
@@ -800,6 +869,7 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
         </article>
       </div>
     </div> : <BookBlockCanvas sourceStoryId={storyboard ? contextSource?.storyId : undefined} storyboard={storyboard} shotMenu={storyboard && contextSource && prepareMedia ? produceShot : undefined}
+      onEditPicture={contextSource && prepareMedia && !disabled ? editPictureInChat : undefined}
       onGenerateShotPicture={storyboard && contextSource && !comparison && !reviewMedia ? shotId => {
         try {
           const [picture] = addShotPictureFields(shotId, [""], "append");
@@ -859,6 +929,8 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
         }
         setConversion({ ...conversion, ...updated });
         await latest.prepareMedia(updated);
+        if (conversion.fromSavedVersion && mountedScope.current === contextSource.scope && rows.some((row,i) => row !== latest.blocks[i]))
+          openReading(storySpineStore.getState().accountId, contextSource.storyId, "");
       } : undefined}
       onPicturePlan={conversion.shotOwner && !comparison && !reviewMedia && !conversion.fromSavedVersion ? async descriptions => {
         if (mountedScope.current !== contextSource.scope) throw new Error("已切换文章。");
@@ -875,18 +947,42 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
         if(mountedScope.current !== contextSource.scope || latest.disabled || (conversion.parts ?? [conversion]).some(part=>latest.blocks.find(b=>b.id===part.id)?.text!==part.text))throw new Error('原模块已变化，请重新选择');
       };
       assertSource(); await mediaLatest.current.prepareMedia!(conversion.kind === 'image' ? conversion : undefined); assertSource();
-    }} onInsert={text=>{
+    }} onInsert={(text,onlyIfEmpty)=>{
       const latest=mediaLatest.current, parts=conversion.parts ?? [conversion];
       const index=latest.blocks.findLastIndex(b=>parts.some(part=>part.id===b.id));
       const image = readBookImage(text);
-      if (image && latest.blocks.some(block => readBookImage(block.text)?.url === image.url)) { setConversion(null); return; }
       if(latest.disabled || index<0 || parts.some(part=>latest.blocks.find(b=>b.id===part.id)?.text!==part.text))throw new Error('原模块已变化，结果仍保留，请重新选择插入位置');
+      const reportPicture = (message: string) => {
+        const report = bookActionReceipt(contextSource.storyId);
+        const shots = readEditorShots(latest.blocks, Number(contextSource.chapterId), showScenes, precedingShots);
+        const index = shots.findIndex(shot => shot.moduleId === conversion.shotOwner);
+        const next = index >= 0 ? shots[index + 1] : undefined;
+        const advice = next
+          ? `接下来可以打开第 ${String(bookBlockNumbers(writingStyleOf(latest.blocks), precedingShots).get(next.moduleId)?.shotNumber ?? (precedingShots ?? 0) + index + 2).padStart(2, "0")} 镜的画面描述。若这一镜的选图改变了人物、机位或动作，可以更新下一镜的描述和提示词。`
+          : "接下来可以核对前后画面，以及还有哪些图位待确认。";
+        void report(message + advice);
+      };
+      if (image && conversion.pictureModuleId && conversion.shotOwner) {
+        const slot = bookPictureSlots(latest.blocks,conversion.shotOwner).find(p=>p.moduleId===conversion.pictureModuleId);
+        if (!slot || !slot.partIds.has(conversion.id)) throw new Error('画面描述已变化，请重新选择。');
+        if (slot.placed) {
+          if (onlyIfEmpty) return;
+          const previous = readBookImage(slot.placed.text)!;
+          if (previous.url !== image.url) {
+            const at = latest.blocks.findIndex(b=>b.id===slot.placed!.id);
+            const next = latest.blocks.map((b,i)=>i===at ? {...b,text:bookImageText(image.url,undefined,previous.scale,previous.frame)} : b);
+            if (!commitLatest.current(next,writingBlockOffset(next,at),false)) throw new Error("无法插入当前稿件。");
+            reportPicture(`已替换本镜第 ${slot.number} 张画面。`);
+          }
+          setActiveId(slot.placed.id); setConversion(null); return;
+        }
+      } else if (image && latest.blocks.some(block => readBookImage(block.text)?.url === image.url)) { setConversion(null); return; }
       const current=latest.blocks[index], at=isHeading(current)?blockSubtreeEnd(latest.blocks,index):index+1;
       const container=current.format==='scene'||current.format==='shot';
       const added=newWritingBlock(text,container?current.id:current.parentId),next=[...latest.blocks.slice(0,at),added,...latest.blocks.slice(at)].map(b=>container&&b.id===current.id?{...b,collapsed:false}:b);
       if(blockBody(next).length>200000)throw new Error('文章过长，无法插入');
       if (!commitLatest.current(next,writingBlockOffset(next,at),false)) throw new Error("无法插入当前稿件。");
-      if (image) void bookActionReceipt(contextSource.storyId)("图片已插入稿件。可以看看它与前后画面是否连贯，需要补图时，告诉我想加在哪一镜。");
+      if (image) reportPicture("图片已插入稿件。");
       setActiveId(added.id);setConversion(null);
     }}/>}
     {contextSource && !comparison && <div className="flex flex-wrap items-center gap-3"><BookVideoStartButton storyId={contextSource.storyId} disabled={disabled} />{footerActions}<BookMusicInsert key={formatScope} storyId={contextSource.storyId} disabled={disabled} wholeBook={{ chapterId: Number(contextSource.chapterId), kind: blocks.some(block => block.format === "shot") ? "storyboard" : "text" }} prepare={prepareMedia} onInsert={text => {

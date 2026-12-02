@@ -152,15 +152,35 @@ export function storyMemoryMarkdown(
   const body = fields(bodyValue);
   const intent = fields(body.confirmedIntent);
   const decisions: string[] = [];
+  const aliases = new Map<string,string>();
+  const removed = new Set<string>();
   for (const character of rows(body.characters)) {
+    const name = line(character.name);
+    const otherNames = Array.isArray(character.aliases) ? character.aliases.map(line).filter(Boolean) : [];
+    if (character.bookArchived) {
+      for (const old of [name,...otherNames]) removed.add(old);
+      continue;
+    }
+    if (name && otherNames.length) {
+      for (const old of otherNames) aliases.set(old,name);
+      decisions.push("人物别名 · " + name + " · " + otherNames.join("、"));
+    }
+    const identity = character.identityImageId;
+    if (character.confirmedAt && line(character.name) && typeof identity === "number" && Number.isSafeInteger(identity) && identity > 0)
+      decisions.push("面部参考 · " + line(character.name) + " · 图片 #" + identity);
     const ref = fields(character.outfitReference).imageId;
     if (character.confirmedAt && line(character.name) && typeof ref === "number" && Number.isSafeInteger(ref) && ref > 0)
       decisions.push("装束参考 · " + line(character.name) + " · 图片 #" + ref + "（仅服装和配饰）");
   }
   if (body.visualAssets) {
-    for (const asset of normalizeStoryVisualAssets(body.visualAssets).assets) {
+    const portraits = new Set<string>();
+    const assets = normalizeStoryVisualAssets(body.visualAssets).assets;
+    for (const asset of [...assets].sort((a,b)=>Number(aliases.has(a.name))-Number(aliases.has(b.name)))) {
       const id = selectedCharacterPortrait(asset);
-      if (id) decisions.push("已采用人物造型 · " + asset.name + " · 参考图 #" + id);
+      const name = aliases.get(asset.name) ?? asset.name;
+      if (!id || removed.has(asset.name) || portraits.has(name)) continue;
+      portraits.add(name);
+      decisions.push("已采用人物造型 · " + name + " · 参考图 #" + id);
     }
   }
   const pending: string[] = [];

@@ -51,6 +51,16 @@ export function shotActionHeading(text: string) {
 }
 
 type Row = {id: string; text: string; format: string; parentId: string | null; videoRole?: string};
+/** The same stills, in manuscript order, that can be placed on this shot. */
+function shotStillFrames(rows: readonly Row[], shotId: string) {
+  const members = new Set<string>([shotId]);
+  return rows.filter(row => {
+    if (row.format === "shot" || !row.parentId || !members.has(row.parentId)) return false;
+    members.add(row.id);
+    const media = readBookImage(row.text);
+    return media && !media.videoUrl;
+  });
+}
 export type PictureDescriptionField = { id: string; start: number; value: string };
 
 /** A dedicated screen-text field may contain several sentences or physical lines. */
@@ -153,6 +163,33 @@ export function numberedBookPictureSources(rows: Row[], shotId: string) {
   return pictures;
 }
 
+export function bookPictureSlots(rows: Row[], shotId: string) {
+  const numbered = numberedBookPictureSources(rows, shotId);
+  const fields = numbered.length ? numbered : rows.flatMap((row, index) => {
+    if (row.parentId !== shotId || shotActionHeading(row.text)?.output !== "image") return [];
+    const source = shotOutputSource(rows, index, "image");
+    return source ? [source] : [];
+  }).map((source, index) => ({ ...source, number: index + 1 }));
+  return fields.map(field => {
+    const partIds = new Set([field.moduleId, ...field.parts.map(p => p.id)]);
+    const anchor = rows.findLastIndex(row => partIds.has(row.id));
+    let placed: typeof rows[number] | undefined;
+    for (const row of rows.slice(anchor + 1)) {
+      if (row.parentId !== shotId || shotActionHeading(row.text)) break;
+      const image = readBookImage(row.text);
+      if (image && !image.videoUrl) { placed=row; break; }
+    }
+    if (!placed && field.number===1 && !/[｜|]\s*第\s*1\s*张/u.test(field.label)) {
+      placed=rows.slice(0,rows.findIndex(row=>row.id===field.moduleId)).find(row=>{
+        const image=row.parentId===shotId && readBookImage(row.text);
+        return image && !image.videoUrl;
+      });
+    }
+    return { number: field.number, moduleId: field.moduleId, prompt: field.prompt, partIds, anchor, placed,
+      singleUnnumbered: !numbered.length && fields.length === 1 };
+  });
+}
+
 /** Prepare only what the author has described. Unspecified pictures stay blank for review. */
 export function bookPictureSplitRequest(text: string): string[] | null {
   const split = /(?:拆(?:成|为)|分(?:成|为))\s*([2-9两二三四五六七八九])\s*[张幅](?:图片|图|画面)/u.exec(text);
@@ -229,7 +266,7 @@ function readOutputSource(rows:Row[], index:number, kind:ShotOutput) {
     parts.push(...screen);
     if (screen.length) label="屏幕文字";
   }
-  const images = children.filter(r=>readBookImage(r.text));
+  const images = kind === "video" ? shotStillFrames(rows,owner.id) : children.filter(r=>readBookImage(r.text));
   const content = parts.map(p=>p.content).join("\n\n").trim();
   if ((kind === "narration" || (kind === "subtitle" && label !== "屏幕文字")) && !/第\s*\d+\s*秒/.test(label)) {
     const sound = children.flatMap(row => shotActionHeading(row.text)?.output === "sfx" ? [resolveShotAction(rows, rows.indexOf(row))] : []);

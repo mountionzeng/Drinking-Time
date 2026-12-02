@@ -1,4 +1,23 @@
 import { create } from "zustand";
+import { chatImageRefsStore } from "@/features/storyAgent/chatImageRefsStore";
+import type { ChatImageRef } from "@/features/storyAgent/chatImageRefs";
+
+export function focusBookPictureChat(storyId: number) {
+  window.dispatchEvent(new CustomEvent("dt:open-creation-chat", {
+    detail: { storyId, focusComposer: true, preserveSelection: true },
+  }));
+}
+
+export function referenceBookPictureForEdit(storyId: number, image: ChatImageRef) {
+  const basket = chatImageRefsStore.getState();
+  if (basket.storyId !== storyId || !basket.refs.some(ref => ref.imageId === image.imageId)) {
+    const rejected = basket.toggle(storyId, image);
+    if (rejected) throw new Error(rejected);
+  }
+  basket.promote(image.imageId);
+  useBookMediaSession.getState().setSession(null);
+  focusBookPictureChat(storyId);
+}
 export type BookMediaSession = {
   key: string;
   accountId: number | null;

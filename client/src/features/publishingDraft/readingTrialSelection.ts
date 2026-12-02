@@ -50,14 +50,15 @@ function subscribe(listener: () => void) {
   };
 }
 /** A saved manuscript is a read-only snapshot. The chat's editable trial stays separate. */
+export function selectedBookVersion(accountId: number | null | undefined, storyId: number) {
+  if (!accountId || typeof window === "undefined") return "";
+  const query = new URLSearchParams(window.location.search);
+  if (query.get("storyId") === String(storyId)) return query.get("bookVersion") ?? "";
+  try { return sessionStorage.getItem("dt.bookVersion." + accountId + "." + storyId) ?? ""; }
+  catch { return ""; }
+}
 export function useBookVersionSelection(accountId: number | null | undefined, storyId: number) {
-  return useSyncExternalStore(subscribe, () => {
-    if (!accountId) return "";
-    const query = new URLSearchParams(window.location.search);
-    if (query.get("storyId") === String(storyId)) return query.get("bookVersion") ?? "";
-    try { return sessionStorage.getItem("dt.bookVersion." + accountId + "." + storyId) ?? ""; }
-    catch { return ""; }
-  }, () => "");
+  return useSyncExternalStore(subscribe, () => selectedBookVersion(accountId, storyId), () => "");
 }
 export function useReadingSelection(
   accountId: number | null | undefined,
