@@ -125,6 +125,8 @@ it("stores attributed documents verbatim, quotes independent source-only writing
   const args = infer.mock.calls[0][0];
   expect(args.messages.at(-1).content).toBe(request);
   expect(args.messages[0].content).toContain("前一拍给到哪个动作、台词或停顿才结束");
+  expect(args.messages[0].content).toContain("【镜头切换提示词库】");
+  expect(args.messages[0].content).toContain("下一画面第一眼就能认出新重点");
   expect(JSON.parse(args.messages[1].content).本镜和相邻镜的已存说明).toMatchObject({
     currentShot: { action: "靠门的人欠身听完" },
     nextShot: { action: "门外两人抬着担架" },

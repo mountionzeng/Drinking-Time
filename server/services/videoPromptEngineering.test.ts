@@ -74,6 +74,12 @@ describe("videoPromptEngineering", () => {
     );
     expect(engineering.continuityIn).toContain("眼睛扫黑");
     expect(engineering.continuityOut).toContain("红色硬边切入下一镜");
+    expect(engineering.continuityOut).toContain("白纸从下方铺满画面");
+    expect(engineering.threeBeatMotion).toContain("空间完全撑开后收稳");
+    expect(engineering.threeBeatMotion).not.toContain("白纸");
+    expect(engineering.finalPrompt).not.toMatch(/白纸|眼睛扫黑|红色硬边切入下一镜/);
+    expect(compileMjVideoProviderPrompt(engineering)).not.toContain("白纸");
+    expect(compileViduSinglePrompt(engineering)).not.toContain("白纸");
     expect(engineering.threeBeatMotion).toContain("起势 0-25%");
     expect(engineering.threeBeatMotion).toContain("重心");
     expect(engineering.threeBeatMotion).toContain("环境才回应");

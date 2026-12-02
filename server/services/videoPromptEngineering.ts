@@ -10,7 +10,7 @@ import {
 } from "./videoMaterialProfile";
 
 export const VIDEO_PROMPT_ENGINEERING_VERSION =
-  "video-prompt-engineering/v2" as const;
+  "video-prompt-engineering/v3" as const;
 
 /** Single-image Vidu has a 2000-character limit. Omit repeated director scaffolding,
  * keep user requirements and visual constraints intact; adapter rejects overflow. */
@@ -67,6 +67,7 @@ export type VideoPromptEngineering = {
   threeBeatMotion: string;
   cameraPlan: string;
   continuityOut: string;
+  clipEnding: string;
   preservationPlan: string;
   materialLock: string;
   visualContinuity: string;
@@ -144,7 +145,7 @@ function cameraRig(cameraText: string): string {
   if (/推|拉|后撤|dolly|slider|zoom/i.test(cameraText)) {
     return "短滑轨或小型摄影车，以真实位移完成推进或后撤，不用数码缩放冒充运镜";
   }
-  return "锁定三脚架为基准，只在主体或道具动作发生后做一次有动机的摄影机响应";
+  return "锁定三脚架，保留既定构图与机位";
 }
 
 function fingerprint(finalPrompt: string): string {
@@ -184,7 +185,7 @@ export function compileVideoPromptEngineering(
   const next = input.nextShot ?? {};
   const fallbackDirection = first(
     [input.draftPrompt, input.fallbackPrompt],
-    "保持锁定画面，只做自然呼吸和一次有动机的摄影机响应"
+    "保持锁定画面与已经确认的主体、道具和空间状态"
   );
   const userRequirement = clean(current.videoPrompt, 1_200) || fallbackDirection;
   const editorIntent = join(
@@ -198,8 +199,6 @@ export function compileVideoPromptEngineering(
       labeled("摄影机路径", current.cameraPath),
       labeled("开始画面", current.videoStart),
       labeled("结束画面", current.videoEnd),
-      labeled("进入关系", current.transitionIn),
-      labeled("退出关系", current.transitionOut),
     ],
     fallbackDirection
   );
@@ -207,15 +206,16 @@ export function compileVideoPromptEngineering(
   const clipPacing = clean(current.emotionPacing?.split("\n").filter(line =>
     !/切镜|切换|硬切|切到|切回|就切|再切|跨镜|下一镜|上一镜|\b(?:cut|transition)\b/iu.test(line)
   ).join(" "), 240);
+  const clipBeat = join(
+    [current.intent, input.subtitle, current.dialogue],
+    "让这一镜的动作服务当前叙事节拍，不把台词直接画进画面"
+  );
   const narrativeBeat = join(
-    [
-      current.intent,
-      input.subtitle,
-      current.dialogue,
+    [clipBeat,
       labeled("作品情绪走势", emotionPacing),
       labeled("两条视频之间的剪辑意图，仅作当前片段收束参考", current.transitionIntent),
     ],
-    "让这一镜的动作服务当前叙事节拍，不把台词直接画进画面"
+    clipBeat
   );
   const continuityIn = join(
     [
@@ -238,17 +238,22 @@ export function compileVideoPromptEngineering(
     "动作与摄影机共同减速，在可直接剪入下一镜的构图和动势上停住"
   );
   const startState = clean(current.videoStart) || "锁住首帧构图";
+  const clipEnding = clean(current.videoEnd) || "在当前画面内收住，保持已确认的动作和空间关系";
+  const hasSubjectAction = Boolean(values(current.action, current.performance, current.subjectPath).length);
   const action = join(
     [current.action, current.performance, current.subjectPath],
-    editorIntent
+    userRequirement
   );
   const response = clean(current.environmentMotion)
     ? `主体发生接触或完成发力后，环境才回应：${clean(current.environmentMotion)}`
-    : "主体发生接触或完成发力后，只有用户明确点名的可见元素才允许回应，其余物体保持固定";
+    : "环境和道具保持已确认的状态";
+  const openingBeat = hasSubjectAction
+    ? `${startState}；有动作需要起势时按原有视线、呼吸和重心顺序展开`
+    : startState;
   const threeBeatMotion = [
-    `起势 0-25%：${startState}；先由视线、呼吸和重心建立动作意图，四肢不独立漂浮`,
+    `起势 0-25%：${openingBeat}`,
     `发展 25-75%：${action}；${response}`,
-    `收束 75-100%：${continuityOut}`,
+    `收束 75-100%：${clipEnding}`,
   ].join("；");
   const explicitCamera = join(
     [
@@ -263,8 +268,8 @@ export function compileVideoPromptEngineering(
   );
   const rig = cameraRig(explicitCamera);
   const cameraPlan = explicitCamera
-    ? `${rig}；执行：${explicitCamera}；摄影机由主体或道具动作触发，稍后响应，不无目的漂移`
-    : `${rig}；人物动作先发生，摄影机稍后响应，并与人物同时收稳`;
+    ? `${rig}；执行：${explicitCamera}；只执行本镜已指定的机位或路径变化`
+    : rig;
   const preservationPlan =
     "锁定首尾帧中的人物、脸、发型、服装、道具数量和位置、空间几何、构图、光线、色彩、材质、纹理、笔触与边缘；未被用户明确要求的内容不得变化";
   const materialLock = compileVideoMaterialLock({
@@ -292,6 +297,7 @@ export function compileVideoPromptEngineering(
     "不新增、删除、复制或替换人物和物体；不生成字幕、可读文字、UI、水印；不做无因果的漂移、缩放或肢体变形"
   );
   const cueCode = clean(input.cueCode) || `SH${String(input.shotNo).padStart(2, "0")}`;
+  const selectedReferences = values(input.previousReferenceNote, input.nextReferenceNote);
   const deterministicPrompt = withVideoVisualFidelity(
     [
       materialLock,
@@ -301,11 +307,15 @@ export function compileVideoPromptEngineering(
       `Visual continuity: ${visualContinuity}`,
       `Causal three-beat motion: ${threeBeatMotion}`,
       `Camera plan: ${cameraPlan}`,
-      `Continuity in: ${continuityIn}`,
-      `Continuity out: ${continuityOut}`,
+      `Clip opening: ${startState}`,
+      `Clip ending: ${clipEnding}`,
+      ...(selectedReferences.length ? [
+        "User-selected continuity references are boundary guidance only. Keep this clip in its own source scene.",
+        ...selectedReferences,
+      ] : []),
       `Sound/pacing cue only; do not visualize sound: ${soundRhythm}`,
       `Negative constraints: ${negativeConstraints}`,
-      `Shot ${cueCode}. Narrative beat: ${narrativeBeat}`,
+      `Shot ${cueCode}. Narrative beat: ${join([clipBeat, clipPacing], clipBeat)}`,
     ].join("\n")
   );
   return {
@@ -319,6 +329,7 @@ export function compileVideoPromptEngineering(
     threeBeatMotion,
     cameraPlan,
     continuityOut,
+    clipEnding,
     preservationPlan,
     materialLock,
     visualContinuity,
@@ -354,7 +365,7 @@ export function finalizeVideoPromptEngineering(
               `Latest user video requirement: ${engineering.userRequirement}`,
               authored,
               `Editor hard constraints that must remain: ${engineering.editorHardConstraints}`,
-              `Continuity exit that must remain: ${engineering.continuityOut}`,
+              `Clip ending: ${engineering.clipEnding}`,
             ].join("\n")
           )
         : engineering.deterministicPrompt;
@@ -381,7 +392,7 @@ export function compileMjVideoProviderPrompt(
         line !== VIDEO_VISUAL_FIDELITY_CLAUSE_EN &&
         !/^Latest user video requirement:/i.test(line) &&
         !/^Editor hard constraints/i.test(line) &&
-        !/^Continuity exit/i.test(line)
+        !/^Clip ending:/i.test(line)
     )
     .join(" ")
     .replace(/\s+/g, " ")
@@ -398,7 +409,7 @@ export function compileMjVideoProviderPrompt(
     directedMotion ? `MOTION: ${directedMotion}` : "",
   ].filter(Boolean);
   let prompt = parts.join("\n");
-  const exit = clipAtBoundary(engineering.continuityOut, 72);
+  const exit = clipAtBoundary(engineering.clipEnding, 72);
   if (exit && prompt.length + exit.length + 7 <= maxLength) {
     prompt += `\nEXIT: ${exit}`;
   }

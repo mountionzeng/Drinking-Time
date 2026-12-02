@@ -7,6 +7,7 @@ import type {
   ShotDirectorResult,
 } from "../../shared/shotDirector";
 import { parseStartEndVideoConfig } from "../../shared/startEndVideo";
+import { SHOT_TRANSITION_LIBRARY } from "../../shared/shotTransitionLibrary";
 import {
   normalizeShotIdentity,
   shotIdentityFromShot,
@@ -68,11 +69,18 @@ function contextValue(
   return typeof value === "string" ? value.trim() : "";
 }
 
+function hasFixedCamera(current?: VideoPromptShotContext): boolean {
+  return [contextValue(current, "cameraMove"), contextValue(current, "cameraPath")].some(value =>
+    /^(?:(?:全程|保持|继续)\s*)?(?:固定机位|固定镜头|机位固定|锁定机位|镜头不动|fixed camera|locked.off)/iu.test(value)
+  );
+}
+
 function heuristicCameraRig(current?: VideoPromptShotContext): string {
   const movement = [
     contextValue(current, "cameraMove"),
     contextValue(current, "cameraPath"),
   ].join(" ");
+  if (hasFixedCamera(current)) return "用锁定的机位保留既定构图，节拍由已有动作或停留承担。";
   if (/手持|handheld|肩扛|shoulder/i.test(movement)) {
     return "受控手持或轻型肩扛：只保留低频、低幅度的呼吸感位移，水平线基本稳定；人物动作起势后再轻微响应，并在结束画面前收稳。";
   }
@@ -88,23 +96,20 @@ function heuristicCameraRig(current?: VideoPromptShotContext): string {
   if (/推|拉|dolly|slider|zoom/i.test(movement)) {
     return "短滑轨或小型摄影车：使用真实的前后位移产生视差，不用数码缩放冒充运镜，起止都做缓入缓出。";
   }
-  return "锁定三脚架为基准；只有人物动作需要强调时才加入一次短滑轨或云台响应，不做持续漂移。";
+  return "锁定三脚架，以已有构图为准。等有明确的运镜需要再设计机位变化。";
 }
 
-function heuristicMotionTimeline(
-  current?: VideoPromptShotContext,
-  next?: VideoPromptShotContext
-): string {
+function heuristicMotionTimeline(current?: VideoPromptShotContext): string {
   const start = contextValue(current, "videoStart") || "锁住首帧构图";
   const action =
     contextValue(current, "action") ||
     contextValue(current, "subjectPath") ||
-    "主体完成一个最小、可见且符合物理的动作";
+    "保留已知的主体状态与画面关系";
   const end =
     contextValue(current, "videoEnd") ||
-    contextValue(next, "videoStart") ||
-    "动作与摄影机同时减速，在可接下一镜的状态停住";
-  return `起势 0-25%：${start}；中段 25-75%：${action}，摄影机只在动作产生后作一次有动机的响应；收束 75-100%：${end}。`;
+    "在当前画面和空间里收住";
+  const camera = hasFixedCamera(current) ? "机位和构图保持" : "只执行已确认的运镜";
+  return `起势 0-25%：${start}；中段 25-75%：${action}，${camera}；收束 75-100%：${end}。`;
 }
 
 function heuristicAnalysis(input: {
@@ -117,8 +122,10 @@ function heuristicAnalysis(input: {
   const next = input.next;
   const currentSubject = contextValue(current, "subject") || "当前主体";
   const currentAction = contextValue(current, "action");
-  const currentLocation = contextValue(current, "timeLight");
-  const previousLocation = contextValue(previous, "timeLight");
+  const currentLocation = contextValue(current, "location");
+  const previousLocation = contextValue(previous, "location");
+  const currentTimeLight = contextValue(current, "timeLight");
+  const previousTimeLight = contextValue(previous, "timeLight");
   const risks: ShotContinuityRisk[] = [];
   if (
     contextValue(previous, "shotType") &&
@@ -132,21 +139,20 @@ function heuristicAnalysis(input: {
     });
   }
   if (
-    previousLocation &&
-    currentLocation &&
-    previousLocation !== currentLocation &&
+    ((previousLocation && currentLocation && previousLocation !== currentLocation) ||
+      (previousTimeLight && currentTimeLight && previousTimeLight !== currentTimeLight)) &&
     !contextValue(current, "transitionIn")
   ) {
     risks.push({
       kind: "space",
       detail:
-        "相邻镜头的光线或空间描述变化明显，需要建立镜头或声音桥交代位置变化。",
+        "相邻镜头的时间、光线或空间描述不同。核对观众能否从现有方位或声源理解这次变化。",
     });
   }
   if (!currentAction) {
     risks.push({
       kind: "action",
-      detail: "当前镜头尚未写明可执行动作，图生视频容易只产生无目的漂移。",
+      detail: "当前镜头没有指定动作。可以用停留承担节拍，有依据再加入画内动作。",
     });
   }
   if (risks.length === 0) {
@@ -165,9 +171,9 @@ function heuristicAnalysis(input: {
     contextValue(current, "transitionIntent") ||
     contextValue(current, "transitionIn") ||
     contextValue(current, "transitionOut") ||
-    (risks.some(risk => risk.kind === "jump-cut")
-      ? "用动作匹配或遮挡切避开同机位跳切"
-      : "保持动作方向后硬切，让节奏承担转场");
+    (hasFixedCamera(current)
+      ? `可先保留${SHOT_TRANSITION_LIBRARY.hold.name}。结合相邻画面再判断切点和观众需要看见的变化。`
+      : "切法与切点待核对。先确定当前画面停在什么状态、下一画面要揭示什么。");
 
   return {
     visualSummary: `当前缺少可供视觉模型读取的首尾帧，先依据镜头表分析 ${currentSubject}。`,
@@ -207,15 +213,16 @@ function heuristicAnalysis(input: {
     subjectMotion:
       contextValue(current, "subjectPath") ||
       contextValue(current, "action") ||
-      "Keep the visible subject still with only natural breathing.",
+      "Keep the visible subject and its position still.",
     cameraMotion:
       contextValue(current, "cameraPath") ||
       contextValue(current, "cameraMove") ||
-      "Hold a stable frame with one restrained, motivated move.",
+      "Hold a stable frame until there is a specific reason to move.",
     cameraRig: heuristicCameraRig(current),
-    motionTimeline: heuristicMotionTimeline(current, next),
-    cameraSubjectCoordination:
-      "人物动作承担叙事，摄影机稍后响应；除非镜头文字明确要求冲突感，镜头不与人物同时突然起动，也不在人物停下后继续无目的漂移。",
+    motionTimeline: heuristicMotionTimeline(current),
+    cameraSubjectCoordination: hasFixedCamera(current)
+      ? "摄影机保持固定，已确认的人物动作和停留承担节拍。"
+      : "人物动作承担叙事。摄影机按已确认的动作和机位变化响应。",
     preservationConstraints: VIDEO_VISUAL_FIDELITY_CLAUSE_ZH,
     risks,
     recommendedMotion: /快速|冲|跑|甩|剧烈|rapid|fast/i.test(
@@ -423,6 +430,9 @@ export async function analyzeShotVideoDirection(
     });
   }
   const analysis = mergeAnalysis(directed.analysis, fallbackAnalysis);
+  const existingTransition = string(currentShot.transitionIntent);
+  const transitionIn = string(currentShot.transitionIn);
+  const transitionOut = string(currentShot.transitionOut);
   const lockedFramePreview = (
     role: "current-start" | "current-end",
     asset: typeof lockedStartFrame
@@ -468,9 +478,11 @@ export async function analyzeShotVideoDirection(
       videoEnd:
         string(currentShot.videoEnd) ||
         `${string(currentShot.action) || "动作"}完成后停在可接下一镜的状态。`,
-      transitionIn: analysis.transitionStrategy,
-      transitionOut: string(currentShot.transitionOut) || analysis.continuity,
-      transitionIntent: analysis.transitionStrategy,
+      ...(transitionIn ? { transitionIn } : {}),
+      ...(transitionOut ? { transitionOut } : {}),
+      ...(directed.analysis?.transitionStrategy || existingTransition
+        ? { transitionIntent: analysis.transitionStrategy }
+        : {}),
       videoPrompt: directed.prompt,
       negativePrompt: [
         string(currentShot.negativePrompt),

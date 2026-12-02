@@ -129,9 +129,11 @@ describe("directVideoPrompt", () => {
     expect(result.prompt).toContain("身体微微前倾，手搭在膝盖上");
     expect(result.engineering.source).toBe("vision-directed");
     expect(result.engineering.continuityOut).toContain("房间随时间变暗");
+    expect(result.prompt).not.toContain("房间随时间变暗");
     expect(result.prompt.split(/\s+/).length).toBeLessThanOrEqual(260);
     expect(result.analysis?.narrativeIntent).toContain("平静陈述");
     expect(result.analysis?.subjectPosition).toContain("右侧三分之一");
+    expect(result.analysis?.transitionStrategy).toBe("用视线匹配接到下一镜。");
     expect(result.analysis?.cameraRig).toContain("短滑轨");
     expect(result.analysis?.motionTimeline).toContain("最后 25%");
     expect(result.analysis?.risks[0]?.kind).toBe("look");
@@ -148,6 +150,9 @@ describe("directVideoPrompt", () => {
     expect(init.headers.authorization).toBe("Bearer test-next-key");
     const body = JSON.parse(String(init.body));
     expect(body.model).toBe("qwen3-vl-plus");
+    expect(body.messages[0].content).toContain("【镜头切换提示词库】");
+    expect(body.messages[0].content).toContain("目标处于合理的视线、方向与距离");
+    expect(body.messages[0].content).toContain("相邻两条视频之间的剪辑");
     // qwen3-vl-plus 走 max_tokens 档位——按真实网关验证过：两个字段名网关
     // 都接受，选 max_tokens 匹配 Qwen 生态原生约定；旧手写客户端曾硬编码
     // max_completion_tokens，只是没触发网关的宽容处理。
@@ -335,7 +340,7 @@ describe("directVideoPrompt", () => {
 
     expect(result.source).toBe("deterministic-fallback");
     expect(result.prompt).toContain("Editor hard constraints");
-    expect(result.engineering.version).toBe("video-prompt-engineering/v2");
+    expect(result.engineering.version).toBe("video-prompt-engineering/v3");
     expect(result.fallbackReason).toBe(
       "OpenAI Next / 302 视频提示词通道未配置"
     );

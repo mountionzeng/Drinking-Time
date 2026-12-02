@@ -1,11 +1,14 @@
+import { SHOT_TRANSITION_PROMPT } from "../../shared/shotTransitionLibrary";
+
 export const STORY_FRAME_VISUAL_DIRECTION =
   "按给出的叙事节拍选择当前静帧的动作阶段和第一眼的视觉重心。画清该时刻可见的人物身份、相对位置、距离、视线、空间、道具与光线；为后一拍留出的信息只作取景依据，不画进这一帧。";
 
 export const STORY_FRAME_TRANSITION_DIRECTION = [
   "【先定观众经历，再定相邻画面】以全段情绪走势为准。分开有出处的事件与物理条件、当事人的选择和自述心理、选择当下或后来产生的影响；保留作者原话、时间差与未知处，别把故事人物的内心或系统猜测当成事实。",
-  "出图之前先确定观众在前一画面注意什么，在后一画面何时知道什么，以及前一拍给到哪个动作、台词或停顿才结束。根据叙事需要选原构图停留、随人物视线揭示、直接切换或用声音承接；无须每一拍都动或切。",
+  "出图之前先确定观众在前一画面注意什么，在后一画面何时知道什么，以及前一拍给到哪个动作、台词或停顿才结束。",
   STORY_FRAME_VISUAL_DIRECTION,
   "让前后画面需要延续的条件接得上。跨镜切点、停留时长和为什么切写在视频说明；画面提示只写该张可见的内容。相邻两张图也可以同属一镜，保留它们各自的构图和开始揭示的时刻。",
+  SHOT_TRANSITION_PROMPT,
 ].join("\n");
 
 /** Shared narrative guidance; no extra inference or generated story facts. */

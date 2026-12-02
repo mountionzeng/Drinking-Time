@@ -82,6 +82,8 @@ describe("analyzeShotVideoDirection", () => {
     expect(result.analysis.narrativeIntent).toContain("开始看见自己");
     expect(result.analysis.actionContinuity).toContain("视线停在画面左下方");
     expect(result.analysis.shotScaleChange).toBe("近景 → 近景 → 远景");
+    expect(result.analysis.transitionStrategy).toBe("动作匹配");
+    expect(result.suggestedFields.transitionIn).toBe("动作匹配");
     expect(result.analysis.cameraRig).toContain("短滑轨");
     expect(result.analysis.motionTimeline).toContain("起势 0-25%");
     expect(result.analysis.cameraSubjectCoordination).toContain("人物动作");
@@ -92,5 +94,33 @@ describe("analyzeShotVideoDirection", () => {
       "object count and placement"
     );
     expect(result.suggestedFields.videoPrompt).toBeTruthy();
+  });
+
+  it("can hold the current view without inventing a cut or importing the next location", async () => {
+    const story = await createStory({
+      userId: 1,
+      projectId: null,
+      title: "屋里与门外",
+      body: { shots: [
+        { stableShotId: "room", shotNo: 1, location: "屋内桌边", cameraMove: "固定机位", action: "靠门的干部欠身听" },
+        { stableShotId: "street", shotNo: 2, location: "门外", videoStart: "门外的人抬着担架" },
+      ] },
+    });
+
+    const result = await analyzeShotVideoDirection({
+      storyId: story.id, shotNo: 1, stableShotId: "room", draftPrompt: "保持固定机位",
+    }, 1);
+
+    expect(result.source).toBe("deterministic-fallback");
+    expect(result.analysis.transitionStrategy).toContain("原构图停留");
+    expect(result.analysis.transitionStrategy).not.toContain("硬切");
+    expect(result.analysis.motionTimeline).toContain("机位和构图保持");
+    expect(result.analysis.motionTimeline).not.toContain("担架");
+    expect(result.suggestedFields).not.toHaveProperty("transitionIntent");
+    expect(result.suggestedFields).not.toHaveProperty("transitionIn");
+    expect(result.suggestedFields).not.toHaveProperty("transitionOut");
+    expect(result.prompt).not.toContain("担架");
+    expect(result.prompt).toContain("锁定三脚架，保留既定构图与机位");
+    expect(result.prompt).not.toContain("摄影机稍后响应");
   });
 });

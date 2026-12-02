@@ -291,6 +291,7 @@
       "owners": [
         "shared/emotionTaxonomy.ts",
         "shared/creationEmotion.ts",
+        "shared/shotTransitionLibrary.ts",
         "shared/bookShotFormat.ts",
         "shared/bookShotActions.ts",
         "shared/bookShotDocument.ts",
@@ -298,6 +299,7 @@
         "server/services/storyVisualNarrative.ts",
         "server/services/imagePromptDirector.ts",
         "server/services/videoShotContext.ts",
+        "server/services/shotVideoDirection.ts",
         "server/services/videoPromptEngineering.ts",
         "server/services/bookWorkflow.ts",
         "server/services/creationEmotion.ts",
@@ -321,6 +323,8 @@
         "server/services/shotTextTrials.test.ts",
         "server/services/imagePromptDirector.test.ts",
         "server/services/videoPromptEngineering.test.ts",
+        "server/services/shotVideoDirection.test.ts",
+        "server/services/videoPromptDirector.test.ts",
         "server/services/writingCompanion.test.ts",
         "server/services/creationEmotion.test.ts",
         "server/services/textDraftHistory.test.ts",
@@ -359,6 +363,7 @@
         "无来源旧媒体标记untracked，不倒推情绪版本；无镜头身份的候选可能无法发现后来新增的本镜覆盖。"
       ],
       "history": [
+        {"date":"2026-12-02","kind":"feature","summary":"分镜、镜头试稿和视频导演共用九条切换手法。每条带叙事用途、切或停的依据、前后帧要求和成立条件。缺证据时允许先保留构图，切点留待核对。后镜场景用于导演衔接，当前片段提示词使用自身的起止状态。"},
         {"date":"2026-12-02","kind":"feature","summary":"镜头试稿和出图导演按事实、选择和影响安排静帧的揭示时刻；视频导演读取已保存的作品、章节和本镜情绪及切换意图，区分片段内部动作与两段间剪辑。网页聊天根据历史跳过已问内容。最新本镜更正、相邻镜作用域和未回答追问以服务回归验证；真实成图与成片仍待验收。"},
         {"date":"2026-11-27","kind":"feature","summary":"分镜制作单可免费试排作品情绪，再由作者保存。新分镜、单镜写稿和试改使用已存意图，画面、视频、音效、音乐各自读取本镜要求。旧稿的定格、依次标注和开口时间分流；书页视频可选情绪运镜建议，音效读取本轨。未实付生成或线上部署。"},
         {"date": "2026-11-25", "kind": "feature", "summary": "网页聊天与书页伴写从第一轮区分讲述者、处境、决定和自述感受。"},

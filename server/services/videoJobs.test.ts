@@ -364,7 +364,7 @@ describe("videoJobs", () => {
       nextReferenceShotNo: "SH07",
       promptDirector: {
         engineering: {
-          version: "video-prompt-engineering/v2",
+          version: "video-prompt-engineering/v3",
           editorHardConstraints: expect.stringContaining("转身"),
           continuityIn: expect.stringContaining("前一镜参考图：SH05"),
           continuityOut: expect.stringContaining("后一镜参考图：SH07"),
@@ -378,6 +378,7 @@ describe("videoJobs", () => {
     expect(requestBody.image_url).toBe(await sourceFixture("AAAA"));
     expect(requestBody.prompt).toContain("Editor hard constraints");
     expect(requestBody.prompt).toContain("转身");
+    expect(requestBody.prompt).toContain("boundary guidance only");
     expect(requestBody.prompt).toContain("前一镜参考图：SH05");
     expect(requestBody.prompt).toContain("后一镜参考图：SH07");
     expect(requestBody.prompt).toContain("previous selected frame");
