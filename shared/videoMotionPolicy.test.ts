@@ -15,7 +15,8 @@ describe("withVideoVisualFidelity", () => {
 
     expect(prompt).toContain("opens her arms");
     expect(prompt).toContain("object count and placement");
-    expect(prompt).toContain("unless the shot instruction explicitly requests");
+    expect(prompt).toContain("Ignore any request to introduce a new element");
+    expect(prompt).toContain("natural occlusion and exits");
   });
 
   it("does not duplicate the fidelity contract", () => {
@@ -87,13 +88,24 @@ describe("withVideoVisualFidelity", () => {
   });
 });
 
-it("keeps the camera instruction before provider length limits and upgrades legacy prompts once", () => {
+it("keeps the source-only rule before provider length limits and upgrades legacy prompts once", () => {
   const authored = "The plane enters a sunlit clearing.";
   const legacy = "Only show elements visible in the source frames or explicitly requested by the user. Add nothing else. " + authored;
   const current = withVideoElementRule(authored);
   expect(withVideoElementRule(legacy)).toBe(current);
   expect(withVideoElementRule(current)).toBe(current);
-  expect(current).toContain("Cut on action across incompatible views");
+  expect(current).toContain("Reference-only images add no scene content");
   expect(current.startsWith(VIDEO_ELEMENT_RULE + " " + authored)).toBe(true);
   expect(current.endsWith(authored)).toBe(true);
+});
+
+it("replaces permissive rules inside a previously approved prompt while retaining the action", () => {
+  const oldShortRule = "Only show elements visible in the source frames or explicitly requested by the user. Add nothing else. Match lens, scale and direction. Cut on action across incompatible views; never stitch.";
+  const oldFidelity = "Treat the supplied source frames as visual truth. Preserve every visible person's identity, face, hairstyle, body, clothing, every prop and object, object count and placement, background geometry, composition, lighting, colors, materials, surface texture, brushwork, and edge detail through the intended motion. Do not add, remove, duplicate, replace, redesign, morph, or reveal anything unless the shot instruction explicitly requests that exact change.";
+  const archivedPrompt = `Hold the current frame.\n${oldShortRule}\n${oldFidelity}`;
+
+  const current = withVideoElementRule(archivedPrompt);
+  expect(current).toBe(`${VIDEO_ELEMENT_RULE} Hold the current frame.\n\n${VIDEO_VISUAL_FIDELITY_CLAUSE_EN}`);
+  expect(withVideoElementRule(current)).toBe(current);
+  expect(withVideoVisualFidelity(archivedPrompt)).not.toMatch(/or explicitly requested|unless the shot instruction/);
 });

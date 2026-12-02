@@ -271,7 +271,7 @@ export function compileVideoPromptEngineering(
     ? `${rig}；执行：${explicitCamera}；只执行本镜已指定的机位或路径变化`
     : rig;
   const preservationPlan =
-    "锁定首尾帧中的人物、脸、发型、服装、道具数量和位置、空间几何、构图、光线、色彩、材质、纹理、笔触与边缘；未被用户明确要求的内容不得变化";
+    "沿用当前片段实际源帧的人物、动物、道具、场景和特效。只变已有元素的动作、姿态、位置或状态，保持身份、数量、空间结构、材质和画风。";
   const materialLock = compileVideoMaterialLock({
     materialTexture: clean(current.materialTexture),
   });

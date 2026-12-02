@@ -270,6 +270,7 @@ describe("render profile contracts (mock fetch, request body snapshot)", () => {
     const [request] = providerCalls(calls);
     const payload = request.body as { prompt: string };
     expect(payload.prompt.startsWith(VIDEO_ELEMENT_RULE + " One paper plane.")).toBe(true);
+    expect(payload.prompt).toContain("Add nothing, even if asked");
     expect(payload.prompt.length).toBeLessThanOrEqual(500);
   });
 
@@ -288,11 +289,12 @@ describe("render profile contracts (mock fetch, request body snapshot)", () => {
     const { calls, fetcher } = capturingFetch();
     vi.stubGlobal("fetch", fetcher);
     await expect(submitRender("video.vidu-q2-turbo-start-end", { spec: {
-      prompt: "door opens", firstImageUrl: "https://cdn.example/a.png", lastImageUrl: "https://cdn.example/b.png",
+      prompt: "Only show elements visible in the source frames or explicitly requested by the user. Add nothing else. door opens", firstImageUrl: "https://cdn.example/a.png", lastImageUrl: "https://cdn.example/b.png",
       durationSec: 2, resolution: "720p", movementAmplitude: "auto",
     } })).rejects.toThrow();
     const submit = providerCalls(calls);
     expect(submit).toHaveLength(1);
+    expect((submit[0].body as { prompt: string }).prompt).toBe(`${VIDEO_ELEMENT_RULE} door opens`);
     expect(submit[0]).toMatchSnapshot();
   });
 

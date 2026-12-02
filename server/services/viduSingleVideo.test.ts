@@ -4,6 +4,7 @@ import { submitViduSingleVideo } from "./viduSingleVideo";
 import { submitShotVideo, refreshShotVideoTask, getShotVideoProviderStatus } from "./videoGen";
 import { estimateShotVideoCost, storyboardVideoRenderMode } from "../../shared/shotDirector";
 import { formatComputeQuote } from "../../shared/computeMoney";
+import { VIDEO_ELEMENT_RULE } from "../../shared/videoMotionPolicy";
 import { compileViduSinglePrompt, compileVideoPromptEngineering } from "./videoPromptEngineering";
 
 const saved = { ...ENV };
@@ -41,7 +42,7 @@ it("submits exactly one explicit Vidu request with quoted model, duration and re
   const [url, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
   expect(url).toBe("https://api.302.ai/vidu/ent/v2/img2video");
   expect(JSON.parse(String(init.body))).toEqual({ model: "viduq2-pro-fast", images: [request.sourceImage],
-    prompt: "Only show elements visible in the source frames or explicitly requested by the user. Add nothing else. Match lens, scale and direction. Cut on action across incompatible views; never stitch. " + request.prompt,
+    prompt: `${VIDEO_ELEMENT_RULE} ${request.prompt}`,
     duration: 5, resolution: "720p", audio: false });
 });
 

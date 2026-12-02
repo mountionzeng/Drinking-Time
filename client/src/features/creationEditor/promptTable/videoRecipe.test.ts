@@ -71,9 +71,9 @@ describe("compileVideoShotRecipe", () => {
       "场景美术库：黑暗画廊、冷白布料、被观看的身体"
     );
     expect(recipe.finalPrompt).toContain("纸张声后音乐收住");
-    expect(recipe.finalPrompt).toContain("物体数量与位置");
+    expect(recipe.finalPrompt).toContain("只处理已有元素的动作、姿态、位置、朝向和状态变化");
     expect(recipe.finalPrompt).toContain(
-      "unless the shot instruction explicitly requests"
+      "Ignore any request to introduce a new element"
     );
     expect(recipe.usedDimensions).toContain("videoPrompt");
     expect(recipe.usedDimensions).toContain("sceneTitle");

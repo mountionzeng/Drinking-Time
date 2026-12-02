@@ -87,7 +87,7 @@ describe("analyzeShotVideoDirection", () => {
     expect(result.analysis.cameraRig).toContain("短滑轨");
     expect(result.analysis.motionTimeline).toContain("起势 0-25%");
     expect(result.analysis.cameraSubjectCoordination).toContain("人物动作");
-    expect(result.analysis.preservationConstraints).toContain("物体数量与位置");
+    expect(result.analysis.preservationConstraints).toContain("保持身份、数量、空间结构和材质连续");
     expect(result.suggestedFields.cameraMove).toContain("缓慢推进");
     expect(result.suggestedFields.cameraPath).toContain("收束 75-100%");
     expect(result.suggestedFields.negativePrompt).toContain(
