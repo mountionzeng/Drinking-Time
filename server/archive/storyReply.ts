@@ -1,5 +1,6 @@
 import { ComputeAccessError } from "../services/computeRequestAccess";
 import { creativeChatDirection } from "../../shared/creativeConversation";
+import { initialVisualIntentReply, visualIntentChoiceReply, visualIntentChatDirection } from "../services/visualWorkIntent";
 import { CREATIVE_EXPLORATION_RULE, leaveRepeatedQuestionUnasked } from "../../shared/creativeExploration";
 import { type Message } from "../_core/llm";
 import { storyMemoryReferenceRule } from "../../shared/storyMemoryDocument";
@@ -231,6 +232,12 @@ export async function replyFromStoryAgent(params: {
     params.allowStoryTitleSuggestion ?? userTurnNumber === 1;
 
   const cleanedHistory = historyBeforeCurrentMessage(params.history, params.message);
+  if (!params.photoUrl && !params.inlineImageContent) {
+    const emptyBrief = !cleanedHistory.length && !summary && !params.confirmedIntent && !params.storyMemory && !params.referenceContext &&
+      !params.storyCards?.length && !existingCardCount && !similarCards.length && !currentShots.length && params.interactionMode !== "publishing";
+    const reply = visualIntentChoiceReply(params.message, cleanedHistory) ?? (emptyBrief && initialVisualIntentReply(params.message));
+    if (reply) return { configured: true, modelLabel: "作品用途", reply, card: null, read: null, toolCalls: [], suggestImage: false };
+  }
   if (!hasStoryAgentCompute()) {
     return {
       configured: false,
@@ -248,7 +255,7 @@ export async function replyFromStoryAgent(params: {
     };
   }
 
-  const conversationDirection = creativeChatDirection(params.message);
+  const conversationDirection = [creativeChatDirection(params.message), visualIntentChatDirection(params.message, cleanedHistory)].join("\n");
 
   if (params.interactionMode === "publishing") {
     const platform = params.confirmedIntent?.platform?.trim();

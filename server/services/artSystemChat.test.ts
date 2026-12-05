@@ -32,6 +32,35 @@ it("validates owner and every reference before inference or mutation", async () 
   await expect(writeArtSystem({ ...input, imageId: 999999 })).rejects.toThrow("不属于");
   expect(mocks.agent).not.toHaveBeenCalled();
 });
+it("adapts the art brief for the same story and channel when only the requested medium changes", async () => {
+  const input = await fixture();
+  const summary = "她把伞往同伴那边挪了挪，两个人终于可以并肩走了。";
+  await updateStory(input.storyId, 1, { summary });
+  await writeArtSystem({ ...input, instruction: "我想发一张图的朋友圈" });
+  await writeArtSystem({ ...input, instruction: "我想做一条发朋友圈的短视频", operationToken: crypto.randomUUID(), expectedVersion: 1 });
+  const [still, video] = mocks.agent.mock.calls.map(([args]) => args);
+  expect(JSON.parse(still.message).storySummary).toBe(summary);
+  expect(JSON.parse(video.message).storySummary).toBe(summary);
+  expect(still.systemPrompt).toContain("本轮明确的成品用途为单图");
+  expect(still.systemPrompt).toContain("一个瞬间");
+  expect(video.systemPrompt).toContain("本轮明确的成品用途为短视频");
+  expect(video.systemPrompt).toContain("切镜的理由");
+  expect(video.history).toEqual(still.history);
+  expect(JSON.parse(video.message).existing.style).toEqual(draft.style);
+});
+it("uses an actual audience choice as art evidence alongside the newest free-form correction", async () => {
+  const input = await fixture();
+  const old = (await getStoryById(input.storyId, 1))!.body as Record<string, unknown>;
+  await updateStory(input.storyId, 1, { body: { ...old, messages: [
+    { role: "assistant", content: "你想分享给哪些人看？" }, { role: "user", content: "给长辈看" },
+    { role: "assistant", content: "给孩子看" },
+  ] } });
+  await writeArtSystem({ ...input, instruction: "现在改为给孩子和奶奶一起看，保留原来的水墨。" });
+  const payload = JSON.parse(mocks.agent.mock.calls[0][0].message);
+  expect(payload.priorAudienceChoices).toHaveLength(1);
+  expect(payload.priorAudienceChoices[0]).toMatchObject({ answer: "给长辈看", artConsideration: expect.stringContaining("明暗") });
+  expect(payload.instruction).toContain("给孩子和奶奶一起看");
+});
 it("confirms a baseline without changing image assignment and injects it into material/prompt projection", async () => {
   const input = await fixture(); await writeArtSystem(input);
   const image = await createGeneratedImage({ storyId: input.storyId, userId: 1, imageUrl: "https://example.test/teapot.png", prompt: "ref", isCurrent: false });

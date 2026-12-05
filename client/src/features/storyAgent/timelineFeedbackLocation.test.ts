@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { locateTimelineFeedback, registerFeedbackEditor, focusFeedbackQuote, readFeedbackClock, type FeedbackClock } from "./timelineFeedbackLocation";
+import { focusTimelineVideoAt, locateTimelineFeedback, registerFeedbackEditor, focusFeedbackQuote, readFeedbackClock, type FeedbackClock } from "./timelineFeedbackLocation";
 import { buildStoryboardTimingRows } from "./storyboardTiming";
 
 const rows = buildStoryboardTimingRows([{ shotNo: 1, stableShotId: "a", durationMs: 6000 }, { shotNo: 2, stableShotId: "b", durationMs: 9000 }], ["a", "b"]);
@@ -78,6 +78,17 @@ describe("right chat playback feedback", () => {
       expect(focus).toHaveBeenCalledTimes(1);
       newer();
       expect(readFeedbackClock(3)).toBeNull();
+    } finally { unregister(); }
+  });
+  it("jumps to a placed video when its position is available in the owning editor", () => {
+    const focus = vi.fn(() => "已定位。");
+    const unregister = registerFeedbackEditor(3, { read: () => snapshot, focus });
+    try {
+      expect(focusTimelineVideoAt(4, 6000)).toBe(false);
+      expect(focusTimelineVideoAt(3, 15000)).toBe(false);
+      expect(focusTimelineVideoAt(3, 6000)).toBe(true);
+      expect(focus).toHaveBeenCalledTimes(1);
+      expect(focus).toHaveBeenCalledWith({ startMs: 6000, endMs: 6000 }, ["visual"]);
     } finally { unregister(); }
   });
 });

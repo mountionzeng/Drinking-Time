@@ -175,17 +175,23 @@ function EditingStudioBody({
     setConfirmedIntent,
   } = useStoryAgentActions();
   const [chatCollapsed, setChatCollapsed] = useState(false);
-  type WarehouseFocus = { storyId: number; groupId: string | null; tab?: "images" | "videos" | "music"; bookPicture?:WarehouseRenderJob["bookPicture"] };
+  type WarehouseFocus = { storyId: number; groupId: string | null; takeId?: number; tab?: "images" | "videos" | "music"; bookPicture?:WarehouseRenderJob["bookPicture"] };
   const [previewFocus, setPreviewFocus] = useState<WarehouseFocus>();
   const [requestedFocus, setRequestedFocus] = useState<WarehouseFocus>();
   const followPreview = useCallback((storyId: number, groupId: string | null) => {
     setPreviewFocus({ storyId, groupId });
-    setRequestedFocus(undefined);
+    setRequestedFocus(current => current?.storyId === storyId && current.takeId ? current : undefined);
   }, []);
   useEffect(() => {
     if (!materialVisible) setRequestedFocus(undefined);
   }, [materialVisible]);
   const warehouseFocus = requestedFocus?.storyId === activeStoryId ? requestedFocus : previewFocus;
+  const openTimelineTake = (storyId: number, takeId: number) => {
+    if (activeStoryId !== storyId) return;
+    setRequestedFocus({storyId,groupId:null,tab:"videos",takeId});
+    onWorkspaceChange("editing");
+    onMaterialVisibleChange(true);
+  };
   useEffect(() => {
     const open = (event: Event) => {
       const detail = (event as CustomEvent<{ storyId: number; stableShotId?: string; groupId?: string }>).detail;
@@ -526,6 +532,7 @@ function EditingStudioBody({
                 showHeader={false}
                 workspaceContext={workspace === "publishing" || workspace === "images" ? "book" : "video"}
                 interactionMode={interactionMode}
+                onPlaceTimelineTake={openTimelineTake}
                 onOpenPublishingWorkspace={() =>
                   onWorkspaceChange("publishing")
                 }

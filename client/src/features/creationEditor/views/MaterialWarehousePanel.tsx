@@ -1,3 +1,4 @@
+import { writeVideoTakeDragPayload } from "@/features/storyAgent/views/videoTakeDrag";
 import { WarehouseImageSelection, toggleWarehouseImage, MAX_WAREHOUSE_VIDEO_IMAGES, type WarehouseSelectedImage } from "./WarehouseImageSelection";
 import { READ_WAREHOUSE_CHAT_SELECTION, type WarehouseChatSelectionRequest } from "../warehouseChatSelection";
 import { WarehouseVideoSequenceDialog } from "./WarehouseVideoSequenceDialog";
@@ -17,6 +18,9 @@ import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover
 import { THUMBNAIL_PREVIEW_DELAY_MS } from "@/components/ui/thumbnail-preview";
 import { WarehouseImageActions } from "./WarehouseImageActions";
 import { FloatingWarehouse } from "./FloatingWarehouse";
+import { focusTimelineVideoAt } from "@/features/storyAgent/timelineFeedbackLocation";
+import { timelineTotalFrames } from "@shared/timelineLayout";
+import { timelineFramesToMs } from "@shared/storyMaterial";
 import {
   Archive,
   Ban,
@@ -537,7 +541,7 @@ export default function MaterialWarehousePanel({
   videoActions?: boolean;
   insertIntoLayout?: boolean;
   onClose?: () => void;
-  focus?: { groupId: string | null; tab?: "images" | "videos" | "music"; bookPicture?:WarehouseRenderJob["bookPicture"] };
+  focus?: { groupId: string | null; takeId?: number; tab?: "images" | "videos" | "music"; bookPicture?:WarehouseRenderJob["bookPicture"] };
   renderJobs?: readonly WarehouseRenderJob[];
   bookWarehouse?: BookWarehouse;
 } = {}) {
@@ -563,18 +567,28 @@ export default function MaterialWarehousePanel({
     promoteStoryImage,
     adoptVideoTake,
     reuseVideoTake,
+    insertTimelineShotAt,
+    discardPersistedShot,
+    commitInsertedTimelineShotUndo,
+    timelineLayoutRows,
+    timelineOverlays,
+    timelineWritePending,
     markVideoTakeUnusable,
     conformVideoTakes,
     analyzeShotConsistency,
     shotVideoProviderStatus,
   } = useCreationEditor();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const videoRail = useRef<HTMLDivElement>(null);
+  const appendingTake = useRef(false);
+  const [placingAtTail, setPlacingAtTail] = useState(false);
+  const [placementError, setPlacementError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [importing, setImporting] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [panelError, setPanelError] = useState<string | null>(null);
   const [selectedMaterialKey, setSelectedMaterialKey] =
-    useState<SelectedMaterialKey | null>(null);
+    useState<SelectedMaterialKey | null>(focus?.takeId ? `video:${focus.takeId}` : null);
   const [warehouseExpanded, setWarehouseExpanded] = useState(false);
   const {language:warehouseLanguage} = useUiLanguage();
   const sequenceUi = (zh:string, en:string) => warehouseLanguage === "en" ? en : zh;
@@ -595,7 +609,7 @@ export default function MaterialWarehousePanel({
   useEffect(() => () => { cancelPreviewClose(); clearTimeout(hoverOpen.current); }, []);
 
   const [drawerTab, setDrawerTab] = useState<"shots" | "book-shots" | "images" | "videos" | "assets" | "music" | "text">(
-    bookWarehouse ? "book-shots" : videoActions ? "shots" : "images"
+    focus?.tab ?? (bookWarehouse ? "book-shots" : videoActions ? "shots" : "images")
   );
   const [bookGroupId, setBookGroupId] = useState<string>();
   const bookGroups = useMemo(() => bookWarehouse ? bookWarehouseGroups(bookWarehouse, materialState, _ui) : [],
@@ -632,12 +646,12 @@ export default function MaterialWarehousePanel({
   const latestRender = renderJobs[renderJobs.length - 1];
   const latestRenderSeen = useRef(0);
   useEffect(() => {
-    if (bookWarehouse) return;
+    if (bookWarehouse || focus?.takeId) return;
     if (!latestRender || latestRender.storyId !== activeStoryId || latestRender.startedAt <= latestRenderSeen.current) return;
     latestRenderSeen.current = latestRender.startedAt;
     setDrawerTab(latestRender.shotId && videoActions ? "shots" : latestRender.kind === "audio" ? "music" : latestRender.kind === "video" ? "videos" : "images");
     if (latestRender.shotId) setGroupId(latestRender.shotId);
-  }, [latestRender?.id, activeStoryId, videoActions, bookWarehouse?.edition]);
+  }, [latestRender?.id, activeStoryId, videoActions, bookWarehouse?.edition, focus?.takeId]);
   const focusedBookGroup = focus?.bookPicture && bookGroups.find(group => bookRenderSlot(group, focus.bookPicture))?.id;
   useEffect(() => {
     if (!focus) return;
@@ -648,8 +662,17 @@ export default function MaterialWarehousePanel({
     setGroupId(focus.groupId);
     setConversationFocus(null);
     setDrawerTab(focus.tab ?? "shots");
+    if (focus.takeId) {
+      setSelectedMaterialKey(`video:${focus.takeId}`);
+      setWarehouseExpanded(false);
+      setPlacementError(null);
+    }
     setPreviewImage(null);
   }, [focus, focusedBookGroup]);
+  useEffect(() => {
+    if (drawerTab === "videos" && focus?.takeId && videoRail.current)
+      videoRail.current.scrollLeft = 0;
+  }, [drawerTab, focus]);
   useEffect(() => {
     if (bookWarehouse) return;
     const open = (event: Event) => {
@@ -801,8 +824,10 @@ export default function MaterialWarehousePanel({
 
   const videoItems = useMemo(() => {
     const rows = buildMaterialWarehouseVideoItems(materialState);
-    return variant === "drawer" ? rows.sort((a, b) => warehouseCreatedOrder(a.take, b.take)) : rows;
-  }, [materialState, variant]);
+    return variant === "drawer" ? rows.sort((a, b) =>
+      Number(b.take.id === focus?.takeId) - Number(a.take.id === focus?.takeId) || warehouseCreatedOrder(a.take,b.take)
+    ) : rows;
+  }, [materialState, variant, focus?.takeId]);
   const imageNames = useMemo(() => new Map(imageItems.map(item => {
     const frame = framesByImage.get(item.image.id);
     return [item.image.id, frame ? frameVersionName(frame, item.image.id) : warehouseImageRefLabel(item)];
@@ -1084,6 +1109,37 @@ export default function MaterialWarehousePanel({
       toast.error(message);
     } finally {
       setBusyKey(null);
+    }
+  };
+
+  const addVideoToTail = async (take: VideoTakeAsset) => {
+    if (appendingTake.current || timelineWritePending || !timelineLayoutRows?.length) return;
+    appendingTake.current = true;
+    setPlacingAtTail(true);
+    setPlacementError(null);
+    let inserted: Awaited<ReturnType<typeof insertTimelineShotAt>> | undefined;
+    try {
+      const timelineFrame = Math.max(timelineTotalFrames(timelineLayoutRows), ...timelineOverlays.map(row => row.endFrame));
+      inserted = await insertTimelineShotAt({ timelineFrame, visualLayer: 0 });
+      await reuseVideoTake({
+        sourceTakeId: take.id,
+        targetStableShotId: inserted.stableShotId,
+        plannedDurationSec: Math.max(1 / 30, take.durationSec ?? 3),
+      });
+      commitInsertedTimelineShotUndo(inserted.stableShotId);
+    } catch (error) {
+      if (inserted) {
+        try {
+          await discardPersistedShot(inserted.stableShotId);
+        } catch {
+          setPlacementError(_ui("放置失败，空镜头清理未完成。请先核对片尾。"));
+          return;
+        }
+      }
+      setPlacementError(error instanceof Error ? error.message : _ui("视频放置失败，请重试。"));
+    } finally {
+      appendingTake.current = false;
+      setPlacingAtTail(false);
     }
   };
 
@@ -1371,8 +1427,24 @@ export default function MaterialWarehousePanel({
     const renderCards = visibleJobs.length ? <WarehouseRenderCards onReference={referenceGeneratedImage} jobs={visibleJobs} shots={shots} inline /> : undefined;
     const drawerItems =
       drawerTab === "images" ? imageItems : drawerTab === "videos" ? videoItems : [];
+    const placingTake = videoActions && drawerTab === "videos" ? focus?.takeId : undefined;
+    const placementVideo = placingTake ? videoItems.find(item => item.take.id === placingTake)?.take : undefined;
+    const placementReady = placementVideo?.status === "available" && Boolean(placementVideo.videoUrl);
+    const placedShot = placingTake && materialState?.shots.find(shot => {
+      const current = shot.currentVideo;
+      return shot.timelineItem?.included && current?.videoUrl &&
+        (current.id === placingTake || current.parameterSnapshot?.reusedFromTakeId === placingTake);
+    });
+    const placedRow = placedShot ? timelineLayoutRows?.find(row => row.item.stableShotId === placedShot.stableShotId) : undefined;
+    const placementText = placementReady
+      ? "把高亮的视频拖到下方视频轨的目标位置。放下后可以播放或修剪片段。"
+      : isLoading && !placementVideo
+        ? "正在仓库里查找这条视频。"
+        : placementVideo
+          ? "这条视频暂时无法拖入剪辑线。可以回到聊聊查看生成回执。"
+          : "仓库里暂时找不到这条视频。可以回到聊聊查看生成回执。";
     const drawer = (
-      <FloatingWarehouse expanded={warehouseExpanded} compact={(drawerTab === "images" || drawerTab === "shots" || drawerTab === "book-shots" || drawerTab === "videos") && pendingImports.length === 0}>
+      <FloatingWarehouse expanded={warehouseExpanded} aboveTimeline={Boolean(placingTake)} compact={(drawerTab === "images" || drawerTab === "shots" || drawerTab === "book-shots" || drawerTab === "videos") && pendingImports.length === 0}>
         <div data-warehouse-handle role="toolbar" tabIndex={0} aria-label={_ui("仓库工具栏 / Warehouse toolbar")}
           title={_ui("拖动位置")} className="flex shrink-0 flex-nowrap items-center gap-1 border-b border-border p-1.5 cursor-grab active:cursor-grabbing">
           <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>button]:shrink-0 [&>button]:whitespace-nowrap">
@@ -1490,6 +1562,21 @@ export default function MaterialWarehousePanel({
           </div>
         </div>
 
+        {placingTake && <div role="status" aria-label={_ui("放入剪辑线的下一步")}
+          className="mx-1.5 mt-1.5 shrink-0 rounded-md border border-primary/25 bg-primary/10 px-2.5 py-2 text-xs leading-5 text-foreground">
+          <span className="font-semibold">{_ui(placedShot ? "已放入剪辑线" : "选一个放置位置")} · Take {placingTake}</span>
+          <p className="text-muted-foreground">{_ui(placedShot ? "可定位到这个片段，播放检查衔接或拖动两端修剪。" : placementText)}</p>
+          {placementError && <p role="alert" className="text-destructive">{placementError}</p>}
+          {placedShot && placedRow && activeStoryId ? <button type="button"
+            className="mt-1 rounded-md border border-primary/40 px-2 py-1 font-medium text-primary hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-primary"
+            onClick={() => {
+              if (focusTimelineVideoAt(activeStoryId, timelineFramesToMs(placedRow.startFrame))) onClose?.();
+              else setPlacementError(_ui("剪辑线还在加载，请稍后再定位。"));
+            }}>{_ui("定位片段")}</button> : !placedShot && placementReady && placementVideo && timelineLayoutRows?.length ? <button type="button"
+            className="mt-1 rounded-md bg-primary px-2 py-1 font-medium text-primary-foreground hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
+            disabled={placingAtTail || timelineWritePending}
+            onClick={() => addVideoToTail(placementVideo)}>{_ui(placingAtTail ? "正在放入剪辑线…" : "加到视频轨末尾")}</button> : null}
+        </div>}
         <div className="min-h-0 flex-1 overflow-y-auto p-1.5 custom-scrollbar">
           {multiSelect && (drawerTab === "shots" || drawerTab === "images") && <div className="mb-2 flex items-center justify-between gap-2 text-xs">
             <span>{sequenceUi("按点击顺序，选择2–5张图片 / Select 2–5 images in order", "Select 2–5 images in order")} · {selectedImages.length}</span>
@@ -1576,8 +1663,8 @@ export default function MaterialWarehousePanel({
                   : _ui("暂无视频素材")}
             </div>
           ) : (
-            <div className="flex flex-nowrap gap-1.5 overflow-x-auto overflow-y-hidden pb-1 custom-scrollbar">
-              {renderCards}
+            <div ref={drawerTab === "videos" ? videoRail : undefined} className="flex flex-nowrap gap-1.5 overflow-x-auto overflow-y-hidden pb-1 custom-scrollbar">
+              {!placingTake && renderCards}
               {drawerTab === "images"
                 ? visibleImages.map(item => renderDrawerImage(item, imageCaption(item.image.id)))
                 : videoItems.map(item => {
@@ -1596,7 +1683,15 @@ export default function MaterialWarehousePanel({
                     return (
                       <article
                         key={item.take.id}
-                        className="flex w-[128px] shrink-0 flex-col overflow-hidden rounded-md border border-border bg-background"
+                        aria-label={`Take ${item.take.id}`}
+                        draggable={videoActions && item.take.status === "available" && playable && !placingAtTail}
+                        title={item.take.status === "failed" ? item.take.errorMessage ?? undefined : undefined}
+                        onDragStart={event => {
+                          writeVideoTakeDragPayload(event.dataTransfer,{
+                            takeId:item.take.id,sourceStableShotId:item.take.stableShotId,sourceShotNo:item.shotNo ?? 0,
+                          });
+                        }}
+                        className={`flex w-[128px] shrink-0 flex-col overflow-hidden rounded-md border bg-background ${placingTake === item.take.id || selectedMaterialKey === `video:${item.take.id}` ? "border-primary" : "border-border"}`}
                       >
                         <WarehouseVideoThumbnail url={item.take.videoUrl} ready={playable}
                           state={["submitted", "processing"].includes(item.take.status) ? "rendering" : item.take.status === "failed" ? "failed" : "unknown"}
@@ -1604,7 +1699,7 @@ export default function MaterialWarehousePanel({
                           label={`${_ui("编辑视频 / Edit video")} · Take ${item.take.id}`} onSelect={time => selectVideoMaterial(item, time)} />
                         <div className="flex shrink-0 flex-col items-start gap-1 p-1">
                           <span className="min-w-0 flex-1 truncate text-[10px] text-muted-foreground">
-                            {videoSourceLabel(item)} · Take {item.take.id}
+                            {focus?.takeId === item.take.id ? `Take ${item.take.id}` : `${videoSourceLabel(item)} · Take ${item.take.id}`}
                           </span>
                           {videoActions && <button
                             type="button"
@@ -1627,6 +1722,7 @@ export default function MaterialWarehousePanel({
                       </article>
                     );
                   })}
+              {placingTake && renderCards}
             </div>
           )}
         </div>

@@ -2,6 +2,7 @@ import { bookReferenceSource, bookRenderReference } from "../../shared/bookRende
 import { locateBookRenderReference, resolveBookRenderReference } from "../services/bookRenderReference";
 import { bookImageRatios, bookRoundRatio, squareBookImage } from "../../shared/bookImageFrame";
 import { bookModuleVisualBasis, bookModuleRenderStyle, setBookImageFrame } from "../services/bookModuleVisualBasis";
+import { initialVisualIntentReply } from "../services/visualWorkIntent";
 import { initialPurposeQuestion } from "../../shared/creativeConversation";
 import { isUntitledStoryTitle } from "../../shared/storyTitle";
 import { readStoryImageMemory, readStoryMemory } from "../repositories/storyMemoryDocument";
@@ -452,7 +453,7 @@ export const storyAgentRouter = router({
       // UI state and an empty MEMORY.md are present even in a new workspace.
       // Any prior story evidence takes precedence over this local first question.
       const writing = input.writingContext;
-      const opening = initialPurposeQuestion(input.message);
+      const opening = (input.interactionMode !== "publishing" && initialVisualIntentReply(input.message)) || initialPurposeQuestion(input.message);
       if (opening) {
         const hasDraft = writing && (!story || writing.draft.trim() || writing.selection || writing.module || writing.layoutMemory || writing.rewriteSource);
         const hasMaterial = inlineContent || input.photoUrl || input.existingCardCount || input.storyCards?.length ||

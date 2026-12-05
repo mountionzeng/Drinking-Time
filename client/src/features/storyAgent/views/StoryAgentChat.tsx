@@ -87,6 +87,7 @@ import { bookPictureAddRequest, bookPictureSplitRequest } from "@shared/bookShot
 import { mentionedShotNo } from "@shared/storyCreativeMemory";
 import { useBookImageCompositionSession } from '@/features/publishingAlbum/bookImageCompositionSession';
 import { type BookImageCompositionHandle } from '@/features/publishingAlbum/BookImageCompositionChat';
+import { VisualIntentChoices } from "./VisualIntentChoices";
 import { BookImageCompositionHistory } from '@/features/publishingAlbum/BookImageCompositionHistory';
 import { isBookImageCreationIntent } from '@shared/bookImageComposition';
 import { BookRewriteButton } from '@/features/publishingAlbum/BookRewriteButton';
@@ -355,6 +356,7 @@ export default function StoryAgentChat({
   workspaceContext,
   showHeader = true,
   interactionMode = "story",
+  onPlaceTimelineTake,
   onOpenPublishingWorkspace,
   videoStartHost,
   showCreationActions = false,
@@ -362,6 +364,7 @@ export default function StoryAgentChat({
   workspaceContext?: "book" | "video";
   showHeader?: boolean;
   interactionMode?: "story" | "publishing";
+  onPlaceTimelineTake?: (storyId: number, takeId: number) => void;
   onOpenPublishingWorkspace?: () => void;
   videoStartHost?: (node: HTMLDivElement | null) => void;
   showCreationActions?: boolean;
@@ -3006,6 +3009,19 @@ export default function StoryAgentChat({
                 {(() => {
                   const shot = pictures.atMessage(m) ?? receiptPictureShot(m, pictures.shots);
                   return shot && <ShotPictureVersions scope={pictures.scope} shot={shot} />;
+                })()}
+                {m.role === "assistant" && previousTurn?.id === m.id &&
+                  <VisualIntentChoices reply={m.content} disabled={isReplying || chatQueue.items.length > 0} onAnswer={answer => {
+                    const state = storySpineStore.getState();
+                    if (state.isReplying || state.messages.at(-1)?.id !== m.id) return;
+                    void sendMessage(answer, undefined, undefined, { workspaceContext, writingContext: chatWritingSnapshot(), selection: null });
+                  }} />}
+                {(() => {
+                  if (m.role !== "assistant" || !activeStoryId || !onPlaceTimelineTake ||
+                      (m.selectionQuote?.storyId && m.selectionQuote.storyId !== activeStoryId)) return null;
+                  const id = /^warehouse-video-([1-9]\d*)-ready$/u.exec(m.id)?.[1];
+                  return id && <button type="button" className="text-xs underline"
+                    onClick={() => onPlaceTimelineTake(activeStoryId, Number(id))}>{_ui("放入剪辑线")}</button>;
                 })()}
                 {latestCue && m.id!==cueTurn?.reply.id && m.id.startsWith("video-cues:") && m.role==="assistant" && m.selectionQuote?.storyId===activeStoryId &&
                   <button type="button" className="mb-1 text-xs underline" aria-label={"继续此视频对话："+(messages.find(row=>cueReplyId(row.id)===m.id)?.content??"").slice(0,55)}
