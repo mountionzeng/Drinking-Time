@@ -90,6 +90,9 @@ describe("directImagePrompt", () => {
     const body = JSON.parse(String(init.body));
     expect(body.model).toBe("qwen3-vl-plus");
     expect(body.messages[0].content).toContain("为后一拍留出的信息只作取景依据");
+    expect(body.messages[0].content).toContain("相对主体的距离、高度、朝向和景别");
+    expect(body.messages[0].content).toContain("人物与环境或群体的关系");
+    expect(body.messages[0].content).toContain("前后的动作阶段留在其他帧或视频时间线上");
     expect(body.messages[1].content[1].image_url.url).toBe(
       "data:image/png;base64,AAAA"
     );

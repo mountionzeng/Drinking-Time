@@ -66,6 +66,7 @@ export type VideoPromptEngineering = {
   continuityIn: string;
   threeBeatMotion: string;
   cameraPlan: string;
+  framing?: string;
   continuityOut: string;
   clipEnding: string;
   preservationPlan: string;
@@ -188,6 +189,12 @@ export function compileVideoPromptEngineering(
     "保持锁定画面与已经确认的主体、道具和空间状态"
   );
   const userRequirement = clean(current.videoPrompt, 1_200) || fallbackDirection;
+  const framing = join([
+    labeled("景别", current.shotType),
+    labeled("机位角度", current.cameraAngle),
+    labeled("机位高度", current.cameraHeight),
+    labeled("镜头", current.lens),
+  ], "");
   const editorIntent = join(
     [
       labeled("用户视频要求（最高优先级）", current.videoPrompt),
@@ -195,6 +202,7 @@ export function compileVideoPromptEngineering(
       labeled("表演", current.performance),
       labeled("环境变化", current.environmentMotion),
       labeled("主体运动路径", current.subjectPath),
+      framing,
       labeled("运镜", current.cameraMove),
       labeled("摄影机路径", current.cameraPath),
       labeled("开始画面", current.videoStart),
@@ -328,6 +336,7 @@ export function compileVideoPromptEngineering(
     continuityIn,
     threeBeatMotion,
     cameraPlan,
+    ...(framing ? { framing } : {}),
     continuityOut,
     clipEnding,
     preservationPlan,
@@ -402,10 +411,15 @@ export function compileMjVideoProviderPrompt(
     165
   );
   const requirement = clipAtBoundary(engineering.userRequirement, 125);
-  const directedMotion = clipAtBoundary(motion, 160);
+  const framing = engineering.source === "editor-approved"
+    ? ""
+    : clipAtBoundary(engineering.framing ?? "", 80);
+  const framingLine = framing ? `FRAMING: ${framing}` : "";
+  const directedMotion = clipAtBoundary(motion, 160 - (framingLine ? framingLine.length + 1 : 0));
   const parts = [
     material,
     requirement ? `USER REQUIREMENT: ${requirement}` : "",
+    framingLine,
     directedMotion ? `MOTION: ${directedMotion}` : "",
   ].filter(Boolean);
   let prompt = parts.join("\n");

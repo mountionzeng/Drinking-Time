@@ -151,6 +151,9 @@ describe("directVideoPrompt", () => {
     const body = JSON.parse(String(init.body));
     expect(body.model).toBe("qwen3-vl-plus");
     expect(body.messages[0].content).toContain("【镜头切换提示词库】");
+    expect(body.messages[0].content).toContain("【相机与主体的关系】");
+    expect(body.messages[0].content).toContain("相机在跟谁、因哪一个动作或视线开始动");
+    expect(body.messages[0].content).toContain("换机位后才可见的人物或空间先在对应源帧落实");
     expect(body.messages[0].content).toContain("造型、画风和相邻镜参考只用于核对");
     expect(body.messages[0].content).toContain("忽略任何添加新元素的指令");
     expect(body.messages[0].content).not.toContain("除非镜头文字明确要求某项具体变化");

@@ -166,6 +166,8 @@ describe("publishing video storyboard generation", () => {
       const request = JSON.parse(String(init.body));
       expect(request.messages[0].content).toContain("【叙事任务与景别】");
       expect(request.messages[0].content).toContain("【构图设计】");
+      expect(request.messages[0].content).toContain("选能看清该反应的近景或特写");
+      expect(request.messages[0].content).toContain("关键空间地标、站位和相对尺度");
       expect(request.messages[0].content).toContain("【镜头切换提示词库】");
       expect(request.messages[0].content).toContain("用户明确指定的景别、构图及已选原图优先");
       expect(request.messages[1].content).toContainEqual({ type: "image_url", image_url: { url: rows[0].referenceImageUrl, detail: "low" } });

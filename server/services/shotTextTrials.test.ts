@@ -127,6 +127,8 @@ it("stores attributed documents verbatim, quotes independent source-only writing
   expect(args.messages[0].content).toContain("前一拍给到哪个动作、台词或停顿才结束");
   expect(args.messages[0].content).toContain("【镜头切换提示词库】");
   expect(args.messages[0].content).toContain("下一画面第一眼就能认出新重点");
+  expect(args.messages[0].content).toContain("哪个动作、视线、话尾、停顿或已有声音触发机位改变或切换");
+  expect(args.messages[0].content).toContain("台词、音乐和音效的实际落点写在声音说明");
   expect(JSON.parse(args.messages[1].content).本镜和相邻镜的已存说明).toMatchObject({
     currentShot: { action: "靠门的人欠身听完" },
     nextShot: { action: "门外两人抬着担架" },

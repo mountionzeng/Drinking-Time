@@ -109,6 +109,27 @@ describe("videoPromptEngineering", () => {
     expect(directed.source).toBe("vision-directed");
   });
 
+  it.each([
+    { intent: "读清听者停顿时的眼神", shotType: "听者面部特写", cameraHeight: "与坐着的听者视线齐平" },
+    { intent: "读清桌边的人与门口的距离", shotType: "保留桌边和门口的中远景", cameraHeight: "立姿胸口高度" },
+  ])("retains the author's framing when the shot is meant to $intent", ({ intent, shotType, cameraHeight }) => {
+    const base = compileVideoPromptEngineering({
+      shotNo: 1,
+      draftPrompt: "",
+      fallbackPrompt: "",
+      currentShot: { action: "听者坐在门边", intent, shotType, cameraHeight },
+    });
+    const directed = finalizeVideoPromptEngineering(base, "The camera holds as the seated listener pauses.", "vision-directed");
+    expect(base.cameraPlan).toContain(shotType);
+    expect(base.cameraPlan).toContain(cameraHeight);
+    expect(compileViduSinglePrompt(base)).toContain(shotType);
+    expect(directed.finalPrompt).toContain(`景别：${shotType}`);
+    expect(directed.finalPrompt).toContain(`机位高度：${cameraHeight}`);
+    expect(compileMjVideoProviderPrompt(directed)).toContain(`FRAMING: 景别：${shotType}`);
+    const approved = finalizeVideoPromptEngineering(base, "Frame the seated listener in a medium shot.", "editor-approved");
+    expect(compileMjVideoProviderPrompt(approved)).not.toContain("FRAMING:");
+  });
+
   it("keeps a vision-classified material lock at the very front of the final prompt", () => {
     const base = compileVideoPromptEngineering({
       shotNo: 3,
