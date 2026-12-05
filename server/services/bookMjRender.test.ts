@@ -10,6 +10,7 @@ const options = {
   inlinePoll: false,
   aspectRatio: "1:1",
   referenceImageUrl: "https://assets.test/scene",
+  referenceContextImageUrls: ["https://assets.test/second-scene"],
   styleRef: "https://assets.test/cover",
   additionalStyleRefs: ["https://assets.test/palette"],
   imageWeight: 2,
@@ -87,7 +88,7 @@ it.each([
     JSON.parse(String(init.body))
   );
   expect(first.text).toBe(
-    "https://assets.test/scene " + scene + " --v 7 --fast --ar 1:1 --iw 2 --sref https://assets.test/cover https://assets.test/palette"
+    "https://assets.test/scene https://assets.test/second-scene " + scene + " --v 7 --fast --ar 1:1 --iw 2 --sref https://assets.test/cover https://assets.test/palette"
   );
   expect(second.prompt).toBe(first.text);
   expect(quoteRenderProfile("image.mj-302")?.computeUnits).toBe(1.36);

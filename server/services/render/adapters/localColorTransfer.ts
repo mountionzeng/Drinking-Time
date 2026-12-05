@@ -3,10 +3,15 @@
  * 不读环境变量、不调用供应商、不发任何网络请求；出错就把原因交回，不改走其他档位。
  */
 import { transferImageColor } from "../../colorTransfer";
+import { matchBookImageTone, matchShotContinuity } from "../../bookToneMatch";
+import { gradeToBookPalettes } from "../../bookPaletteContinuity";
 import type { LocalColorTransferRenderInput, LocalColorTransferResult } from "../types";
 
 export async function runLocalColorTransfer(input: LocalColorTransferRenderInput): Promise<LocalColorTransferResult> {
   try {
+    if(input.referencePalettes) return {status:"ok",mode:"tone",png:await gradeToBookPalettes(input.referencePalettes,input.targetBytes)};
+    if (input.matchTone==="continuity") return {status:"ok",mode:"tone",png:await matchShotContinuity(input.referenceBytes,input.targetBytes)};
+    if (input.matchTone) return {status:"ok",mode:"tone",png:await matchBookImageTone(input.referenceBytes,input.targetBytes)};
     const result = await transferImageColor(input.referenceBytes, input.targetBytes);
     return { status: "ok", ...result };
   } catch (error) {

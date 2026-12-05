@@ -16,6 +16,21 @@ const chapter = {
   blocks: { body: blockBody(rows), writingStyle: writingStyleOf(rows) },
 };
 const request = { storyId: 8, accountId: 9, action: "文字生成图片" };
+it("previews additions for the selected cue and keeps their count across a follow-up choice", () => {
+  const words = "原文保留，这段一张图交代不清，帮我再补两张图。";
+  expect(pictureChatRequest(words)).toMatchObject({extraPictures:2});
+  expect(pictureChatRequest("给第07镜第2张多配几张图")).toMatchObject({shot:"07",picture:"2",extraPictures:0});
+  expect(pictureChatRequest("这段拆成三张图")).toMatchObject({extraPictures:2});
+  for (const other of ["先不用补图","不需要加一张图","增加图片的亮度。","再加两张参考图","生成两张候选","一张图讲得很清楚。"])
+    expect(pictureChatRequest(other)).toBeUndefined();
+  const add = {...request,...pictureChatRequest(words)};
+  expect(resolvePictureChat([chapter],"v1",add)).toMatchObject({pick:1});
+  expect(resolvePictureChat([chapter],"v1",{...add,focusedCue:{chapterId:12,moduleId:two.id}})).toMatchObject({moduleId:two.id});
+  expect(resolvePictureChat([chapter],"v1",{...add,focusedCue:{chapterId:14,moduleId:two.id}})).toMatchObject({pick:1});
+  expect(resolvePictureChat([chapter],"v1",{...add,extraPictures:99}).reply).toContain("1 到 8");
+  expect(pictureChatAnswer("第二张",[{id:"book-production:x",role:"user",content:words},
+    {id:"book-draw|v1|1|x|nonce",role:"assistant",content:"哪一张？"}])).toMatchObject({extraPictures:2,picture:"二"});
+});
 it("asks for the shot and picture and opens the same stable cue as its manuscript button", () => {
   const extra = { ...newWritingBlock("回家"), format: "shot" as const };
   const other = {

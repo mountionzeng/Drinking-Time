@@ -42,7 +42,7 @@ function editedOffset(before: string, after: string, offset: number) {
   return prefix + Math.min(offset-prefix, after.length-prefix-suffix);
 }
 
-export function reconcileFrameAnchors(before: WritingBlock[], after: WritingBlock[]) {
+export function reconcileFrameAnchors(before: WritingBlock[], after: WritingBlock[], textManuscript=false) {
   if (!after.some(row => row.pictureTextAnchor)) return after;
   const previous = new Map(before.map(row => [row.id, row]));
   const current = new Map(after.map((row, index) => [row.id, {row, index}]));
@@ -66,7 +66,7 @@ export function reconcileFrameAnchors(before: WritingBlock[], after: WritingBloc
       }
     }
     const host = current.get(moduleId)?.row;
-    if (!host || !owners.has(frame.id) || (owners.has(host.id) && owners.get(frame.id) !== owners.get(host.id)) || readBookImage(host.text) || readBookAudio(host.text))
+    if (!host || (textManuscript ? host.format!=='text' : !owners.has(frame.id)) || (owners.has(host.id) && owners.get(frame.id) !== owners.get(host.id)) || readBookImage(host.text) || readBookAudio(host.text))
       return {...frame, pictureTextAnchor: undefined};
     offset = Math.min(offset, host.text.length);
     return moduleId === anchor.moduleId && offset === anchor.offset ? frame : {...frame, pictureTextAnchor:{moduleId,offset}};

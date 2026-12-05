@@ -3,6 +3,7 @@ import { trpc, type RouterOutputs } from "@/lib/trpc";
 import { BookFrameChip, type BookPictureChatSource } from "./BookFrameChip";
 import { BookPageOrImage } from "./BookPageExcerpt";
 import { bookActionReceipt } from "./bookProductionChat";
+import ImageRefToggleButton from "../storyAgent/views/ImageRefToggleButton";
 
 export type PictureShot = RouterOutputs["chapters"]["shotPictures"][number];
 export type PictureScope = {
@@ -17,11 +18,13 @@ export function ShotPictureVersions({
   shot,
   inlineIds,
   showPlacements = false,
+  showChatReferences = true,
   onEditImage,
 }: {
   scope: PictureScope;
   shot: PictureShot;
   showPlacements?: boolean;
+  showChatReferences?: boolean;
   inlineIds?:ReadonlySet<string>;
   onEditImage?(source: BookPictureChatSource): void;
 }) {
@@ -142,7 +145,10 @@ export function ShotPictureVersions({
                         : "候选"}{" "}
                   #{i.id}
                 </span>
-              </button>{showPlacements && <button type="button" disabled={busy} onClick={()=>void change({kind:"append",imageId:i.id})}
+              </button>
+              {showChatReferences && <ImageRefToggleButton showLabel storyId={scope.storyId} imageId={i.id}
+                imageUrl={i.url} label={shot.title + " #" + i.id} />}
+              {showPlacements && <button type="button" disabled={busy} onClick={()=>void change({kind:"append",imageId:i.id})}
                 className="mt-1 underline underline-offset-2" aria-label={"追加为本镜素材 "+i.name}>追加到本镜</button>}</div>
             ))}
         </div>

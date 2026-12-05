@@ -408,7 +408,7 @@ export function TextDraftVersions({
     <>
       {versions.at(-1)?.error && (
         <p role="status" className="mt-1 text-[10px] text-muted-foreground">
-          {versions.at(-1)?.error}
+          {_ui("文字稿 V{0}",[versions.at(-1)!.sequence])} · {new Date(versions.at(-1)!.createdAt).toLocaleString()} · {versions.at(-1)?.error}
         </p>
       )}
       {query.isError && (

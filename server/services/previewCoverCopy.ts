@@ -10,6 +10,7 @@ import { uploadFileTo302 } from "./videoTransition302";
 import { readOwnedImageBytes } from "./ownedImageBytes";
 import { ossConfigFromEnv, publicReferenceKey, putPublicReference } from "./publicReferenceHost";
 import { withDeadline } from "./providerDeadline";
+import { verify302File } from "./verify302File";
 import { isProviderPublicImageUrl } from "../../shared/providerImageUrl";
 
 type Scope = { storyId: number; userId: number; imageId: number; roundId: string; allowPublicHosting?: boolean; reuseHostedThumbnail?: boolean };
@@ -22,14 +23,6 @@ function verifiedCopyPath(scope: Scope, bytes: Buffer) {
   const key = createHash("sha256").update(JSON.stringify([process.cwd(), scope.userId, scope.storyId, scope.imageId]))
     .update(bytes).digest("hex");
   return join(tmpdir(), `dt-reference-thumbnails-${process.getuid?.() ?? "local"}`, key);
-}
-
-function thumbnail302Url(address: string) {
-  const url = new URL(address);
-  if (url.protocol !== "https:" || url.port || url.username || url.password ||
-      !["file.302.ai", "file.302ai.cn"].includes(url.hostname)) throw new Error("invalid-copy");
-  if (url.hostname === "file.302.ai" && new URL(ENV.api302BaseUrl).hostname === "api.302ai.cn") url.hostname = "file.302ai.cn";
-  return url;
 }
 
 /** Only an explicitly selected, owned private cover can be copied to the provider. */
@@ -48,10 +41,12 @@ export async function preparePreviewCoverCopy(scope: Scope, expectedSource?: str
   const fileName = `reference-${randomUUID()}.jpg`;
   const verify = async (url: URL) => {
     const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(20_000) });
-    if (!response.ok) throw new Error(`http-${response.status}`);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`http-${response.status}`);
+    }
     if (!/^image\/jpeg(?:;|$)/i.test(response.headers.get("content-type") ?? "") ||
       !Buffer.from(await response.arrayBuffer()).equals(bytes)) throw new Error("invalid-copy");
-    return url;
   };
   const verifyWithinDeadline = (url: URL) => withDeadline(verify(url), 20_000, "verify-timeout");
   const summary = (error: unknown) => error instanceof Error && /^(?:http-\d{3}|invalid-copy|(?:upload|verify)-timeout)$/.test(error.message)
@@ -62,7 +57,7 @@ export async function preparePreviewCoverCopy(scope: Scope, expectedSource?: str
   const cache = scope.reuseHostedThumbnail ? verifiedCopyPath(scope, bytes) : undefined;
   let verified: URL | undefined;
   if (cache) {
-    try { verified = await verifyWithinDeadline(thumbnail302Url(await readFile(cache, "utf8"))); }
+    try { verified = await verify302File(new URL(await readFile(cache, "utf8")), verifyWithinDeadline); }
     catch { /* Missing, expired, or changed copy. Prepare the authorized thumbnail below. */ }
   }
   if (!verified && config) {
@@ -70,7 +65,9 @@ export async function preparePreviewCoverCopy(scope: Scope, expectedSource?: str
       const hosted = await withDeadline(putPublicReference({ key: publicReferenceKey(fileName, bytes), bytes,
         contentType: "image/jpeg", config }), 30_000, "upload-timeout");
       if (!hosted || !isProviderPublicImageUrl(hosted)) throw new Error("invalid-copy");
-      verified = await verifyWithinDeadline(new URL(hosted));
+      const url = new URL(hosted);
+      await verifyWithinDeadline(url);
+      verified = url;
     } catch (error) {
       console.warn("[reference-thumbnail] OSS", summary(error));
     }
@@ -80,9 +77,9 @@ export async function preparePreviewCoverCopy(scope: Scope, expectedSource?: str
     try {
       const address = await withDeadline(uploadFileTo302({ fileName, contentType: "image/jpeg", bytes }), 30_000, "upload-timeout");
       stage = "校验缩图地址";
-      const url = thumbnail302Url(address);
+      const url = new URL(address);
       stage = "回读缩图";
-      verified = await verifyWithinDeadline(url);
+      verified = await verify302File(url, verifyWithinDeadline);
     } catch (error) {
       console.warn("[reference-thumbnail] 302", stage, summary(error));
       throw new Error(`302 ${stage}失败。本次没有提交生成。`);

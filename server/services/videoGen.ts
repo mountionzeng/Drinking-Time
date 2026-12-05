@@ -1,11 +1,13 @@
 import { guardComputeFetch, ComputeAccessError } from "./computeRequestAccess";
+import { bookMotionModels, bookMotionProfiles, isBookMotionProfile, type BookMotionProfile } from "../../shared/bookMotionModels";
+import { refreshBookSegment, submitBookMotion302 } from "./bookMotion302";
 import { providerErrorFromBody, type ProviderErrorDetail } from "./providerError";
 import { ENV } from "../_core/env";
 import { log302FileUrl } from "./provider302FileUrlLog";
 import type { ShotVideoProviderStatus } from "../../shared/videoAsset";
 import { SHOT_VIDEO_ASPECT_RATIO } from "../../shared/shotDirector";
 import type { ShotVideoRenderMode } from "../../shared/shotDirector";
-import { submitViduSingleVideo, refreshViduSingleVideo, VIDU_SINGLE_MODEL, VIDU_SINGLE_PATH, VIDU_SINGLE_POLL_PATH } from "./viduSingleVideo";
+import { singleVideoRefreshResult, submitViduSingleVideo, refreshViduSingleVideo, VIDU_SINGLE_MODEL, VIDU_SINGLE_PATH, VIDU_SINGLE_POLL_PATH } from "./viduSingleVideo";
 import { submitRender } from "./render/submitRender";
 import { resolveShotVideoProfileId } from "./render/routing";
 import type { ShotVideoProfileId } from "./render/types";
@@ -476,16 +478,17 @@ export function buildSubmitRequest(input: ShotVideoInput) {
   return { url, body };
 }
 
-export function getShotVideoProviderStatus(renderMode?: ShotVideoRenderMode): ShotVideoProviderStatus {
+export function getShotVideoProviderStatus(renderMode?: ShotVideoRenderMode, profile?: BookMotionProfile): ShotVideoProviderStatus {
   const baseUrl = normalizeBaseUrl(ENV.api302BaseUrl);
   const economy = renderMode === "economy";
-  const submitPath = economy ? VIDU_SINGLE_PATH : configuredSubmitPath();
-  const pollPath = economy ? "/vidu/ent/v2/tasks/{taskId}/creations" : configuredPollPath(submitPath);
-  const model = economy ? VIDU_SINGLE_MODEL : configuredModel(submitPath);
-  const imageField = economy ? "images" : configuredImageField(submitPath);
+  const bookModel = profile && bookMotionModels[profile];
+  const submitPath = bookModel?.endpoint ?? (economy ? VIDU_SINGLE_PATH : configuredSubmitPath());
+  const pollPath = bookModel?.pollPath ?? (economy ? VIDU_SINGLE_POLL_PATH : configuredPollPath(submitPath));
+  const model = bookModel?.model ?? (economy ? VIDU_SINGLE_MODEL : configuredModel(submitPath));
+  const imageField = bookModel ? (profile === "video.wan-fast" ? "image" : "content") : economy ? "images" : configuredImageField(submitPath);
   const missing = [
     !ENV.api302Key ? "API302_KEY" : "",
-    !economy && requiresModel(submitPath) && !ENV.video302Model.trim()
+    !bookModel && !economy && requiresModel(submitPath) && !ENV.video302Model.trim()
       ? "VIDEO_302_MODEL"
       : "",
   ].filter(Boolean);
@@ -530,6 +533,7 @@ export async function submitShotVideoForProfile(
   options: { fetcher?: Fetcher } = {}
 ): Promise<ShotVideoSubmitResult> {
   if (profileId === "video.vidu-q2-pro-fast") return submitViduSingleVideo({ ...input, durationSec: input.durationSec ?? 5 }, options);
+  if (isBookMotionProfile(profileId)) return submitBookMotion302(profileId,input,options.fetcher);
   const providerStatus = getShotVideoProviderStatus();
   if (resolveShotVideoProfileId(input.renderMode, providerStatus.submitPath) !== profileId) {
     return { status: "error", submissionState: "not_submitted", message: `视频档位 ${profileId} 与当前配置不一致，已停止，本次没有提交付费任务。` };
@@ -654,6 +658,9 @@ export async function refreshShotVideoTask(
       taskId,
       message: "视频任务已提交，但无法从提交快照恢复查询路径，已停止用当前配置猜测。",
     };
+  }
+  if (bookMotionProfiles.some(id => bookMotionModels[id].pollPath === target.pollPath)) {
+    return singleVideoRefreshResult(await refreshBookSegment(taskId, target, guardComputeFetch(options.fetcher ?? fetch)));
   }
   if (isViduPollPath(target.pollPath)) {
     return refreshViduSingleVideo(taskId, {

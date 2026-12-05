@@ -1,10 +1,11 @@
 import React from 'react';
 import {beforeEach,expect,it,vi} from 'vitest';
 const m=vi.hoisted(()=>({refChoices:[] as any[],translate:vi.fn(),describe:vi.fn(),image:vi.fn(),recover:vi.fn(),refetch:vi.fn(),task:null as any,taskLoading:false,taskError:null as unknown,music:vi.fn(),price:vi.fn(),invalidate:vi.fn(),states:[] as any[],index:0,refs:[] as any[],ref:0,basis:null as any,updatedAt:1,queryOptions:null as any}));
-vi.mock('react',async()=>({...await vi.importActual<typeof import('react')>('react'),useCallback:(fn:any)=>fn,useEffect:(fn:any)=>fn(),useSyncExternalStore:(_subscribe:unknown,getSnapshot:()=>unknown)=>getSnapshot(),useRef:(v:any)=>m.refs[m.ref++]??(m.refs[m.ref-1]={current:v}),useState:(v:any)=>{const i=m.index++;if(!(i in m.states))m.states[i]=typeof v==='function'?v():v;return [m.states[i],(n:any)=>m.states[i]=n];}}));
+vi.mock('react',async()=>({...await vi.importActual<typeof import('react')>('react'),useCallback:(fn:any)=>fn,useEffect:(fn:any)=>fn(),useSyncExternalStore:(_subscribe:unknown,getSnapshot:()=>unknown)=>getSnapshot(),useRef:(v:any)=>m.refs[m.ref++]??(m.refs[m.ref-1]={current:v}),useState:(v:any)=>{const i=m.index++;if(!(i in m.states))m.states[i]=typeof v==='function'?v():v;return [m.states[i],(n:any)=>m.states[i]=typeof n==='function'?n(m.states[i]):n];}}));
 vi.mock('@/lib/trpc',()=>({trpc:{bookMedia:{translate:{useMutation:()=>({mutateAsync:m.translate})},quoteNarration:{useMutation:()=>({mutateAsync:m.price})},describe:{useMutation:()=>({mutateAsync:m.describe})}},storyAgent:{generateForMobile:{useMutation:()=>({mutateAsync:m.image})},bookModuleReferenceImages:{useQuery:()=>({data:m.refChoices})},bookModuleVisualBasis:{useQuery:()=>({data:m.basis,refetch:m.refetch})},bookModuleImageTask:{useQuery:(_i:any,o:any)=>(m.queryOptions=o,{data:m.task,isFetchedAfterMount:!m.taskLoading,dataUpdatedAt:m.updatedAt,isLoading:m.taskLoading,isFetching:false,error:m.taskError,refetch:m.refetch})},recoverBookModuleImage:{useMutation:()=>({mutateAsync:m.recover})}},timelineMedia:{generateNarrationCandidate:{useMutation:()=>({mutateAsync:m.music})},quoteSceneAudio:{useMutation:()=>({mutateAsync:m.price})},generateSceneAudio:{useMutation:()=>({mutateAsync:m.music})}},useUtils:()=>({memoryWarehouse:{forStory:{invalidate:m.invalidate}},storyAgent:{storyMaterialState:{invalidate:m.invalidate}},timelineMedia:{audioAssetLibrary:{invalidate:m.invalidate}}})}}));
 import {useBookRenderReference} from "./BookRenderReferencePicker";
 import {BookModuleConvert} from './BookModuleConvert';
+import {BookRoundImageReference} from './BookRoundImageReference';
 import {BookPicturePromptLink} from './BookPicturePromptLink';
 import { storySpineStore } from '../storyAgent/spine/storySpine';
 import { trpc } from '@/lib/trpc';
@@ -18,6 +19,57 @@ it("automatically reuses the neighbouring shot for composition while keeping the
 function nodes(n:any):any[]{return !n||typeof n!=='object'?[]:Array.isArray(n)?n.flatMap(nodes):[n,...nodes(n.props?.children)];}
 beforeEach(()=>{vi.clearAllMocks();m.refChoices=[];m.states=[];m.refs=[];m.index=0;m.ref=0;m.task=null;m.basis=null;m.updatedAt=1;m.recover.mockReset().mockResolvedValue({status:"error",pending:true});m.taskLoading=false;m.taskError=null;vi.stubGlobal('React',React);m.invalidate.mockResolvedValue(undefined);m.refetch.mockResolvedValue(undefined);});
 async function settle(){for(let i=0;i<15;i++)await Promise.resolve();}
+it("shows the frame sequence on ordinary open, and offers only uncovered moments when adding pictures",async()=>{
+  const source={id:"p",kind:"image" as const,shotOwner:"s",heading:"画面描述｜第 1 张",text:"码头",nextPicture:3,
+    sequence:{reason:"动作有先后",frames:[{text:"她在岸上。",number:1,key:"a"},{text:"她跨进船里。",number:2,key:"b"},{text:"船离了岸。",number:undefined,key:"c"}]}};
+  const onAddPictures=vi.fn().mockResolvedValue(undefined);
+  const render=()=>{m.index=m.ref=0;return nodes(BookModuleConvert({source,storyId:2,chapterId:3,
+    prepare:vi.fn(),onClose:vi.fn(),onInsert:vi.fn(),onAddPictures}));};
+  let tree=render();
+  expect(tree.find(n=>n.props?.["aria-label"]==="配图顺序")).toBeTruthy();
+  tree.find(n=>n.type==="button" && n.props.children==="增加图片").props.onClick();
+  tree=render();
+  expect(tree.filter(n=>n.type==="textarea").map(n=>n.props.value)).toEqual(["船离了岸。"]);
+  tree.find(n=>n.type==="textarea").props.onChange({target:{value:"船尾与木桩已隔开一段水面。"}});
+  render().find(n=>n.type==="button" && n.props.children==="保存 1 张补图描述").props.onClick();
+  await settle();
+  expect(onAddPictures).toHaveBeenCalledWith(["船尾与木桩已隔开一段水面。"],["c"]);
+  expect(m.image).not.toHaveBeenCalled();
+});
+it("opens the chat-requested extra frames and retries saving their wording without generating a candidate", async()=>{
+  const source={id:"p",kind:"image" as const,shotOwner:"s",heading:"画面描述｜第 2 张",prompt:"门开了。客人进屋。主人起身。",text:"原文",nextPicture:3,extraPictures:2};
+  const onAddPictures=vi.fn().mockRejectedValueOnce(new Error("书稿保存失败")).mockResolvedValue(undefined);
+  const render=()=>{m.index=m.ref=0;return nodes(BookModuleConvert({source,storyId:2,chapterId:3,
+    prepare:vi.fn(),onClose:vi.fn(),onInsert:vi.fn(),onAddPictures}));};
+  let tree=render();
+  expect(tree.filter(n=>n.type==="textarea").map(n=>n.props.value)).toEqual(["客人进屋。","主人起身。"]);
+  tree.find(n=>n.type==="textarea" && n.props.value==="主人起身。").props.onChange({target:{value:"主人起身迎上前。"}});
+  const save=()=>render().find(n=>n.type==="button" && n.props.children==="保存 2 张补图描述").props.onClick;
+  const click=save();click();click();await settle();
+  expect(onAddPictures).toHaveBeenCalledTimes(1);
+  tree=render();expect(tree.find(n=>n.props?.role==="alert").props.children).toContain("书稿保存失败");
+  save()();await settle();expect(onAddPictures).toHaveBeenLastCalledWith(["客人进屋。","主人起身迎上前。"]);
+  expect(m.image).not.toHaveBeenCalled();
+});
+it("updates one shot-labelled chat receipt from the click through a pre-submit failure", async () => {
+  const before = storySpineStore.getState();
+  storySpineStore.setState({accountId: 48, activeStoryId: 3, messages: []});
+  try {
+    const source = {id:"part", shotOwner:"shot", heading:"画面描述｜第 1 张", kind:"image" as const, text:"黄昏。", prompt:"黄昏。"};
+    m.basis = {shotNo:5, shotNumbers:[], separatePicture:true, aspectRatio:"1:1", relatedPictures:[], fingerprint:"basis"};
+    let release!: () => void;
+    const prepare = () => new Promise<void>(resolve => { release=resolve; });
+    m.image.mockResolvedValueOnce({status:"error", error:"参考图读取失败。本次没有提交图片任务。"});
+    const tree = nodes(BookModuleConvert({source, storyId:3, chapterId:2, prepare, onClose:vi.fn(), onInsert:vi.fn()}));
+    tree.find(n=>n.type==="button" && String(n.props.children).startsWith("生成 4 张")).props.onClick();
+    const first = storySpineStore.getState().messages;
+    expect(first).toHaveLength(1);
+    expect(first[0].content).toMatch(/第 05 镜.*第 1 张[\s\S]*准备/);
+    release();
+    await settle();
+    expect(storySpineStore.getState().messages).toMatchObject([{id:first[0].id, content:expect.stringContaining("本次没有提交图片任务")}]);
+  } finally { storySpineStore.setState(before); }
+});
 it("closes on confirmation before preparation and submits the selected slot once without adopting a candidate", async () => {
   const source={id:"part",pictureModuleId:"slot",shotOwner:"shot",heading:"第 2 张",kind:"image" as const,text:"门外。",prompt:"门外。"};
   m.basis={shotNumbers:[],separatePicture:true,aspectRatio:"3:2",relatedPictures:[],fingerprint:"basis"};
@@ -584,6 +636,59 @@ it('preselects the current style thumbnail, respects opting out, and sends it on
  expect(m.image).toHaveBeenCalledOnce();
  expect(m.image).toHaveBeenCalledWith(expect.objectContaining({ moduleTarget:expect.objectContaining({followReceipt:true,basisHash:'owned',allowPublicHosting:true,copyImageId:19,previousTaskId:'old'}) }));
  expect(props.onInsert).not.toHaveBeenCalled();
+});
+
+it('removes selected warehouse, character and film style images from the same shot reference panel and order', async () => {
+  const source = {id:"frame",kind:"image" as const,shotOwner:"shot",heading:"第 1 张",text:"城外。",prompt:"城外。"};
+  m.basis = {fingerprint:"basis",aspectRatio:"1:1",shotNumbers:[3],styleImageId:19,styleImageUrl:"/style.png",needsCopy:true,
+    legnextAvailable:true,characterPictures:[{name:"林老师",source:"identity",imageId:21,imageUrl:"/person.png"}]};
+  const props = {source,storyId:3,chapterId:2,prepare:vi.fn(),onClose:vi.fn(),onInsert:vi.fn()};
+  const render = () => { m.index=m.ref=0; return nodes(BookModuleConvert(props)); };
+  const remove = (tree: ReturnType<typeof render>, id: number) => tree.find(n => n.type === "button" &&
+    n.props["aria-label"]?.startsWith("移除参考图") && n.props["aria-label"].endsWith(`#${id}`));
+  const panel = render().filter(n => n.type === "section" && n.props["aria-label"] === "镜头参考图");
+  expect(panel).toHaveLength(1);
+  const picker = nodes(panel[0]).find(n => n.type === BookRoundImageReference);
+  for (const id of [27,23,25,27]) picker.props.onSelect({imageId:id,imageUrl:`/warehouse-${id}.png`,label:"仓库图片"});
+  for (const id of [23,21,19]) {
+    remove(render(),id).props.onClick();
+    expect(remove(render(),id)).toBeUndefined();
+  }
+  expect(m.image).not.toHaveBeenCalled();
+  m.image.mockResolvedValueOnce({status:"error",pending:true});
+  const generate = render().find(n => n.type === "button" && String(n.props.children).startsWith("生成 4 张"));
+  expect(generate.props.disabled).toBeFalsy();
+  generate.props.onClick();
+  await settle();
+  const target = m.image.mock.calls[0][0].moduleTarget;
+  expect(target).toMatchObject({basisHash:"basis",omitFilmStyleImage:true,sceneReferenceImageIds:[27,25]});
+  for (const key of ["sceneReferenceImageId","reference","characterImageId","useCharacterReference","allowPublicHosting","copyImageId"])
+    expect(target).not.toHaveProperty(key);
+});
+
+it.each(["automatic","manual scene","omit outfit"])("submits the visible scene and clothing once with %s selection",async(mode)=>{
+  const source={id:"frame",kind:"image" as const,shotOwner:"shot",heading:"第 2 张",text:"墙下的人。",prompt:"墙下的人。"};
+  const picture=(id:number,autoUse:"outfit"|"scene")=>({imageId:id,imageUrl:"/ref"+id,kind:"content",sourceTitle:"前镜",use:"外观",autoUse});
+  const outfit=picture(7,"outfit"),scene=picture(8,"scene");
+  m.basis={fingerprint:"matched",aspectRatio:"1:1",shotNumbers:[7],relatedPictures:[outfit,scene],matchedReferenceIds:[8,7],continuityPictures:[outfit,scene]};
+  const props={source,storyId:1,chapterId:2,prepare:vi.fn(),onInsert:vi.fn(),onClose:vi.fn()};
+  const render=()=>{m.index=m.ref=0;return nodes(BookModuleConvert(props));};
+  const remove=(id:number)=>render().find(n=>n.type==="button" && n.props["aria-label"]?.startsWith("移除参考图") && n.props["aria-label"].endsWith("#"+id));
+  expect(remove(7).props["aria-label"]).toContain("自动服饰");
+  expect(remove(8).props["aria-label"]).toContain("自动场景");
+  if(mode==="omit outfit") {remove(7).props.onClick();expect(remove(7)).toBeUndefined();}
+  if(mode==="manual scene") {
+    render().find(n=>n.type===BookRoundImageReference).props.onSelect({imageId:20,imageUrl:"/replacement",label:"本轮场景"});
+    expect(remove(8)).toBeUndefined();
+    expect(remove(7)).toBeTruthy();
+  }
+  m.image.mockResolvedValueOnce({status:"error",pending:true});
+  render().find(n=>n.type==="button" && String(n.props.children).startsWith("生成 4 张")).props.onClick();
+  await settle();
+  const order=m.image.mock.calls[0][0].moduleTarget;
+  expect(order.relatedImageIds).toEqual(mode==="automatic" ? [8,7] : mode==="omit outfit" ? [8] : [7]);
+  expect(order.continuityImageIds).toBeUndefined();
+  if(mode==="manual scene") expect(order.sceneReferenceImageIds).toEqual([20]);
 });
 
 it('shows fresh durable results ahead of old video trials when a second window finishes',()=>{

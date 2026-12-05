@@ -15,6 +15,30 @@ export type DesktopQueuedMessage = {
 type QueueState = { items: DesktopQueuedMessage[]; paused: boolean };
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export const DESKTOP_CHAT_QUEUE_PREFIX = "dt:desktop:chat-queue:";
+export const BOOK_VIDEO_SUPPLEMENT_WINDOW_MS = 2600;
+
+function bookVideoPlan(item: DesktopQueuedMessage) {
+  return item.workspaceContext === "book" && !item.selection &&
+    /首帧|尾帧|第一帧|最后一帧|接上.*镜|镜头顺序|渲染方案/u.test(item.text) &&
+    !/确认(?:渲染|生成|下单)|引用图片/u.test(item.text);
+}
+
+function isPlanSupplement(text: string) {
+  return /^(?:补充|补一句|再补)/u.test(text) ||
+    /^(?:另外|还有).{0,24}(?:这镜|首帧|尾帧|画面|切点|运镜|顺序)/u.test(text) ||
+    /(?:[重从]新|再)[\s帮我你]*(?:[排拍]|整理|调整|核对).{0,9}(?:顺序|画面)/u.test(text);
+}
+
+function compatibleVideoPlanning(first: DesktopQueuedMessage, next: DesktopQueuedMessage) {
+  return bookVideoPlan(first) && next.workspaceContext === first.workspaceContext &&
+    !first.productionSelection && !next.selection && !next.productionSelection &&
+    first.writingContext?.scope === next.writingContext?.scope &&
+    first.writingContext?.module?.moduleId === next.writingContext?.module?.moduleId && isPlanSupplement(next.text);
+}
+
+function combine(first: DesktopQueuedMessage, next: DesktopQueuedMessage) {
+  return `${first.text}\n补充要求：${next.text}`;
+}
 
 /** One request at a time; only explicit user action resumes a restored/failed queue. */
 export class DesktopChatQueue {
@@ -95,13 +119,53 @@ export class DesktopChatQueue {
         : undefined,
     };
     if (!item.text) return;
+    const previous = this.state.items.at(-1);
+    if (previous && compatibleVideoPlanning(previous, item)) {
+      if (previous.status === "sending") {
+        // A dispatched request stays immutable. Carry both instructions into the revision.
+        this.update({ ...this.state, items: [...this.state.items, {...item,text:combine(previous,item)}] });
+        return;
+      }
+      const merged = {...previous,text:combine(previous,item),status:"queued" as const};
+      this.update({ ...this.state, items: [...this.state.items.slice(0,-1),merged] });
+      return;
+    }
     this.update({ ...this.state, items: [...this.state.items, item] });
+  }
+  mergeWithPrevious(id: string) {
+    const index = this.state.items.findIndex(item => item.id === id);
+    const previous = this.state.items[index-1], item = this.state.items[index];
+    if (!previous || !item || !this.canMerge(id)) return false;
+    const text = item.text.startsWith(previous.text + "\n补充要求：") ? item.text : combine(previous,item);
+    this.update({ ...this.state, items: [
+      ...this.state.items.slice(0,index-1), {...previous,text,status:"queued"}, ...this.state.items.slice(index+1),
+    ] });
+    return true;
+  }
+  canMerge(id: string) {
+    const index = this.state.items.findIndex(item => item.id === id);
+    const previous = this.state.items[index-1], item = this.state.items[index];
+    if (!previous || item?.status !== "queued" || previous.status === "sending") return false;
+    const prefix = previous.text + "\n补充要求：";
+    return compatibleVideoPlanning(previous,item.text.startsWith(prefix) ? {...item,text:item.text.slice(prefix.length)} : item);
+  }
+  planningDelay() {
+    const first = this.state.items[0];
+    return first?.status === "queued" && bookVideoPlan(first)
+      ? Math.max(0, first.createdAt + BOOK_VIDEO_SUPPLEMENT_WINDOW_MS - Date.now()) : 0;
+  }
+  clearCompletedVideoSupplements(completed: readonly {text:string; timestamp:number}[], writingScope?: string) {
+    const items = this.state.items.filter(item => item.status !== "queued" ||
+      item.workspaceContext !== "book" || item.selection || item.productionSelection ||
+      !isPlanSupplement(item.text) || (item.writingContext && item.writingContext.scope !== writingScope) ||
+      !completed.some(reply => reply.text === item.text && reply.timestamp >= item.createdAt));
+    if (items.length !== this.state.items.length) this.update({items,paused:this.state.paused && items.length > 0});
   }
   takeBack(id: string) {
     const item = this.state.items.find(item => item.id === id);
     if (!item || item.status === "sending") return null;
     const items = this.state.items.filter(item => item.id !== id);
-    this.update({ items, paused: items.length > 0 });
+    this.update({ items, paused: this.state.paused && items.length > 0 });
     return item;
   }
   resume() {

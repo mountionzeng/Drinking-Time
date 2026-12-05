@@ -16,7 +16,7 @@ import * as referenceHost from "./publicReferenceHost";
 
 const upload = vi.hoisted(() => vi.fn());
 vi.mock("./videoTransition302", async original => ({ ...await original<typeof import("./videoTransition302")>(), uploadFileTo302: upload }));
-const saved = { appOrigin: ENV.appOrigin, cookieSecret: ENV.cookieSecret, databaseUrl: ENV.databaseUrl };
+const saved = { appOrigin: ENV.appOrigin, cookieSecret: ENV.cookieSecret, databaseUrl: ENV.databaseUrl, api302BaseUrl: ENV.api302BaseUrl };
 afterEach(() => { Object.assign(ENV, saved); upload.mockReset(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 it("falls back after an unreadable OSS thumbnail and verifies the same reduced bytes on 302", async () => {
@@ -85,6 +85,25 @@ it("rechecks the current book's thumbnail with GET before reusing it in a newly 
   await preparePreviewCoverCopy({ ...scope, roundId: randomUUID() }, source);
   expect(upload).toHaveBeenCalledTimes(2);
   expect(get).toHaveBeenCalledTimes(4);
+});
+
+it("recovers a domestic mirror outage with the original byte-verified thumbnail and one upload across rounds", async () => {
+  Object.assign(ENV, { databaseUrl: "", cookieSecret: randomUUID(), api302BaseUrl: "https://api.302ai.cn" });
+  const author = await account("mirror-" + randomUUID());
+  const story = await createStory({userId:author.id,title:"Mirror test",body:{}});
+  const bytes = await sharp({create:{width:50,height:40,channels:3,background:"#fafafa"}}).png().toBuffer();
+  const source = "data:image/png;base64," + bytes.toString("base64");
+  const image = await createGeneratedImage({storyId:story.id,userId:author.id,imageUrl:source});
+  const scope = {storyId:story.id,userId:author.id,imageId:image.id,roundId:randomUUID(),reuseHostedThumbnail:true};
+  let copy = Buffer.alloc(0);
+  upload.mockImplementation(async input=>{copy=Buffer.from(input.bytes);return "https://file.302.ai/mirror.jpg";});
+  vi.stubGlobal("fetch",vi.fn(async (url:URL)=>url.hostname==="file.302ai.cn" ? new Response(null,{status:503})
+    : new Response(new Uint8Array(copy),{headers:{"content-type":"image/jpeg"}})));
+  for (const round of [scope,{...scope,roundId:randomUUID()}]) {
+    const receipt=await preparePreviewCoverCopy(round,source);
+    expect((await openPreviewCoverCopy(receipt,round)).url).toBe("https://file.302.ai/mirror.jpg");
+  }
+  expect(upload).toHaveBeenCalledTimes(1);
 });
 
 it("uses separate signed-in authors' books and prepares only the explicitly authorized reduced cover", async () => {

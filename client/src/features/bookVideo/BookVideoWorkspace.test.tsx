@@ -27,6 +27,7 @@ vi.mock("react", async importOriginal => {
 import {
   BookVideoWorkspace,
   BookVideoWorkspaceProvider,
+  openVideoStoryboardEvent,
   useBookVideoWorkspace,
 } from "./BookVideoWorkspace";
 let actions: NonNullable<ReturnType<typeof useBookVideoWorkspace>>;
@@ -35,13 +36,15 @@ function Probe() {
   return null;
 }
 const open = vi.fn();
-function render(active = true, preferEditing = false) {
+function render(active = true, preferEditing = false, hasBookStoryboard = false) {
   return renderToStaticMarkup(
     <BookVideoWorkspaceProvider storyId={1} onOpen={open} onDiscuss={vi.fn()}>
       <Probe />
       <BookVideoWorkspace
         active={active}
         preferEditing={preferEditing}
+        hasBookStoryboard={hasBookStoryboard}
+        book={showing => <span data-shared-book={showing}>共同分镜稿</span>}
         toolbar={<span>已有导出操作</span>}
         editor={(presentation, suspended) => (
           <span data-presentation={presentation} data-suspended={suspended}>
@@ -74,6 +77,17 @@ it("opens the live manuscript with the same editor controller mounted", () => {
 it("shows the candidate review before formal shots exist and suspends hidden playback", () => {
   state.shots = [];
   expect(render()).toContain('data-suspended="true"');
+});
+it("shows the shared book for video storyboards and keeps the same book slot while editing", () => {
+  state.shots = [];
+  const plan = render(true, false, true);
+  expect(plan).toContain('data-shared-book="true"');
+  expect(plan).not.toContain("原剪辑与播放界面");
+  expect(plan).not.toContain("待核对方案");
+  state.view = "editing";
+  const editing = render(true, false, true);
+  expect(editing).toContain('data-shared-book="false"');
+  expect(editing).toContain('data-presentation="editing"');
 });
 it("keeps the draft host mounted while showing the original editor, and stops playback when leaving video", () => {
   state.view = "editing";
@@ -111,6 +125,8 @@ it("only routes editor focus events for the current story", () => {
       })
     );
     expect(state.setView).toHaveBeenCalledWith("editing");
+    window.dispatchEvent(new CustomEvent(openVideoStoryboardEvent, { detail: 1 }));
+    expect(state.setView).toHaveBeenLastCalledWith("plan");
   } finally {
     cleanups.forEach(cleanup => {
       if (typeof cleanup === "function") cleanup();

@@ -1,11 +1,34 @@
 import { readBookImage } from './bookImageBlock';
 import { readBookAudio } from './bookAudioBlock';
+import { isReviewFailure } from './imageFailureDescription';
+import { requestsStrictReferenceFidelity } from './shotImageRender';
+import { estimateStoryboardImageCost } from './imageRenderCost';
 import type { BookModuleImageTask } from './bookModuleImageTask';
 
 export const BOOK_COMPOSITION_MODEL = 'gpt-image-2.5-sunburst' as const;
+export const BOOK_SCENE_MAX_CNY = 0.06;
+export type CompositionProvider = BookModuleImageTask['provider'];
 export type CompositionSource = { id: string; text: string };
+type IllustrationBlock = CompositionSource & {format?:string;pictureTextAnchor?:{moduleId:string}};
+export function illustrationParagraphs(blocks:readonly IllustrationBlock[]) {
+  return blocks.filter(b=>(!b.format || b.format==='text') && b.text.trim() && !readBookImage(b.text) && !readBookAudio(b.text));
+}
+export function illustrationContext(blocks:readonly IllustrationBlock[], sources:readonly CompositionSource[], urls:readonly string[]=[]) {
+  const sourceIds=new Set(sources.map(s=>s.id)), candidates=new Set(urls);
+  const anchors=new Set(blocks.filter(b=>candidates.has(readBookImage(b.text)?.url ?? '')).map(b=>b.pictureTextAnchor?.moduleId));
+  const paragraphs=illustrationParagraphs(blocks);
+  return {paragraphNumbers:paragraphs.flatMap((b,i)=>anchors.has(b.id)?[i+1]:[]),
+    sourceParagraphNumbers:paragraphs.flatMap((b,i)=>sourceIds.has(b.id)?[i+1]:[])};
+}
+export type IllustrationContext = ReturnType<typeof illustrationContext>;
 export type BookImageComposition = {
+  retrySourceId?: string;
+  textOnlyRetry?: true;
   sources: CompositionSource[];
+  articleContext?: CompositionSource[];
+  sceneMaxCny?: number;
+  sceneFallback?: 'rate_limit';
+  scenePreparation?: { model: string; maxCny: number; chargeMinor?: number; operationId?: string };
   instructions: string[];
   previousTaskId: string | null;
   estimatedCny: number;
@@ -60,6 +83,29 @@ export function compositionReferences(sources: CompositionSource[], latestUrl?: 
   return [...new Set([latestUrl, ...sources.map(b => readBookImage(b.text)?.url)].filter((s): s is string => Boolean(s)))];
 }
 
+export function isLocalImageEdit(instruction: string) {
+  return requestsStrictReferenceFidelity(instruction) || /(?:^|[，。；,;\s])(?:请|帮我)?(?:(?:只|仅)(?:修改|调整|更换|替换|改|换)|only (?:change|replace|edit)\b)/iu.test(instruction);
+}
+
+/** A single illustration inherits prose from its own section. Explicit multi-selections stay exact. */
+export function compositionArticleContext(blocks: (CompositionSource & { parentId?: string | null; format?: string; pictureTextAnchor?: {moduleId: string} })[], sources: CompositionSource[]) {
+  if (sources.length !== 1 || !readBookImage(sources[0].text)) return [];
+  const image = blocks.find(b => b.id === sources[0].id);
+  const prose = (b: CompositionSource) => b.text.trim() && !readBookImage(b.text) && !readBookAudio(b.text);
+  const anchor = blocks.find(b => b.id === image?.pictureTextAnchor?.moduleId && prose(b));
+  if (anchor) return [{ id: anchor.id, text: anchor.text }];
+  return blocks.filter(b => b.parentId === image?.parentId && (!b.format || b.format === 'text') && prose(b))
+    .map(({ id, text }) => ({ id, text }));
+}
+
+export function useCompositionPreviousImage(prior: BookModuleImageTask | null, context: CompositionSource[], instruction: string, prepareScene = false) {
+  if (prior?.status !== 'succeeded') return false;
+  if (isLocalImageEdit(instruction)) return true;
+  if (prepareScene && !instruction && !prior.composition?.scenePreparation) return false;
+  if (/(?:跑题|偏题|与.{0,8}无关|跟.{0,12}没.{0,4}关系|重新构图|从头重画|start over|off.topic)/iu.test(instruction)) return false;
+  return JSON.stringify(prior.composition?.articleContext ?? []) === JSON.stringify(context);
+}
+
 export function compositionPrompt(sources: CompositionSource[], instructions: string[], revision: boolean) {
   const text = sources.filter(b => !readBookImage(b.text)).map(b => b.text).join('\n\n');
   return [
@@ -71,11 +117,39 @@ export function compositionPrompt(sources: CompositionSource[], instructions: st
 }
 
 /** Product quote using the project's existing 302 token rates/conversion. Not a supplier invoice. */
-export function compositionQuote(sources: CompositionSource[], instructions: string[], revision: boolean) {
+export function compositionQuote(sources: CompositionSource[], instructions: string[], revision: boolean, provider: CompositionProvider = 'gpt-image') {
+  if (provider === 'midjourney') return estimateStoryboardImageCost().estimatedCny;
   const images = compositionReferences(sources).length + (revision ? 1 : 0);
   const prompt = compositionPrompt(sources, instructions, revision);
   const ptc = (images * 2048 * 8 + (prompt.length * 2 + 256) * 5 + 6500 * 30) / 1_000_000;
   return Math.ceil(ptc * (0.35 / 0.052) * 100) / 100;
+}
+
+/** Keep the references and instructions of the clicked receipt, including its revision base. */
+export function compositionRetryPlan(tasks: readonly BookModuleImageTask[], id: string, provider: CompositionProvider, adjustment = '', withoutImages?: boolean) {
+  const clicked = tasks.find(t => t.id === id);
+  if (!clicked?.composition || clicked.status !== 'failed') throw new Error('这条记录没有可重绘的失败插图。');
+  const chain = tasks.filter(t => t.chapterId === clicked.chapterId && t.moduleId === clicked.moduleId && t.composition);
+  const original = clicked.composition.retrySourceId ? chain.find(t => t.id === clicked.composition!.retrySourceId) : clicked;
+  if (!original?.composition) throw new Error('未找到原版插图方案。');
+  const {sources, articleContext = []} = clicked.composition;
+  const {previousTaskId} = original.composition;
+  const instructions = [...clicked.composition.instructions, ...[adjustment.trim()].filter(Boolean)];
+  const parent = chain.find(t => t.id === previousTaskId) ?? null;
+  const last = instructions.at(-1) ?? '';
+  const savedBase = useCompositionPreviousImage(parent, original.composition.articleContext ?? [], original.composition.instructions.at(-1) ?? '', !!original.composition.sceneMaxCny)
+    ? parent?.candidates[0]?.imageUrl : undefined;
+  const textOnly = withoutImages ?? Boolean(clicked.composition.textOnlyRetry);
+  const canUseTextOnly = (isReviewFailure(clicked.error) || !!clicked.composition.textOnlyRetry) && !isLocalImageEdit(last) &&
+    illustrationParagraphs([...sources,...articleContext]).length > 0 && compositionReferences(sources,savedBase).length > 0;
+  if (textOnly && !canUseTextOnly) throw new Error('本轮要求需要参考图，请保留参考图或调整要求。');
+  const previousImage = textOnly ? undefined : savedBase;
+  const materials = [...sources, ...articleContext].filter(s=>!textOnly || !readBookImage(s.text));
+  const prepareScene = provider === 'midjourney' && !isLocalImageEdit(last) && materials.some(s => !readBookImage(s.text));
+  const latest = chain[chain.length - 1];
+  return {sourceId:original.id, sources, instructions, articleContext, previousImage, latest, canUseTextOnly, textOnly,
+    sceneMaxCny:prepareScene ? BOOK_SCENE_MAX_CNY : undefined,
+    estimatedCny:compositionQuote(materials, instructions, Boolean(previousImage), provider)};
 }
 
 /** Explicit creation requests only: a discussion about images must remain ordinary chat. */

@@ -323,6 +323,7 @@ function ActionButton({
 export default function PublishingDraftWorkspace({
   onContinueToVideo,
   view = "all",
+  storyboardOnly = false,
   onOpenWriting,
   onOpenImages,
   active = true,
@@ -332,6 +333,7 @@ export default function PublishingDraftWorkspace({
   active?: boolean;
   onContinueToVideo?: () => void;
   view?: "all" | "text" | "images";
+  storyboardOnly?: boolean;
   onOpenWriting?: () => void;
   onOpenImages?: () => void;
   createRequest?: StudioCreateRequest | null;
@@ -1909,6 +1911,7 @@ export default function PublishingDraftWorkspace({
               </p>
               <PublishingImagePack
                 workspaceMode={view === "text" ? "text" : "images"}
+                storyboardOnly={storyboardOnly}
                 titleEditor={<StoryTitleInput key={`${storySpineStore.getState().accountId}:${activeStoryId}`} title={storyTitle ?? ""} save={title => renameStory(activeStoryId, title)} />}
                 key={`${activeStoryId}:${versionId}:${platform}`}
                 scope={`${activeStoryId}:${versionId}:${platform}`}
@@ -2284,6 +2287,7 @@ export default function PublishingDraftWorkspace({
                 </p>}
                 <PublishingImagePack
                   workspaceMode={view === "text" ? "text" : "images"}
+                  storyboardOnly={storyboardOnly}
                   titleEditor={<StoryTitleInput key={`${storySpineStore.getState().accountId}:${activeStoryId}`} title={storyTitle ?? ""} save={title => renameStory(activeStoryId, title)} />}
                   createRequest={createRequest?.kind === "image" || createRequest?.kind === "layout" ? createRequest : null}
                   onCreateRequestHandled={onCreateRequestHandled}

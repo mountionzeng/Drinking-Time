@@ -1,22 +1,53 @@
 {
-  "分镜版 V{0}": {"en": "Storyboard V{0}", "fr": "Découpage V{0}"},
-  "分镜版 · 当前工作稿": {"en": "Storyboard · working draft", "fr": "Découpage · brouillon actuel"},
-  "分镜试稿": {"en": "Storyboard trial", "fr": "Essai de découpage"},
-  "放入剪辑线": {"en": "Add to timeline", "fr": "Ajouter à la timeline"},
-  "放入剪辑线的下一步": {"en": "Next step for adding to the timeline", "fr": "Étape suivante pour ajouter à la timeline"},
-  "选一个放置位置": {"en": "Choose where to place the clip", "fr": "Choisir où placer le clip"},
-  "已放入剪辑线": {"en": "Added to the timeline", "fr": "Ajouté à la timeline"},
-  "可定位到这个片段，播放检查衔接或拖动两端修剪。": {"en": "Jump to the clip to play it back, check the cut, or drag its edges to trim it.", "fr": "Accédez au clip pour vérifier le raccord en lecture ou faites glisser ses bords pour le rogner."},
-  "剪辑线还在加载，请稍后再定位。": {"en": "The timeline is still loading. Try jumping to the clip again in a moment.", "fr": "La timeline est en cours de chargement. Réessayez dans un instant."},
-  "定位片段": {"en": "Jump to clip", "fr": "Accéder au clip"},
-  "正在放入剪辑线…": {"en": "Adding to the timeline…", "fr": "Ajout à la timeline…"},
-  "加到视频轨末尾": {"en": "Add to end of video track", "fr": "Ajouter à la fin de la piste vidéo"},
-  "放置失败，空镜头清理未完成。请先核对片尾。": {"en": "The clip couldn’t be added and its empty shot couldn’t be removed. Check the end of the track.", "fr": "Impossible d’ajouter le clip et de supprimer le plan vide. Vérifiez la fin de la piste."},
-  "视频放置失败，请重试。": {"en": "The clip couldn’t be added. Please try again.", "fr": "Impossible d’ajouter le clip. Réessayez."},
-  "把高亮的视频拖到下方视频轨的目标位置。放下后可以播放或修剪片段。": {"en": "Drag the highlighted video to the desired position on the video track below. Then play or trim the clip.", "fr": "Glissez la vidéo en surbrillance à l’emplacement voulu sur la piste vidéo en dessous. Vous pourrez ensuite lire ou rogner le clip."},
-  "正在仓库里查找这条视频。": {"en": "Looking for this video in the warehouse.", "fr": "Recherche de la vidéo dans l’entrepôt."},
-  "这条视频暂时无法拖入剪辑线。可以回到聊聊查看生成回执。": {"en": "This video can’t be dragged onto the timeline yet. Check the generation receipt in chat.", "fr": "Cette vidéo ne peut pas encore être glissée sur la timeline. Consultez le reçu de génération dans le chat."},
-  "仓库里暂时找不到这条视频。可以回到聊聊查看生成回执。": {"en": "This video couldn’t be found in the warehouse. Check the generation receipt in chat.", "fr": "Cette vidéo est introuvable dans l’entrepôt. Consultez le reçu de génération dans le chat."},
+
+  "本次重绘要求": {"en":"Changes for this render","fr":"Modifications pour ce rendu"},
+  "写下这次想怎么改，留空则沿用原要求。": {"en":"Describe your changes, or leave blank to reuse the original instructions.","fr":"Décrivez vos modifications, ou laissez ce champ vide pour reprendre les consignes d’origine."},
+  "本轮仅用旧分镜的文字生成，结果保存到素材仓库。": {"en":"Generate from the archived shot description only and save the results to the media library.","fr":"Générer à partir du texte du plan archivé et enregistrer les résultats dans la médiathèque."},
+  "本轮仅用文字生成，不发送参考图": {"en":"Use text only for this render. Leave out reference images.","fr":"Utiliser uniquement le texte pour ce rendu, sans envoyer les images de référence."},
+  "文字服务限流，本轮已沿用原文和修改要求。": {"en":"The text service was rate limited. This render used your original text and requested changes.","fr":"Le service de texte a atteint sa limite. Ce rendu a repris votre texte et vos modifications."},
+  "切换视频版本": {"en":"Switch video version","fr":"Changer de version vidéo"},
+  "视频版 V{0}": {"en":"Video V{0}","fr":"Vidéo V{0}"},
+  "分镜版 V{0}": {"en":"Storyboard V{0}","fr":"Découpage V{0}"},
+  "当前剪辑": {"en":"Current edit","fr":"Montage actuel"},
+  "来源未记录": {"en":"Source unknown","fr":"Source non renseignée"},
+  "分镜版 · 当前工作稿": {"en":"Storyboard · working draft","fr":"Découpage · brouillon actuel"},
+  "全片工作稿": {"en":"Full working draft","fr":"Brouillon du film entier"},
+  "分镜版 · {0} · {1} 镜": {"en":"Storyboard · {0} · {1} shot(s)","fr":"Découpage · {0} · {1} plan(s)"},
+  "视频版本预览": {"en":"Video version preview","fr":"Aperçu de la version vidéo"},
+  "{0} 尚无对应的整版剪辑。": {"en":"There is no full edit for {0} yet.","fr":"Il n’y a pas encore de montage complet pour {0}."},
+  "版本读取失败": {"en":"Couldn’t load versions","fr":"Échec du chargement des versions"},
+  "版本切换失败": {"en":"Couldn’t switch versions","fr":"Impossible de changer de version"},
+  "正在读取视频版本…": {"en":"Loading video versions…","fr":"Chargement des versions vidéo…"},
+  "所选版本暂不可用，请重新选择。": {"en":"That version is unavailable. Select another version.","fr":"Cette version est indisponible. Sélectionnez-en une autre."},
+  "这版视频的来源书稿暂时无法读取。": {"en":"The source manuscript for this video is unavailable.","fr":"Le manuscrit source de cette vidéo est indisponible."},
+  "已保存的镜头": {"en":"Saved shots","fr":"Plans enregistrés"},
+  "这版剪辑尚无镜头。": {"en":"This edit has no shots yet.","fr":"Ce montage ne contient pas encore de plans."},
+  "已保存的视频片段": {"en":"Saved video clip","fr":"Extrait vidéo enregistré"},
+  "已保存的镜头画面": {"en":"Saved shot image","fr":"Image du plan enregistrée"},
+  "分镜试稿": {"en":"Storyboard trial","fr":"Essai de découpage"},
+  "试稿修订": {"en":"Trial draft revision","fr":"Révision de la version d’essai"},
+  "已打开视频分镜。": {"en":"Opened the video storyboard.","fr":"Le découpage vidéo est ouvert."},
+  "已打开书的文字版，可以继续写图文。": {"en":"Opened the illustrated manuscript. You can continue writing here.","fr":"La version illustrée du livre est ouverte. Vous pouvez poursuivre la rédaction."},
+  "该镜头的来源已变化，请重新打开分镜稿。": {"en":"This shot’s source has changed. Reopen the storyboard.","fr":"La source de ce plan a changé. Rouvrez le découpage."},
+  "镜头与说明": {"en":"Shot and notes","fr":"Plan et notes"},
+  "分镜表格": {"en":"Storyboard table","fr":"Tableau de découpage"},
+  "分镜表": {"en":"Storyboard table","fr":"Tableau de découpage"},
+  "运镜与时长": {"en":"Camera and duration","fr":"Caméra et durée"},
+  "台词与字幕": {"en":"Dialogue and subtitles","fr":"Dialogue et sous-titres"},
+  "可多选，再点一次取消。": {"en":"Select multiple images. Click a selected image to remove it.","fr":"Sélectionnez plusieurs images. Cliquez à nouveau sur une image pour la retirer."},
+  "一轮最多使用 {0} 张场景参考图，请移除多出的图片。": {"en":"Use up to {0} scene references per render. Remove the extra images to continue.","fr":"Vous pouvez utiliser jusqu’à {0} références de scène par génération. Retirez les images en trop pour continuer."},
+  "GPT Image 2 一次最多接收四张参考图，请减少本轮勾选的参考图。": {"en":"GPT Image 2 accepts up to four reference images in total. Remove an image to continue.","fr":"GPT Image 2 accepte quatre images de référence au total. Retirez une image pour continuer."},
+  "要继续改这张图，还是用这张图做视频？": {"en":"Would you like to keep editing this image or make a video from it?","fr":"Voulez-vous continuer la retouche ou créer une vidéo à partir de cette image ?"},
+  "选好图片后，直接说想改哪里，或回复“做视频”。": {"en":"Select an image, then describe your edit or reply “make a video”.","fr":"Sélectionnez une image, puis décrivez votre retouche ou répondez « créer une vidéo »."},
+  "当前图片 #{0}": {"en":"Current image #{0}","fr":"Image actuelle nº {0}"},
+  "当前图片上下文": {"en":"Current image context","fr":"Contexte de l’image actuelle"},
+  "想用哪张继续？点选图片，回复“继续改”或“做视频”。": {"en":"Select the image you want, then reply “keep editing” or “make a video”.","fr":"Sélectionnez une image, puis répondez « continuer la retouche » ou « créer une vidéo »."},
+  "选中候选图 #{0}": {"en":"Select candidate #{0}","fr":"Sélectionner la proposition nº {0}"},
+  "已选中这张图。写下修改要求，或回复“做视频”。": {"en":"Image selected. Describe an edit or reply “make a video”.","fr":"Image sélectionnée. Décrivez une retouche ou répondez « créer une vidéo »."},
+  "说说想怎么改，或回复“做视频”…": {"en":"Describe an edit or reply “make a video”…","fr":"Décrivez une retouche ou répondez « créer une vidéo »…"},
+  "说说镜头或人物怎么动…": {"en":"Describe the camera or character movement…","fr":"Décrivez le mouvement de la caméra ou du personnage…"},
+  "收起视频报价": {"en":"Close video estimate","fr":"Fermer le devis vidéo"},
+  "视频正在生成，完成后可以在这里播放。": {"en":"Your video is being generated. You can play it here when it’s ready.","fr":"Votre vidéo est en cours de création. Vous pourrez la lire ici dès qu’elle sera prête."},
   "图文排版": { "en": "Layout", "fr": "Mise en page" },
   "分享权限": { "en": "Sharing permissions", "fr": "Autorisations de partage" },
   "查看生成提示词": {"en":"View generation prompt","fr":"Voir le prompt de génération"},
@@ -35,6 +66,10 @@
   "说说从每张图取什么，以及想生成几张…": {"en":"Describe what to take from each reference and how many images to make…","fr":"Précisez les éléments à reprendre dans chaque référence et le nombre d’images souhaité…"},
   "按这些参考图生成两张 · 查看报价": {"en":"Make two images from these references · View estimate","fr":"Générer deux images avec ces références · Voir le devis"},
   "两张候选图": {"en":"Two image candidates","fr":"Deux propositions d’image"},
+  "换背景候选图": {"en":"Background edit","fr":"Retouche de l’arrière-plan"},
+  "换背景 · 1 张候选图": {"en":"Background edit · 1 candidate","fr":"Retouche de l’arrière-plan · 1 proposition"},
+  "确认生成一张": {"en":"Confirm one image","fr":"Confirmer une image"},
+  "正在生成换背景候选图。": {"en":"Generating the background edit.","fr":"Retouche de l’arrière-plan en cours."},
   "生成两张候选图": {"en":"Generate two image candidates","fr":"Générer deux propositions d’image"},
   "图1（底图）": {"en":"Image 1 (base)","fr":"Image 1 (base)"},
   "确认生成两张": {"en":"Confirm two images","fr":"Confirmer les deux images"},
@@ -460,6 +495,18 @@
     "en": "Generation failed",
     "fr": "Échec de génération"
   },
+  "未提交 / Not submitted": {
+    "en": "Not submitted",
+    "fr": "Non envoyé"
+  },
+  "生成时会把所选场景图的缩图发至 302。持有链接的人可查看缩图。": {
+    "en": "Generating sends a thumbnail of the selected scene to 302. Anyone with the link can view the thumbnail.",
+    "fr": "La génération envoie à 302 une miniature de la scène choisie. Toute personne disposant du lien peut la voir."
+  },
+  "可打开本镜的画面描述，核对参考图后重新生成。": {
+    "en": "Open this shot’s image description to review the references and generate again.",
+    "fr": "Ouvrez la description de l’image de ce plan pour vérifier les références et relancer la génération."
+  },
   "已生成 / Ready": {
     "en": "Ready",
     "fr": "Prêt"
@@ -719,6 +766,14 @@
   "镜头参考图": {
     "en": "Shot reference images",
     "fr": "Images de référence du plan"
+  },
+  "移除参考图": {
+    "en": "Remove reference image",
+    "fr": "Retirer l’image de référence"
+  },
+  "重新选用画风参考": {
+    "en": "Use the style reference again",
+    "fr": "Réutiliser la référence de style"
   },
   "镜头参考图 {0}": {
     "en": "Shot reference image {0}",
@@ -3596,6 +3651,70 @@
     "en": "Start writing, or tap Xiaoyi below to talk.",
     "fr": "Commencez à écrire ou touchez Xiaoyi en bas pour discuter."
   },
+  "视频 Take {0} 已完成并保存到仓库。": {
+    "en": "Video Take {0} is ready in the warehouse.",
+    "fr": "La prise vidéo {0} est disponible dans l’entrepôt."
+  },
+  "放入剪辑线": {
+    "en": "Add to timeline",
+    "fr": "Ajouter à la timeline"
+  },
+  "放入剪辑线的下一步": {
+    "en": "Next step for adding to the timeline",
+    "fr": "Étape suivante pour ajouter à la timeline"
+  },
+  "选一个放置位置": {
+    "en": "Choose where to place the clip",
+    "fr": "Choisir où placer le clip"
+  },
+  "已放入剪辑线": {
+    "en": "Added to the timeline",
+    "fr": "Ajouté à la timeline"
+  },
+  "可定位到这个片段，播放检查衔接或拖动两端修剪。": {
+    "en": "Jump to the clip to play it back, check the cut, or drag its edges to trim it.",
+    "fr": "Accédez au clip pour vérifier le raccord en lecture ou faites glisser ses bords pour le rogner."
+  },
+  "剪辑线还在加载，请稍后再定位。": {
+    "en": "The timeline is still loading. Try jumping to the clip again in a moment.",
+    "fr": "La timeline est en cours de chargement. Réessayez dans un instant."
+  },
+  "定位片段": {
+    "en": "Jump to clip",
+    "fr": "Accéder au clip"
+  },
+  "正在放入剪辑线…": {
+    "en": "Adding to the timeline…",
+    "fr": "Ajout à la timeline…"
+  },
+  "加到视频轨末尾": {
+    "en": "Add to end of video track",
+    "fr": "Ajouter à la fin de la piste vidéo"
+  },
+  "放置失败，空镜头清理未完成。请先核对片尾。": {
+    "en": "The clip couldn’t be added and its empty shot couldn’t be removed. Check the end of the track.",
+    "fr": "Impossible d’ajouter le clip et de supprimer le plan vide. Vérifiez la fin de la piste."
+  },
+  "视频放置失败，请重试。": {
+    "en": "The clip couldn’t be added. Please try again.",
+    "fr": "Impossible d’ajouter le clip. Réessayez."
+  },
+  "把高亮的视频拖到下方视频轨的目标位置。放下后可以播放或修剪片段。": {
+    "en": "Drag the highlighted video to the desired position on the video track below. Then play or trim the clip.",
+    "fr": "Glissez la vidéo en surbrillance à l’emplacement voulu sur la piste vidéo en dessous. Vous pourrez ensuite lire ou rogner le clip."
+  },
+  "正在仓库里查找这条视频。": {
+    "en": "Looking for this video in the warehouse.",
+    "fr": "Recherche de la vidéo dans l’entrepôt."
+  },
+  "这条视频暂时无法拖入剪辑线。可以回到聊聊查看生成回执。": {
+    "en": "This video can’t be dragged onto the timeline yet. Check the generation receipt in chat.",
+    "fr": "Cette vidéo ne peut pas encore être glissée sur la timeline. Consultez le reçu de génération dans le chat."
+  },
+  "仓库里暂时找不到这条视频。可以回到聊聊查看生成回执。": {
+    "en": "This video couldn’t be found in the warehouse. Check the generation receipt in chat.",
+    "fr": "Cette vidéo est introuvable dans l’entrepôt. Consultez le reçu de génération dans le chat."
+  },
   "排队中": {
     "en": "Queued",
     "fr": "En attente"
@@ -5552,6 +5671,20 @@
     "en": "Edit book image",
     "fr": "书内图片编辑"
   },
+  "用图片 #{0} 替换当前位置": {"en": "Replace this placement with image #{0}", "fr": "Remplacer cette image par l’image nº {0}"},
+  "已用图片 #{0} 替换当前位置": {"en": "Image #{0} replaced this placement", "fr": "L’image nº {0} a remplacé l’image à cet emplacement"},
+  "点击缩略图，替换当前书稿图位。": {"en": "Click a thumbnail to replace the current manuscript image.", "fr": "Cliquez sur une vignette pour remplacer l’image du manuscrit."},
+  "当前用图 #{0}": {"en": "Current image #{0}", "fr": "Image actuelle nº {0}"},
+  "原图片已变化，请重新选择。": {"en": "The original image changed. Select it again.", "fr": "L’image d’origine a changé. Sélectionnez-la de nouveau."},
+  "正在编辑图片 #{0}": {"en": "Editing image #{0}", "fr": "Modification de l’image nº {0}"},
+  "改图历史": {"en": "Image edit history", "fr": "Historique des retouches"},
+  "查看图片 #{0}": {"en": "View image #{0}", "fr": "Voir l’image nº {0}"},
+  "此版本未记录修改要求。": {"en": "No edit instructions were saved for this version.", "fr": "Aucune consigne de retouche n’a été enregistrée pour cette version."},
+  "重试读取改图历史": {"en": "Retry loading the image edit history", "fr": "Réessayer de charger l’historique des retouches"},
+  "继续提交修改": {"en": "Resume image edit", "fr": "Reprendre la retouche"},
+  "上次提交没有明确回执。再次确认会发起新任务，旧任务仍可能返回。": {"en": "The previous submission has no confirmed receipt. Confirming again starts a new job, and the previous job may still return.", "fr": "L’envoi précédent n’a pas de reçu confirmé. Une nouvelle confirmation lance une autre tâche, et la précédente peut encore aboutir."},
+  "改图状态已更新，请重新核对。": {"en": "The edit status changed. Check it again.", "fr": "L’état de la retouche a changé. Vérifiez-le à nouveau."},
+  "已找到这次修改的结果。": {"en": "The result for this edit was found.", "fr": "Le résultat de cette retouche a été retrouvé."},
   "正在编辑这张图片": {
     "en": "Editing this image",
     "fr": "正在编辑这张图片"
@@ -9164,6 +9297,18 @@
     "en": "Could not load animated storyboard",
     "fr": "加载动态分镜失败"
   },
+  "发送结果待核对，已暂停": {
+    "en": "Paused · Delivery unconfirmed",
+    "fr": "En pause · Envoi non confirmé"
+  },
+  "已发起发送，等待回复": {
+    "en": "Sending · Waiting for a reply",
+    "fr": "Envoi en cours · En attente d’une réponse"
+  },
+  "尚未发送，已暂停": {
+    "en": "Paused · Not sent",
+    "fr": "En pause · Non envoyé"
+  },
   "未收到完整回复，已暂停": {
     "en": "Incomplete reply received; paused",
     "fr": "未收到完整回复，已暂停"
@@ -9180,6 +9325,7 @@
     "en": "Cancel queued request",
     "fr": "取消排队"
   },
+  "用 #{0} 改图": {"en":"Edit image #{0}","fr":"Retoucher l’image nº {0}"},
   " · 等待确认": {
     "en": " · Awaiting confirmation",
     "fr": " · 等待确认"
@@ -12606,7 +12752,7 @@
   },
   "音乐与音效": {
     "en": "Music and sound effects",
-    "fr": "音乐与音效"
+    "fr": "Musique et effets sonores"
   },
   "素材复用": {
     "en": "Reuse assets",
@@ -13848,6 +13994,12 @@
     "en": "Book image · No linked shot",
     "fr": "Image du livre · Aucun plan associé"
   },
+  "正文插图": {"en":"Text illustration","fr":"Illustration du texte"},
+  "正文插图 · 第 {0} 段": {"en":"Text illustration · Paragraph {0}","fr":"Illustration du texte · Paragraphe {0}"},
+  "正文插图 · 取材第 {0} 段": {"en":"Text illustration · Source paragraphs {0}","fr":"Illustration du texte · Paragraphes sources {0}"},
+  "关联段落": {"en":"Linked paragraph","fr":"Paragraphe associé"},
+  "不指定段落": {"en":"No specific paragraph","fr":"Aucun paragraphe précis"},
+  "第 {0} 段": {"en":"Paragraph {0}","fr":"Paragraphe {0}"},
   "等待你的确认 · 也可以继续发送其他内容": {
     "en": "Waiting for your confirmation · You can keep messaging",
     "fr": "En attente de votre confirmation · Vous pouvez continuer à écrire"
@@ -13943,6 +14095,19 @@
   "图像 V{0} · 方案与参数": {
     "en": "Image V{0} · Plan and settings",
     "fr": "Image V{0} · Plan et paramètres"
+  },
+  "图像模型": {
+    "en": "Image model",
+    "fr": "Modèle d’image"
+  },
+  "重新生成 · {0}": {"en":"Generate again · {0}","fr":"Générer à nouveau · {0}"},
+  "图片 {0}，画面提炼按用量结算，最多 {1}。": {"en":"Image {0}. Scene preparation is billed by usage, up to {1}.","fr":"Image : {0}. La préparation de la scène est facturée à l’usage, dans la limite de {1}."},
+  "选择模型生成下一版": {"en":"Choose a model for the next version","fr":"Choisir un modèle pour la prochaine version"},
+  "候选图 #{0}": {"en":"Candidate #{0}","fr":"Proposition nº {0}"},
+  "本轮参考图未通过图片服务审核。请去掉或更换可能有问题的参考图后再确认。": {"en":"The image service declined the reference image. Remove or replace the affected reference before confirming again.","fr":"Le service d’images a refusé l’image de référence. Retirez ou remplacez la référence concernée avant de confirmer à nouveau."},
+  "4 张候选，首张放入书稿": {
+    "en": "4 options, first image added to the manuscript",
+    "fr": "4 variantes, la première est insérée dans le manuscrit"
   },
   "高质量 · 1 张": {
     "en": "High quality · 1 image",
@@ -14180,6 +14345,39 @@
     "en": "Shots",
     "fr": "Plans"
   },
+  "图位或原单状态已更新，请核对后再提交。": {"en":"The frame or order has changed. Review it before submitting.","fr":"Le cadre ou la commande a changé. Vérifiez avant de confirmer."},
+  "正在提交本轮图片。": {"en":"Submitting this render.","fr":"Envoi du rendu en cours."},
+  "候选图已生成。": {"en":"The candidates are ready.","fr":"Les variantes sont prêtes."},
+  "正在核对本轮回执。": {"en":"Checking this order’s receipt.","fr":"Vérification du reçu."},
+  "提交结果待核对，请在仓库查看本轮回执。": {"en":"Submission is unconfirmed. Check the receipt in the warehouse.","fr":"L’envoi reste à confirmer. Consultez le reçu dans la bibliothèque."},
+  "暂时无法读取原单。": {"en":"Could not load the original order.","fr":"Impossible de charger la commande d’origine."},
+  "正在读取原单…": {"en":"Loading the original order…","fr":"Chargement de la commande d’origine…"},
+  "这笔原单已出图，请在仓库查看候选。": {"en":"This order is complete. View the candidates in the warehouse.","fr":"Cette commande est terminée. Consultez les variantes dans la bibliothèque."},
+  "这个图位还有待核对的回执，请先查看原任务。": {"en":"This frame has a pending receipt. Check the existing order.","fr":"Un reçu est en attente. Consultez la commande en cours."},
+  "这个图位后来已出图。继续渲染会新增一版候选。": {"en":"A later order produced images. Rendering again will add another version.","fr":"Une commande ultérieure a produit des images. Relancer ajoutera une version."},
+  "原单通道": {"en":"Original provider and model","fr":"Modèle et fournisseur d’origine"},
+  "本轮模型与供应商": {"en":"Model and provider","fr":"Modèle et fournisseur"},
+  "请选择": {"en":"Select an option","fr":"Choisir une option"},
+  "旧回执没有保存参考图清单，请核对当前图位的参考。": {"en":"The old receipt has no reference list. Review the references for this frame.","fr":"L’ancien reçu ne liste pas les références. Vérifiez celles de ce cadre."},
+  "本轮参考图": {"en":"References for this render","fr":"Références de ce rendu"},
+  "无": {"en":"None","fr":"Aucune"},
+  "本轮移除人物和场景等附加参考": {"en":"Omit additional references for this render","fr":"Retirer les références supplémentaires pour ce rendu"},
+  "所选通道无法沿用这组参考。可切换通道，或移除附加参考后生成。": {"en":"These references are incompatible. Choose another route or omit the additional references.","fr":"Ces références sont incompatibles. Changez de fournisseur ou retirez les références supplémentaires."},
+  "GPT Image 不支持原画幅 {0}，请选择本轮画幅。": {"en":"GPT Image does not support {0}. Choose a ratio for this render.","fr":"GPT Image ne prend pas en charge {0}. Choisissez un format pour ce rendu."},
+  "允许为本轮上传参考缩图 {0}，持有链接的人可查看。": {"en":"Allow uploading reference thumbnails {0} for this render. Anyone with the link can view them.","fr":"Autoriser l’envoi des miniatures {0} pour ce rendu. Toute personne ayant le lien peut les consulter."},
+  "预计生成 {0} 张候选": {"en":"Expected candidates · {0}","fr":"Variantes prévues · {0}"},
+  "确认重新渲染": {"en":"Confirm render","fr":"Confirmer le rendu"},
+  "换模型重新渲染": {"en":"Render again with another model","fr":"Relancer avec un autre modèle"},
+  "原任务 #{0}": {"en":"Original job #{0}","fr":"Tâche initiale nº {0}"},
+  "首图 #{0} · {1} 秒 · 480p": {"en":"Starting image #{0} · {1} s · 480p","fr":"Image de départ nº {0} · {1} s · 480p"},
+  "查看原运镜要求": {"en":"View original motion instructions","fr":"Voir les consignes de mouvement initiales"},
+  "预计费用 {0}，生成后保存为新候选。": {"en":"Estimated cost {0}. The result will be saved as a new candidate.","fr":"Coût estimé {0}. Le résultat sera enregistré comme nouvelle variante."},
+  "正在核对原任务和报价…": {"en":"Checking the original job and price…","fr":"Vérification de la tâche et du prix…"},
+  "新任务 #{0}": {"en":"New job #{0}","fr":"Nouvelle tâche nº {0}"},
+  "正在渲染": {"en":"Rendering","fr":"Rendu en cours"},
+  "请查看任务回执": {"en":"Check the job receipt","fr":"Consultez le reçu de la tâche"},
+  "图像 V{0}": {"en":"Image V{0}","fr":"Image V{0}"},
+  "沿用图像 V{0} 的素材和要求，生成结果存入仓库。": {"en":"Use the materials and instructions from image V{0}. Results are saved to the warehouse.","fr":"Reprendre les sources et les consignes de l’image V{0}. Les résultats seront enregistrés dans la bibliothèque."},
   "重新渲染": {
     "en": "Render again",
     "fr": "Relancer le rendu"
@@ -14199,6 +14397,18 @@
   "反馈问题": {
     "en": "Report a problem",
     "fr": "Signaler un problème"
+  },
+  "参考图未通过图片服务审核。": {
+    "en": "The image service rejected the reference image during review.",
+    "fr": "Le service d’images a refusé l’image de référence lors du contrôle."
+  },
+  "出图前的文字服务限流，图片任务尚未提交。": {
+    "en": "The text service was rate-limited while preparing the prompt. No image job was submitted.",
+    "fr": "Le service de texte a limité la préparation de la consigne. Aucune demande d’image n’a été envoyée."
+  },
+  "参考图上传失败，图片任务尚未提交。": {
+    "en": "The reference image upload failed. No image job was submitted.",
+    "fr": "L’envoi de l’image de référence a échoué. Aucune demande d’image n’a été envoyée."
   },
   "确认重新渲染 · {0}": {
     "en": "Confirm render · {0}",

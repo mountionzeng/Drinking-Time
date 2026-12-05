@@ -52,10 +52,12 @@ describe.each(["0", "1"])("accepted book image recovery with table mode %s", tab
     await runModuleImageTask({ ...scope, provider: "midjourney", expectedText: "纸船", requestId: randomUUID() },
       async hooks => {
         await hooks.onPrepared?.({ prompt: "paper boat", promptBillings: [] });
-        await hooks.onBookMjAccepted!(receipt, { prompt: "paper boat", estimatedCny: 0.68 });
+        await hooks.onBookMjAccepted!(receipt, { prompt: "paper boat", estimatedCny: 0.68,
+          ...(table === "1" ? {sceneReferenceImageIds:[31,29]} : {sceneReferenceImageId:31}) });
         return { status: "error", providerTaskId: receipt };
       });
     const original = (await readModuleImageTask(scope))!;
+    expect(original.referenceImageIds).toEqual(table === "1" ? [31,29] : [31]);
     vi.setSystemTime((original.createdAt ?? Date.now()) + 125_000);
     expect((await readModuleImageTask(scope))?.secondQuote).toBeUndefined();
     await expect(confirmBookMjSecondOrder({ ...scope, originalTaskId: original.id })).rejects.toThrow("原回执");

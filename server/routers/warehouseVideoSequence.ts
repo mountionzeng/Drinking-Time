@@ -15,9 +15,14 @@ import { replacePrimaryTake } from "../repositories/replacePrimaryTake";
 import { withVisualEditServiceLock } from "../services/visualClipEditing";
 import {
   quoteWarehouseVideoSequence,
+  planBookVideoSelection,
   submitWarehouseVideoSequence,
   findWarehouseVideoSequence,
 } from "../services/warehouseVideoSequence";
+
+function canStartSequence(input: { motionProfile?: string; bookCut?: { fromSelection?: boolean; onlySegment?: number; edit?: { keepFromTakeId?: number } } }) {
+  return !input.motionProfile || Boolean(input.bookCut?.fromSelection && input.bookCut.onlySegment && input.bookCut.edit?.keepFromTakeId);
+}
 
 const reviewPlacementInput = z.object({
     storyId:z.number().int().positive(), stableShotId:z.string().min(1).max(128),
@@ -76,8 +81,13 @@ export const warehouseVideoSequenceRouter = router({
       }
       return {take};
     }),
+  planBookSelection: protectedProcedure.input(z.object({
+    storyId:z.number().int().positive(),imageIds:z.array(z.number().int().positive()).length(2),
+    stableShotId:z.string().regex(/^book:[1-9]\d*:[a-f0-9]{32}$/u).optional(),
+  })).query(({ctx,input})=>planBookVideoSelection(input.storyId,input.imageIds,ctx.user.id,{stableShotId:input.stableShotId})),
   quote: protectedProcedure
-    .input(warehouseVideoSequenceInput)
+    .input(warehouseVideoSequenceInput.refine(canStartSequence,
+      "整镜方案请使用 Vidu，换模型可用于已选定的单段。"))
     .mutation(({ ctx, input }) =>
       quoteWarehouseVideoSequence(input, ctx.user.id),
     ),
@@ -86,6 +96,8 @@ export const warehouseVideoSequenceRouter = router({
       warehouseVideoSequenceInput.extend({
         requestId: z.string().uuid(),
         fingerprint: z.string().length(64),
+        onlyUnsentTakeId: z.number().int().positive().optional(),
+        planRoot: z.string().uuid().optional(),
         costConfirmation: z.object({
           accepted: z.literal(true),
           estimatedCny: z.number().nonnegative(),
@@ -93,6 +105,10 @@ export const warehouseVideoSequenceRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      if (!canStartSequence(input) &&
+          !await findWarehouseVideoSequence(input.storyId, input.requestId, ctx.user.id)) {
+        throw new Error("整镜方案请使用 Vidu，换模型可用于已选定的单段。");
+      }
       const take = await submitWarehouseVideoSequence(
         { ...input, confirmedCny: input.costConfirmation.estimatedCny },
         ctx.user.id,

@@ -3,6 +3,7 @@ import { getChapter } from "../repositories/chapters";
 import { getStoryById } from "../repositories/stories";
 import { getGeneratedImageById } from "../repositories/images";
 import { readBookImage } from "../../shared/bookImageBlock";
+import { bookShotPictures } from "./bookShotPictures";
 
 export type BookMediaTarget = {
   storyId: number;
@@ -10,6 +11,7 @@ export type BookMediaTarget = {
   imageId: number;
   chapterId: number;
   moduleId: string;
+  candidateClip?: true;
 };
 export async function bookMediaTargetIsCurrent(
   input: BookMediaTarget
@@ -28,6 +30,14 @@ export async function bookMediaTargetIsCurrent(
     image.storyId !== input.storyId
   )
     return false;
+  if (input.candidateClip) {
+    // A standalone clip can also start from a warehouse image outside the manuscript.
+    if (input.moduleId === "image-" + image.id) return true;
+    const shots = await bookShotPictures({storyId:input.storyId,userId:input.userId});
+    return shots.some(shot => shot.chapterId === input.chapterId && shot.plan?.some(slot =>
+      slot.moduleId === input.moduleId && (slot.url === image.imageUrl || shot.choices.some(choice =>
+        choice.id === image.id && choice.sourceModuleIds?.some(id => id === slot.moduleId || slot.partIds?.includes(id))))));
+  }
   const index =
     chapter.blocks.writingStyle?.findIndex(
       block => block.id === input.moduleId

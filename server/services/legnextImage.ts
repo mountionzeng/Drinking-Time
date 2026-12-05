@@ -39,6 +39,15 @@ async function splitLegnextGrid(url: URL) {
   ].map(([left, top]) => grid.clone().extract({ left, top, width: tileWidth, height: tileHeight }).png().toBuffer()));
 }
 
+function upstreamTimeout(task: {error?:{message?:string;raw_message?:string};meta?:{usage?:{consume?:number}}}) {
+  const detail = [task.error?.raw_message, task.error?.message].join(" ");
+  const reason = /did not acknowledge within grace period after submit timeout/i.test(detail)
+    ? "提交超时，宽限期内仍未收到上游确认"
+    : /task timeout: fetch failed: internal task id is empty/i.test(detail) ? "等待超时，上游未返回内部任务编号"
+    : /task timeout: callback and fetch both did not complete task/i.test(detail) ? "等待超时，回调和原单查询均未取得结果" : undefined;
+  if (reason) return `MJ 上游${reason}。${task.meta?.usage?.consume === 0 ? "供应商回执记录消耗 0 点。" : "供应商消耗待核对。"}`;
+}
+
 export async function resumeLegnextImage(id: string, editMode?: "retexture"): Promise<ImageGenResult> {
   const jobId = id.slice(PREFIX.length);
   if (!isLegnextReceipt(id) || !/^[a-f0-9-]{36}$/i.test(jobId)) return { status: "error", message: "图片任务标识无效" };
@@ -49,6 +58,8 @@ export async function resumeLegnextImage(id: string, editMode?: "retexture"): Pr
     const job = parseLegnextJob(task, editMode);
     if (job.kind === "failed") {
       const providerError = job.providerError;
+      const timeout = upstreamTimeout(task);
+      if (timeout) return {status:"error",errorCode:"upstream_timeout",providerTaskId:id,providerError,providerConfirmedFailure:true,message:timeout};
       const invalidPrompt = /Invalid_Prompt_Parameter|invalid prompt parameter/i.test(String(task.error?.raw_message ?? task.error?.message ?? ""));
       const referenceUnavailable = /reference image could not be fetched/i.test(String(task.error?.raw_message ?? task.error?.message ?? ""));
       if (referenceUnavailable) return { status: "error", providerTaskId: id, providerError, providerConfirmedFailure: true,
@@ -98,7 +109,7 @@ export function isPlainAsciiPrompt(text: string) {
 }
 
 /** `inlinePoll: false` returns right after the receipt is durable; the image task worker fetches the result. */
-export type LegnextOptions = { editMode?: "retexture"; inlinePoll?: boolean; aspectRatio?: string; referenceImageUrl?: string; referenceContextImageUrls?: string[]; characterRef?: string; styleRef?: string; additionalStyleRefs?: string[]; characterWeight?: number; imageWeight?: number; submitTimeoutMs?: number };
+export type LegnextOptions = { verifiedReferenceUrls?: readonly string[]; editMode?: "retexture"; inlinePoll?: boolean; aspectRatio?: string; referenceImageUrl?: string; referenceContextImageUrls?: string[]; characterRef?: string; styleRef?: string; additionalStyleRefs?: string[]; characterWeight?: number; imageWeight?: number; submitTimeoutMs?: number };
 const DEFAULT_SUBMIT_TIMEOUT_MS = 45_000;
 
 async function prepareReferences(options: LegnextOptions, submitTimeoutMs: number) {
@@ -107,7 +118,7 @@ async function prepareReferences(options: LegnextOptions, submitTimeoutMs: numbe
     // One image commonly supplies both composition and style. Upload it once,
     // and prepare distinct references concurrently before the single paid POST.
     const uploaded = new Map(await withDeadline(Promise.all(sources.map(async source => {
-      const url = await legnextReferenceImage(source);
+      const url = options.verifiedReferenceUrls?.includes(source) ? source : await legnextReferenceImage(source);
       if (!url || !/^https:\/\//i.test(url)) throw new Error("参考图上传未返回可读取的 HTTPS 地址");
       return [source, url] as const;
     })), submitTimeoutMs, "legnext reference prepare timed out"));
@@ -151,9 +162,11 @@ export async function generateLegnextImage(text: string, onAccepted: (id: string
       prompt = await prepareMjDiffusionPrompt(text, options);
     }
   } catch (error) {
-    if (error instanceof Error && error.message.includes("timed out"))
-      console.error("[generateLegnextImage] reference prepare timed out; paid request not sent");
-    return { status: "error", message: "参考图暂时无法上传到模型可读取的位置，请稍后重试。本次没有提交图片任务。" };
+    const message = error instanceof Error ? error.message : "";
+    const status = /^Reference cannot be read before submission: http-(\d{3})$/.exec(message)?.[1];
+    const reason = status ? `参考图回读失败（HTTP ${status}）。` : message.includes("timed out") ? "准备参考图超时。"
+      : message.includes("invalid-copy") ? "参考地址返回的内容不是可用图片。" : "参考图暂时无法上传到模型可读取的位置。";
+    return { status: "error", submissionNotStarted:true, errorCode:"reference_unavailable", message: reason + "本次没有提交图片任务。" };
   }
   if (prompt.length > LEGNEXT_MAX_PROMPT_CHARS) return { status: "error", message: "图片描述过长，请缩短后再试。" };
   await assertComputeRequestAccess();

@@ -9,6 +9,7 @@ import { pictureChosenEvent, type PictureShot } from "../publishingAlbum/ShotPic
 import { trpc } from "@/lib/trpc";
 import type { ChatMessage } from "./types";
 import { storySpineStore } from "./spine/storySpine";
+import { useBookPictureFocus } from "../publishingAlbum/bookPictureNavigation";
 import { prepareBookShotPictureEvent, recordBookProductionTurn } from "../publishingAlbum/bookProductionChat";
 import { matchesBookOrdinal, pictureChatRequest, pictureChatAnswer, type BookShotPictureTarget } from "../publishingAlbum/bookPictureChatCue";
 
@@ -92,7 +93,7 @@ export function useBookPictureChat(
     (versionId || "working") +
     ":";
   const invitation = useVideoStartMessage(
-    manual && shots.length > 0 && shots.every(s => s.picture.trim())
+    manual && !messages.some(row => row.id.startsWith("book-result:")) && shots.length > 0 && shots.every(s => s.picture.trim())
       ? key + "invite"
       : null,
     messages,
@@ -114,21 +115,24 @@ export function useBookPictureChat(
     }
     const direct = pictureChatRequest(text);
     // A bare "生成图片" with selected photos belongs to the existing reference-image conversation.
-    if (options.hasImageReferences && direct && !direct.shot && !options.menu && !/文(?:字|生)/u.test(text)) return false;
+    if (options.hasImageReferences && direct && direct.extraPictures === undefined && !direct.shot && !options.menu && !/文(?:字|生)/u.test(text)) return false;
     const action = options.menu && !direct ? "文字生成图片"+(text.trim() ? "："+text.trim() : "") : text;
     const request = direct ?? (options.menu ? pictureChatRequest(action) : pictureChatAnswer(text,spine.messages ?? []));
     if (!request) return false;
-    const detail: BookShotPictureTarget = { ...scope, ...request, action };
+    const focus = useBookPictureFocus.getState().at;
+    const focusedCue = focus?.storyId === storyId && focus.epoch === spine.storyScopeEpoch &&
+      (focus.versionId ?? "") === versionId && (focus.reading ?? "") === reading ? focus : undefined;
+    const detail: BookShotPictureTarget = { ...scope, ...request, action, focusedCue };
     const event = new CustomEvent(prepareBookShotPictureEvent, { detail, cancelable: true });
     if (!window.dispatchEvent(event)) return "opened";
-    if (options.menu || !request.shot && !("basis" in request)) return false;
+    if (options.menu || !request.shot && request.extraPictures === undefined && !("basis" in request)) return false;
     const reply = !working ? "请先切到可编辑的分镜工作稿，再制作画面。"
       : "请先回到可编辑的分镜正文，再制作这镜的画面。";
     recordBookProductionTurn(storyId, text, reply);
     return "replied";
   }
-  function answer(text: string, latest?: ChatMessage) {
-    if (!manual || !shots.length) return false;
+  function answer(text: string, latest?: ChatMessage, explicit = false) {
+    if ((!manual && !explicit) || !shots.length) return false;
     const focused = latest && atMessage(latest);
     const invited = Boolean(latest && latest.id === invitation.messageId);
     const specify = text.match(

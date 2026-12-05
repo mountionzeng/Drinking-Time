@@ -1,9 +1,11 @@
 import { FilmVersionDraft } from "../publishingDraft/FilmVersionDraft";
 import { useBookVersionSelection, useReadingSelection, openReading } from "../publishingDraft/readingTrialSelection";
 import { BookManuscriptPicker, SavedManuscriptReader, type SavedShotCue } from "./BookManuscriptPicker";
+import { defaultManuscriptChapter, storyboardChapterChoices } from "./workingManuscripts";
 import { LiveBookWriting } from "./LiveBookWriting";
 import { BookFrameCatalog, type BookPictureChatSource } from "./BookFrameChip";
 import { referenceBookPictureForEdit } from "./bookMediaSession";
+import { useBookPictureFocus } from "./bookPictureNavigation";
 import { bookManuscriptModules } from "@shared/bookShotDocument";
 import { BookCharacterInvite, BookCharacterReview } from "./BookCharacterReview";
 import { bookCastPortraits } from "@shared/bookCharacters";
@@ -96,9 +98,10 @@ export function mapChapterImages(
 export function ChapterWorkspace({
   render,
   mode = "images",
+  storyboardOnly = false,
   titleEditor,
   ...props
-}: Props & { mode?: "text" | "images"; titleEditor?: ReactNode; render(props: Props): ReactNode }) {
+}: Props & { mode?: "text" | "images"; storyboardOnly?: boolean; titleEditor?: ReactNode; render(props: Props): ReactNode }) {
   const _ui = useDesktopUiText();
   const [displayMode, setDisplayMode] = useState(mode);
   const writing = useRef<ChapterWritingHandle | null>(null);
@@ -116,8 +119,10 @@ export function ChapterWorkspace({
     setSelection({ key: selectionKey, kind });
     try { sessionStorage.setItem(selectionKey, kind); } catch { /* The current view still works without storage. */ }
   }, [selectionKey]);
-  const state = useChapters(props.storyId, latest => displayMode !== 'text' || writing.current?.releaseCleanDraft(latest) === true, manuscriptKind, props.accountId);
+  const state = useChapters(props.storyId, latest => displayMode !== 'text' || writing.current?.releaseCleanDraft(latest) === true, storyboardOnly ? "storyboard" : manuscriptKind, props.accountId);
   const { active } = state;
+  const chapterChoices = state.selectedKind === "storyboard" ? storyboardChapterChoices(state.chapters, _ui) : [];
+  const workingChoice = chapterChoices.find(choice => choice.id === active?.id);
   const showScenes = useStoryboardScenes(props.storyId, active?.blocks.storyboardScenes);
   const [shotTarget, setShotTarget] = useState<BookShotEditTarget | null>(null);
   const productionChapters = bookProductionChapters(state.chapters, active?.id);
@@ -134,8 +139,10 @@ export function ChapterWorkspace({
     ...(displayMode === "images" && latestLayout.current ? { layout: latestLayout.current.layout } : {}),
   } : null;
   const utils = trpc.useUtils();
-  const versionId = useBookVersionSelection(props.accountId,props.storyId);
+  const selectedVersionId = useBookVersionSelection(props.accountId,props.storyId);
   const workflow = trpc.bookWorkflow.get.useQuery({ storyId: props.storyId }, { enabled: historyOpen || displayMode === "text", refetchInterval:q=>q.state.data?.state.conversions.some(d=>d.status==="generating" && Date.now()-d.createdAt<15*60_000)?2500:false });
+  const selectedVersion = workflow.data?.state.versions.find(v => v.id === selectedVersionId);
+  const versionId = storyboardOnly && selectedVersion?.kind === "text" ? "" : selectedVersionId;
   const pictureScope = { storyId: props.storyId, accountId: props.accountId ?? 0 };
   const pictureList = trpc.chapters.shotPictures.useQuery(pictureScope, {
     enabled: Boolean(props.accountId && displayMode === "text" && (state.selectedKind === "storyboard" ||
@@ -167,7 +174,7 @@ export function ChapterWorkspace({
   const readings = workflow.data?.state.conversions.filter(d=>d.target==="storyboard" && d.status==="review" && d.chapters?.some(c=>!c.blocks.shotTextOrigin)) ?? [];
   const selectedTrial = readingView && readings.find(d=>d.id===reading);
   const currentKind = state.selectedKind ?? manuscriptKind ?? workflow.data?.preferredKind ?? "text";
-  const snapshot = displayMode === "text" && versionId ? workflow.data?.state.versions.find(v => v.id === versionId) : undefined;
+  const snapshot = displayMode === "text" && versionId ? selectedVersion : undefined;
   const viewingSnapshot = displayMode === "text" && Boolean(versionId);
   const currentSnapshot = snapshot && workflow.data?.state.current[snapshot.kind] === snapshot.id ? snapshot : undefined;
   const snapshotScope = JSON.stringify([props.accountId, props.storyId, versionId, reading]);
@@ -180,11 +187,13 @@ export function ChapterWorkspace({
   useEffect(() => {
     const select = (event: Event) => {
       const detail = (event as CustomEvent).detail;
-      if (detail?.storyId === props.storyId && detail.accountId === props.accountId && (detail.kind === "text" || detail.kind === "storyboard")) setManuscriptKind(detail.kind);
+      if (detail?.storyId !== props.storyId || detail.accountId !== props.accountId || (detail.kind !== "text" && detail.kind !== "storyboard")) return;
+      setManuscriptKind(detail.kind);
+      if ("openChapterId" in detail) state.selectPreparedChapter(detail.openChapterId);
     };
     window.addEventListener("dt:select-manuscript", select);
     return () => window.removeEventListener("dt:select-manuscript", select);
-  }, [props.storyId, props.accountId, setManuscriptKind]);
+  }, [props.storyId, props.accountId, setManuscriptKind, state.selectPreparedChapter]);
   const create = trpc.chapters.create.useMutation();
   const exportPackage = trpc.chapters.exportPackage.useMutation();
   const restore = trpc.chapters.restoreVersion.useMutation();
@@ -561,7 +570,7 @@ export function ChapterWorkspace({
       // Video uses the on-page image selection and motion editor. Other outputs open in a dialog.
       if (cue.output === "video") openReading(props.accountId, props.storyId, "");
       setShotTarget({chapterId, moduleId: cue.moduleId, offset: 0, output: cue.output, savedSourceKey: cue.sourceKey,
-        chatAction:chat?.action, initialDescription:chat?.description});
+        currentEditionPictures:Boolean(savedPictureChapters), chatAction:chat?.action, initialDescription:chat?.description, extraPictures:chat?.extraPictures});
     }, false, false, chat ? message => {
       if (readingScope.current===snapshotScope) recordBookProductionTurn(props.storyId,chat.action,message);
     } : undefined);
@@ -569,15 +578,16 @@ export function ChapterWorkspace({
   function chooseManuscript(id: string) {
     const saved = workflow.data?.state.versions.find(v => v.id === id);
     const trial = readings.find(d => d.id === id);
-    const fullBook = id === "storyboard:main";
-    const nextKind = id === "text" || id === "storyboard" ? id : trial || fullBook ? "storyboard" : undefined;
+    const chapterChoice = chapterChoices.find(choice => choice.value === id);
+    const nextKind = id === "text" || id === "storyboard" ? id : trial || chapterChoice ? "storyboard" : undefined;
     if (!saved && !nextKind) return;
-    const switchEditor = nextKind !== undefined && (nextKind !== currentKind || fullBook);
+    const switchEditor = nextKind !== undefined && (nextKind !== currentKind || Boolean(chapterChoice && chapterChoice.id !== active?.id));
     void run(async () => {
       if (!switchEditor) await saveReading.current?.();
       if (switchEditor && nextKind) {
         const chapters = await utils.client.chapters.list.query({storyId:props.storyId,kind:nextKind});
-        const chapter = chapters.find(c => !c.blocks.shotTextOrigin) ?? chapters[0];
+        const chapter = chapterChoice ? chapters.find(c => c.id === chapterChoice.id) : defaultManuscriptChapter(chapters);
+        if (chapterChoice && !chapter) throw new Error(_ui("所选版本暂不可用，请重新选择。"));
         if (chapter) await openBookChapter(chapter.id);
         else {
           const url = new URL(window.location.href);
@@ -615,6 +625,14 @@ export function ChapterWorkspace({
       if (readingScope.current===snapshotScope) recordBookProductionTurn(props.storyId,target.chatAction!,message);
     } : undefined);
   }
+  const focusedPicture = useBookPictureFocus(s=>s.at?.storyId===props.storyId ? s.at : null);
+  useEffect(() => {
+    if (!focusedPicture || focusedPicture.epoch !== storySpineStore.getState().storyScopeEpoch ||
+        !active || focusedPicture.chapterId===active.id || displayMode!=="text" || selectedTrial || viewingSnapshot ||
+        state.selectedKind!=="storyboard" || comparison || historyComparison || busy || newerVersion ||
+        !state.chapters.some(chapter=>chapter.id===focusedPicture.chapterId)) return;
+    void run(()=>openBookChapter(focusedPicture.chapterId));
+  }, [focusedPicture]);
   useEffect(() => {
     if (displayMode !== "text" || (viewingSnapshot ? snapshot?.kind : state.selectedKind) !== "storyboard" || selectedTrial) return;
     const receive = (event: Event) => {
@@ -637,7 +655,7 @@ export function ChapterWorkspace({
       if (!choice.moduleId || !choice.sourceKey) return;
       if (snapshot) produceSavedCue({moduleId:choice.moduleId, output:"image", sourceKey:choice.sourceKey, originTrialId:choice.originTrialId},target);
       else if (choice.chapterId) openShotTarget({chapterId:choice.chapterId,moduleId:choice.moduleId,offset:0,output:"image",
-        chatAction:target.action,initialDescription:target.description,chatSourceKey:choice.sourceKey});
+        chatAction:target.action,initialDescription:target.description,extraPictures:target.extraPictures,chatSourceKey:choice.sourceKey});
     };
     window.addEventListener(prepareBookShotPictureEvent, receive);
     return () => window.removeEventListener(prepareBookShotPictureEvent, receive);
@@ -785,9 +803,11 @@ export function ChapterWorkspace({
     <div className="space-y-3" aria-label={_ui("故事章节")}>
       {displayMode === "text" && <LiveBookWriting key={`${props.accountId}:${props.storyId}`} storyId={props.storyId} />}
       {displayMode === "text" && <section aria-label={_ui("稿件版本")} className="space-y-3">
-        <BookManuscriptPicker kind={snapshot?.kind ?? currentKind} value={versionId || (selectedTrial && selectedTrial.id) || currentKind}
-          shotDraftNumber={active?.blocks.shotTextOrigin?.shotNo}
+        <BookManuscriptPicker kind={snapshot?.kind ?? currentKind} value={versionId || (selectedTrial && selectedTrial.id) || workingChoice?.value || currentKind} storyboardOnly={storyboardOnly}
+          chapterChoices={chapterChoices}
           versions={workflow.data?.state.versions ?? []} readings={readings} disabled={busy || workflow.isPending} onSelect={chooseManuscript}/>
+        {!viewingSnapshot && !selectedTrial && active && <span className="ml-2 text-xs tabular-nums text-muted-foreground">{_ui("章节草稿修订")} {active.version}</span>}
+        {selectedTrial && <span className="ml-2 text-xs tabular-nums text-muted-foreground">{_ui("试稿修订")} {selectedTrial.revision}</span>}
         <BookCharacterInvite/>
         {workflow.isError && <p role="alert">{_ui("稿件版本暂时无法读取。")}</p>}
         {viewingSnapshot && !snapshot && !workflow.isError && <p role="status">{_ui(workflow.isPending ? "正在读取所选版本…" : "这份稿件在当前故事中不可用，请选择其他版本。")}</p>}
@@ -797,10 +817,10 @@ export function ChapterWorkspace({
             <ManuscriptComparison key={"compare:"+comparingReading} selectedId={comparingReading} kind={snapshot?.kind ?? "storyboard"} state={workflow.data.state}
               working={otherKind ? compareChapters.data ?? [] : state.chapters} close={() => setComparingReading(null)} />)}
         {snapshot && <BookFrameCatalog.Provider value={savedPictureChapters ? pictureList.data ?? [] : []}>
-          <SavedManuscriptReader key={snapshot.id} version={snapshot} busy={busy} onProduce={produceSavedCue} onEditImage={editSavedImage} castChapters={savedPictureChapters}
+          <SavedManuscriptReader key={snapshot.id} version={snapshot} table={storyboardOnly} busy={busy} onProduce={produceSavedCue} onEditImage={editSavedImage} castChapters={savedPictureChapters}
             pictureVersions={!busy && snapshot.id === workflow.data?.state.current.storyboard ? pictureVersions : undefined} />
         </BookFrameCatalog.Provider>}
-        {selectedTrial && <FilmVersionDraft key={selectedTrial.id} storyId={props.storyId} readingId={selectedTrial.id} flushRef={saveReading} request="" blocked={busy} onDone={()=>void state.reloadList()}
+        {selectedTrial && <FilmVersionDraft key={selectedTrial.id} storyId={props.storyId} readingId={selectedTrial.id} table={storyboardOnly} flushRef={saveReading} request="" blocked={busy} onDone={()=>void state.reloadList()}
           onAdoptPicture={async (target, revision) => {
             try {
               if (active?.id === target.chapterId) await state.acceptLatest(revision);
@@ -812,7 +832,7 @@ export function ChapterWorkspace({
       {!active && editorControls()}
       {active && (<>
           <div hidden={displayMode !== "text" || Boolean(selectedTrial) || viewingSnapshot} className="space-y-3">
-            {displayMode === "text" && <BookFrameCatalog.Provider value={pictureList.data?.filter(row => row.chapterId === active.id) ?? []}><ChapterWriting storyboard={state.selectedKind === "storyboard"} showScenes={showScenes} key={`${active.id}:${state.epoch}`} chapter={active} precedingShots={shotOffset + precedingBookShots(productionChapters, active.id)}
+            {displayMode === "text" && <BookFrameCatalog.Provider value={pictureList.data?.filter(row => row.chapterId === active.id) ?? []}><ChapterWriting table={storyboardOnly} storyboard={state.selectedKind === "storyboard"} showScenes={showScenes} key={`${active.id}:${state.epoch}`} chapter={active} precedingShots={shotOffset + precedingBookShots(productionChapters, active.id)}
               shotTarget={shotTarget?.chapterId === active.id ? shotTarget : null} onShotFocused={() => setShotTarget(null)}
               titleEditor={active.blocks.chatDocument ? undefined : titleEditor}
               renderHeader={editorControls}

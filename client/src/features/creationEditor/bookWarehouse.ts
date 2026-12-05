@@ -37,7 +37,7 @@ function subscribe(listener: () => void) {
   };
 }
 
-export function useBookWarehouse(storyId: number, accountId?: number): BookWarehouse | undefined {
+export function useBookWarehouse(storyId: number, accountId?: number, storyboardOnly = false): BookWarehouse | undefined {
   const selection = useSyncExternalStore(subscribe, () => {
     if (!accountId || typeof window === "undefined") return "";
     const urlChapter = new URLSearchParams(location.search).get("chapterId");
@@ -57,7 +57,9 @@ export function useBookWarehouse(storyId: number, accountId?: number): BookWareh
   });
   const snapshot = workflow.data?.state.versions.find(v => v.id === versionId);
   const trial = workflow.data?.state.conversions.find(v => v.id === trialId && v.status === "review");
-  const working = !versionId && !trialId && (entry.data?.kind ?? kind) === "storyboard";
+  const working = storyboardOnly
+    ? (!versionId || snapshot?.kind === "text") && !trialId
+    : !versionId && !trialId && (entry.data?.kind ?? kind) === "storyboard";
   const current = snapshot?.kind === "storyboard" && snapshot.id === workflow.data?.state.current.storyboard;
   const live = available && (working || current);
   const chapters = trpc.chapters.list.useQuery({ storyId, kind: "storyboard" }, { enabled: live });
@@ -86,6 +88,13 @@ export function bookWarehouseGroups(book: BookWarehouse, material: Pick<StoryMat
     .filter(i => i.availability !== "missing" && i.status !== "rejected");
   const byUrl = new Map(archive.map(image => [image.imageUrl, image]));
   const byId = new Map(archive.map(image => [image.id, image]));
+  const editsBySource = new Map<number, typeof archive>();
+  for (const image of archive) {
+    if (!image.parentImageId || image.generationType !== "inpaint" || image.assignment !== "unassigned") continue;
+    const branch = editsBySource.get(image.parentImageId) ?? [];
+    branch.push(image);
+    editsBySource.set(image.parentImageId,branch);
+  }
   const liveShots = (book.liveChapters ?? []).filter(c => !c.blocks.shotTextOrigin)
     .flatMap(c => readBookShotChapter(c).shots);
   return book.chapters.filter(c => !c.blocks.shotTextOrigin).flatMap(chapter =>
@@ -106,10 +115,24 @@ export function bookWarehouseGroups(book: BookWarehouse, material: Pick<StoryMat
     if (live) {
       const inserted = new Set((live.placements ?? []).map(p => p.imageId));
       for (const slot of live.plan ?? []) {
-        if (slot.url) add(byUrl.get(slot.url), ui("第 {0} 张 · 已插入", [slot.number]));
+        const source = slot.url ? byUrl.get(slot.url) : undefined;
+        if (source) {
+          const parent=source.generationType==="inpaint" && source.parentImageId ? byId.get(source.parentImageId) : undefined;
+          const placed=ui("第 {0} 张 · 已插入", [slot.number]);
+          add(source,parent ? placed+" · "+ui("改自 #{0}",[parent.id]) : placed);
+          if(parent && !inserted.has(parent.id)) add(parent,ui("第 {0} 张 · 修改前",[slot.number]));
+          for (const base of parent ? [source,parent] : [source]) {
+            for(const candidate of editsBySource.get(base.id) ?? []) {
+              if (!inserted.has(candidate.id)) add(candidate,ui("第 {0} 张",[slot.number])+" · "+ui("改自 #{0}",[base.id]));
+            }
+          }
+        }
         for (const choice of live.choices) {
-          if (!inserted.has(choice.id) && choice.sourceModuleIds?.some(id => id === slot.moduleId || slot.partIds?.includes(id)))
-            add(byId.get(choice.id), ui("第 {0} 张 · 候选", [slot.number]));
+          if (!inserted.has(choice.id) && choice.sourceModuleIds?.some(id => id === slot.moduleId || slot.partIds?.includes(id))) {
+            const image=byId.get(choice.id);
+            const label=image?.parentImageId && image.generationType==="inpaint" ? ui("改自 #{0}",[image.parentImageId]) : ui("分镜候选");
+            add(image,ui("第 {0} 张",[slot.number])+" · "+label);
+          }
         }
       }
       for (const place of live.placements ?? []) add(byUrl.get(place.url), ui("文内图片"));

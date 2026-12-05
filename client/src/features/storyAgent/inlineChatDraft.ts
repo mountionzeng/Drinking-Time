@@ -4,6 +4,7 @@ import { withoutPictureRegionNotes } from "@shared/chatPictureRegion";
 import { hasInlineChatImages, inlineImageToken, inlineChatImageIds, inlineChatInstruction, inlineChatParts } from '@shared/inlineChatImages';
 import type { ChatImageRef } from './chatImageRefs';
 import { isFrameRegionReviewImage, regionReviewDecision, regionInheritanceDecision, forestPaletteFeedbackDecision, forestPaletteConsistencyDecision, cloudShapeDecision, type FrameRegionReview } from '@shared/frameRegionReview';
+import { isImageRelightRequest } from "@shared/luminanceGradeIntent";
 import { isImageObjectRemoval } from '@shared/imageObjectRemoval';
 
 export function compileInlineChatDraft(text: string, images: Array<{ imageId?: number; imageUrl: string; label: string }>) {
@@ -27,7 +28,7 @@ export function compileInlineChatDraft(text: string, images: Array<{ imageId?: n
   const words = inlineChatParts(userText).filter(part => !part.imageId).map(part => part.text).join('').trim();
   const visualTextRemoval = /^(?:请|我希望|我想|这里|这张图(?:里|上)?)?\s*(?:不要(?:有|出现|显示)|不显示|去掉|删掉|移除|擦掉)(?:[这那]种|[这那]些|[这那]段|[这那]里的|具体的|多余的|画面上的|选中的|所有|任何|的|\s)*(?:文字|字样|字母|字|文案|标识)[。！!\s]*$/u.test(words);
   const removeSelection = userText !== text && /^(?:请)?(?:去掉|删掉|移除|擦掉)(?:这(?:个|里|块|部分)|选中(?:的)?(?:部分|区域)?|框选的(?:部分|区域)?)[。！!\s]*$/.test(words);
-  const edit = isImageObjectRemoval(instruction) || !question && !negated && (visualTextRemoval || removeSelection || sizeFeedback || /改|调(?:整|一下|亮|暗|淡|深|暖|冷)|重画|重绘|生成|画一|出图|提高|降低|增加|减少|综合|融合|混合|合成|更(?:白|嫩|绿|亮|暗|淡|深|暖|冷)|edit|change|generate|redraw|blend|combine/i.test(instruction));
+  const edit = isImageObjectRemoval(instruction) || !question && !negated && (visualTextRemoval || removeSelection || sizeFeedback || isImageRelightRequest(words) || /改|调(?:整|一下|亮|暗|淡|深|暖|冷)|重画|重绘|生成|画一|出图|提高|降低|增加|减少|综合|融合|混合|合成|更(?:白|嫩|绿|亮|暗|淡|深|暖|冷)|edit|change|generate|redraw|blend|combine/i.test(instruction));
   const grouped = groupedImageDirection(userText, refs);
   const plan = !question && !negated && userText === text && refs.length > 1 && !/视频|音轨|字幕|先看看|只看|讨论|如果|假如/.test(words) ? (() => {
     if (grouped) {
@@ -59,6 +60,20 @@ export function continueInlineImageEdit(text: string, imageId: number | null | u
     /范围|蒙版|选区/.test(text) && !isImageObjectRemoval(text)) return text;
   const withImage = `${inlineImageToken(imageId)} ${text}`;
   return images.some(image => image.imageId === imageId) && compileInlineChatDraft(withImage, images).edit ? withImage : text;
+}
+
+export function bookRelightReference(text: string,
+  images: Parameters<typeof compileInlineChatDraft>[1], currentImageId?: number) {
+  if (!isImageRelightRequest(text) || hasInlineChatImages(text) ||
+      /视频|首帧|尾帧|第\s*[\d一二三四五六七八九十]+\s*镜|选区|蒙版/u.test(text)) return null;
+  const ids = [...new Set([...text.matchAll(/#\s*(\d+)/gu)].map(match => Number(match[1])))];
+  if (ids.length > 1) return null;
+  const imageId = ids[0] ?? currentImageId;
+  if (!imageId) return null;
+  const image = images.find(item => item.imageId === imageId);
+  if (!image?.imageUrl) return { missing: imageId };
+  const draft = compileInlineChatDraft(`${inlineImageToken(imageId)} ${text}`, images);
+  return draft.edit ? { refs: draft.refs } : null;
 }
 
 /** A single cited review frame can answer its existing scope or palette question. */

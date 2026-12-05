@@ -1,4 +1,5 @@
 import type { RenderProfileId } from "@shared/renderProfiles";
+import type { BookMotionProfile } from "@shared/bookMotionModels";
 import type { ImageGenOptions, ImageGenResult } from "../imageGen";
 import type { LegnextOptions } from "../legnextImage";
 import type { ShotVideoInput, ShotVideoSubmitResult } from "../videoGen";
@@ -6,7 +7,7 @@ import type { ViduTransitionSpec } from "../videoTransition302";
 import type { MidjourneyChannel } from "./adapters/midjourney302";
 
 export type LegnextProfileId = "image.legnext-v7-fast" | "image.legnext-retexture";
-export type ShotVideoProfileId = "video.vidu-q2-pro-fast" | "video.mj-video" | "video.302-configured";
+export type ShotVideoProfileId = "video.vidu-q2-pro-fast" | "video.mj-video" | "video.302-configured" | BookMotionProfile;
 export type StartEndVideoProfileId = "video.vidu-q2-turbo-start-end";
 export type LocalColorTransferProfileId = "image.local-color-transfer";
 export type ImageProfileId = Exclude<RenderProfileId, LegnextProfileId | ShotVideoProfileId | StartEndVideoProfileId | LocalColorTransferProfileId | "image.local-erase">;
@@ -48,11 +49,14 @@ export type StartEndVideoRenderInput = {
 
 /** 本地调色：两张图的原始字节（参考图在前），本机计算，不走网络。 */
 export type LocalColorTransferRenderInput = {
+  referencePalettes?: import("../bookPaletteContinuity").BookPalette[];
   referenceBytes: Uint8Array;
   targetBytes: Uint8Array;
+  matchTone?: boolean | "continuity";
 };
 
 export type LocalColorTransferResult =
+  | {status:"ok"; png:Buffer; mode:"tone"; lMaxAbsDiff?:never}
   | {
       status: "ok";
       png: Buffer;

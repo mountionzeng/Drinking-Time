@@ -1,5 +1,6 @@
 import { ENV } from '../_core/env';
 import { toPublicImageUrl } from './imageGen';
+import { verify302File } from './verify302File';
 
 /** The domestic API still returns file.302.ai. Use its verified same-path
  * file origin and check it before buying a generation task. Other providers
@@ -12,14 +13,19 @@ export async function legnextReferenceImage(source: string): Promise<string> {
   let domestic = false;
   try { domestic = new URL(ENV.api302BaseUrl).hostname === 'api.302ai.cn'; } catch { /* Leave custom gateways unchanged. */ }
   if (domestic && url.hostname === 'file.302.ai' && !url.port) {
-    url.hostname = 'file.302ai.cn';
-    const response = await fetch(url, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15_000) });
-    // Do not download a second full copy. The content response must be a real
-    // image, never a login page or an error document returned with HTTP 200.
-    await response.body?.cancel();
-    if (!response.ok || !/^image\/(?:png|jpeg|webp)(?:;|$)/i.test(response.headers.get('content-type') ?? ''))
-      throw new Error('Reference cannot be read before submission');
-    return url.href;
+    try {
+      const verified = await verify302File(url, async candidate => {
+        const response = await fetch(candidate, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15_000) });
+        await response.body?.cancel();
+        if (!response.ok) throw new Error('http-' + response.status);
+        if (!/^image\/(?:png|jpeg|webp)(?:;|$)/i.test(response.headers.get('content-type') ?? ''))
+          throw new Error('invalid-copy');
+      });
+      return verified.href;
+    } catch (error) {
+      const detail = error instanceof Error && /^(?:http-\d{3}|invalid-copy)$/.test(error.message) ? error.message : 'network';
+      throw new Error('Reference cannot be read before submission: ' + detail);
+    }
   }
   return raw;
 }

@@ -78,6 +78,58 @@ it("book chat sends both owned originals for each output, honors the composition
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it("sends only the scene, original face photo and approved wardrobe while retaining the corrected slot's parent", async () => {
+  const {story,images,c} = await fixture(3);
+  const [original,scene,face,look] = images;
+  const request = {storyId:story.id,bookChatImageIds:[scene.id,face.id,look.id],bookPortraitParentId:original.id,
+    bookChatPicture:{chapterId:21,moduleId:"slot"},shotImageRequestId:randomUUID(),explicitInstruction:"按本人原照校正侧脸。",
+    prompt:"保留错误侧脸",costConfirmation:{accepted:true as const,estimatedCny:estimateStoryboardMaskedEditCost().estimatedCny}};
+  const other = await fixture();
+  await expect(c.generateForMobile({...request,bookPortraitParentId:other.images[0].id})).rejects.toThrow("当前故事");
+  provider.editImage.mockImplementationOnce(async (_url,_prompt,options) => {
+    await options.onProviderTaskAccepted("portrait-fix");
+    return {status:"error",providerTaskId:"portrait-fix",errorCode:"timeout_pending"};
+  });
+  expect(await c.generateForMobile(request)).toMatchObject({providerTaskId:"portrait-fix"});
+  const [[canvas,prompt,options]] = provider.editImage.mock.calls;
+  expect(canvas).toBe(scene.imageUrl);
+  expect(options.referenceContextImageUrls).toEqual([face.imageUrl,look.imageUrl]);
+  expect(prompt).toContain("按本人原照校正侧脸。");
+  expect(prompt).not.toContain("保留错误侧脸");
+  provider.resume302GptImageTask.mockResolvedValueOnce({status:"ok",imageUrl:"/portrait.png",imageKey:"portrait"});
+  expect(await c.recoverStoryboardImage({storyId:story.id,requestId:request.shotImageRequestId})).toMatchObject({status:"ok"});
+  expect((await getStoryGeneratedImages(story.id,123)).find(i=>i.imageUrl==="/portrait.png")).toMatchObject({parentImageId:original.id,isCurrent:false});
+});
+
+it("edits the background canvas and saves the result as a candidate of the original foreground image", async () => {
+  const {story,images,c} = await fixture();
+  const [original,background] = images;
+  const request = {
+    storyId:story.id,bookChatImageIds:[original.id,background.id],bookBackgroundReplacement:true as const,
+    shotImageRequestId:randomUUID(),explicitInstruction:"保留底图人物，只更换背景。",prompt:"旧的整图构图",
+    costConfirmation:{accepted:true as const,estimatedCny:estimateStoryboardMaskedEditCost().estimatedCny},
+  };
+  await expect(c.generateForMobile({...request,bookChatImageIds:[original.id]})).rejects.toThrow("背景参考图");
+  provider.editImage.mockImplementationOnce(async (_url,_prompt,options) => {
+    await options.onProviderTaskAccepted("background-swap");
+    return {status:"error",providerTaskId:"background-swap",errorCode:"timeout_pending"};
+  });
+  expect(await c.generateForMobile(request)).toMatchObject({providerTaskId:"background-swap"});
+  const [[canvas,prompt,options]] = provider.editImage.mock.calls;
+  expect(canvas).toBe(background.imageUrl);
+  expect(options.referenceContextImageUrls).toEqual([original.imageUrl]);
+  expect(prompt).toContain("附件1（图片 #"+background.id+"）是背景画布");
+  expect(prompt).toContain("附件2（图片 #"+original.id+"）是人物与前景来源");
+  expect(prompt).not.toMatch(/构图均沿用图1|旧的整图构图/);
+  provider.resume302GptImageTask.mockResolvedValueOnce({status:"ok",imageUrl:"/swapped.png",imageKey:"swapped"});
+  const saved = await c.recoverStoryboardImage({storyId:story.id,requestId:request.shotImageRequestId});
+  expect(saved).toMatchObject({status:"ok"});
+  const candidate = (await getStoryGeneratedImages(story.id,123)).find(i=>i.imageUrl==="/swapped.png");
+  expect(candidate).toMatchObject({parentImageId:original.id,isCurrent:false});
+  expect(await c.generateForMobile(request)).toMatchObject({status:"ok"});
+  expect(provider.editImage).toHaveBeenCalledTimes(1);
+});
+
 it.each([2,5])('requires current quote confirmation and resolves each base from a %i-target plan', async count => {
   const f = await fixture(count); const batch = await f.c.chatImageEditBatch({ storyId: f.story.id, planMessageId: 'plan' });
   expect(await f.c.generateForMobile(f.input)).toMatchObject({ status: 'error' });

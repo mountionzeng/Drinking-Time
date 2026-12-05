@@ -134,14 +134,18 @@ export function listsWholeStoryboard(message: string) {
     /(?:全部|所有|整片|整部|全片|完整|全套).{0,18}(?:镜头|分镜)|(?:镜头|分镜).{0,10}(?:全部|所有|整理全)/u.test(request);
 }
 
+export function isSeparateStoryboard(blocks: { shotTextOrigin?: unknown; standaloneStoryboard?: boolean }) {
+  return Boolean(blocks.shotTextOrigin || blocks.standaloneStoryboard);
+}
+
 /** A one-shot working version is separate from the continuous chapters of a full film. */
-export function bookProductionChapters<T extends { id: number; blocks: { body: string; shotTextOrigin?: { shotId: string } } }>(chapters: T[], chapterId?: number): T[] {
+export function bookProductionChapters<T extends { id: number; blocks: { body: string; shotTextOrigin?: unknown; standaloneStoryboard?: boolean } }>(chapters: T[], chapterId?: number): T[] {
   const selected = chapters.find(c => c.id === chapterId);
   if (chapterId !== undefined && !selected) return [];
-  if (selected?.blocks.shotTextOrigin) return [selected];
-  const main = chapters.filter(c => !c.blocks.shotTextOrigin);
+  if (selected && isSeparateStoryboard(selected.blocks)) return [selected];
+  const main = chapters.filter(c => !isSeparateStoryboard(c.blocks));
   if (main.some(c => c.blocks.body.trim())) return main;
-  const trials = chapters.filter(c => c.blocks.shotTextOrigin);
+  const trials = chapters.filter(c => isSeparateStoryboard(c.blocks));
   return !selected && trials.length === 1 ? trials : main;
 }
 

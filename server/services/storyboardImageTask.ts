@@ -5,10 +5,14 @@ import { randomUUID } from "node:crypto";
 import { getStoryById, updateStoryBodyIfRevision } from "../repositories/stories";
 import { jsonRecord, persistedStoryBodyRevision } from "../repositories/storyValues";
 import { resumeLegnextImage } from "./legnextImage";
-import { resume302GptImageTask, type ImageGenResult, type ProviderErrorDetail } from "./imageGen";
+import type { ArchivedPreviewRoute } from "../../shared/archivedPreviewRetry";
+import { finishPublishingCoverBilling } from "./publishingCoverBilling";
+import { bookMjReceiptLookup, resume302MidjourneyTask, resume302GptImageTask, type ImageGenResult, type ProviderErrorDetail } from "./imageGen";
 import type { ChatImageRevision, ImageDimensions, ImageEditDimensionCheck } from "../../shared/chatImageRevision";
 import { normalizeImageEditResult, readImageDimensions } from "./imageEditDimensions";
-const resumeTask = (id: string, meta?: Meta) => meta?.provider === "local-palette" ? Promise.resolve<ImageGenResult>({status:"error",message:"Local results do not have provider tasks"})
+const resumeTask = (id: string, meta?: Meta) => meta?.renderProfile?.profileId === "image.mj-302" ? resume302MidjourneyTask(id, bookMjReceiptLookup)
+  : meta?.renderProfile?.profileId === "image.gpt-image-2.5.generate" ? resume302GptImageTask(id, {gptImageModel:"gpt-image-2.5-sunburst",gptTimeoutMs:8000})
+  : meta?.provider === "local-palette" ? Promise.resolve<ImageGenResult>({status:"error",message:"Local results do not have provider tasks"})
   : meta?.provider === "flux-kontext-pro" ? resume302FluxEdit(id)
   : meta?.provider === "302-mj-edit" ? resume302MjEdit(id)
   : meta?.provider === "gpt-image" ? resume302GptImageTask(id, { gptImageModel: "gpt-image-2", gptTimeoutMs: 8000, gptPollIntervalMs: 1000,
@@ -23,8 +27,9 @@ const KEY = "storyboardImageTasks";
 type Result = { status: "ok"; imageId: number; imageUrl: string; candidates: ChatImageRevision["candidates"]; providerResultUrl?: string; providerTaskId?: string; submissionUncertain?: boolean } | { status: "error"; error: string; providerResultUrl?: string; providerTaskId?: string; submissionUncertain?: boolean; recoveryPending?: boolean; providerError?: ProviderErrorDetail; staleReleased?: boolean };
 type Meta = { maskedEdit?: {sourceImageUrl:string;maskImageUrl:string;featherPixels:number}; renderProfile?: RenderProfileSnapshot; paletteAnalysis?: unknown; localPalette?: unknown; paletteReferenceImageId?: number; paletteReading?: unknown; sourceDimensions?: ImageDimensions; editMode?: "retexture"; referenceOnly?: boolean; provider?: "gpt-image" | "302-mj-edit" | "flux-kontext-pro" | "flux-kontext-dev" | "local-palette"; parentImageId?: number; conversationRevision?: boolean; instruction?: string; prompt: string; shotNo: string | null; promptCompilationId?: number | null; generationType: "initial" | "inpaint"; detached?: boolean };
 type ReviewedOutput = { planMessageId: string; imageId: number; copy: number };
-export type Task = { reviewedOutput?: ReviewedOutput; analysisStartedAt?: number; continuedBy?: { requestId: string; userId: number; at: number }; createdAt?: number; decision?: { kind: "kept" | "replaced"; referenceOnly?: boolean; imageId?: number; at: number; userId: number }; leaseOwner?: string; leaseUntil?: number; meta?: Meta; id: string; requestId: string; shotIdentity: string; status: "preparing" | "unknown" | "accepted" | "failed" | "succeeded"; providerResultUrl?: string; providerTaskId?: string; result?: Result };
-type Scope = { reviewedOutput?: ReviewedOutput; continueAfterUnknownRequestId?: string; requireNewIntent?: boolean; storyId: number; userId: number; shotIdentity: string; requestId: string };
+type ArchivedPreview = { route: ArchivedPreviewRoute; adjustment: string; billingOperationId: string | null };
+export type Task = { archivedPreview?: ArchivedPreview; reviewedOutput?: ReviewedOutput; analysisStartedAt?: number; continuedBy?: { requestId: string; userId: number; at: number }; createdAt?: number; decision?: { kind: "kept" | "replaced"; referenceOnly?: boolean; imageId?: number; at: number; userId: number }; leaseOwner?: string; leaseUntil?: number; meta?: Meta; id: string; requestId: string; shotIdentity: string; status: "preparing" | "unknown" | "accepted" | "failed" | "succeeded"; providerResultUrl?: string; providerTaskId?: string; result?: Result };
+type Scope = { archivedPreview?: ArchivedPreview; reviewedOutput?: ReviewedOutput; continueAfterUnknownRequestId?: string; requireNewIntent?: boolean; storyId: number; userId: number; shotIdentity: string; requestId: string };
 async function change<T>(scope: Scope, mutate: (tasks: Task[]) => T): Promise<T> {
   for (let n = 0; n < 12; n++) {
     const story = await getStoryById(scope.storyId, scope.userId);
@@ -67,6 +72,7 @@ export async function runStoryboardImageTask(scope: Scope, execute: (render: Sto
       } else return pending;
     }
     const next: Task = { reviewedOutput: scope.reviewedOutput, id, createdAt: now, requestId: scope.requestId, shotIdentity: scope.shotIdentity, status: "preparing", leaseOwner: id, leaseUntil: now + SHOT_LOCK_LEASE_MS };
+    if (scope.archivedPreview) next.archivedPreview = scope.archivedPreview;
     tasks.push(next); return next;
   });
   if (scope.requireNewIntent && task.requestId !== scope.requestId)
@@ -121,7 +127,7 @@ export async function runStoryboardImageTask(scope: Scope, execute: (render: Sto
       const result = { status: "error" as const, recoveryPending: recovered.errorCode === "timeout_pending", providerTaskId: task.providerTaskId, error: recovered.message ?? "图片尚未就绪，请稍后恢复", ...(recovered.providerError ? { providerError: recovered.providerError } : {}) };
       // Legnext marks uncertain reads as timeout_pending; a terminal provider
       // failure must stop gallery recovery rather than spin forever.
-      if (task.meta?.provider ? recovered.providerConfirmedFailure : !recovered.errorCode && recovered.providerTaskId) await update(t => { t.status = "failed"; t.result = result; });
+      if (task.archivedPreview || task.meta?.provider ? recovered.providerConfirmedFailure : !recovered.errorCode && recovered.providerTaskId) await update(t => { t.status = "failed"; t.result = result; });
       return result;
     }
     const story = await getStoryById(scope.storyId, scope.userId);
@@ -214,7 +220,19 @@ export async function recoverStoryboardImageTask(storyId: number, userId: number
   const tasks = jsonRecord(story.body)[KEY] as Task[] | undefined;
   const task = tasks?.find(t => t.requestId === requestId || t.providerTaskId === requestId);
   if (!task) return { status: "error", error: "未找到原任务，未提交新的生成请求" };
-  return runStoryboardImageTask({ storyId, userId, requestId: task.requestId, shotIdentity: task.shotIdentity }, async () => { throw new Error("恢复不允许购买"); });
+  const result = await runStoryboardImageTask({ storyId, userId, requestId: task.requestId, shotIdentity: task.shotIdentity }, async () => { throw new Error("恢复不允许购买"); });
+  if (task.archivedPreview?.billingOperationId) await settleArchivedPreview(storyId, userId, task.requestId);
+  return result;
+}
+
+export async function settleArchivedPreview(storyId: number, userId: number, requestId: string) {
+  const story = await getStoryById(storyId, userId);
+  const tasks = jsonRecord(story?.body)[KEY] as Task[] | undefined;
+  const task = tasks?.find(t => t.requestId === requestId);
+  const operationId = task?.archivedPreview?.billingOperationId;
+  if (operationId && task && ["succeeded", "failed", "unknown"].includes(task.status))
+    await finishPublishingCoverBilling(operationId, task.status === "succeeded" ? "succeeded" :
+      task.status === "failed" && !task.result?.submissionUncertain ? "definite_failure" : "uncertain");
 }
 
 export async function pendingStoryboardImageTasks(storyId: number, userId: number) {

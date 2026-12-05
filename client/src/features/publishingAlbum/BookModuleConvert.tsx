@@ -1,15 +1,20 @@
 import { BookRoundImageReference, type RoundImageReference } from "./BookRoundImageReference";
+import { X } from "lucide-react";
 import type { BookPortrait } from "@shared/bookCharacters";
 import { ShotPictureHistory } from "./ShotPictureHistory";
 import { BookPicturePromptLink } from "./BookPicturePromptLink";
+import { overridesBookExposure } from "@shared/bookExposure";
 import { BookFrameReviewNote } from "./BookFrameReviewNote";
 import { BookMjSecondOrder } from "./BookMjSecondOrder";
+import { BookImageNextStep } from "./BookImageNextStep";
 import { bookActionReceipt } from "./bookProductionChat";
+import { updateBookRenderChat, type BookRenderNotice } from "./bookRenderChat";
 import { storySpineStore } from "../storyAgent/spine/storySpine";
 import { IMAGE_ORDER_RECEIPT_MISSING, isImageReceiptRecoveryNotice } from "@shared/imageOrderAdmission";
 import { imageFailureDescription } from "@shared/imageFailureDescription";
 import { bookRoundRatio, squareBookImage, supportsBookGptRatio } from "@shared/bookImageFrame";
 import { useSeparateFilmStyle } from "@shared/bookRenderReference";
+import { needsProviderImageCopy } from "@shared/providerImageUrl";
 import { MAX_CHAT_IMAGE_REFS } from "@shared/chatImageRefs";
 import { linkedScenePrompt } from "@shared/bookShotLinks";
 import { frameSetting } from "@shared/bookFrameBlocking";
@@ -22,7 +27,7 @@ import { TextSceneIntentReview, useTextSceneIntent } from "../bookVideo/TextScen
 import { pictureSourcePages } from "@shared/pictureSourcePages";
 import { PictureSourceLinks } from "./PictureSourceLinks";
 import { stillVisualDescription } from "@shared/stillVisualDescription";
-import { suggestBookPictureSequence, type PictureDescriptionField } from "@shared/bookShotActions";
+import { extraBookPictureDescriptions, maxExtraBookPictures, suggestBookPictureSequence, type bookPictureCoverage, type PictureDescriptionField } from "@shared/bookShotActions";
 import { sceneRenderTotal, type SceneAllowance } from "@shared/shotSceneDirection";
 import { MediaPlayer } from "@/components/ui/media-player";
 import { GATEWAY_TIMEOUT_MESSAGE, IMAGE_TASK_POLL_LIMIT_MS, IMAGE_TASK_POLL_MS, isGatewayTimeoutError, shouldKeepPolling } from "@/lib/imageTaskPolling";
@@ -38,11 +43,14 @@ import {
 } from "@/components/ui/dialog";
 import { estimateStoryboardImageCost, estimatePublishingCoverFallbackCost } from "@shared/imageRenderCost";
 import { formatComputeQuote } from "@shared/computeMoney";
-import { bookImageText } from "@shared/bookImageBlock";
+import { bookImageText, MAX_BOOK_IMAGE_BATCH } from "@shared/bookImageBlock";
 import { bookAudioText } from "@shared/bookAudioBlock";
 import { BOOK_NARRATION_VOICES, type BookNarrationVoiceGender } from "@shared/bookNarrationVoice";
 export type ModuleConversion = PictureSelection & {
   initialDescription?:string;
+  extraPictures?:number;
+  nextPicture?:number;
+  sequence?:ReturnType<typeof bookPictureCoverage>;
   pictureModuleId?: string;
   heading?: string;
   pictureFields?: PictureDescriptionField[];
@@ -76,6 +84,7 @@ export function BookModuleConvert({
   onInsert,
   onClose,
   onPicturePlan,
+  onAddPictures,
   onSaveDescription,
 }: {
   source: ModuleConversion;
@@ -86,6 +95,7 @@ export function BookModuleConvert({
   onInsert(text: string, onlyIfEmpty?: boolean): void;
   onClose(): void;
   onPicturePlan?(descriptions: string[]): Promise<void>;
+  onAddPictures?(descriptions: string[], beatKeys?:(string|undefined)[]): Promise<void>;
   onSaveDescription?(values: string[]): Promise<void>;
 }) {
   const _ui = useDesktopUiText();
@@ -94,7 +104,7 @@ export function BookModuleConvert({
     [intent, setIntent] = useState(source.kind === "sfx" || source.kind === "music" ? source.prompt ?? "" : "");
   const sourcePrompt = source.prompt ?? source.text;
   const simplePicture = source.kind === "image" && Boolean(source.shotOwner && source.heading);
-  const currentPrompt = source.kind === "image" ? stillVisualDescription(sourcePrompt) : sourcePrompt;
+  const currentPrompt = source.kind === "image" ? stillVisualDescription(source.sequence?.frames[0]?.text ?? sourcePrompt) : sourcePrompt;
   const [result, setResult] = useState(""),
     [images, setImages] = useState<string[]>([]);
   const [submitted, setSubmitted] = useState(false);
@@ -179,23 +189,36 @@ export function BookModuleConvert({
     const explicit = Number(/^\s*(?:时长\s*)?(\d+)\s*秒(?:[。；，.,;\s]|$)/u.exec(currentPrompt)?.[1]);
     return String(explicit >= 1 && explicit <= 30 ? explicit : 10);
   });
-  const [roundReference, setRoundReference] = useState<RoundImageReference>();
+  const [roundReferences, setRoundReferences] = useState<RoundImageReference[]>([]);
+  const sceneReferenceImageIds = roundReferences.map(ref => ref.imageId);
+  const hasRoundReferences = roundReferences.length > 0;
+  const tooManyScenes = roundReferences.length > MAX_BOOK_IMAGE_BATCH;
+  function removeRoundReference(id: number) {
+    setRoundReferences(current => current.filter(ref => ref.imageId !== id));
+  }
   const [importingReference, setImportingReference] = useState(false);
   const localSetting = simplePicture && frameSetting(currentPrompt);
-  const shotReference = useBookRenderReference(taskScope, canPickShotReference && !roundReference, [!localSetting && basis?.sceneFacts, currentPrompt, intent].filter(Boolean).join("\n"),localSetting ? undefined : source.sceneLink?.sourceNumber, basis?.styleImageId);
+  const shotReference = useBookRenderReference(taskScope, canPickShotReference && !hasRoundReferences, [!localSetting && basis?.sceneFacts, currentPrompt, intent].filter(Boolean).join("\n"),localSetting ? undefined : source.sceneLink?.sourceNumber, basis?.styleImageId);
   const ratio = bookRoundRatio(intent) ?? basis?.aspectRatio ?? squareBookImage;
   const unsupportedRatio = inspectShot && imageProvider === "gpt-image" && !supportsBookGptRatio(ratio);
   const [relatedConsent, setRelatedConsent] = useState<string[]>([]);
-  const reviewedShotSource = canPickShotReference && !roundReference && basis?.sourceImage && shotSourceConsent === basis.fingerprint ? basis.sourceImage : undefined;
+  const [continuityChoices, setContinuityChoices] = useState<Record<string,boolean>>({});
+  const [omittedFilmStyleId, setOmittedFilmStyleId] = useState<number>();
+  const reviewedShotSource = canPickShotReference && !hasRoundReferences && basis?.sourceImage && shotSourceConsent === basis.fingerprint ? basis.sourceImage : undefined;
   const separateFilmStyle = !reviewedShotSource && (imageProvider === "midjourney" || useSeparateFilmStyle(shotReference.reference, basis?.styleImageId));
-  const related = (reviewedShotSource ? [] : basis?.relatedPictures ?? []).filter(p => p.imageId !== shotReference.reference?.imageId && p.imageId !== roundReference?.imageId &&
-    (imageProvider === "midjourney" ? p.kind === "style" && p.needsCopy : p.kind !== "style" || separateFilmStyle));
+  const omitFilmStyleImage = simplePicture && omittedFilmStyleId !== undefined && omittedFilmStyleId === basis?.styleImageId;
+  const useFilmStyleImage = separateFilmStyle && !omitFilmStyleImage;
+  const related = (reviewedShotSource ? [] : basis?.relatedPictures ?? []).filter(p => p.imageId !== shotReference.reference?.imageId && !sceneReferenceImageIds.includes(p.imageId) &&
+    (imageProvider === "midjourney" ? p.kind === "style" && p.needsCopy || basis?.matchedReferenceIds?.includes(p.imageId) : p.kind !== "style" || separateFilmStyle));
   const relatedKey = (id: number) => [basis?.fingerprint, imageProvider, id].join(":");
-  const relatedImageIds = related.filter(p => relatedConsent.includes(relatedKey(p.imageId))).map(p => p.imageId);
-  const prompt = source.kind === "image" && (!canPickShotReference || roundReference || shotReference.keepLinkedScene)
+  function chooseRelated(id:number,on:boolean) {
+    const key=relatedKey(id);
+    setRelatedConsent(old=>[...old.filter(k=>k!==key && k!=="-"+key),on ? key : "-"+key]);
+  }
+  const prompt = source.kind === "image" && (!canPickShotReference || hasRoundReferences || shotReference.keepLinkedScene)
     ? linkedScenePrompt(currentPrompt, source.sceneLink) : currentPrompt;
-  const needsStyleCopy = Boolean(separateFilmStyle && basis?.needsCopy);
-  const styleBlocked = importingReference || unsupportedRatio || basisLoading || !reviewedShotSource && shotReference.blocked || (needsStyleCopy && !allowStyleCopy);
+  const needsStyleCopy = Boolean(useFilmStyleImage && basis?.needsCopy);
+  const styleBlocked = importingReference || tooManyScenes || unsupportedRatio || basisLoading || !reviewedShotSource && shotReference.blocked || (needsStyleCopy && !allowStyleCopy);
   const validSeconds = Number.isInteger(Number(effectSeconds)) && Number(effectSeconds) >= 1 && Number(effectSeconds) <= 30;
   const mediaPreview = reviewMedia && ["image", "sfx", "music", "narration"].includes(source.kind);
   const readyImages = savedTask?.status === "succeeded"
@@ -233,15 +256,62 @@ export function BookModuleConvert({
     !omittedGptPortraits.includes(relatedKey(p.imageId)) && (preferredPortraits.some(item => item.name === p.name) ||
       gptChoices[[basis?.fingerprint, p.name].join(":")] === p.imageId)
   ).map(p => p.imageId);
-  const tooManyGptRefs = (gptCharacterImageIds.length > 0 || Boolean(roundReference)) &&
-    gptCharacterImageIds.length + relatedImageIds.length + Number(Boolean(roundReference)) +
-    Number(Boolean(separateFilmStyle && basis?.styleImageId)) > MAX_CHAT_IMAGE_REFS;
+  const selectedPeople=imageProvider==="gpt-image" ? gptCharacterImageIds : useCharacterReference ? [characterPicture?.imageId] : [];
+  const manualRelated=related.filter(p=>relatedConsent.includes(relatedKey(p.imageId)));
+  const capacity=imageProvider==="gpt-image" ? MAX_CHAT_IMAGE_REFS-gptCharacterImageIds.length-roundReferences.length-Number(Boolean(useFilmStyleImage && basis?.styleImageId)) : 3;
+  const manualScene = hasRoundReferences || Boolean(shotReference.reference && shotReference.reference.use !== "style");
+  const matchedPictures = (simplePicture ? basis?.matchedReferenceIds ?? [] : [])
+    .flatMap(id => related.find(p => p.imageId === id) ?? []);
+  const automaticRelated=matchedPictures.filter(p=>!selectedPeople.includes(p.imageId) && !manualRelated.includes(p) &&
+    !relatedConsent.includes("-"+relatedKey(p.imageId)) && (!manualScene || !("autoUse" in p) || p.autoUse!=="scene"))
+    .slice(0,Math.max(0,Math.min(3,capacity)-manualRelated.length));
+  const relatedImageIds=[...manualRelated,...automaticRelated].map(p=>p.imageId);
+  function relatedLabel(p:(typeof related)[number]) {
+    if (!automaticRelated.includes(p)) return p.sourceTitle;
+    const label="autoUse" in p && p.autoUse==="outfit" ? _ui("自动服饰") : _ui("自动场景");
+    return label+" · "+p.sourceTitle;
+  }
+  const reservedIds = new Set([...selectedPeople,
+    ...relatedImageIds, ...sceneReferenceImageIds, shotReference.reference?.imageId, useFilmStyleImage ? basis?.styleImageId : undefined]);
+  const earlier = simplePicture && !reviewedShotSource && separateFilmStyle
+    ? (basis?.continuityPictures ?? []).filter(p=>!reservedIds.has(p.imageId)) : [];
+  const otherCount = gptCharacterImageIds.length + relatedImageIds.length + roundReferences.length + Number(Boolean(useFilmStyleImage && basis?.styleImageId));
+  const manualCount = earlier.filter(p=>continuityChoices[relatedKey(p.imageId)] === true).length;
+  const suggested = earlier.filter(p=>!basis?.matchedReferenceIds?.includes(p.imageId)).slice(0,2).filter(p=>continuityChoices[relatedKey(p.imageId)] === undefined)
+    .slice(0, imageProvider === "gpt-image" ? Math.max(0,MAX_CHAT_IMAGE_REFS-otherCount-manualCount) : 2);
+  const selectedEarlier = earlier.filter(p=>continuityChoices[relatedKey(p.imageId)] === true || suggested.includes(p));
+  const continuityImageIds = selectedEarlier.map(p=>p.imageId);
+  const chooseEarlier = (id:number, selected:boolean) => setContinuityChoices(old=>({...old,[relatedKey(id)]:selected}));
+  const tooManyGptRefs = imageProvider === "gpt-image" && otherCount + selectedEarlier.length > MAX_CHAT_IMAGE_REFS;
   function portraitLabel(p: BookPortrait) {
     const source = p.source === "identity" ? _ui("本人原照") : p.source === "version"
       ? _ui("造型版本 {0}", [p.version ?? ""]) : _ui("已采用造型");
     return `${p.name} · ${source} #${p.imageId}`;
   }
   const referenceDisabled = busy || submitted || blockNewImage;
+  const selectedShotReference = shotReference.reference && !reviewedShotSource ? shotReference.selected : undefined;
+  const selectedReferencePictures = simplePicture ? [
+    ...roundReferences.map(ref => ({ key: `round:${ref.imageId}`, url: ref.imageUrl, label: `${ref.label} #${ref.imageId}`,
+      remove: () => removeRoundReference(ref.imageId) })),
+    reviewedShotSource && { key: "source", url: reviewedShotSource.url, label: `${_ui("本镜原图")} #${reviewedShotSource.id}`,
+      remove: () => { setShotSourceConsent(""); shotReference.chooseSource("none"); } },
+    selectedShotReference && { key: "shot", url: selectedShotReference.imageUrl, label: `${_ui("按镜号参考")} #${selectedShotReference.imageId}`,
+      remove: () => shotReference.chooseSource("none") },
+    useFilmStyleImage && (!needsStyleCopy || allowStyleCopy) && basis?.styleImageUrl && basis.styleImageId &&
+      { key: "style", url: basis.styleImageUrl, label: `${_ui("画风参考")} #${basis.styleImageId}`,
+        remove: () => setOmittedFilmStyleId(basis.styleImageId ?? undefined) },
+    useCharacterReference && characterPicture &&
+      { key: "character", url: characterPicture.imageUrl, label: selectedPortrait ? portraitLabel(selectedPortrait) : _ui("人物参考"),
+        remove: () => setOmittedCharacterBasis(basis?.fingerprint ?? "") },
+    ...gptPortraits.filter(p => gptCharacterImageIds.includes(p.imageId)).map(p =>
+      ({ key: `person:${p.name}`, url: p.imageUrl, label: portraitLabel(p),
+        remove: () => setOmittedGptPortraits([...omittedGptPortraits, relatedKey(p.imageId)]) })),
+    ...related.filter(p => relatedImageIds.includes(p.imageId)).map(p =>
+      ({ key: `related:${p.imageId}`, url: p.imageUrl, label: `${relatedLabel(p)} #${p.imageId}`,
+        remove: () => chooseRelated(p.imageId,false) })),
+    ...selectedEarlier.map(p => ({key:`earlier:${p.imageId}`,url:p.imageUrl,label:`${p.sourceTitle} #${p.imageId}`,
+      remove:()=>chooseEarlier(p.imageId,false)})),
+  ] : [];
 
   function insertFirstImage(url: string) {
     if (mediaPreview || !active.current || insertedImage.current === url) return;
@@ -301,7 +371,7 @@ export function BookModuleConvert({
       : source.kind === "image"
         ? "文字生成图片"
         : source.kind === "narration" ? (source.heading ? "生成配音" : "文字生成有声书") : source.kind === "sfx" ? "生成音效" : source.parts ? "所选模块合并为音乐" : "模块生成音乐";
-  async function run(work: () => Promise<void>, imageSubmission = false) {
+  async function run(work: (notify: BookRenderNotice) => Promise<void>, imageSubmission = false) {
     if (lock.current || (imageSubmission && imageSubmissions.getState().has(submissionKey))) return;
     lock.current = true;
     if (imageSubmission) {
@@ -311,10 +381,22 @@ export function BookModuleConvert({
     setBusy(true);
     setError("");
     const background = imageSubmission && simplePicture;
-    const report = background && bookActionReceipt(storyId);
-    if (background) onClose();
+    const renderScope = background && accountId ? {
+      storyId, accountId, epoch:scopeState.storyScopeEpoch, requestId:operation.current.operationId,
+    } : null;
+    const notify: BookRenderNotice = (phase, text) => {
+      if (renderScope) updateBookRenderChat(renderScope, phase, text);
+    };
+    if (background) {
+      const shot = basis?.shotNo && `第 ${String(basis.shotNo).padStart(2, "0")} 镜`;
+      const scene = hasRoundReferences && `场景参考 ${sceneReferenceImageIds.map(id => "#" + id).join("、")}`;
+      const earlierRefs = continuityImageIds.length ? "已确认参考 " + continuityImageIds.map(id=>"#"+id).join("、") : "";
+      const heading = [shot, source.heading, scene, earlierRefs].filter(Boolean).join(" · ");
+      if (renderScope) updateBookRenderChat(renderScope, "preparing", "正在准备参考图，等待模型接单。", heading);
+      onClose();
+    }
     try {
-      await work();
+      await work(notify);
     } catch (e) {
       const message = e instanceof Error ? e.message : "转换失败";
       const gateway = isGatewayTimeoutError(message);
@@ -330,7 +412,8 @@ export function BookModuleConvert({
             ? "生成服务暂时没有返回结果，原模块已保留。请稍后查看仓库，暂勿重复提交。"
             : message;
       setError(notice);
-      if (report) void report([source.heading, notice].filter(Boolean).join(" · "));
+      const awaitingReceipt = gateway || uncertain || /结果(?:暂未确认|待核对)|勿重复(?:生成|提交)/u.test(message);
+      notify(!unsubmitted && awaitingReceipt ? "unknown" : "failed", notice);
     } finally {
       if (imageSubmission) {
         await imageTask.refetch().catch(() => undefined);
@@ -343,9 +426,30 @@ export function BookModuleConvert({
     }
   }
   const fields = source.pictureFields ?? [];
-  const description = fields.length ? fields.map(f => f.value).join("\n\n") : currentPrompt;
+  const description = fields.length ? fields.map(f => f.value).join("\n\n") : simplePicture ? sourcePrompt : currentPrompt;
   const previewDescription = descriptionDraft?.join("\n\n") ?? description;
-  const References = simplePicture ? "details" : "div";
+  const sequence = simplePicture && !descriptionDraft ? source.sequence : undefined;
+  const missing = sequence?.frames.filter(frame=>frame.number===undefined);
+  function extraPlan(requested=0) {
+    if (!missing) return extraBookPictureDescriptions(description,requested);
+    return Array.from({length:requested || missing.length || 1},(_,i)=>missing[i]?.text ?? "");
+  }
+  const [extraDraft, setExtraDraft] = useState<string[] | null>(() => onAddPictures && source.extraPictures !== undefined
+    ? extraPlan(source.extraPictures) : null);
+  async function saveExtraPictures() {
+    if (!onAddPictures || !extraDraft || lock.current || extraDraft.some(value=>!value.trim())) return;
+    lock.current = true;
+    setSavingDescription(true);
+    setError("");
+    try {
+      const values=extraDraft.map(value=>value.trim());
+      if (missing?.length) await onAddPictures(values,values.map((_,i)=>missing[i]?.key));
+      else await onAddPictures(values);
+    }
+    catch (cause) { if (active.current) setError(cause instanceof Error ? cause.message : _ui("保存失败")); }
+    finally { lock.current = false; if (active.current) setSavingDescription(false); }
+  }
+  const References = simplePicture ? "section" : "div";
   async function saveDescription(close: boolean) {
     if (!descriptionDraft || !onSaveDescription || lock.current) return;
     lock.current = true;
@@ -385,7 +489,7 @@ export function BookModuleConvert({
       onOpenChange={open => {
         if (open) return;
         if (descriptionDraft) void saveDescription(true);
-        else if (!busy || submittingImage.current) onClose();
+        else if (!savingDescription && (!busy || submittingImage.current)) onClose();
       }}
     >
       <DialogContent className="max-h-[90dvh] overflow-y-auto" {...(simplePicture ? {"aria-describedby":undefined} : {})}>
@@ -398,7 +502,7 @@ export function BookModuleConvert({
         {!simplePicture && source.heading && <p className="text-xs text-muted-foreground">{source.heading}</p>}
         {source.heading && source.kind === "image" && (onSaveDescription && fields.length ? <div className="space-y-2">
           {simplePicture ? <textarea aria-label={_ui("画面描述")} rows={4} className="block min-h-28 w-full resize-y rounded-md border border-input bg-transparent px-3 py-2.5 text-base leading-relaxed focus-visible:outline-ring"
-            value={previewDescription} disabled={busy || savingDescription} onChange={e=>{
+            value={previewDescription} disabled={busy || savingDescription || Boolean(extraDraft)} onChange={e=>{
               const value = e.currentTarget.value;
               setDescriptionDraft(value === description ? null : [value]); setDescriptionSaved(false); setError("");
             }}/> : fields.map((field,i) => <textarea key={field.id + ":" + i} aria-label={_ui("画面描述") + (fields.length > 1 ? " " + (i + 1) : "")}
@@ -416,11 +520,37 @@ export function BookModuleConvert({
               ? <button type="button" disabled={savingDescription} onClick={() => { setDescriptionDraft(null); setError(""); }}>{_ui("取消")}</button>
               : <button type="button" disabled={savingDescription} onClick={onClose}>{_ui("关闭")}</button>}
           </div>}
-        </div> : <p className="whitespace-pre-wrap text-sm">{prompt}</p>)}
+        </div> : <p className="whitespace-pre-wrap text-sm">{simplePicture ? description : prompt}</p>)}
+        {sequence && !extraDraft && <section aria-label={_ui("配图顺序")} className="space-y-1.5 rounded-md border p-3 text-sm">
+          <h3 className="font-medium">{_ui(missing?.length ? "这段建议用 {0} 张图" : "这段已安排 {0} 张图",[sequence.frames.length])}</h3>
+          <ol className="space-y-1">{sequence.frames.map((frame,i)=><li key={i}>
+            <span className="mr-2 text-muted-foreground">{i===0 ? _ui("本张 · 第 {0} 张",[frame.number!]) : frame.number ? _ui("第 {0} 张",[frame.number]) : _ui("待补")}</span>{frame.text}
+          </li>)}</ol>
+        </section>}
+        {simplePicture && onAddPictures && source.nextPicture && (extraDraft
+          ? <section aria-label={_ui("增加图片")} className="space-y-3 rounded-md border p-3 text-sm">
+              <h3 className="font-medium">{_ui("给这段增加图片")}</h3>
+              <p className="text-muted-foreground">{_ui("补图排在本镜已有画面之后。先保存描述，之后可以逐张出图。")}</p>
+              {extraDraft.map((value,i)=><label className="block" key={i}>{_ui("第 {0} 张画面描述",[source.nextPicture!+i])}
+                <textarea rows={2} maxLength={2000} disabled={savingDescription} value={value}
+                  className="mt-1 block w-full rounded border bg-transparent px-2 py-1.5"
+                  onChange={e=>setExtraDraft(extraDraft.map((old,j)=>j===i ? e.target.value : old))}/>
+              </label>)}
+              <div className="flex flex-wrap items-center gap-3">
+                <button type="button" className="rounded border px-2 py-1" disabled={savingDescription || extraDraft.some(s=>!s.trim() || s.length>2000)}
+                  onClick={()=>void saveExtraPictures()}>{_ui(savingDescription ? "正在保存…" : "保存 {0} 张补图描述",[extraDraft.length])}</button>
+                {extraDraft.length<maxExtraBookPictures && <button type="button" disabled={savingDescription} onClick={()=>setExtraDraft([...extraDraft,""])}>{_ui("再加一张")}</button>}
+                {extraDraft.length>1 && <button type="button" disabled={savingDescription} onClick={()=>setExtraDraft(extraDraft.slice(0,-1))}>{_ui("移除末张")}</button>}
+                <button type="button" disabled={savingDescription} onClick={()=>{setExtraDraft(null);setError("");}}>{_ui("取消")}</button>
+              </div>
+            </section>
+          : <button type="button" className="justify-self-start rounded border px-3 py-1.5 text-sm"
+              disabled={busy || savingDescription || Boolean(descriptionDraft)}
+              onClick={()=>setExtraDraft(extraPlan())}>{_ui("增加图片")}</button>)}
         {simplePicture && descriptionSaved && <p role="status" className="text-sm">{_ui("画面描述已保存。接下来可以查看生成提示词，核对本轮参考图和人物。")}</p>}
-        {simplePicture && <BookPicturePromptLink {...taskScope} basisHash={basis?.fingerprint} description={previewDescription}
+        {simplePicture && !extraDraft && <BookPicturePromptLink {...taskScope} basisHash={basis?.fingerprint} description={previewDescription} relatedImageIds={relatedImageIds}
           reference={reviewedShotSource ? undefined : shotReference.reference} useShotSource={Boolean(reviewedShotSource)}/>}
-        <fieldset className="contents" disabled={Boolean(descriptionDraft) || savingDescription}>
+        <fieldset className={extraDraft ? "hidden" : "contents"} disabled={Boolean(descriptionDraft || extraDraft) || savingDescription}>
         {savedTask?.status === "unknown" && !savedTask.providerTaskId && <p role="status">{_ui(IMAGE_ORDER_RECEIPT_MISSING)}</p>}
         {sceneNotice && <p role="status">{_ui(sceneNotice)}</p>}
         {source.kind === "image" && source.shotOwner && accountId && <ShotPictureHistory currentOnly={simplePicture} storyId={storyId} accountId={accountId} chapterId={chapterId} moduleId={source.shotOwner} pictureModuleId={source.pictureModuleId} resultVersion={[savedTask?.id,savedTask?.status,savedTask?.secondOrder?.status].join("/")} onChoose={url=>void run(async()=>onInsert(bookImageText(url)))} disabled={busy}/>}
@@ -478,23 +608,35 @@ export function BookModuleConvert({
               onClick={() => void run(() => onPicturePlan!(textPicturePlan.descriptions))}>{_ui("把这几张加入本镜画面描述")}</button>
           </>}
         </div>}
-        {simplePicture && basis && <BookRoundImageReference storyId={storyId} selected={roundReference}
-          onChange={setRoundReference} onImporting={setImportingReference} disabled={referenceDisabled} />}
-        {inspectShot && <References open={simplePicture || undefined} className={simplePicture ? "space-y-2 text-sm" : "contents"}>
-        {simplePicture && <summary className="flex w-fit cursor-pointer items-center gap-2 text-muted-foreground hover:text-foreground">
-          <span className="underline underline-offset-4">{_ui("镜头参考图")}</span>
-          {[roundReference?.imageUrl, reviewedShotSource?.url, !reviewedShotSource && shotReference.selected?.imageUrl,
-            separateFilmStyle && allowStyleCopy && basis?.styleImageUrl, useCharacterReference && characterPicture?.imageUrl,
-            ...related.filter(p=>relatedImageIds.includes(p.imageId)).map(p=>p.imageUrl)].filter((url):url is string=>typeof url === "string").map((url,i)=>
-              <img key={url+i} src={url} alt="" className="size-9 rounded object-cover"/>)}
-        </summary>}
-        {canPickShotReference && !roundReference && basis?.sourceImage && <label className="flex items-center gap-2 rounded border p-2 text-sm">
+        {inspectShot && <References aria-label={simplePicture ? _ui("镜头参考图") : undefined} className={simplePicture ? "space-y-2 rounded-md border p-3 text-sm" : "contents"}>
+        {simplePicture && <>
+          <h3 className="font-medium">{_ui("镜头参考图")}</h3>
+          <div className="flex flex-wrap gap-2">
+            {selectedReferencePictures.map(picture => picture && <div key={picture.key} className="relative">
+              <img src={picture.url} alt={picture.label} title={picture.label} className="size-14 rounded border object-cover" />
+              <button type="button" aria-label={`${_ui("移除参考图")} · ${picture.label}`} disabled={referenceDisabled}
+                onClick={picture.remove} className="absolute right-0 top-0 grid size-6 place-items-center rounded-bl rounded-tr bg-background/95 text-foreground shadow-sm hover:bg-muted focus-visible:ring-2 disabled:opacity-50">
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>)}
+          </div>
+          {basis && <BookRoundImageReference storyId={storyId} selected={roundReferences} onRemove={removeRoundReference}
+            onSelect={reference => {
+              setRoundReferences(current => current.some(ref => ref.imageId === reference.imageId) ? current : [...current, reference]);
+              setShotSourceConsent("");
+              shotReference.chooseSource("none");
+            }} onImporting={setImportingReference} disabled={referenceDisabled} />}
+          {tooManyScenes && <p role="status">{_ui("一轮最多使用 {0} 张场景参考图，请移除多出的图片。", [MAX_BOOK_IMAGE_BATCH])}</p>}
+          {imageProvider === "midjourney" && roundReferences.some(ref => needsProviderImageCopy(ref.imageUrl)) &&
+            <p className="text-xs text-muted-foreground">{_ui("生成时会把所选场景图的缩图发至 302。持有链接的人可查看缩图。")}</p>}
+        </>}
+        {canPickShotReference && !hasRoundReferences && basis?.sourceImage && <label className="flex items-center gap-2 rounded border p-2 text-sm">
           <input type="checkbox" checked={Boolean(reviewedShotSource)} disabled={busy || submitted || blockNewImage}
             onChange={e => { if (e.target.checked) setAutomaticMj(true); setShotSourceConsent(e.target.checked ? basis.fingerprint : ""); }} />
-          <img className="h-14 w-16 rounded object-contain" src={basis.sourceImage.url} alt={_ui("本镜原图")} />
+          {(!simplePicture || !reviewedShotSource) && <img className="h-14 w-16 rounded object-contain" src={basis.sourceImage.url} alt={_ui("本镜原图")} />}
           <span>{_ui("确认参考图 #{0}，作为本镜画面依据发送给 302。提交前会核对绑定和可读性。", [basis.sourceImage.id])}</span>
         </label>}
-        {canPickShotReference && !reviewedShotSource && !roundReference && (simplePicture
+        {canPickShotReference && !reviewedShotSource && !hasRoundReferences && (simplePicture
           ? <details><summary className="cursor-pointer text-xs text-muted-foreground">{_ui("按镜号参考")}</summary>
               <BookRenderReferencePicker model={shotReference} disabled={referenceDisabled} />
             </details>
@@ -502,14 +644,30 @@ export function BookModuleConvert({
         {inspectShot && !basis && !basisLoading && <p className="text-sm">{_ui("图片画幅")} · {ratio}</p>}
         {unsupportedRatio && <p role="status">{_ui("GPT 图片支持 1:1、3:2 和 2:3，可在转换要求里指定比例或选择 MJ。")}</p>}
         {basis && <div className="space-y-1 text-sm">
+          {basis.exposure && <p>{overridesBookExposure(previewDescription)
+            ? "整体明暗按本镜的新要求"
+            : `整体明暗沿用第 ${String(basis.exposure.shotNo).padStart(2,"0")} 镜 · 图片 #${basis.exposure.imageId}`}</p>}
           <p>{basis.shotNumbers.length ? _ui("视频第 {0} 镜 · {1}", [basis.shotNumbers.join("、"), ratio]) : _ui("图片画幅") + " · " + ratio}
-            {basis.styleName && ` · ${basis.styleName}`}{separateFilmStyle && basis.styleImageId && ` · ${_ui("画风参考")} #${basis.styleImageId}`}</p>
+            {basis.styleName && ` · ${basis.styleName}`}{useFilmStyleImage && basis.styleImageId && ` · ${_ui("画风参考")} #${basis.styleImageId}`}</p>
+          {separateFilmStyle && omitFilmStyleImage && <button type="button" className="underline underline-offset-4"
+            disabled={referenceDisabled} onClick={() => { setAllowStyleCopy(true); setOmittedFilmStyleId(undefined); }}>
+            {_ui("重新选用画风参考")}
+          </button>}
           {related.map(p => <label key={p.imageId} className="flex items-center gap-2">
-            <input type="checkbox" checked={relatedImageIds.includes(p.imageId)} disabled={busy || submitted}
-              onChange={e => setRelatedConsent(e.target.checked ? [...relatedConsent, relatedKey(p.imageId)] : relatedConsent.filter(k => k !== relatedKey(p.imageId)))} />
-            <img src={p.imageUrl} alt="" className="h-9 w-9 rounded object-contain" />
-            <span>{p.sourceTitle} · #{p.imageId} · {_ui(p.needsCopy ? "本轮将缩图发至 302，持有链接的人也可查看。仅参考{0}" : "本轮仅参考{0}", [p.use])}</span>
+            <input type="checkbox" checked={relatedImageIds.includes(p.imageId)} disabled={busy || submitted || !relatedImageIds.includes(p.imageId) && relatedImageIds.length>=3}
+              onChange={e => chooseRelated(p.imageId,e.target.checked)} />
+            {(!simplePicture || !relatedImageIds.includes(p.imageId)) && <img src={p.imageUrl} alt="" className="h-9 w-9 rounded object-contain" />}
+            <span>{relatedLabel(p)} · #{p.imageId} · {_ui(p.needsCopy ? "本轮将缩图发至 302，持有链接的人也可查看。仅参考{0}" : "本轮仅参考{0}", [p.use.replace(/^只取/u,"")])}</span>
           </label>)}
+          {earlier.length > 0 && <details><summary className="cursor-pointer">已确认画面 · 已选 {selectedEarlier.length} 张</summary>
+            {earlier.map(p=><label key={p.imageId} className="flex items-center gap-2 py-1">
+              <input type="checkbox" checked={continuityImageIds.includes(p.imageId)} disabled={referenceDisabled}
+                onChange={e=>chooseEarlier(p.imageId,e.target.checked)} />
+              <img src={p.imageUrl} alt="" className="size-9 rounded object-cover" />
+              {p.sourceTitle} · #{p.imageId} · {p.use}
+            </label>)}
+          </details>}
+          {selectedEarlier.some(p=>p.needsCopy) && <p className="text-xs text-muted-foreground">生成时会将所选已确认画面的缩图发送给服务商，持有链接的人可查看。</p>}
           {imageProvider === "midjourney" && !reviewedShotSource && portraitOptions.length > 0 &&
             (simplePicture || portraitOptions.length > 1) && <label className="flex flex-wrap items-center gap-2">
             <span>{_ui("人物参考")}</span>
@@ -527,7 +685,7 @@ export function BookModuleConvert({
           {showMjPortrait && characterPicture && <label className="flex items-center gap-2">
             <input type="checkbox" checked={useCharacterReference} disabled={referenceDisabled}
               onChange={e => setOmittedCharacterBasis(e.target.checked ? "" : basis.fingerprint)} />
-            <img src={characterPicture.imageUrl} alt={_ui("人物参考")} className="h-9 w-9 rounded object-contain" />
+            {(!simplePicture || !useCharacterReference) && <img src={characterPicture.imageUrl} alt={_ui("人物参考")} className="h-9 w-9 rounded object-contain" />}
             <span>{_ui("使用人物参考锁定形象")}{selectedPortrait ? " · " + portraitLabel(selectedPortrait) : ""}。{_ui("按人物参考报价。私有图使用本轮授权的 302 缩图，持有链接的人可查看。")}</span>
           </label>}
           {gptPortraits.map(person => <div key={person.name} className="flex flex-wrap items-center gap-2">
@@ -538,7 +696,7 @@ export function BookModuleConvert({
                   if (e.target.checked) setGptChoices({...gptChoices, [[basis.fingerprint, person.name].join(":")]: person.imageId});
                   setOmittedGptPortraits(e.target.checked ? omittedGptPortraits.filter(v => v !== key) : [...omittedGptPortraits, key]);
                 }} />
-              <img src={person.imageUrl} alt="" className="size-9 rounded object-contain"/>
+              {(!simplePicture || !gptCharacterImageIds.includes(person.imageId)) && <img src={person.imageUrl} alt="" className="size-9 rounded object-contain"/>}
               <span>{_ui("人物参考")} · {portraitLabel(person)}</span>
             </label>
             {portraitOptions.filter(p => p.name === person.name).length > 1 &&
@@ -607,7 +765,7 @@ export function BookModuleConvert({
             className={simplePicture ? "justify-self-end rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50" : undefined}
             disabled={busy || Boolean(descriptionDraft) || (standalone && !prompt && !textReview.direction) || (source.kind === "sfx" && !validSeconds) || Boolean(source.heading && source.kind === "music" && !source.prompt && !intent.trim()) || styleBlocked || tooManyGptRefs || (source.kind === "narration" && narrationSubmitted)}
             onClick={() =>
-              void run(async () => {
+              void run(async notify => {
                 await prepare();
                 if (translating) {
                   setSubmitted(true);
@@ -637,8 +795,10 @@ export function BookModuleConvert({
                       ...(useCharacterReference && selectedPortrait ? {characterImageId:selectedPortrait.imageId} : {}),
                       ...(gptPortraits.length ? {gptCharacterImageIds} : {}),
                       ...(reviewedShotSource ? { sourceImageId: reviewedShotSource.id } : shotReference.reference ? { reference: shotReference.reference } : {}),
-                      ...(roundReference ? { sceneReferenceImageId: roundReference.imageId } : {}),
+                      ...(hasRoundReferences ? { sceneReferenceImageIds } : {}),
+                      ...(omitFilmStyleImage ? { omitFilmStyleImage: true as const } : {}),
                       ...(relatedImageIds.length ? {relatedImageIds} : {}),
+                      ...(continuityImageIds.length ? {continuityImageIds} : {}),
                       ...(sceneAllowance ? { sceneAllowance } : {}),
                       ...(standalone && textReview.direction ? { frameDirection: textReview.direction } : {}),
                       adjustment: intent.trim() || undefined,
@@ -655,7 +815,11 @@ export function BookModuleConvert({
                   });
                   if ("sceneFallbackNotice" in data && typeof data.sceneFallbackNotice === "string") setSceneNotice(data.sceneFallbackNotice);
                   if (data.status === "error" && (("recoveryPending" in data && data.recoveryPending) ||
-                      ("pending" in data && data.pending))) return;
+                      ("pending" in data && data.pending))) {
+                    if ("providerTaskId" in data && data.providerTaskId) notify("accepted", "模型已接单，正在生成候选图。");
+                    else notify("unknown", "正在核对提交回执，请勿重复生成。");
+                    return;
+                  }
                   await utils.storyAgent.storyMaterialState.invalidate({ storyId });
                   if (data.status === "error") {
                     // A definite submit rejection is different from an accepted/unknown task.
@@ -687,6 +851,7 @@ export function BookModuleConvert({
                           ? [data.imageUrl]
                           : [];
                     setImages(urls);
+                    if (urls.length && simplePicture) notify("succeeded", `${urls.length} 张候选图已生成。`);
                     if (!simplePicture && !basis && urls[0]) insertFirstImage(urls[0]);
                   } else
                     setError("任务已提交，结果可在仓库查看。请勿重复提交。");
@@ -709,7 +874,7 @@ export function BookModuleConvert({
             }
           >
             {translating ? _ui("开始翻译并插入下方") : source.kind === "image"
-              ? simplePicture ? _ui("生成 {0} 张 · {1}", [4, formatComputeQuote(total)]) : sceneAllowance ? _ui("确认生成 {0} 张 · 合计最多 {1}", [imageProvider === "gpt-image" ? 1 : 4, formatComputeQuote(total)]) :
+              ? simplePicture ? _ui("生成 {0} 张 · {1}", [imageProvider === "gpt-image" ? 1 : 4, formatComputeQuote(total)]) : sceneAllowance ? _ui("确认生成 {0} 张 · 合计最多 {1}", [imageProvider === "gpt-image" ? 1 : 4, formatComputeQuote(total)]) :
                 imageProvider === "midjourney" && basis && savedTask?.status === "succeeded" ? _ui(shotReference.reference?.use === "continuity" ? "按同一场景再生成四张（{0}）" : "按本镜画风再生成四张（{0}）", [formatComputeQuote(cost)]) : _ui("生成图片（{0}{1}）", [imageProvider === "gpt-image" ? _ui("GPT · 1张 · 预估 ") : "", formatComputeQuote(cost).replace(/算力$/, _ui("算力"))])
               : source.kind === "text"
                 ? _ui("生成文字")
@@ -786,6 +951,8 @@ export function BookModuleConvert({
             {_ui("插入原模块后")}</button>
         )}
         {!simplePicture && basis && visibleImages.length > 0 && <p role="status" className="text-sm font-medium">{_ui("书页已取回 {0} 张候选", [visibleImages.length])}</p>}
+        {source.kind==="image" && visibleImages.length>0 && !savedTask?.sourceChanged && <BookImageNextStep storyId={storyId}
+          images={visibleImages.map(imageUrl=>({imageUrl,imageId:savedTask?.candidates.find(c=>c.imageUrl===imageUrl)?.imageId}))} />}
         {savedTask?.status === "succeeded" && savedTask.hasBlockingReview && !savedTask.sourceChanged &&
           <BookFrameReviewNote scope={taskScope} task={savedTask} />}
         {visibleImages.length > 0 && (!simplePicture || !accountId) && (

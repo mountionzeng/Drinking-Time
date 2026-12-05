@@ -6,7 +6,7 @@ import { trpc } from "@/lib/trpc";
 import { buildChatImageRemixRequest, type ChatImageRef } from "./chatImageRefs";
 import { chatImageRefsStore, useChatImageRefs } from "./chatImageRefsStore";
 
-export type ChatImageRemixTarget = { stableShotId: string; shotNo: number; selectionImageId?: number | null };
+export type ChatImageRemixTarget = { stableShotId: string; shotNo: number; selectionImageId?: number | null; bookPicture?: {chapterId:number;moduleId:string} };
 type ChatImageRemixDraft = {
   target?: ChatImageRemixTarget;
   storyId: number;
@@ -166,7 +166,8 @@ export function useChatImageRemix(
       const response = await generateMut.mutateAsync({
         storyId,
         ...(quoteMessageId ? { chatImageRemixQuoteId: quoteMessageId } : {}),
-        conversationShotId: draft.target?.stableShotId,
+        conversationShotId: draft.target?.bookPicture ? undefined : draft.target?.stableShotId,
+        ...(draft.target?.bookPicture ? {bookChatPicture:draft.target.bookPicture,draftImageId:draft.refs[0].imageId,autoSelect:false} : {}),
         // 对话归属不采用、不修改当前图片或剪辑。
         prompt: draft.prompt,
         explicitInstruction: draft.instruction,

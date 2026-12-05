@@ -1,4 +1,152 @@
 import type { ChatImageRef } from "./chatImageRefs";
+import { MAX_CHAT_IMAGE_REFS } from "@shared/chatImageRefs";
+import { createChatImageEditPlan } from "@shared/chatImageEditPlan";
+import { parseLuminanceGradeIntent } from "@shared/luminanceGradeIntent";
+import { bookExposureDirection, type BookExposure } from "@shared/bookExposure";
+import type { PictureShot } from "../publishingAlbum/ShotPictureVersions";
+import type { BookPortrait } from "@shared/bookCharacters";
+import { isVideoImageEditRequest } from "./chatMediaAttachments";
+
+export type BookImageEditPair = {shotNo:number; chapterId:number; moduleIds:[string,string]; instructions:[string,string]};
+
+type ImageEditInput = { refs: ChatImageRef[]; instruction: string };
+type BookBackgroundEdit = ImageEditInput & { bookPicture?: {chapterId:number; moduleId:string}; portraitParentId?:number; editSelectedFrame?:boolean };
+export type BookCandidateOptions = { bookEdits: BookImageEditPair; singleOutput?: never } |
+  { singleOutput: BookBackgroundEdit; bookEdits?: never };
+
+type ShotSlots = readonly Pick<PictureShot,"chapterId" | "plan" | "choices">[];
+export function pictureSlot(imageId:number, shots:ShotSlots) {
+  const slots = shots.flatMap(shot => {
+    const choice = shot.choices.find(image => image.id === imageId);
+    if (!choice) return [];
+    return (shot.plan ?? []).filter(slot => slot.url === choice.url || choice.sourceModuleIds?.some(
+      id => id === slot.moduleId || slot.partIds?.includes(id)
+    )).map(slot => ({chapterId:shot.chapterId,moduleId:slot.moduleId}));
+  });
+  return slots.length === 1 ? slots[0] : undefined;
+}
+
+export function requestsBookStyleMatch(words: string) {
+  if (/[？?]|吗[。！!\s]*$|为什么|怎么|如何|是否|只分析|只讨论|只看图|(?:别|不要|不用|先不|暂不|不想)(?:再|重新)?(?:生成|重绘|渲染|改图|改(?:[，。！\s]|$)|(?:改|用|调).{0,8}(?:风格|画风))|(?:作为|设为|更换|停用|删除)全片画风|视频|改写/u.test(words)) return false;
+  const style = "(?:美术风格|美术体系|视觉风格|画风|风格)";
+  const agreed = "(?:原定|原来|之前|此前|商量|约定|定稿|确认|全片|本片)";
+  return new RegExp(agreed + ".{0,16}" + style + ".{0,12}(?:差|偏|不一[致样]|不符|不对|不同)|" +
+    style + ".{0,18}" + agreed + ".{0,12}(?:差|偏|不一[致样]|不符|不对|不同)|" +
+    "(?:按|照|对齐|恢复|回到|改回|改成|沿用|匹配|用).{0,8}" + agreed + ".{0,12}" + style, "u").test(words);
+}
+
+export function bookStyleEdit(base: ChatImageRef, words: string, bookPicture: NonNullable<BookBackgroundEdit["bookPicture"]>,
+  basis: {editStyle:{brief?: string; name?: string; reference?: {imageId:number; imageUrl:string | null}}; exposure?:BookExposure;
+    continuityPictures?: {imageId:number; imageUrl:string; sourceTitle:string; use:string}[]},
+  chosen: ChatImageRef[] = [], revising = false): BookBackgroundEdit | undefined {
+  const {reference:style, name, brief} = basis.editStyle;
+  const reference = style?.imageUrl && style.imageId !== base.imageId
+    ? {imageId:style.imageId, imageUrl:style.imageUrl, label:name || "画风参考"} : undefined;
+  const earlier = basis.continuityPictures ?? [];
+  const refs = [base,...chosen];
+  function add(ref:ChatImageRef) {
+    if (refs.length < MAX_CHAT_IMAGE_REFS && !refs.some(other=>other.imageId === ref.imageId)) refs.push(ref);
+  }
+  if (!revising) {
+    if (reference) add(reference);
+    if (!chosen.length) for (const p of earlier) add({imageId:p.imageId,imageUrl:p.imageUrl,label:p.sourceTitle});
+  }
+  if (!brief && refs.length === 1) return;
+  const directions = [words, `保留底图 #${base.imageId} 的构图、画幅、人物动作、道具位置和局部光源。`,
+    ...refs.slice(1).map((ref,index) => {
+      const role = ref.imageId === reference?.imageId ? "仅参考画风，按它的线条、色块和材质重画底图"
+        : "仅参考" + (earlier.find(p=>p.imageId===ref.imageId)?.use ?? "画风和色调");
+      return `图 ${index+2}（#${ref.imageId}）${role}，保留底图的场景。`;
+    }),
+    basis.exposure && bookExposureDirection(basis.exposure), name].filter(Boolean).join("\n");
+  return {refs, bookPicture, editSelectedFrame:true,
+    instruction:[directions,brief?.slice(0, Math.max(0, 1999 - directions.length))].filter(Boolean).join("\n")};
+}
+
+/** Color feedback on a selected image need not contain “改图”. */
+export function isBookImageToneEdit(words: string) {
+  if (/[？?]|吗[。！!\s]*$|只分析|只看图|为什么|如何|怎么|是否|要不要|会不会|(?:先不|暂不|不要|不用|别)(?:生成|改图)|视频|旁白|台词|正文/u.test(words)) return false;
+  // An explicit brightness match already has its own local reference and targets.
+  const grade = parseLuminanceGradeIntent(words);
+  if (grade?.kind === "image" && (grade.reference || grade.targets.length)) return false;
+  return words.split(/[，,。；;]/u).some(clause =>
+    !/(?:不要|不用|不想|不必|别|已经|之前).{0,8}(?:压暗|提亮|调|[深浅淡暗亮冷暖])/u.test(clause) &&
+    /压暗|提亮|调[亮暗深浅淡冷暖]|更[亮暗深浅淡冷暖艳]|(?:[亮暗深浅淡冷暖艳]|饱和)(?:一点|一些|点|些)|(?:降低|提高|增加|减少)(?:饱和度|对比度)/u.test(clause));
+}
+
+export function bookFrameEdit(refs:ChatImageRef[], words:string, shots:ShotSlots): BookBackgroundEdit | undefined {
+  const poseEdit = /(?:改|调|换|改变|调整)(?:一下|一改|一换|成)?(?:.{0,10})(?:朝向|面向|姿势|行进方向)|(?:转身|转向|背对|面朝|面向)(?:门|屋|室内|镜头|画面)/u.test(words);
+  const wantsPose = poseEdit && !/(?:别|不要|不想|不用|无需|不需要|不必|先不|不)(?:再)?(?:改|调|换|转)|保持.{0,8}(?:朝向|姿势)|[？?]|吗[。！!\s]*$|视频|台词|正文/u.test(words);
+  if (refs.length===2 && wantsPose && !asksForPortraitCorrection(words)) {
+    const bookPicture = pictureSlot(refs[0].imageId,shots);
+    if (bookPicture) return {refs,bookPicture,editSelectedFrame:true,
+      instruction:`${words.trim()}\n以附件 1（#${refs[0].imageId}）为要修改的画面，按要求调整人物和道具方向；附件 2（#${refs[1].imageId}）只提供色调和画风。保留附件 1 的人物身份、道具、环境和画幅。`};
+  }
+  if (refs.length !== 1 || /[？?]$|只分析|只看图|(?:正文|旁白|台词)(?:里|中)的?|改写(?:正文|旁白|台词)/u.test(words.trim()) ||
+      !(wantsPose || isVideoImageEditRequest(words,true) || isBookImageToneEdit(words))) return;
+  const bookPicture = pictureSlot(refs[0].imageId,shots);
+  return {refs, instruction:words.trim(), bookPicture};
+}
+
+function backgroundPair(refs: ChatImageRef[], words: string) {
+  if (refs.length !== 2) return;
+  const plan = createChatImageEditPlan(refs, words);
+  const base = plan.images.find(image => image.role === "target");
+  const reference = plan.images.find(image => image.role === "reference");
+  if (plan.mode !== "compose" || !base || !reference) return;
+  return {base, reference, plan};
+}
+
+export function bookBackgroundEdit(refs: ChatImageRef[], words: string, shots: ShotSlots = []): BookBackgroundEdit | undefined {
+  if (asksForPortraitCorrection(words)) return;
+  const pair = backgroundPair(refs, words);
+  if (!pair) return;
+  const {base, reference, plan} = pair;
+  return {
+    bookPicture:pictureSlot(base.imageId, shots),
+    refs: [base, reference].map(({imageId, imageUrl, label}) => ({imageId, imageUrl, label})),
+    instruction: [plan.changes, base.purpose, reference.purpose, plan.preserve].join("\n"),
+  };
+}
+
+export function asksForPortraitCorrection(words:string) {
+  return /不是(?:同一|一个)人|(?:侧脸|这张脸|五官|长相|人物).{0,24}(?:完全没关系|不像|对不上|不符)|(?:按|按照|用).{0,16}(?:本人原照|本人面部参考图|人物原照).{0,12}(?:校正|纠正|重画|重绘)/u.test(words);
+}
+
+export function bookPortraitSources(refs:ChatImageRef[], words:string, shots:ShotSlots) {
+  if (refs.length !== 2 || !asksForPortraitCorrection(words)) return;
+  const pair = backgroundPair(refs,words);
+  const [original,scene] = pair ? [pair.base,pair.reference] : refs;
+  const bookPicture = pictureSlot(original.imageId,shots);
+  if (bookPicture) return {original,scene,bookPicture};
+}
+
+export function bookPortraitEdit(sources:NonNullable<ReturnType<typeof bookPortraitSources>>, words:string,
+  names:readonly string[], portraits:readonly BookPortrait[]): BookBackgroundEdit | undefined {
+  const named = names.filter(name=>words.includes(name));
+  const faces = portraits.filter(p=>p.source==="identity" && (named.length ? named : names).includes(p.name));
+  if (faces.length !== 1) return;
+  const face = faces[0];
+  const look = portraits.find(p=>p.name===face.name && !p.source && p.imageId!==face.imageId);
+  const {original,scene,bookPicture} = sources;
+  const refs = [scene, {...face,label:face.name+"本人原照"}, ...(look ? [{...look,label:face.name+"采用的造型"}] : [])];
+  if (new Set(refs.map(ref=>ref.imageId)).size !== refs.length) return;
+  return {refs,bookPicture,portraitParentId:original.imageId,instruction:[
+    `原要求（其中的原图指 #${original.imageId}，背景参考指 #${scene.imageId}）：${words}`,
+    `实际附件图1（#${scene.imageId}）是场景画布，沿用环境、透视、建筑位置、光色及原画幅。按要求重画近景人物。`,
+    `附件图2（#${face.imageId}）是${face.name}本人的面部原照。以原照为准描绘脸型、眉眼间距、颧骨、鼻口、下巴与年龄感。场景中的人不提供脸部特征。`,
+    ...(look ? [`附件图3（#${look.imageId}）是已采用的${face.name}造型，用于服装、帽子及绘画风格。`] : []),
+  ].join("\n")};
+}
+
+export function twoImageRenderInput(draft: ImageEditInput & {bookEdits?: BookImageEditPair; singleOutput?: ImageEditInput}, index: number, book: boolean) {
+  if (book && draft.singleOutput) return draft.singleOutput;
+  if (book && draft.bookEdits) {
+    return {refs:[draft.refs[index]], instruction:draft.bookEdits.instructions[index]};
+  }
+  const ordered = book ? {refs:draft.refs,lockedBase:false} : orderTwoImageReferences(draft.refs,draft.instruction);
+  return {refs:ordered.refs,instruction:twoImageInstruction(draft.instruction,index,ordered.lockedBase)};
+}
 
 const SELECTED_SHOT_REFERENCE = "当前镜头已选画面（美术参考）";
 
@@ -55,10 +203,10 @@ export function twoImageReply(text: string, state: "confirming" | "done") {
 }
 
 /** Each request is submitted once; failed or uncertain results are never retried automatically. */
-export async function generateTwoImageCandidates<T>(
-  generate: (index: number) => Promise<T>
+export async function generateImageCandidates<T>(
+  generate: (index: number) => Promise<T>, count: 1 | 2
 ) {
-  const results = await Promise.allSettled([generate(0), generate(1)]);
+  const results = await Promise.allSettled(Array.from({length: count}, (_, index) => generate(index)));
   return {
     candidates: results.flatMap(result =>
       result.status === "fulfilled" ? [result.value] : []

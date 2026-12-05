@@ -2,13 +2,17 @@ import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage"
 import { MediaPlayer } from "@/components/ui/media-player";
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { BookMediaModes } from "./BookMediaModes";
+import { BookImageNextStep } from "./BookImageNextStep";
+import { BookVideoRetryButton } from "./BookVideoRetryButton";
+import { reviewedVideoRetryProfile } from "@shared/bookMotionModels";
 import { trpc } from "@/lib/trpc";
+import { storySpineStore } from "@/features/storyAgent/spine/storySpine";
 import { toast } from "sonner";
 import { estimateStoryboardMaskedEditCost, estimateLocalImagePatchCost } from "@shared/imageRenderCost";
 import { formatComputeQuote } from "@shared/computeMoney";
-import { useBookMediaSession, type BookMediaSession } from "./bookMediaSession";
+import { confirmedBookCutToken, useBookMediaSession, type BookMediaSession } from "./bookMediaSession";
 import { bookCropFile, bookImageEditSteps, bookCropRect, cropLabel, type BookCrop, type CropEdge } from "./bookImageCropIntent";
-import { bookImageWorkKey, claimBookImageQuote, reopenBookImageWork, saveBookImageWork, useBookImageWork, type BookImageWork } from "./bookImageEditWork";
+import { bookImageWorkKey, continueBookImageWork, reopenBookImageWork, saveBookImageWork, transitionBookImageWork, useBookImageWork, type BookImageWork } from "./bookImageEditWork";
 import { prepareBookImage } from "./bookImageImport";
 import { recordBookImageProgress } from "./bookImageChatProgress";
 import { bookPictureAddRequest, bookPictureSplitRequest } from "@shared/bookShotActions";
@@ -36,6 +40,7 @@ export function BookMediaChat({
   const savedWork = useBookImageWork(workKey);
   const work = mode === "image" && savedWork?.phase !== "dismissed" ? savedWork : null;
   const steps = bookImageEditSteps(work?.request ?? "");
+  const continuation = work && continueBookImageWork(work);
   const instruction = mode === "image"
     ? work?.phase === "quote" ? (steps.crop ? steps.changes.join("\n") : work.request) : work?.phase === "crop" ? work.request : ""
     : otherInstruction;
@@ -81,7 +86,7 @@ export function BookMediaChat({
     moduleId: session.moduleId,
   };
   const durationSec = session.durationSec ?? 5;
-  const source = trpc.bookMedia.resolve.useQuery({...target, ...(mode === "video" ? {durationSec,videoPrompt:otherInstruction.trim()} : {})}, {
+  const source = trpc.bookMedia.resolve.useQuery({...target, ...(mode === "video" ? {durationSec,videoPrompt:otherInstruction.trim(),candidateImageId:session.candidateImageId} : {})}, {
     // A book-level session has no chapter yet; chapterId 0 is not resolvable.
     enabled: target.chapterId > 0,
     retry: false,
@@ -89,6 +94,10 @@ export function BookMediaChat({
   });
   const resolved = source.data?.image && source.data.image.url === session.imageUrl ? source.data : undefined;
   const imageId = resolved?.image.id;
+  const editHistory = trpc.bookMedia.imageEditHistory.useQuery(
+    { storyId: session.storyId, imageId: imageId ?? 0, accountId: session.accountId ?? 0 },
+    { enabled: Boolean(imageId && session.accountId) && mode !== "video", retry: false, refetchOnMount: "always" }
+  );
   const videoCutPreview = mode === "video" ? resolved?.videoCutPreview : undefined;
   const maskTarget = {
     storyId: session.storyId,
@@ -102,38 +111,45 @@ export function BookMediaChat({
   const inpaint = trpc.creationAgent.inpaint.useMutation();
   const generate = trpc.storyAgent.generateForMobile.useMutation();
   const upload = trpc.creationAgent.importStoryMaterial.useMutation();
+  const checkingReceipt = Boolean(work?.taskId && (work.phase === "sending" || work.phase === "unknown"));
   const receipt = trpc.storyAgent.imageTaskStatus.useQuery({imageTaskId:work?.taskId ?? ""}, {
-    enabled: Boolean(work?.taskId && work.phase === "sending"),
+    enabled: checkingReceipt,
     refetchInterval: query => ["succeeded","failed"].includes(query.state.data?.status ?? "") ? false : 4000,
     retry: false,
   });
   useEffect(() => {
     const task = receipt.data;
-    if (!work || work.phase !== "sending" || !task || task.id !== work.taskId || task.storyId !== session.storyId) return;
-    if (task.status === "succeeded" && task.resultUrl) saveWork({...work,phase:"review",resultUrl:task.resultUrl,message:undefined});
-    if (task.status === "failed") saveWork({...work,phase:"failed",message:task.error || "生成失败，可以重新核对报价。"});
-  }, [work,receipt.data,workKey]);
+    if (!work || !checkingReceipt || !task || task.id !== work.taskId || task.storyId !== session.storyId) return;
+    if (task.status === "succeeded" && task.resultUrl)
+      void finishWork(work, {...work,phase:"review",resultUrl:task.resultUrl,message:undefined});
+    if (task.status === "failed")
+      void finishWork(work, {...work,phase:"failed",message:task.error || "生成失败，可以重新核对报价。"});
+  }, [work,checkingReceipt,receipt.data,workKey]);
   const utils=trpc.useUtils();
   const video = trpc.bookMedia.video.useMutation();
   const refresh = trpc.creationAgent.refreshShotVideoStatus.useMutation();
   const latestVideo = trpc.bookMedia.latestVideo.useQuery(
-    { ...target, imageId: imageId ?? 0, pictureCutQuote: videoCutPreview ? resolved?.videoQuoteFingerprint : undefined },
-    { enabled: mode === "video" && Boolean(imageId), retry: false }
+    { ...target, imageId: imageId ?? 0, ...(session.candidateImageId ? {candidateClip:true,candidateQuote:resolved?.videoQuoteFingerprint} : {}), pictureCutQuote: videoCutPreview ? resolved?.videoQuoteFingerprint : undefined },
+    { enabled: mode === "video" && Boolean(imageId), retry: false,
+      refetchInterval: query => videoCutPreview && query.state.data?.status === "processing" ? 2000 : false }
   );
   const previousImage = trpc.creationAgent.latestInpaintCandidate.useQuery(
     { ...maskTarget, sourceImageId: imageId ?? 0 },
     { enabled: Boolean(imageId), retry: false }
   );
+  const failedVideo = mode === "video" && !takeId && !videoCutPreview && latestVideo.data?.status === "failed" &&
+    reviewedVideoRetryProfile(latestVideo.data) && (!instruction.trim() || latestVideo.data.prompt.includes(instruction.trim()))
+    ? latestVideo.data : null;
   useEffect(() => {
     const take = latestVideo.data;
     if (!take || mode !== "video") return;
     if (take.status === "available" && take.videoUrl)
       setResult({ videoUrl: take.videoUrl });
-    else if (
+    else if (!videoCutPreview &&
       ["submitted", "processing", "queued", "pending"].includes(take.status)
     )
       setTakeId(take.id);
-  }, [latestVideo.data, mode]);
+  }, [latestVideo.data, mode, videoCutPreview]);
   useEffect(() => {
     if (
       mode === "region" &&
@@ -166,7 +182,8 @@ export function BookMediaChat({
             reply.videoStatus ?? ""
           )
         ) {
-          setError("视频暂未生成成功，任务记录已保留。");
+          setError(reply.take?.errorMessage || "视频暂未生成成功，任务记录已保留。");
+          void latestVideo.refetch();
           setTakeId(null);
         }
       } catch (e) {
@@ -224,7 +241,7 @@ export function BookMediaChat({
         if (request.length > 2000) {toast.info("合并后的要求超过 2000 字，这条补充已留在输入框。");return false;}
         const nextSteps = bookImageEditSteps(request);
         const phase = supplement ? work.phase : nextSteps.crop ? "crop" : "quote";
-        if (mode === "image") saveWork({...(supplement ? work : {}),request,phase,cropChoice:supplement ? work.cropChoice : choice});
+        if (mode === "image") saveWork({...(supplement ? work : {}),request,phase,retryMayDuplicate:work?.retryMayDuplicate,cropChoice:supplement ? work.cropChoice : choice});
         else setInstruction(nextText);
         setResult(null);
         setQuote(null);
@@ -257,7 +274,7 @@ export function BookMediaChat({
     setBusy(true);
     setError("");
     try {
-      await latestSession.current.prepare();
+      await latestSession.current.prepare?.();
       if (!currentImage())
         throw new Error("已切换图片，请在当前图片上重新操作");
       await task();
@@ -267,6 +284,30 @@ export function BookMediaChat({
       lock.current = false;
       setBusy(false);
     }
+  }
+  async function finishWork(expected: BookImageWork, next: BookImageWork) {
+    if (!await transitionBookImageWork(workKey, expected, next)) return false;
+    recordBookImageProgress(session, next, session.imageUrl);
+    return true;
+  }
+  async function continueInterruptedEdit(previous: BookImageWork, next: BookImageWork) {
+    const startedAt = previous.submittedAt ?? storySpineStore.getState().messages
+      .find(message => message.id === previous.chatId)?.timestamp;
+    if (next.retryMayDuplicate && startedAt && imageId) {
+      const history = await editHistory.refetch();
+      const instruction = steps.crop ? steps.changes.join("\n") : previous.request;
+      const candidate = history.data?.find(row => row.sourceImageId === imageId &&
+        row.createdAt >= startedAt && row.instruction === instruction.trim());
+      if (!currentImage()) return;
+      if (candidate) {
+        if (!await finishWork(previous, {...previous, phase:"review", resultUrl:candidate.imageUrl, message:undefined}))
+          throw new Error(_ui("改图状态已更新，请重新核对。"));
+        toast.info(_ui("已找到这次修改的结果。"));
+        return;
+      }
+    }
+    if (!await finishWork(previous, next))
+      throw new Error(_ui("改图状态已更新，请重新核对。"));
   }
   const cost =
     mode === "video"
@@ -314,17 +355,17 @@ export function BookMediaChat({
     >
       <div className="flex items-center justify-between text-xs">
         <span>{mode === "video" ? [_ui("视频 · {0} 秒", [durationSec]), resolved?.videoAspectRatio,
-          imageId && _ui("起始图 #{0}", [imageId])].filter(Boolean).join(" · ") : _ui("正在编辑这张图片")}</span>
+          imageId && _ui("起始图 #{0}", [imageId])].filter(Boolean).join(" · ") : imageId ? _ui("正在编辑图片 #{0}", [imageId]) : _ui("正在编辑这张图片")}</span>
         <button
           className={button}
           onClick={() => useBookMediaSession.getState().setSession(null)}
         >
-          {_ui("退出改图")}</button>
+          {_ui(session.candidateImageId ? "收起视频报价" : "退出改图")}</button>
       </div>
-      <BookMediaModes mode={mode} disabled={busy || Boolean(takeId) || uncertain} onChange={value => {
+      {!session.candidateImageId && <BookMediaModes mode={mode} disabled={busy || Boolean(takeId) || uncertain} onChange={value => {
         if (value==="video" && session.startShotVideo) { session.startShotVideo(); return; }
         setMode(value); setResult(null); setQuote(null); setError(''); token.current = crypto.randomUUID();
-      }} />
+      }} />}
       <div
         className={`relative inline-block max-w-full select-none ${mode === 'region' ? 'touch-none cursor-crosshair' : ''}`}
         onPointerDown={event => {
@@ -489,6 +530,37 @@ export function BookMediaChat({
             : _ui("正在读取已保存的图片；若图片未入素材库，暂不能生成。")}
         </p>
       )}
+      {imageId && mode !== "video" && editHistory.data?.length ? (
+        <details open className="space-y-2 rounded-md border px-2.5 py-2 text-xs">
+          <summary className="cursor-pointer font-medium">{_ui("改图历史")} · {editHistory.data.length}</summary>
+          <p className="text-muted-foreground">{_ui("点击缩略图，替换当前书稿图位。")}</p>
+          <ol className="max-h-60 space-y-2 overflow-auto">
+            {editHistory.data.map(item => (
+              <li key={item.imageId} className="flex gap-2 border-t pt-2">
+                <button type="button" className="shrink-0 self-start rounded disabled:opacity-60"
+                  disabled={busy || item.imageId === imageId || item.imageUrl === session.imageUrl}
+                  aria-label={item.imageId === imageId ? _ui("当前用图 #{0}", [item.imageId]) : _ui("用图片 #{0} 替换当前位置", [item.imageId])}
+                  onClick={() => void run(async () => {
+                    if (item.imageUrl === session.imageUrl) return;
+                    if (!await latestSession.current.replace?.(session.imageUrl, { imageUrl: item.imageUrl }, { onlyThisPlacement: true }))
+                      throw new Error(_ui("原图片已变化，请重新选择。"));
+                    toast.success(_ui("已用图片 #{0} 替换当前位置", [item.imageId]));
+                  })}>
+                  <img src={item.imageUrl} alt="" className="size-12 rounded object-cover" loading="lazy" />
+                </button>
+                <div className="min-w-0 space-y-1">
+                  <p>{item.sourceImageId ? `#${item.sourceImageId} → #${item.imageId}` : `#${item.imageId}`}
+                    {item.imageId === imageId && <span className="ml-2 text-muted-foreground">{_ui("当前用图")}</span>}
+                  </p>
+                  <p className="whitespace-pre-wrap break-words">{item.instruction ?? _ui("此版本未记录修改要求。")}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </details>
+      ) : null}
+      {imageId && mode !== "video" && editHistory.isError &&
+        <button type="button" className={button} onClick={() => void editHistory.refetch()}>{_ui("重试读取改图历史")}</button>}
       {resumeCrop && previousRequest && <div className="space-y-1 text-xs">
         <p>{_ui("这张图已是要求的比例，图片记录里还有修改要求。")}</p>
         <p>{previousSteps.changes.join("。")}</p>
@@ -496,11 +568,16 @@ export function BookMediaChat({
       </div>}
       {mode === "image" && savedWork?.phase === "dismissed" && <div className="flex flex-wrap items-center gap-2 text-xs">
         <span>{_ui("上次修改已收起")}</span>
+        <p className="w-full whitespace-pre-wrap break-words">{savedWork.request}</p>
         <button type="button" className={button} disabled={!ready}
           onClick={()=>saveWork(reopenBookImageWork(savedWork))}>{_ui("接着改这张图")}</button>
       </div>}
       {work && <div className="space-y-1 text-xs" aria-label={_ui("制作进度")} aria-live="polite">
         <p className="font-medium">{_ui("制作进度")}</p>
+        {(continuation || work.retryMayDuplicate || checkingReceipt) && <>
+          <p className="font-medium">{_ui("修改要求")}</p>
+          <p className="whitespace-pre-wrap break-words">{work.request}</p>
+        </>}
         <ol className="list-decimal space-y-1 pl-5">
           {steps.crop && <li>{_ui("裁切")} · {_ui(work.cropped ? "已完成" : busy ? "正在保存" : "待核对预览")} · {_ui("0 算力")}</li>}
           {steps.changes.map((change,index)=><li key={index}>{change} · {_ui(progress)}</li>)}
@@ -508,10 +585,13 @@ export function BookMediaChat({
         {steps.changes.length > 0 && (work.phase === "crop" || work.phase === "quote") && <p>{_ui("改绘一次，共 {0}",[renderQuote])}</p>}
         {work.phase === "sending" && !busy && <p>{_ui(work.taskId ? "已收到任务号，生成结果会自动出现在这里。" : "提交结果待核实，请先在仓库查看生成记录。")}</p>}
         {work.message && <p role="status">{work.message}</p>}
-        {!busy && (work.phase === "unknown" || (work.phase === "sending" && !work.taskId)) &&
-          <button className={button} onClick={()=>saveWork({...work,pausedFrom:work.phase === "unknown" ? "unknown" : "sending",phase:"dismissed"})}>{_ui("已核对仓库，收起这次修改")}</button>}
-        {work.phase === "failed" && <button className={button} onClick={()=>saveWork({...work,phase:"quote",message:undefined,
-          chatId:undefined,confirmedCny:undefined,taskId:undefined})}>{_ui("重新核对报价")}</button>}
+        {work.phase === "quote" && work.retryMayDuplicate &&
+          <p role="status">{_ui("上次提交没有明确回执。再次确认会发起新任务，旧任务仍可能返回。")}</p>}
+        {!busy && continuation && <button type="button" className={button} disabled={!ready}
+          onClick={()=>void run(()=>continueInterruptedEdit(work,continuation))}>{_ui("继续提交修改")}</button>}
+        {!busy && checkingReceipt && <button type="button" className={button}
+          onClick={()=>void receipt.refetch()}>{_ui("查询原任务")}</button>}
+
       </div>}
       {(!savedWork || mode !== "image") && !resumeCrop && !instruction && !busy && !takeId && (
         <p className="text-xs text-muted-foreground">
@@ -541,7 +621,7 @@ export function BookMediaChat({
             void utils.storyAgent.storyMaterialState.invalidate({storyId:session.storyId});
             if (!currentImage()) return;
             const candidate={imageUrl:saved.imageUrl,cropped:true};
-            if (await latestSession.current.replace(session.imageUrl,candidate)) {
+            if (await latestSession.current.replace?.(session.imageUrl,candidate)) {
               saveWork(next,saved.imageUrl);
               void utils.bookMedia.resolve.invalidate(target);
               toast.success("已采用裁切版本");
@@ -561,7 +641,9 @@ export function BookMediaChat({
         <div className="space-y-1 text-xs">
           {mode !== "image" && <p>{instruction}</p>}
           {videoCutPreview && <p>{_ui("第 {0} 秒切到 #{1}。本地剪接原图，无需算力。人物和物体保持静止，无声。", [videoCutPreview.atSec, videoCutPreview.secondImageId])}</p>}
-          {videoIssue ? <p role="status">{videoIssue}</p> : <button
+          {videoIssue ? <p role="status">{videoIssue}</p> : videoCutPreview && latestVideo.data?.status === "processing"
+            ? <p role="status">{_ui("正在本地渲染切换预览…")}</p>
+            : !failedVideo && !((videoCutPreview || session.candidateImageId) && result?.videoUrl) && <button
             className={button}
             disabled={
               busy || (uncertain && !recoverable) ||
@@ -608,7 +690,9 @@ export function BookMediaChat({
                     durationSec,
                     quoteFingerprint:resolved?.videoQuoteFingerprint,
                     pictureCutPreview: videoCutPreview ? true : undefined,
-                    operationToken: token.current,
+                    ...(session.candidateImageId ? {candidateClip:true} : {}),
+                    operationToken: session.candidateImageId ? "book-clip:"+resolved?.videoQuoteFingerprint : videoCutPreview && session.renderConfirmedCut && resolved?.videoQuoteFingerprint &&
+                      latestVideo.data?.status !== "failed" ? confirmedBookCutToken(resolved.videoQuoteFingerprint) : token.current,
                     estimatedCny: cost!,
                   });
                   if (reply.status !== "ok") {
@@ -617,29 +701,33 @@ export function BookMediaChat({
                   }
                   if (reply.take.videoUrl)
                     setResult({ videoUrl: reply.take.videoUrl });
-                  else setTakeId(reply.take.id);
+                  else if (!videoCutPreview) setTakeId(reply.take.id);
                   if (videoCutPreview) {
                     void latestVideo.refetch();
+                    void utils.bookMedia.latestVideo.invalidate({...target,imageId:imageId!,localCutHistory:true});
+                    void utils.storyAgent.storyVideoAssets.invalidate({storyId:target.storyId});
                     return;
                   }
                 } else {
                   // This legacy endpoint has no durable request token. Do not offer an
                   // immediate retry after an ambiguous transport failure.
                   if (!work || work.phase !== "quote") return;
-                  const submitted = withChatId({...work,confirmedCny:cost!,phase:"sending",taskId:undefined,message:undefined});
-                  if (!await claimBookImageQuote(workKey,submitted)) throw Error("这份报价已更新，请核对当前制作进度。");
+                  const submitted = withChatId({...work,confirmedCny:cost!,phase:"sending",taskId:undefined,
+                    attemptId: crypto.randomUUID(), submittedAt: Date.now(), retryMayDuplicate: undefined, message:undefined});
+                  if (!await transitionBookImageWork(workKey,work,submitted)) throw Error("这份报价已更新，请核对当前制作进度。");
                   recordBookImageProgress(session,submitted,session.imageUrl);
                   const reply = await generate.mutateAsync({
                     storyId: session.storyId,
                     prompt: instruction,
                     explicitInstruction: instruction,
                     remixEdit: true,
+                    draftImageId: imageId,
                     referenceImageUrl: session.imageUrl,
                     bookSquareEdit: size.width > 0 && size.width === size.height ? true : undefined,
                     imageProvider: "gpt-image",
                     costConfirmation: { accepted: true, estimatedCny: cost! },
-                  }).catch(() => {
-                    saveWork({...submitted,phase:"unknown",message:"连接中断，提交结果待核实。请先查看仓库中的生成记录。"});
+                  }).catch(async () => {
+                    await finishWork(submitted, {...submitted,phase:"unknown",message:"连接中断，提交结果待核实。"});
                     return null;
                   });
                   if (!reply) return;
@@ -648,12 +736,13 @@ export function BookMediaChat({
                       ("providerTaskId" in reply && reply.providerTaskId) || ("recoveryPending" in reply && reply.recoveryPending) ||
                       ("pending" in reply && reply.pending);
                     const taskId = "imageTaskId" in reply ? reply.imageTaskId : undefined;
-                    saveWork({...submitted,phase:taskId ? "sending" : pending ? "unknown" : "failed",taskId,message:taskId ? undefined : ("error" in reply && reply.error) || "图片暂未生成"});
+                    await finishWork(submitted, {...submitted,phase:taskId ? "sending" : pending ? "unknown" : "failed",taskId,message:taskId ? undefined : ("error" in reply && reply.error) || "图片暂未生成"});
                     return;
                   }
-                  saveWork({...submitted,phase:"review",resultUrl:reply.imageUrl});
+                  await finishWork(submitted, {...submitted,phase:"review",resultUrl:reply.imageUrl});
+                  void utils.bookMedia.imageEditHistory.invalidate({ storyId: session.storyId });
                 }
-                setInstruction("");
+                if (!session.candidateImageId) setInstruction("");
                 setQuote(null);
               })
             }
@@ -672,11 +761,13 @@ export function BookMediaChat({
           saveWork({...work,pausedFrom:pauseAt,phase:"dismissed"});setError("");
         }}>{_ui("稍后再改")}</button>
       )}
+      {failedVideo && <div className="space-y-1 text-xs"><p role="status">{failedVideo.errorMessage}</p>
+        <BookVideoRetryButton storyId={session.storyId} take={failedVideo} /></div>}
       {takeId && (
         <p role="status" className="text-xs">
-          {_ui("视频正在生成，完成后可放回原位置。")}</p>
+          {_ui(session.candidateImageId ? "视频正在生成，完成后可以在这里播放。" : "视频正在生成，完成后可放回原位置。")}</p>
       )}
-      {error && (
+      {error && error !== failedVideo?.errorMessage && (
         <p role="alert" className="text-xs text-red-600">
           {/HTTP 401|拒绝了请求参数/.test(error)
             ? _ui("这次改图未成功：图片服务拒绝了请求。原图和选区已保留，请勿重复点击生成。")
@@ -700,14 +791,15 @@ export function BookMediaChat({
               className="max-h-44 max-w-full"
             />
           )}
-          <button
+          {result.imageUrl && <BookImageNextStep storyId={session.storyId} images={[{imageUrl:result.imageUrl}]} />}
+          {session.replace && <button
             className={button}
             disabled={busy}
             onClick={() =>
               void run(async () => {
                 if (
                   useBookMediaSession.getState().session?.key !== session.key ||
-                  !(await latestSession.current.replace(
+                  !(await latestSession.current.replace?.(
                     session.imageUrl,
                     result
                   ))
@@ -721,7 +813,7 @@ export function BookMediaChat({
               })
             }
           >
-            {_ui("用这一版 · 放回原位置")}</button>
+            {_ui("用这一版 · 放回原位置")}</button>}
         </div>
       )}
     </section>

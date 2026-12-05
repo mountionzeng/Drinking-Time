@@ -479,6 +479,7 @@
         "历史对话定位目前覆盖frameReview候选、imageRevision与助手frameReferences；纯文字旧回执、独立视频/音频gallery尚无统一消息输出引用，不靠文本编号猜关联。"
       ],
       "history": [
+        {"date": "2026-12-05", "kind": "improvement", "summary": "候选视频可放入剪辑线指定位置并进入下一镜，历史失败任务支持回到本次重绘。"},
         {"date": "2026-12-05", "kind": "improvement", "summary": "视频完成后可定位仓库中的成片，选择轨道位置并回到时间线。"},
         {"date": "2026-12-02", "kind": "improvement", "summary": "书稿仓库按分镜版本显示对应图位及人物造型历史。"},
         {"date": "2026-11-26", "kind": "improvement", "summary": "仓库默认折叠往日失败记录，可展开查看日期、原因和原有重报入口。"},
@@ -12923,6 +12924,7 @@
         "未确认草稿刷新后仍需重开；已提交轮次可从历史卡查看和接续，源模块已变更须重选。旧任务未记录创建时间，不补造时间；未支持从旧版本独立分支。"
       ],
       "history": [
+        {"date": "2026-12-05", "kind": "improvement", "summary": "书稿插图能按原回执查看失败原因、编辑本轮重绘要求、选择模型并重新报价，旧分镜候选按原归属入库。"},
         {
           "date": "2026-11-04",
           "kind": "feature",
@@ -13115,6 +13117,7 @@
         "微信章节包仍有未携带全部writingStyle的既有缺口；旧客户端需刷新后再编辑新格式。"
       ],
       "history": [
+        {"date": "2026-12-05", "kind": "improvement", "summary": "同段可补多图并逐图检查描述、出场和参考，已选参考图、画幅及明暗进入报价。"},
         {"date": "2026-12-02", "kind": "improvement", "summary": "支持两图本地硬切预览、校验第二图和回看剪辑采用片段的裁剪范围。出图提示词按本镜描述、出场和画幅编译。"},
         {"date":"2026-12-01","kind":"improvement","summary":"书稿行内画面标签默认展示这张图的完整描述，长文自动换行。已有图同时显示缩略图，点击仍进入对应画面的制作窗口。"},
         {"date":"2026-12-01","kind":"feature","summary":"采用文字稿或分镜稿后可核对人物或选稍后。图片标签后列出本图出场候选，可逐图确认或指定空镜。已确认身份回写本故事人物表并派生 MEMORY.md。出图按画面模块读取本图的指派，改写原文会使旧指派失效。"},
@@ -13407,6 +13410,7 @@
         "视频转书本地原片字幕路径已在3001生成、校对、采用V1并刷新验证；艺术字体OCR仍需校对，不代表完整旁白或约500字创作改编。付费改编operation255超时费用未知、旧预占1.56092算力待核对，禁止自动重购；Linux OCR/生产环境未验收。"
       ],
       "history": [
+        {"date": "2026-12-05", "kind": "improvement", "summary": "书和视频共用分镜版本及当前工作稿，剪辑区可区分当前版本和单镜试样。"},
         {"date": "2026-12-02", "kind": "improvement", "summary": "缩略图支持放大与进入书内改图，画面参考和人物参考分别选择。"},
         {"date":"2026-12-01","kind":"improvement","summary":"书稿聊天可按镜号打开当前工作稿的画面制作。有多张时列出逐张原文，支持中文序号，越界可重选；单张直接打开，聊天保留操作记录。测试覆盖上一镜选图、当前故事和版本隔离、单张和多张选择。真实右侧标签页的操作仍待验证。","evidence":["client/src/features/storyAgent/useBookPictureChat.test.ts","client/src/features/publishingAlbum/BookWritingContext.test.tsx"]},
         {"date":"2026-12-01","kind":"improvement","summary":"整片报价、写稿和选中试稿的续改从本故事来源档案取材；同一次写稿复用已经核对的图片与页文，引用页使用紧凑摘录。","evidence":["server/services/bookWorkflow.test.ts","server/services/bookPageReading.test.ts"]},
@@ -15042,6 +15046,7 @@
         "已接通已认可关键帧的条件视频报价桥接，但只支持同源Take的2–5张完整等间隔起止帧、原1:1画幅、每段1–8整数秒可精确还原总时长；当前2116未认可，真实ready报价、新视频质量与采用尚未验收，不能保证原运镜。"
       ],
       "history": [
+        {"date": "2026-12-05", "kind": "improvement", "summary": "两张书稿图按切点分段，报价确认后合成并可继续改一段。整镜开放 Vidu，备选模型限单段。"},
         {
           "date": "2026-11-15",
           "kind": "feature",

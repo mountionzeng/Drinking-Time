@@ -24,6 +24,8 @@ import { localImagePathForUrl } from "./imageAssets";
 import { storeImageBytes } from "./imageGen";
 import type { Task } from "./storyboardImageTask";
 import { COLOR_TRANSFER_ALGORITHM } from "./colorTransfer";
+import { BOOK_TONE_ALGORITHM, SHOT_CONTINUITY_ALGORITHM } from "./bookToneMatch";
+import { BOOK_PALETTE_ALGORITHM, readBookPalette, type BookPalette } from "./bookPaletteContinuity";
 import { submitRender } from "./render/submitRender";
 import { LUMINANCE_GRADE_ALGORITHM, gradeImageLuminance, type LuminanceGradeMetrics, type LuminanceStrength } from "./luminanceGrade";
 
@@ -34,6 +36,9 @@ const MAX_IMAGE_BYTES = 40 * 1024 * 1024;
 
 export type ColorTransferRequest = {
   storyId: number;
+  bookCandidate?: boolean;
+  matchTone?: boolean | "continuity";
+  referenceImageIds?: number[];
   userId: number;
   /** 客户端生成；同一个 requestId 重放只返回已有结果，不会重复出图。 */
   requestId: string;
@@ -106,7 +111,8 @@ async function recordConversationRevision(input: {
   userId: number;
   requestId: string;
   sourceImageId: number;
-  target: GeneratedImage & { shotIdentity: string; shotNo: string };
+  target: GeneratedImage;
+  bookCandidate?: boolean;
   images: Array<{ id: number; imageUrl: string }>;
   instruction: string;
   prompt: string;
@@ -121,18 +127,18 @@ async function recordConversationRevision(input: {
     // 本地调色不是供应商任务：localGrade 记录算法、参考图和 0 元，供复查；不进消费账本。
     const meta = {
       parentImageId: input.target.id,
-      conversationRevision: true,
+      ...(input.bookCandidate ? {detached:true} : {conversationRevision:true}),
       instruction: input.instruction,
       prompt: input.prompt,
       shotNo: input.target.shotNo,
       generationType: "inpaint",
       localGrade: { ...input.localGrade, sourceImageId: input.sourceImageId, targetImageId: input.target.id, computeUnits: 0, costCny: 0 },
-    } as Task["meta"];
+    } as const;
     tasks.push({
       id: randomUUID(),
       createdAt: Date.now(),
       requestId: input.requestId,
-      shotIdentity: input.target.shotIdentity,
+      shotIdentity: input.bookCandidate ? "book-chat:"+input.requestId : input.target.shotIdentity!,
       status: "succeeded",
       meta,
       result: {
@@ -164,22 +170,40 @@ async function runTransfer(request: ColorTransferRequest): Promise<ColorTransfer
   const source = resolveImage(request.source, images, body);
   if (typeof source === "string") throw new Error(`${source}，没有调色`);
   const referenceBytes = await readImageBytes(source, fetcher);
+  const refIds=request.referenceImageIds;
+  let referencePalettes:BookPalette[]|undefined;
+  if(refIds) {
+    if(request.matchTone!=="continuity" || refIds[0]!==source.id || refIds.length>8 || new Set(refIds).size!==refIds.length)
+      throw Error("请核对本次调色使用的参考图。");
+    referencePalettes=[];
+    for(const imageId of refIds) {
+      const image=resolveImage({imageId},images,body);
+      if(typeof image==="string") throw Error(image);
+      referencePalettes.push(await readBookPalette(imageId===source.id ? referenceBytes : await readImageBytes(image,fetcher)));
+    }
+  }
 
   const results: ColorTransferItemResult[] = [];
   const done = new Set<number>();
   for (const ref of request.targets) {
     const target = resolveImage(ref, images, body);
     if (typeof target === "string") { results.push({ status: "error", targetImageId: null, target: describe(ref), error: target }); continue; }
-    if (target.id === source.id) { results.push({ status: "error", targetImageId: target.id, target: `图片 #${target.id}`, error: "和参考图是同一张" }); continue; }
+    if (target.id === source.id || refIds?.includes(target.id)) { results.push({ status: "error", targetImageId: target.id, target: `图片 #${target.id}`, error: "和参考图是同一张" }); continue; }
     if (done.has(target.id)) continue;
     done.add(target.id);
-    const taskRequestId = `color:${request.requestId}:${target.id}`;
-    const prompt = `本地调色：按图片 #${source.id} 的颜色，锁定亮度（${COLOR_TRANSFER_ALGORITHM}，0 算力）· ${taskRequestId}`;
+    const referenceName=(refIds ?? [source.id]).map(id=>"#"+id).join("、");
+    const taskRequestId = refIds ? `book-palette:${refIds.join("-")}:${target.id}` : `color:${request.requestId}:${target.id}`;
+    const algorithm=refIds ? BOOK_PALETTE_ALGORITHM : request.matchTone==="continuity" ? SHOT_CONTINUITY_ALGORITHM : request.matchTone ? BOOK_TONE_ALGORITHM : COLOR_TRANSFER_ALGORITHM;
+    const prompt = `本地调色：按图片 ${referenceName} 的颜色，${request.matchTone ? "匹配整体色调" : "锁定亮度"}（${algorithm}，0 算力）· ${taskRequestId}`;
+    if(refIds && target.parentImageId && target.prompt?.endsWith(`（${algorithm}，0 算力）· book-palette:${refIds.join("-")}:${target.parentImageId}`)) {
+      results.push({status:"ok",targetImageId:target.id,imageId:target.id,imageUrl:target.imageUrl,shotNo:null,awaitingDecision:false});
+      continue;
+    }
     try {
       // 重放：同一个请求已经生成过就直接用，不再计算、不再存图。
       let image: Pick<GeneratedImage, "id" | "imageUrl"> | undefined = images.find(item => item.parentImageId === target.id && item.prompt === prompt);
       if (!image) {
-        const out = await submitRender(PROFILE, { referenceBytes, targetBytes: await readImageBytes(target, fetcher) });
+        const out = await submitRender(PROFILE, { referenceBytes, targetBytes: await readImageBytes(target, fetcher), matchTone:request.matchTone,referencePalettes });
         if (out.status !== "ok") throw new Error(out.message);
         const stored = await storeImageBytes(out.png, "image/png");
         if (stored.status !== "ok" || !stored.imageUrl) throw new Error(stored.message ?? "新图保存失败");
@@ -197,10 +221,14 @@ async function runTransfer(request: ColorTransferRequest): Promise<ColorTransfer
           isCurrent: false,
         });
       }
-      const awaitingDecision = isShotImage(target)
-        ? await recordConversationRevision({ storyId: request.storyId, userId: request.userId, requestId: taskRequestId, sourceImageId: source.id, target, images: [image], instruction: request.instruction, prompt,
-          localGrade: { profile: PROFILE, algorithm: COLOR_TRANSFER_ALGORITHM, mode: "palette" } })
-        : false;
+      const bookCandidate = Boolean(request.bookCandidate);
+      const recorded = (isShotImage(target) || bookCandidate) && await recordConversationRevision({
+        storyId:request.storyId,userId:request.userId,requestId:taskRequestId,sourceImageId:source.id,target,
+        images:[image],instruction:request.instruction,prompt,bookCandidate,
+        localGrade:{profile:PROFILE,algorithm,mode:request.matchTone ? "tone" : "palette",...(refIds && {referenceImageIds:refIds})},
+      });
+      if (bookCandidate && !recorded) throw new Error(`候选 #${image.id} 已入库，暂时无法关联书稿图位。`);
+      const awaitingDecision = recorded && !bookCandidate;
       results.push({
         status: "ok", targetImageId: target.id, imageId: image.id, imageUrl: image.imageUrl,
         shotNo: isShotImage(target) ? Number(target.shotNo.slice(2)) : null, awaitingDecision,
@@ -217,6 +245,7 @@ async function runTransfer(request: ColorTransferRequest): Promise<ColorTransfer
 // ── 只调亮度 ──
 
 export type LuminanceGradeRequest = {
+  bookCandidate?: boolean;
   storyId: number;
   userId: number;
   requestId: string;
@@ -279,7 +308,7 @@ async function runLuminance(request: LuminanceGradeRequest): Promise<{ results: 
     const reference = explicitReference ?? images.find(image => image.id === fallbackId) ?? null;
     if (!reference) { results.push({ status: "error", targetImageId: target.id, target: `图片 #${target.id}`, error: "没有指定亮度参考图，这一镜也没有设首帧；请说「按图片 #编号 的亮度」" }); continue; }
     if (reference.id === target.id) { results.push({ status: "error", targetImageId: target.id, target: `图片 #${target.id}`, error: "和亮度参考图是同一张" }); continue; }
-    const taskRequestId = `luma:${request.requestId}:${target.id}`;
+    const taskRequestId = [request.bookCandidate ? "book-luma" : "luma",request.requestId,target.id].join(":");
     try {
       const prompts = Object.fromEntries(strengths.map(strength => [strength,
         `本地只调亮度（${strength === "mid" ? "中档" : "全档"}）：按图片 #${reference.id} 的亮度，色相和饱和度不变（${LUMINANCE_GRADE_ALGORITHM}，0 算力）· ${taskRequestId}`]));
@@ -291,7 +320,7 @@ async function runLuminance(request: LuminanceGradeRequest): Promise<{ results: 
       } else {
         let referenceBytes = referenceBytesCache.get(reference.id);
         if (!referenceBytes) { referenceBytes = await readImageBytes(reference, fetcher); referenceBytesCache.set(reference.id, referenceBytes); }
-        const graded = await gradeImageLuminance(referenceBytes, await readImageBytes(target, fetcher), strengths);
+        const graded = await gradeImageLuminance(referenceBytes, await readImageBytes(target, fetcher), strengths,request.bookCandidate ? "whole-frame" : "highlights");
         candidates = [];
         for (const out of graded) {
           const stored = await storeImageBytes(out.png, "image/png");
@@ -305,12 +334,14 @@ async function runLuminance(request: LuminanceGradeRequest): Promise<{ results: 
           candidates.push({ imageId: image.id, imageUrl: image.imageUrl, strength: out.strength, metrics: out.metrics });
         }
       }
-      const awaitingDecision = isShotImage(target)
+      const recorded = (request.bookCandidate || isShotImage(target))
         ? await recordConversationRevision({ storyId: request.storyId, userId: request.userId, requestId: taskRequestId, sourceImageId: reference.id, target,
+            bookCandidate:request.bookCandidate,
             images: candidates.map(c => ({ id: c.imageId, imageUrl: c.imageUrl })), instruction: request.instruction, prompt: prompts[strengths[0]],
             localGrade: { profile: LUMA_PROFILE, algorithm: LUMINANCE_GRADE_ALGORITHM, mode: "luminance", strengths, metrics: candidates.map(c => c.metrics ?? null) } })
         : false;
-      results.push({ status: "ok", targetImageId: target.id, referenceImageId: reference.id, shotNo: isShotImage(target) ? Number(target.shotNo.slice(2)) : null, awaitingDecision, candidates });
+      if (request.bookCandidate && !recorded) throw Error("明暗候选已保存，暂时未能关联书稿图位。");
+      results.push({ status: "ok", targetImageId: target.id, referenceImageId: reference.id, shotNo: isShotImage(target) ? Number(target.shotNo.slice(2)) : null, awaitingDecision:recorded && !request.bookCandidate, candidates });
     } catch (error) {
       results.push({ status: "error", targetImageId: target.id, target: `图片 #${target.id}`, error: error instanceof Error ? error.message : "调整失败" });
     }

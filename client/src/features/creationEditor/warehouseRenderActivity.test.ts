@@ -1,6 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import { mergeImageAttempts, renderJobResult, restoreRenderJobs, watchWarehouseRenders, type WarehouseRenderJob } from "./warehouseRenderActivity";
+import { mergeImageAttempts, renderJobFromMutation, renderJobResult, restoreRenderJobs, watchWarehouseRenders, type WarehouseRenderJob } from "./warehouseRenderActivity";
 
 const job: WarehouseRenderJob = { id: "r1", storyId: 7, shotId: "shot-a", kind: "image", state: "rendering", startedAt: 1000 };
 
@@ -27,6 +27,7 @@ describe("warehouse render receipts", () => {
     ["timelineMedia.generateNarrationCandidate", "audio"],
     ["storyAgent.generateStoryShotVoice", "audio"],
     ["creationAgent.generateShotVideo", "video"],
+    ["bookMedia.submitVideoRetry", "video"],
     ["warehouseVideoSequence.submit", "video"],
   ])("shows %s immediately, before the request resolves", async (path, kind) => {
     const client = new QueryClient();
@@ -151,4 +152,18 @@ it("retains sequence request identity after a lost response and a refresh", asyn
  const saved=notice.mock.lastCall![0];expect(saved).toMatchObject({sequence:true,storyId:7,shotId:"shot-3",requestId:"receipt-1",state:"unknown"});
  expect(restoreRenderJobs(JSON.stringify([saved]))[0]).toMatchObject({sequence:true,requestId:"receipt-1"});
  expect(renderJobResult(saved,{take:{id:88,status:"unfollowable"}})).toMatchObject({state:"unknown",takeId:88});stop();client.clear();
+});
+
+it("routes each accepted-for-processing book chat edit to its own warehouse slot", () => {
+  const jobs = ["first","second"].map((moduleId,index) => renderJobFromMutation({
+    mutationId:index+1,
+    options:{mutationKey:[["storyAgent","generateForMobile"]]},
+    state:{status:"pending",submittedAt:1000,variables:{
+      storyId:7, bookChatPicture:{chapterId:21,moduleId}, shotImageRequestId:`request-${index}`,
+    }} as Parameters<typeof renderJobFromMutation>[0]["state"],
+  }));
+  expect(jobs).toMatchObject([
+    {requestId:"request-0",state:"rendering",bookChatEdit:true,bookPicture:{chapterId:21,moduleId:"first"}},
+    {requestId:"request-1",state:"rendering",bookChatEdit:true,bookPicture:{chapterId:21,moduleId:"second"}},
+  ]);
 });

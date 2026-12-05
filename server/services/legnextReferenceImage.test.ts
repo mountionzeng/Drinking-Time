@@ -15,6 +15,15 @@ it.each([new Response('login',{status:200,headers:{'content-type':'text/html'}})
  m.publicUrl.mockResolvedValue('https://file.302.ai/sample.png');vi.stubGlobal('fetch',vi.fn().mockResolvedValue(response));
  await expect(legnextReferenceImage('/api/images/example.png')).rejects.toThrow('cannot be read');
 });
+it('uses the original official file origin when the domestic mirror returns 503',async()=>{
+ const source='https://file.302.ai/sample.png';
+ m.publicUrl.mockResolvedValue(source);
+ const fetcher=vi.fn().mockResolvedValueOnce(new Response(null,{status:503})).mockResolvedValueOnce(
+   new Response('png',{headers:{'content-type':'image/png'}}));
+ vi.stubGlobal('fetch',fetcher);
+ expect(await legnextReferenceImage(source)).toBe(source);
+ expect(fetcher.mock.calls.map(([url])=>String(url))).toEqual(['https://file.302ai.cn/sample.png',source]);
+});
 it('does not rewrite or fetch arbitrary and private signed references',async()=>{
  const url='https://www.example.test/api/chapter-media?key=private&e=123&token=signature';m.publicUrl.mockResolvedValue(url);const f=vi.fn();vi.stubGlobal('fetch',f);
  expect(await legnextReferenceImage(url)).toBe(url);expect(f).not.toHaveBeenCalled();

@@ -19,9 +19,25 @@ vi.mock("../db", async importOriginal => {
 
 import { renderViaGate, type RenderContext } from "./renderGate";
 import { storyMemoryImageContext } from "../../shared/storyMemoryDocument";
+import { bookMjFramePrompt } from "./bookPicturePrompt";
 
 
 describe("renderViaGate（出图网关）", () => {
+  it("includes the established medium's exclusions in MJ even with inherited exposure, and respects a shot style override", async () => {
+    const body = {artDirection:{phase:"locked",recipe:{version:1,style:["墨线插画"],material:["纸本"],
+      palette:[],composition:[],light:[],negative:["摄影写实"],system:{name:"墨线插画",confirmedAt:1}}}};
+    const source = "手臂伸到桌前";
+    const frame = {body, source, memory:storyMemoryImageContext(body), compact:true, aspectRatio:"1:1",
+      exposure:{imageId:8,levels:[15,34,66] as [number,number,number],shotNo:5}};
+    const prompt = (instruction?:string) => renderViaGate({prompt:source,storyImage:{...frame,instruction}},
+      async (text, compiled) => bookMjFramePrompt(text,false,false,compiled.artNegatives));
+    const ink = await prompt();
+    expect(ink).toContain("15、34、66");
+    expect(ink).toContain("photography, photorealism");
+    expect(ink.match(/--no/g)).toHaveLength(1);
+    expect(await prompt("本镜画风改成写实摄影")).not.toContain("photorealism");
+    expect(bookMjFramePrompt("still --no watermark",true,false,["摄影写实"])).toBe("still --no watermark, photography, photorealism");
+  });
   it("keeps the story's palette, medium and default light when moving indoors without the earlier shot's lighting or staging", async () => {
     const body = {artDirection:{phase:"locked",recipe:{version:1,style:["套色木刻"],material:["印纸纤维"],
       palette:["靛蓝色与青灰色建筑块面"],composition:["俯拍码头"],light:[],negative:[],system:{name:"套色木刻",confirmedAt:1}}},
@@ -427,6 +443,19 @@ describe("renderViaGate（出图网关）", () => {
       "相容辅助效果：仅在运动边缘加入方向性拖擦与局部弥散"
     );
     expect(artLine).not.toContain("全画面失焦");
+  });
+
+  it("keeps the authored lamp and the confirmed exposure without replaying an earlier shot's morning lighting", async () => {
+    const prompt = await renderViaGate({prompt:"墙下只有一盏灯。",storyImage:{
+      body:{}, aspectRatio:"1:1",shot:{shotNo:6},compact:true,source:"墙下只有一盏灯。",
+      exposure:{imageId:55,levels:[15,34,66],shotNo:5}, memory:{tone:"",staging:"",corrections:[],decisions:[
+        {kind:"timeOfDay",label:"清晨",value:"清晨",shotNo:2,sourceText:"这镜时间改为清晨"},
+        {kind:"lighting",label:"暖金色光线",value:"暖金色光线",shotNo:2,sourceText:"这一镜沿用暖金色光线"},
+      ]},
+    }}, async value=>value);
+    expect(prompt).toContain("墙下只有一盏灯");
+    expect(prompt).toContain("15、34、66");
+    expect(prompt).not.toMatch(/清晨|暖金色光线/u);
   });
 
   it("render 的返回值原样透传（保留各生成器自己的返回形）", async () => {

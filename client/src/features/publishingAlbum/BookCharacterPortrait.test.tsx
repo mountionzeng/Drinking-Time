@@ -4,7 +4,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { BookCharacterPortrait } from "./BookCharacterPortrait";
 
 const mock = vi.hoisted(() => ({
-  read: vi.fn(), generate: vi.fn(), quote: vi.fn(), reset: vi.fn(), materials: vi.fn(), states: [] as any[], index: 0, plan: undefined as object | undefined,
+  read: vi.fn(), generate: vi.fn(), quote: vi.fn(), reset: vi.fn(), materials: vi.fn(), select: vi.fn(),
+  utils: vi.fn(), states: [] as any[], index: 0, plan: undefined as object | undefined,
 }));
 vi.mock("react", async original => ({
   ...(await original<typeof import("react")>()),
@@ -24,13 +25,13 @@ vi.mock("@/lib/trpc", () => {
   const mutation = { useMutation: () => ({ mutate: mock.generate }) };
   return {
     trpc: {
-      useUtils: () => ({}),
+      useUtils: mock.utils,
       storyAgent: {storyMaterialState:{useQuery:mock.materials}},
       visualAssets: {
         characterPortrait: { useQuery: mock.read },
         quoteCharacterPortrait: {useMutation:()=>({mutateAsync:mock.quote,reset:mock.reset,data:mock.plan})},
         generateCharacterPortrait: mutation,
-        selectCharacterPortrait: mutation,
+        selectCharacterPortrait: {useMutation:mock.select},
         refreshCharacterPortrait: mutation,
       },
     },
@@ -42,6 +43,8 @@ const render = (needsSave = false) =>
 beforeEach(() => {
   vi.resetAllMocks();
   mock.states=[]; mock.index=0; mock.plan=undefined;
+  mock.utils.mockReturnValue({});
+  mock.select.mockReturnValue({mutate:vi.fn()});
   mock.materials.mockReturnValue({data:undefined});
   mock.reset.mockImplementation(()=>{mock.plan=undefined;});
 });
@@ -55,6 +58,37 @@ it("opens the existing character's warehouse before offering to generate", () =>
   expect(render()).toContain("查询原单");
   expect(render()).not.toContain("渲染报价");
   expect(mock.generate).not.toHaveBeenCalled();
+});
+it("applies the saved portrait version to the book cache without waiting for a refetch or an open dialog", async () => {
+  const person = {id:"person",portraitVersionId:"old",versions:[{id:"old"},{id:"new"}]};
+  const other = {id:"other",portraitVersionId:"unrelated",versions:[]};
+  const warehouseImages = [{id:21},{id:22}];
+  let material = {visualAssets:{assets:[person,other]},warehouseImages};
+  const materialCache = {
+    cancel:vi.fn(async()=>{}),
+    setData:vi.fn((_scope, update) => {material=update(material);}),
+    invalidate:vi.fn(async()=>{}),
+  };
+  const portraitCache = {setData:vi.fn()};
+  const renderBasis = {invalidate:vi.fn()};
+  const candidates = [{versionId:"old",imageId:21,imageUrl:"/old.png"},{versionId:"new",imageId:22,imageUrl:"/new.png"}];
+  mock.utils.mockReturnValue({
+    storyAgent:{storyMaterialState:materialCache,bookModuleVisualBasis:renderBasis},
+    visualAssets:{characterPortrait:portraitCache,read:{invalidate:vi.fn()}},
+  });
+  mock.read.mockReturnValue({data:{status:"succeeded",selected:"old",candidates}});
+  render();
+  const saved = {status:"succeeded",selected:"new",assetId:"person",candidates};
+  await mock.select.mock.calls[0][0].onSuccess(saved);
+  expect(portraitCache.setData).toHaveBeenCalledWith({storyId:42,name:"林舟"},saved);
+  const [cancel] = materialCache.cancel.mock.invocationCallOrder;
+  const [publish] = materialCache.setData.mock.invocationCallOrder;
+  const [invalidate] = materialCache.invalidate.mock.invocationCallOrder;
+  expect(cancel).toBeLessThan(publish);
+  expect(publish).toBeLessThan(invalidate);
+  expect(material.visualAssets.assets).toEqual([{...person,portraitVersionId:"new"},other]);
+  expect(material.warehouseImages).toBe(warehouseImages);
+  expect(renderBasis.invalidate).toHaveBeenCalledWith({storyId:42});
 });
 it("saves once before quoting, keeps retries free, and invalidates a quote on edits", async () => {
   let needsSave=true, castInputs="外观 #81", identityImageId: number | undefined;

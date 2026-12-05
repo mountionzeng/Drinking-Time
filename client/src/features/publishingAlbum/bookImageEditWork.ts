@@ -12,6 +12,9 @@ export type BookImageWork = {
   cropped?: boolean;
   resultUrl?: string;
   taskId?: string;
+  attemptId?: string;
+  submittedAt?: number;
+  retryMayDuplicate?: boolean;
   message?: string;
 };
 export function reopenBookImageWork(work: BookImageWork): BookImageWork {
@@ -25,6 +28,16 @@ export function reopenBookImageWork(work: BookImageWork): BookImageWork {
   }
   return {...work,phase,pausedFrom:undefined};
 }
+export function continueBookImageWork(work: BookImageWork): BookImageWork | null {
+  const active = reopenBookImageWork(work);
+  if (active.phase !== "failed" &&
+      (active.taskId || (active.phase !== "unknown" && active.phase !== "sending"))) return null;
+  return {
+    request: active.request, phase: "quote", cropped: active.cropped, cropChoice: active.cropChoice,
+    retryMayDuplicate: active.phase !== "failed",
+  };
+}
+
 type Target = Pick<BookMediaSession, "accountId" | "storyId" | "chapterId" | "moduleId" | "imageUrl">;
 export function bookImageWorkKey(target: Target) {
   return "dt:book-image-work:1:" + JSON.stringify([target.accountId, target.storyId, target.chapterId, target.moduleId, target.imageUrl]);
@@ -58,13 +71,12 @@ export function useBookImageWork(key: string) {
   return useMemo(() => parse(value), [value]);
 }
 
-// Preparing the chapter can take long enough for another open tab to confirm first.
-export async function claimBookImageQuote(key: string, expected: BookImageWork) {
-  const claim = () => {
+export async function transitionBookImageWork(key: string, expected: BookImageWork, next: BookImageWork) {
+  const transition = () => {
     const current = parse(snapshot(key));
-    if (current?.phase !== "quote" || current.request !== expected.request || current.cropped !== expected.cropped) return false;
-    saveBookImageWork(key,{...current,chatId:expected.chatId,confirmedCny:expected.confirmedCny,phase:"sending",taskId:undefined,message:undefined});
+    if (!current || JSON.stringify(current) !== JSON.stringify(expected)) return false;
+    saveBookImageWork(key, next);
     return true;
   };
-  return navigator.locks ? navigator.locks.request(key, claim) : claim();
+  return navigator.locks ? navigator.locks.request(key, transition) : transition();
 }

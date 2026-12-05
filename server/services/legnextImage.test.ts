@@ -48,12 +48,23 @@ it("passes an expiring signed image URL to the provider without removing its que
   expect(fetcher).toHaveBeenCalledOnce();
   expect(JSON.parse(fetcher.mock.calls[0][1].body).text).toContain(signed);
 });
+it("uses the exact byte-verified receipt URL without uploading or rewriting it a second time",async()=>{
+  vi.stubEnv("LEGNEXT_API_KEY","test");
+  const checked="https://file.302.ai/checked.jpg";
+  const post=vi.fn().mockResolvedValue({ok:true,json:async()=>({job_id:id})});
+  vi.stubGlobal("fetch",post);
+  await generateLegnextImage("teapot",vi.fn(),{inlinePoll:false,styleRef:checked,verifiedReferenceUrls:[checked]});
+  expect(m.publicUrl).not.toHaveBeenCalled();
+  expect(post).toHaveBeenCalledOnce();
+  expect(JSON.parse(post.mock.calls[0][1].body).text).toContain("--sref "+checked);
+});
 it("does not submit or silently drop references when one upload fails", async () => {
   vi.stubEnv("LEGNEXT_API_KEY", "test");
   m.publicUrl.mockResolvedValueOnce("https://files.example.com/first.png").mockResolvedValueOnce(undefined);
   const fetcher=vi.fn(); vi.stubGlobal("fetch",fetcher);
   const result=await generateLegnextImage("teapot",vi.fn(),{referenceImageUrl:"/api/images/first.png",referenceContextImageUrls:["/api/images/second.png"]});
   expect(result.message).toContain("本次没有提交图片任务");
+  expect(result).toMatchObject({submissionNotStarted:true,errorCode:"reference_unavailable"});
   expect(result.message).not.toContain("先保存图片到仓库");
   expect(fetcher).not.toHaveBeenCalled();
 });
@@ -312,6 +323,16 @@ it("reports invalid prompt rejection safely and never repeats the purchase", asy
   expect(result.message).toContain("MJ 拒绝了精修参数");expect(result.message).not.toContain("secret-url");expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+  ["provider did not acknowledge within grace period after submit timeout",0,"宽限期内仍未收到上游确认"],
+  ["task timeout: fetch failed: internal task id is empty",undefined,"上游未返回内部任务编号"],
+])("recognizes a terminal upstream timeout in a receipt (%s)", async (reason,consume,expected) => {
+  vi.stubGlobal("fetch",vi.fn().mockResolvedValue({ok:true,json:async()=>({status:"failed",error:{code:500,raw_message:reason},meta:{usage:{consume}}})}));
+  const result = await resumeLegnextImage(receipt);
+  expect(result).toMatchObject({providerConfirmedFailure:true,errorCode:"upstream_timeout",providerTaskId:receipt});
+  expect(result.message).toContain(expected);
+  expect(result.message?.includes("消耗 0 点")).toBe(consume===0);
+});
 it.each([0, undefined])("explains a terminal reference fetch failure without claiming an unverified refund (%s)", async consume => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ok:true,json:async()=>({status:"failed",error:{code:400,raw_message:"reference image could not be fetched: https://secret.test/?token=secret"},meta:{usage:{consume}}})}));
   const result=await resumeLegnextImage(receipt);

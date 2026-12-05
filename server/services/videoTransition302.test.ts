@@ -408,6 +408,22 @@ describe("videoTransition302", () => {
     });
   });
 
+  it.each([
+    [[{content_type:"image",index:0}], "第 1 张输入图未通过 Vidu 审核"],
+    [[{content_type:"image",index:1}], "第 2 张输入图未通过 Vidu 审核"],
+    [[{content_type:"text",index:0}], "提交内容未通过 Vidu 审核"],
+  ] as const)("explains a failed audit from its receipt when err_msg is empty", async (blocked, reason) => {
+    ENV.api302Key = "test-302-key";
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({
+      state:"failed", err_code:"AuditSubmitIllegal", err_msg:"", blocked_resources:blocked, creations:[],
+    }));
+    expect(await refreshViduTransition("original-task", {fetcher})).toMatchObject({
+      status:"task_failed", providerCode:"AuditSubmitIllegal", message:reason + "（AuditSubmitIllegal）",
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledWith(expect.stringContaining("original-task"), expect.objectContaining({method:"GET"}));
+  });
+
   it("reads the completed creation url from the Vidu task endpoint", async () => {
     ENV.api302Key = "test-302-key";
     ENV.api302BaseUrl = "https://api.302.ai";

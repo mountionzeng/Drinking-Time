@@ -1,9 +1,16 @@
 import { expect, it } from 'vitest';
-import { compositionShotNumbers } from './bookImageComposition';
+import { compositionShotNumbers, illustrationContext } from './bookImageComposition';
 import type { BookModuleImageTask } from './bookModuleImageTask';
 const first:BookModuleImageTask={id:'v1',requestId:'r1',chapterId:9,moduleId:'group',sourceHash:'x',provider:'gpt-image',status:'succeeded',candidates:[{imageId:2018,imageUrl:'/old.png'}],composition:{sources:[{id:'text',text:'not a shot number'}],instructions:[],previousTaskId:null,estimatedCny:1,billingOperationId:null}};
 const second:BookModuleImageTask={...first,id:'v2',requestId:'r2',candidates:[{imageId:2019,imageUrl:'/new.png'}],composition:{...first.composition!,previousTaskId:'v1'}};
 const shots=[{stableShotId:'s1',shotNo:1,publishingVideo:{referenceImageIds:[2019]}}];
+it('distinguishes selected prose from an explicit illustration placement, counting only paragraphs',()=>{
+ const a={id:'a',format:'text',text:'清晨'}, b={id:'b',format:'text',text:'喝咖啡'};
+ const blocks=[{id:'heading',format:'heading1',text:'早餐'},a,{...a,id:'empty',text:' '},b,
+   {id:'img',format:'text',text:'![图片](/api/images/old.png)',pictureTextAnchor:{moduleId:'b'}}];
+ expect(illustrationContext(blocks,[a,b],['/api/images/old.png'])).toEqual({paragraphNumbers:[2],sourceParagraphNumbers:[1,2]});
+ expect(illustrationContext(blocks,[a,b],['/other.png']).paragraphNumbers).toEqual([]);
+});
 it('labels old versions through the same explicit revision chain',()=>{
  expect(compositionShotNumbers(first,[first,second],shots,[])).toEqual([1]);
  expect(compositionShotNumbers(second,[first,second],shots,[])).toEqual([1]);

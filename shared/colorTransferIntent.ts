@@ -173,6 +173,16 @@ export function parseColorTransferIntent(input: string): ColorTransferIntent | n
 // ── 把「图1/图2」对到对话引用栏里的具体图片 ──
 
 export type ColorTransferImageRef = { imageId: number; label?: string };
+
+/** In the book tray the first image is explicitly marked for editing. */
+export function bookPairPaletteIntent(text: string, refs: readonly ColorTransferImageRef[]): ColorTransferIntent | null {
+  const words = normalize(text).replace(/[。！!]+$/u, "").replace(/\s+/gu,"").replace(/的(?=就好|就行|即可)/u,"");
+  if (!/^(?:(?:我希望|我想要?|希望|请|帮我|只要?|把|让|将|要|就|直接|给))*?(?:统一|匹配|对齐)?(?:这?(?:两|2)(?:张|幅)(?:图片|图像|画面|图)?(?:它们|他们)?的?)?(?:色调|色彩|颜色|配色)(?:(?:都|保持|调成|调到|变得|是|改成|要|看起来|更)*(?:一致|一样|相同|统一|匹配))?(?:一点|一些)?(?:就好(?:了)?|即可|就行(?:了)?)?$/u.test(words) ||
+      !/(?:统一|匹配|对齐|一致|一样|相同)/u.test(words)) return null;
+  if (refs.length !== 2) return {kind:"ask", question:"请选中要调色的图，再引用一张色调参考图。点击缩略图可以切换要修改的那张。"};
+  return {kind:"transfer", source:{kind:"image",imageId:refs[1].imageId,raw:"参考图"},
+    targets:[{kind:"image",imageId:refs[0].imageId,raw:"当前图片"}]};
+}
 export type ResolvedColorTransferRef = { imageId: number } | { shotNo: number };
 export type ColorTransferResolution =
   | { ok: true; source: ResolvedColorTransferRef; targets: ResolvedColorTransferRef[]; mapping: string }

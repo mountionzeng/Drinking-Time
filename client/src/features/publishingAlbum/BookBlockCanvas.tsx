@@ -1,5 +1,6 @@
 import { BookPageOrImage, useBookPageReadings } from "./BookPageExcerpt";
 import { BookFrameChip, MotionPictureChip, type BookPictureChatSource } from "./BookFrameChip";
+import { useBookPictureFocus } from "./bookPictureNavigation";
 import { bookMotionPictures } from "./bookMotionPictures";
 import { PictureSourceLinks } from "./PictureSourceLinks";
 import { BookAddFrame } from "./BookAddFrame";
@@ -147,6 +148,8 @@ export function BookBlockCanvas({ sourceStoryId, storyboard = false, shotMenu, o
   const [openImportedChapters, setOpenImportedChapters] = useState<Set<string>>(() => new Set());
   const chapterIds = new Set(importedChapterIds ?? []);
   const source = preview ?? blocks;
+  const focusedCue = useBookPictureFocus(s => s.at && s.at.storyId === sourceStoryId ? s.at.moduleId : undefined);
+  const revealAncestors = useMemo(() => new Set(focusedCue ? blockAncestors(source,focusedCue) : []), [source,focusedCue]);
   const planned = useMemo(() => storyboard && !inlineReviewKey ? bookMotionPictures(source) : undefined, [storyboard, source, inlineReviewKey]);
   const hidden = new Set(planned?.hidden);
   const sceneParents = new Map(source.filter(b => b.format === 'scene').map(b => [b.id, b.parentId]));
@@ -155,6 +158,7 @@ export function BookBlockCanvas({ sourceStoryId, storyboard = false, shotMenu, o
   const displayed = source.filter(b => !flat || b.format !== 'scene').map(block => {
     let parentId = block.parentId;
     while (flat && parentId && sceneParents.has(parentId)) parentId = sceneParents.get(parentId) ?? null;
+    if (revealAncestors.has(block.id)) return {...block,parentId,collapsed:false};
     if (chapterIds.has(block.id) && block.format === 'heading1')
       return { ...block, parentId, collapsed: !openImportedChapters.has(block.id) };
     return parentId === block.parentId ? block : { ...block, parentId };

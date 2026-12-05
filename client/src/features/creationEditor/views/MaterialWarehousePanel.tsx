@@ -4,6 +4,7 @@ import { READ_WAREHOUSE_CHAT_SELECTION, type WarehouseChatSelectionRequest } fro
 import { WarehouseVideoSequenceDialog } from "./WarehouseVideoSequenceDialog";
 import { WarehouseConnectionStatus } from "./WarehouseConnectionStatus";
 import { WarehouseVideoThumbnail } from "./WarehouseVideoThumbnail";
+import { BookVideoRetryButton } from "@/features/publishingAlbum/BookVideoRetryButton";
 import { WAREHOUSE_CONVERSATION_FOCUS, type WarehouseConversationFocus, resolveWarehouseConversationGroup } from "../warehouseConversationFocus";
 import { SHOT_CHAT_FOCUS_EVENT } from "@/features/storyAgent/shotChatFocus";
 import { PAUSED_FRAME_SHORTCUT_EVENT } from "../frameNavigation";
@@ -458,6 +459,9 @@ function warehouseImageRefLabel(item: WarehouseImageItem) {
 function videoSourceLabel(item: WarehouseVideoItem) {
   if (item.shotNo != null) return shotLabel(item);
   if (item.isReusable) return `素材 #${item.take.storyId}`;
+  if (item.take.parameterSnapshot?.bookCut) return "书稿整镜";
+  if (item.take.parameterSnapshot?.sequenceParentTakeId && item.take.sourceImageId)
+    return `分段 · 源图 #${item.take.sourceImageId}`;
   return item.stableShotId ? `旧镜头 ${item.stableShotId}` : "未绑定";
 }
 
@@ -620,11 +624,31 @@ export default function MaterialWarehousePanel({
   const libraryUtils = trpc.useUtils();
   const [conversationFocus, setConversationFocus] = useState<WarehouseConversationFocus | null>(null);
   const [warehouseOpenRevision, setWarehouseOpenRevision] = useState(0);
+  const compositionHistory = trpc.bookMedia.compositionHistory.useQuery({storyId:activeStoryId ?? 0},{
+    enabled: Boolean(activeStoryId) && variant === "drawer" && drawerTab === "images",
+  });
   const attempts = trpc.storyAgent.warehouseImageAttempts.useQuery({ storyId: activeStoryId ?? 0 }, {
     enabled: Boolean(activeStoryId) && variant === "drawer",
     refetchInterval: query => query.state.data?.some(row => row.status === "accepted" || row.status === "preparing") ? 4000 : false,
   });
   const lastImageChange = renderJobs.filter(job => job.kind === "image" && job.storyId === activeStoryId).map(job => job.id + job.state).join(",");
+  const recoveringArchive = useRef(new Set<string>());
+  useEffect(() => {
+    if (!activeStoryId || variant !== "drawer") return;
+    for (const row of attempts.data ?? []) {
+      if (!row.archivedPreviewReceipt || row.status !== "accepted" || row.storyId !== activeStoryId) continue;
+      const key = activeStoryId + ":" + row.requestId;
+      if (recoveringArchive.current.has(key)) continue;
+      recoveringArchive.current.add(key);
+      void libraryUtils.client.storyAgent.recoverStoryboardImage.mutate({storyId:activeStoryId,requestId:row.requestId})
+        .then(result => {
+          if (result.status === "ok") return Promise.allSettled([
+            libraryUtils.storyAgent.storyMaterialState.invalidate({storyId:activeStoryId}),
+            libraryUtils.storyAgent.warehouseImageAttempts.invalidate({storyId:activeStoryId}),
+          ]);
+        }).catch(()=>{}).finally(()=>recoveringArchive.current.delete(key));
+    }
+  }, [activeStoryId,variant,attempts.data,attempts.dataUpdatedAt,libraryUtils]);
   useEffect(() => {
     if (activeStoryId && variant === "drawer") void libraryUtils.storyAgent.warehouseImageAttempts.invalidate({ storyId: activeStoryId });
   }, [activeStoryId, variant, warehouseOpenRevision, lastImageChange, libraryUtils]);
@@ -1413,7 +1437,11 @@ export default function MaterialWarehousePanel({
   };
 
   if (variant === "drawer") {
-    const matchingJobs = mergeImageAttempts(renderJobs, attempts.data ?? []).filter(job => drawerTab !== "book-shots" && job.storyId === activeStoryId &&
+    const failedCompositions = drawerTab === "images" && activeStoryId ? (compositionHistory.data ?? []).filter(task=>task.status==="failed") : [];
+    const jobs = renderJobs.filter(job=>!failedCompositions.some(t=>t.id===job.compositionId && job.storyId===activeStoryId));
+    for (const task of failedCompositions) jobs.push({id:task.id, storyId:activeStoryId!, kind:"image", state:"failed", startedAt:task.createdAt ?? 0,
+      compositionId:task.id, compositionVersion:task.version, error:task.error});
+    const matchingJobs = mergeImageAttempts(jobs, attempts.data ?? []).filter(job => drawerTab !== "book-shots" && job.storyId === activeStoryId &&
       (drawerTab === "shots" ? (job.shotId ?? UNASSIGNED_MEDIA) === activeGroupId
         : job.kind === (drawerTab === "music" ? "audio" : drawerTab === "videos" ? "video" : "image")) &&
       // Archived results use their ordinary, chronologically sorted tiles.
@@ -1694,6 +1722,7 @@ export default function MaterialWarehousePanel({
                         className={`flex w-[128px] shrink-0 flex-col overflow-hidden rounded-md border bg-background ${placingTake === item.take.id || selectedMaterialKey === `video:${item.take.id}` ? "border-primary" : "border-border"}`}
                       >
                         <WarehouseVideoThumbnail url={item.take.videoUrl} ready={playable}
+                          errorMessage={item.take.errorMessage}
                           state={["submitted", "processing"].includes(item.take.status) ? "rendering" : item.take.status === "failed" ? "failed" : "unknown"}
                           durationSec={item.take.durationSec ?? undefined} aspectRatio={item.take.aspectRatio}
                           label={`${_ui("编辑视频 / Edit video")} · Take ${item.take.id}`} onSelect={time => selectVideoMaterial(item, time)} />
@@ -1701,6 +1730,7 @@ export default function MaterialWarehousePanel({
                           <span className="min-w-0 flex-1 truncate text-[10px] text-muted-foreground">
                             {focus?.takeId === item.take.id ? `Take ${item.take.id}` : `${videoSourceLabel(item)} · Take ${item.take.id}`}
                           </span>
+                          {activeStoryId && item.take.status === "failed" && <BookVideoRetryButton storyId={activeStoryId} take={item.take} />}
                           {videoActions && <button
                             type="button"
                             onClick={() => void useVideo(item.take)}
@@ -2067,8 +2097,8 @@ export default function MaterialWarehousePanel({
                               onClick={() => selectVideoMaterial(item)}
                             />
                           ) : (
-                            <div className="flex aspect-video items-center justify-center bg-muted text-sm text-muted-foreground">
-                              {take.status}
+                            <div className="flex aspect-video items-center justify-center whitespace-pre-line bg-muted p-2 text-sm text-muted-foreground">
+                              {take.status === "failed" ? take.errorMessage || _ui("生成失败") : take.status}
                             </div>
                           )}
                           <div className="space-y-2 p-3">
@@ -2087,6 +2117,7 @@ export default function MaterialWarehousePanel({
                               </span>
                             </div>
                             <div className="flex gap-2">
+                              {activeStoryId && take.status === "failed" && <BookVideoRetryButton storyId={activeStoryId} take={take} />}
                               <button
                                 type="button"
                                 onClick={event => {

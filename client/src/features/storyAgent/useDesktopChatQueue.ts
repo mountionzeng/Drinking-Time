@@ -49,19 +49,38 @@ export function useDesktopChatQueue(input: {
     const isCurrent = () =>
       current.current.queue === queue &&
       !current.current.input.blocked &&
+      !queue.planningDelay() &&
       storySpineStore.getState().accountId === accountId &&
       storySpineStore.getState().storyLoadEpoch === loadEpoch &&
       storySpineStore.getState().storyScopeEpoch === epoch;
-    void queue
-      .drain(item => current.current.input.run(item), isCurrent)
-      .catch(() => {
+    const drain = () => void queue.drain(item => current.current.input.run(item), isCurrent).catch(() => {
         toast.error(
           "本机恢复记录暂时无法写入，消息保留在当前窗口，请先复制文字。"
         );
       });
+    const delay = input.blocked ? 0 : queue.planningDelay();
+    if (!delay) { drain(); return; }
+    const timer = window.setTimeout(drain,delay);
+    return () => window.clearTimeout(timer);
   }, [queue, state, input.blocked, accountId, epoch, loadEpoch]);
   return {
     ...state,
+    clearCompletedVideoSupplements(completed: readonly {text:string; timestamp:number}[], writingScope?: string) {
+      try {
+        queue.clearCompletedVideoSupplements(completed,writingScope);
+      } catch {
+        toast.error("待发消息暂时无法清理。");
+      }
+    },
+    canMerge: (id: string) => queue.canMerge(id),
+    mergeWithPrevious: (id: string) => {
+      try {
+        return queue.mergeWithPrevious(id);
+      } catch {
+        toast.error("待发记录暂时无法更新，请先复制文字。");
+        return false;
+      }
+    },
     enqueue(text: string, context?: WritingCompanionSnapshot, workspaceContext?: "book" | "video", selection?: SelectionState, imageProvider?: "midjourney" | "gpt-image", productionSelection?: SelectionState | null) {
       try {
         queue.enqueue(text, context, workspaceContext, selection, imageProvider, productionSelection);

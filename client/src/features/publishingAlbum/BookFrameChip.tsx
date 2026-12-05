@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type DragEvent } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type DragEvent } from "react";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { STORY_TIMELINE_FPS } from "@shared/storyMaterial";
 import type { RouterOutputs } from "@/lib/trpc";
@@ -6,9 +6,11 @@ import { ImageIcon } from "lucide-react";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { useUiText } from "@/features/uiLanguage/UiLanguage";
 import type { MotionPicture } from "./bookMotionPictures";
+import { displayedBookFrame } from "./bookVideoFrames";
 import { PictureCharacterChips } from "./BookCharacterReview";
 import ImageRefToggleButton from "../storyAgent/views/ImageRefToggleButton";
 import { useStorySpine } from "../storyAgent/spine/storySpine";
+import { useBookPictureFocus } from "./bookPictureNavigation";
 
 type PictureShot = RouterOutputs["chapters"]["shotPictures"][number] & {
   durationFrames?: number;
@@ -19,29 +21,36 @@ export const BookFrameCatalog = createContext<readonly PictureShot[]>([]);
 
 export type BookPictureChatSource = { blockId?: string; url: string; imageId?: number };
 
-export function MotionPictureChip({ picture, onOpen, onEditImage, chapterId, currentEdition }: {
-  picture: MotionPicture; onOpen?: () => void; onEditImage?(source: BookPictureChatSource): void; chapterId?: number; currentEdition?:boolean;
+export function MotionPictureChip({ picture, onOpen, onEditImage, chapterId, currentEdition, compact }: {
+  picture: MotionPicture; onOpen?: () => void; onEditImage?(source: BookPictureChatSource): void; chapterId?: number; currentEdition?:boolean; compact?:boolean;
 }) {
   const ui = useUiText();
   const storyId = useStorySpine(state => state.activeStoryId);
   const catalog = useContext(BookFrameCatalog);
   const shot = currentEdition && chapterId === undefined ? undefined :
     catalog.find(s => s.moduleId === picture.shotId && (chapterId === undefined || s.chapterId === chapterId));
-  const candidates = shot?.choices.filter(c => c.sourceModuleIds?.some(id => picture.partIds.includes(id)));
-  const candidate = candidates?.find(c => c.status === "current" || c.status === "page") ?? candidates?.[0];
+  const epoch = useStorySpine(s => s.storyScopeEpoch);
+  const focus = useBookPictureFocus(s => s.at?.storyId === storyId && s.at?.epoch === epoch &&
+    s.at.chapterId === shot?.chapterId && s.at.moduleId === picture.moduleId ? s.at : null);
+  const cue = useRef<HTMLButtonElement & HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!focus) return;
+    const frame = requestAnimationFrame(() => {
+      if (cue.current?.getClientRects().length) cue.current.scrollIntoView({block:"center",inline:"nearest"});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focus]);
   const slot = currentEdition && chapterId ? shot?.plan?.find(slot=>slot.moduleId===picture.moduleId) : undefined;
   const placedUrl = slot ? slot.url : picture.url;
-  const url = placedUrl ?? candidate?.url;
-  const displayed = url && shot?.choices.find(image => image.url === url);
+  const {url, displayed, isCandidate} = displayedBookFrame(shot, picture.partIds, placedUrl);
   const reference = storyId && displayed ? <ImageRefToggleButton showLabel storyId={storyId} imageId={displayed.id}
     imageUrl={displayed.url} label={picture.description || displayed.name}/> : null;
-  const isCandidate = Boolean(!placedUrl && candidate);
   const hint = ui(isCandidate ? "候选图，尚未采用" : url ? "画面内容" : "渲染成画面");
   const label = picture.description;
-  const caption = label.trim() || hint;
+  const caption = compact ? ui("第 {0} 张",[picture.number]) : label.trim() || hint;
   const thumbnail = url && <img src={url} alt={displayed ? hint+" #"+displayed.id : hint} loading="lazy" draggable={false} className="h-8 max-w-16 shrink-0 rounded-sm object-contain"/>;
   const edit = url && onEditImage ? <button type="button" aria-label={ui("在对话中编辑第 {0} 张图片",[picture.number])}
-    data-book-edit-image className="ml-1 inline-flex shrink-0 rounded align-middle focus-visible:outline"
+    data-book-edit-image data-thumbnail-preview-own className="ml-1 inline-flex shrink-0 rounded align-middle focus-visible:outline"
     onClick={event => {
       event.stopPropagation();
       const placements = shot?.placements?.filter(p => p.url === placedUrl);
@@ -51,8 +60,9 @@ export function MotionPictureChip({ picture, onOpen, onEditImage, chapterId, cur
   const contents = <>{url ? (edit ? null : thumbnail) :
     <ImageIcon aria-hidden="true" size={15} className="shrink-0 text-muted-foreground"/>}<span className="min-w-0 whitespace-pre-line [overflow-wrap:anywhere]">{isCandidate && <small className="mr-1 text-muted-foreground">{ui("候选图")}</small>}{caption}</span></>;
   const style = "mx-1 inline-flex max-w-[min(36em,calc(100%_-_0.5rem))] items-center gap-1.5 rounded-md border border-[var(--panel-border)] bg-background px-2 py-1 align-middle text-left text-sm leading-snug";
-  if (!onOpen) return <>{edit}<span className={style} title={label}>{contents}</span>{reference}</>;
-  return <>{edit}<Tooltip><TooltipTrigger asChild><button type="button" className={style + " min-w-0 hover:border-current focus-visible:outline"}
+  const activeStyle = focus ? " ring-2 ring-[var(--nayin-accent)]" : "";
+  if (!onOpen) return <>{edit}<span ref={cue} data-book-picture-cue={picture.moduleId} aria-current={focus ? true : undefined} className={style+activeStyle} title={label}>{contents}</span>{reference}</>;
+  return <>{edit}<Tooltip><TooltipTrigger asChild><button type="button" ref={cue} aria-current={focus ? true : undefined} className={style + activeStyle + " min-w-0 hover:border-current focus-visible:outline"}
     data-book-picture-cue={picture.moduleId} aria-label={hint + " · " + label} aria-haspopup="dialog"
     onKeyDown={event => { if (event.key === "Delete" || event.key === "Backspace") { event.preventDefault(); event.stopPropagation(); } }}
     onClick={event => { event.stopPropagation(); onOpen(); }}>{contents}</button></TooltipTrigger>

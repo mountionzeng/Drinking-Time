@@ -85,6 +85,7 @@ const SERVER_OWNED_BODY_FIELDS = [
   "bookPageReadings",
   "latestTimelineExport",
   "bookImageFrames",
+  "bookExposureReferences",
   "warehouseFiles",
   "creationEmotion",
   "bookWorkflow",

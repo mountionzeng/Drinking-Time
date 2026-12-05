@@ -5,6 +5,7 @@ import { createStory } from "../repositories/stories";
 import { insertChapter } from "../repositories/chapters";
 import { updateStoryTimeline } from "../repositories/timelines";
 import { createVideoTake } from "../repositories/videos";
+import { bookVideoShotId } from "../../shared/warehouseVideoSequence";
 import { DEFAULT_TIMELINE_TRANSFORM, DEFAULT_TIMELINE_VIDEO_EFFECTS } from "../../shared/storyMaterial";
 
 it("links a book shot without taking over an older shot and reads the adopted take and its edited range", async () => {
@@ -24,6 +25,12 @@ it("links a book shot without taking over an older shot and reads the adopted ta
     ],
   } } });
   const request = { storyId: story.id, chapterId: chapter.id, moduleId: "new-shot", expectedChapterVersion: chapter.version };
+  const bookId = await bookVideoShotId(chapter.id,"new-shot");
+  const file = {storyId:story.id,fileName:"candidate.mp4",mimeType:"video/mp4",fileBase64:"AAAAFGZ0eXA="};
+  const before = (await api.storyAgent.storyMaterialState({storyId:story.id}))!.timeline.items;
+  expect(await api.creationAgent.importStoryMaterial({...file,targetStableShotId:bookId})).toMatchObject({status:"ok",stableShotId:bookId});
+  expect(await api.creationAgent.importStoryMaterial({...file,targetStableShotId:await bookVideoShotId(chapter.id,"wrong")})).toMatchObject({status:"error"});
+  expect((await api.storyAgent.storyMaterialState({storyId:story.id}))!.timeline.items).toEqual(before);
   await expect(api.bookVideo.ensureShotLink({ ...request, expectedChapterVersion: request.expectedChapterVersion + 1 })).rejects.toThrow("分镜已更新");
   const { stableShotId } = await api.bookVideo.ensureShotLink(request);
   expect(await api.bookVideo.ensureShotLink(request)).toEqual({ stableShotId });

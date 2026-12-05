@@ -1,3 +1,5 @@
+export const MAX_BOOK_IMAGE_BATCH = 20;
+
 type ModuleRect = { x: number; y: number; width: number; height: number };
 export type BookImageCrop = {
   x: number;

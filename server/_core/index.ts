@@ -454,6 +454,7 @@ async function startServer() {
         userId,
         rangeId,
         atSec,
+        ...(req.query.before === "1" && { lastFrameBefore: true, preserveAspect: true }),
       });
       res.setHeader("Content-Type", "image/png");
       res.setHeader("Cache-Control", "private, max-age=3600");

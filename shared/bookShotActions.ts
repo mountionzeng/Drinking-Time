@@ -6,6 +6,9 @@ import { readBookImage } from "./bookImageBlock";
 import { readBookAudio } from "./bookAudioBlock";
 import { pictureDirections } from "./stillVisualDescription";
 import { pictureSourcePages } from "./pictureSourcePages";
+import { sameBookBeat, visualBookBeats } from "./bookPictureBeats";
+import { selectionContentFingerprint } from "./selectionContext";
+import type { BookWritingStyle } from "./bookWritingStyle";
 
 export const shotOutputLabels = {
   image: {name:"画面描述", hint:"渲染成图片"},
@@ -50,7 +53,7 @@ export function shotActionHeading(text: string) {
   return { ...first, detail, prefix, inline: body.trim() };
 }
 
-type Row = {id: string; text: string; format: string; parentId: string | null; videoRole?: string};
+type Row = {id: string; text: string; format: string; parentId: string | null; videoRole?: string; pictureBeat?: BookWritingStyle[number]["pictureBeat"]};
 /** The same stills, in manuscript order, that can be placed on this shot. */
 function shotStillFrames(rows: readonly Row[], shotId: string) {
   const members = new Set<string>([shotId]);
@@ -153,18 +156,21 @@ export function numberedBookPictureSources(rows: Row[], shotId: string) {
     const picture = ordinal && shotOutputSource(rows, index, "image");
     return picture ? [{ ...picture, number: Number(ordinal) }] : [];
   });
-  // Adding to an older shot leaves its first description and old task binding intact.
-  if (pictures[0]?.number === 2) {
-    const first = rows.findIndex(row => row.parentId === shotId && shotActionHeading(row.text)?.output === "image"
-      && !pictures.some(picture => picture.moduleId === row.id));
-    const source = shotOutputSource(rows, first, "image");
-    if (source) pictures.unshift({ ...source, number: 1 });
+  // Earlier unnumbered cues retain their ordinal and task identity when new numbered cues are appended.
+  const firstNumber = pictures[0]?.number;
+  if (firstNumber > 1) {
+    const existing = new Set(pictures.map(p=>p.moduleId));
+    const legacy = rows.flatMap((row,i)=>{
+      if (row.parentId!==shotId || shotActionHeading(row.text)?.output!=="image" || existing.has(row.id)) return [];
+      const source = shotOutputSource(rows,i,"image");
+      return source ? [source] : [];
+    }).slice(0,firstNumber-1);
+    pictures.unshift(...legacy.map((source,i)=>({...source,number:i+1})));
   }
   return pictures;
 }
 
-export function bookPictureSlots(rows: Row[], shotId: string) {
-  const numbered = numberedBookPictureSources(rows, shotId);
+export function bookPictureSlots(rows: Row[], shotId: string, numbered=numberedBookPictureSources(rows,shotId)) {
   const fields = numbered.length ? numbered : rows.flatMap((row, index) => {
     if (row.parentId !== shotId || shotActionHeading(row.text)?.output !== "image") return [];
     const source = shotOutputSource(rows, index, "image");
@@ -185,7 +191,8 @@ export function bookPictureSlots(rows: Row[], shotId: string) {
         return image && !image.videoUrl;
       });
     }
-    return { number: field.number, moduleId: field.moduleId, prompt: field.prompt, partIds, anchor, placed,
+    return { number: field.number, moduleId: field.moduleId, prompt: field.prompt, authored:field.parts.map(p=>p.content).join("\n"), partIds, anchor, placed,
+      pictureBeat:rows.find(row=>row.id===field.moduleId)?.pictureBeat,
       singleUnnumbered: !numbered.length && fields.length === 1 };
   });
 }
@@ -206,17 +213,76 @@ export function bookPictureAddRequest(text: string): { shotNo?: number; descript
   return match ? { shotNo: match[1] ? Number(match[1]) : undefined, description: (match[2] ?? "").replace(/^(?:画|拍)\s*(?!面|摄)/u, "").trim() } : null;
 }
 
+export const maxExtraBookPictures = 8;
+
+/** The selected picture still covers the opening. Group the remaining sentences in reading order. */
+export function extraBookPictureDescriptions(source: string, requested = 0) {
+  const sentences = source.split(/(?<=[。！？；])|\n+|[，,](?=(?:随后|然后|接着|最后))/u).map(s => s.trim()).filter(Boolean);
+  const continuation = sentences.slice(1);
+  const count = requested || Math.min(maxExtraBookPictures, Math.max(1, continuation.length));
+  if (!Number.isInteger(count) || count < 1 || count > maxExtraBookPictures)
+    throw new Error("每次可以增加 1 到 8 张图。");
+  return Array.from({length:count}, (_, i) => {
+    if (count >= continuation.length) return continuation[i] ?? "";
+    return continuation.slice(Math.floor(i * continuation.length / count), Math.floor((i + 1) * continuation.length / count)).join("");
+  });
+}
+
 export function suggestBookPictureSequence(source: string) {
   const text = source.trim();
   if (!text) return null;
   const declared = bookPictureSplitRequest(text);
   if (declared?.every(Boolean)) return { descriptions: declared, reason: "原文已分开描述各张画面。" };
+  if (/(?:同一[张幅](?:画面|画|图)(?:里|中)?(?:同时|并列)|(?:只用|只画|仅用)一[张幅]|双联画|三联画|四格漫画)/u.test(text))
+    return {descriptions:[pictureDirections(text).picture],reason:"按作者指定的单幅构图制作。"};
   const descriptions = text.split(/\s*(?:[。；，;,]\s*|\n+)(?:然后|再|随后|接着|最后)?(?:切(?:换)?[到回向至]|(?:镜头|画面)转[到向])\s*/u)
     .map(part => pictureDirections(part).picture.trim()).filter(Boolean);
   if (descriptions.length > 1 && descriptions.length <= 9 && descriptions.every(description => description.length <= 2000))
     return { descriptions, reason: "原文有明确切换的画面，按出现顺序分开会更清楚。" };
   const picture = pictureDirections(text).picture.trim();
+  const beats = visualBookBeats(picture);
+  if (beats.length > 1 && beats.length <= 1+maxExtraBookPictures && beats.every(s=>s.length<=2000))
+    return { descriptions:beats, reason:"原文里有先后发生的动作或状态变化。" };
   return picture ? { descriptions: [picture], reason: "可以先从一张画面开始。" } : null;
+}
+
+type SequenceSlot = Pick<ReturnType<typeof bookPictureSlots>[number],"moduleId"|"number"|"prompt"> & Pick<Row,"pictureBeat"> & {authored?:string};
+export function bookPictureCoverage(slots: SequenceSlot[], moduleId: string, description?:string) {
+  const at=slots.findIndex(p=>p.moduleId===moduleId);
+  if (at<0) return;
+  const plan=suggestBookPictureSequence(description ?? slots[at].authored ?? slots[at].prompt);
+  if (!plan || plan.descriptions.length<2) return;
+  const used = new Set<number>([at]);
+  const openings = slots.map((p,j)=>j>at && !p.pictureBeat ? suggestBookPictureSequence(p.authored ?? p.prompt)?.descriptions[0] ?? p.prompt : "");
+  const frames=plan.descriptions.map((text,i)=>{
+    const key=selectionContentFingerprint(text);
+    const target = i===0 ? at : slots.findIndex((p,j)=>j>at && !used.has(j) && (
+      p.pictureBeat ? p.pictureBeat.sourceId===moduleId && p.pictureBeat.key===key : sameBookBeat(text,openings[j])));
+    if (target>=0) used.add(target);
+    return {text,key,number:target<0 ? undefined : slots[target].number};
+  });
+  return {reason:plan.reason,frames};
+}
+
+/** Older editions kept the author's captions but did not yet store a link to the opening. */
+export function bookBeatOpening(slots:SequenceSlot[], moduleId:string) {
+  const at=slots.findIndex(s=>s.moduleId===moduleId);
+  if (at<=0) return;
+  const current=slots[at];
+  const matches=slots.slice(0,at).flatMap(s=>{
+    if (current.pictureBeat && s.moduleId!==current.pictureBeat.sourceId) return [];
+    const sequence=bookPictureCoverage(slots,s.moduleId);
+    return sequence?.frames.slice(1).some(frame=>frame.number===current.number &&
+      (!current.pictureBeat || frame.key===current.pictureBeat.key)) ? [sequence.frames[0].text] : [];
+  });
+  return matches.length===1 ? matches[0] : undefined;
+}
+
+export function bookBeatContinuity(slots:SequenceSlot[], moduleId:string) {
+  const opening=bookBeatOpening(slots,moduleId);
+  if (!opening) return;
+  return "同段开场（供辨认人物、地点和光向）：" + opening +
+    "\n本张承接同一人物的衣着、物件和来向，只呈现本张描述的动作。";
 }
 
 function readOutputSource(rows:Row[], index:number, kind:ShotOutput) {

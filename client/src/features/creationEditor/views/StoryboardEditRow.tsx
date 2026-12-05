@@ -3657,6 +3657,7 @@ export function StoryboardEditRow({
       {timeline.subtitle ? (timeline.subtitle.tracks ?? [{ id: "subtitle", cues: [...timeline.subtitle.cues] }]).map((track, index) => (
         <Fragment key={track.id}>
           <SubtitleRowHeader
+            readOnly={timeline.subtitle?.readOnly}
             label={track.name}
             trackNumber={index + 1}
             versions={index === 0 ? timeline.subtitle!.versions : undefined}

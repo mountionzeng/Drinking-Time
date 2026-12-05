@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useUiLanguage } from "@/features/uiLanguage/UiLanguage";
 import { trpc } from "@/lib/trpc";
 import { storySpineStore } from "@/features/storyAgent/spine/storySpine";
+import { bookRenderChatId, updateBookRenderChat } from "../publishingAlbum/bookRenderChat";
 import {
   renderJobResult, restoreRenderJobs, watchWarehouseRenders,
   type WarehouseRenderJob,
@@ -43,6 +44,12 @@ export function useWarehouseRenderActivity(
     return watchWarehouseRenders(client, (job, started) => {
       const previous = jobsRef.current.find(j => j.id === job.id);
       job.shotId ??= previous?.shotId;
+      if (job.bookPicture && job.requestId && !job.bookChatEdit) {
+        const spine = storySpineStore.getState();
+        const row = spine.activeStoryId === job.storyId && spine.accountId === accountId
+          ? spine.messages.find(m => m.id === bookRenderChatId(job.storyId, job.requestId!)) : undefined;
+        job.bookPicture.receiptHeading = row?.content.split("\n", 1)[0] ?? previous?.bookPicture?.receiptHeading;
+      }
       if (started && !job.shotId) {
         const mutation = client.getMutationCache().getAll().find(m => `render:${m.state.submittedAt}:${m.mutationId}` === job.id);
         const variables = mutation?.state.variables as { shotNo?: number } | undefined;
@@ -53,7 +60,10 @@ export function useWarehouseRenderActivity(
       publish([...jobsRef.current.filter(j => j.id !== job.id), job]);
       if (started) onStartRef.current(job);
       if (job.state === "ready" || job.state === "failed") {
-        if (job.bookPicture) void utils.chapters.shotPictures.invalidate({storyId:job.storyId, accountId});
+        if (job.bookPicture) {
+          void utils.chapters.shotPictures.invalidate({storyId:job.storyId, accountId});
+          if (job.state === "ready") void utils.bookMedia.feedbackHistory.invalidate({storyId:job.storyId});
+        }
         // Refresh only this story. Finishing a background job must not switch the editor.
         void utils.storyAgent.storyMaterialState.invalidate({ storyId: job.storyId });
         void utils.timelineMedia.audioAssetLibrary.invalidate({ storyId: job.storyId });
@@ -68,9 +78,9 @@ export function useWarehouseRenderActivity(
   useEffect(() => {
     if (!accountId || !storyId || !needsPolling) return;
     let stopped = false;
-    const epoch = storySpineStore.getState().storyScopeEpoch;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
+      const epoch = storySpineStore.getState().storyScopeEpoch;
       const current = jobsRef.current.filter(j => j.storyId === storyId && j.state !== "failed");
       try {
         const [materialRead, audioRead, revisionsRead] = await Promise.allSettled([
@@ -93,6 +103,14 @@ export function useWarehouseRenderActivity(
             const history = await utils.bookMedia.compositionHistory.fetch({ storyId });
             const task = history.find(t => t.id === job.compositionId);
             if (task) next = renderJobResult(job, task);
+            if (!stopped && task?.status === "accepted" && task.composition && task.providerTaskId) {
+              const receipt = await utils.client.bookMedia.refreshComposition.mutate({storyId,chapterId:task.chapterId,moduleIds:task.composition.sources.map(s=>s.id)});
+              if (receipt?.id === task.id) next = renderJobResult(job,receipt);
+            }
+            if (!stopped && next.state!==job.state && (next.state==='ready' || next.state==='failed')) {
+              void utils.bookMedia.compositionHistory.invalidate({storyId});
+              void utils.storyAgent.storyMaterialState.invalidate({storyId});
+            }
           }
           if (job.mediaTaskId) {
             const view = await utils.timelineMedia.mediaTaskStatus.fetch({ mediaTaskId: job.mediaTaskId });
@@ -104,15 +122,30 @@ export function useWarehouseRenderActivity(
             if (result.take) next = renderJobResult(job,result);
             if (next.takeId && ["rendering","unknown"].includes(next.state)) next = renderJobResult(next,await refreshVideo({takeId:next.takeId}));
           }
-          if (job.bookPicture && job.requestId) {
+          if (job.bookChatEdit && job.requestId && (job.state === "rendering" || job.state === "unknown")) {
+            const receipt = await utils.client.storyAgent.recoverStoryboardImage.mutate({storyId,requestId:job.requestId});
+            if (receipt.status === "ok") next = renderJobResult(job,receipt);
+          } else if (job.bookPicture && job.requestId && !job.bookChatEdit) {
             const {chapterId,moduleId,previousTaskId} = job.bookPicture;
             const receipt = await utils.storyAgent.bookModuleImageTask.fetch({storyId,chapterId,moduleId,
               attempt:{requestId:job.requestId,previousTaskId}}, {staleTime:0});
             if (receipt) next = renderJobResult(job, receipt);
-            if (!stopped && receipt?.status === "succeeded" && job.state !== "ready") {
-              await utils.chapters.shotPictures.invalidate({storyId,accountId});
+            if (!stopped && receipt) {
+              const scope = {storyId, accountId, epoch, requestId:job.requestId, startedAt:job.startedAt};
+              const heading = job.bookPicture.receiptHeading;
+              if (receipt.status === "preparing") updateBookRenderChat(scope, "preparing", "正在准备参考图，等待模型接单。", heading);
+              if (receipt.status === "accepted") updateBookRenderChat(scope, "accepted", "模型已接单，正在生成候选图。", heading);
+              if (receipt.status === "failed") updateBookRenderChat(scope, "failed", receipt.error || "图片生成失败。", heading);
+              if (receipt.status === "unknown") updateBookRenderChat(scope, "unknown", receipt.error || "正在核对提交回执，请勿重复生成。", heading);
+              if (receipt.status === "succeeded") updateBookRenderChat(scope, "succeeded", `${receipt.candidates.length} 张候选图已生成。`, heading);
             }
-          } else if (job.requestId && !job.sequence) {
+            if (!stopped && receipt?.status === "succeeded" && job.state !== "ready") {
+              await Promise.all([
+                utils.chapters.shotPictures.invalidate({storyId,accountId}),
+                utils.bookMedia.feedbackHistory.invalidate({storyId}),
+              ]);
+            }
+          } else if (job.requestId && !job.sequence && !job.compositionId) {
             const revision = revisions.find(r => r.requestId === job.requestId);
             if (revision) next = renderJobResult(job, revision);
             else {
@@ -126,6 +159,14 @@ export function useWarehouseRenderActivity(
           }
           const take = takes.find(t => t.id === next.takeId);
           if (take && !job.sequence) next = renderJobResult(next, { take });
+          if (job.videoRetry && next.takeId && ["rendering", "unknown"].includes(next.state)) {
+            next = renderJobResult(next, await refreshVideo({ takeId: next.takeId }));
+            if (next.state === "ready" || next.state === "failed") {
+              void utils.bookMedia.latestVideo.invalidate({ storyId });
+              void utils.storyAgent.storyVideoAssets.invalidate({ storyId });
+              void utils.storyAgent.storyMaterialState.invalidate({ storyId });
+            }
+          }
           if (job.sequence && next.state === "ready" && next.takeId && !stopped) {
             const spine=storySpineStore.getState();
             if (spine.activeStoryId===storyId && spine.storyScopeEpoch===epoch) {

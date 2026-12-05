@@ -29,6 +29,7 @@ import { VideoMediaVersionSelect, type VideoMediaVersionBinding } from "./VideoM
 const DRAG_THRESHOLD_PX = 4;
 
 export type SubtitleTrackBinding = {
+  readOnly?: boolean;
   versions?: VideoMediaVersionBinding;
   tracks?: readonly SubtitleTrack[];
   cues: readonly SubtitleCue[];
@@ -95,7 +96,7 @@ export function subtitleSaveStatus(saved: boolean | void): string {
   return saved === false ? "字幕保存失败，请按提示重试" : "字幕已保存";
 }
 
-export function SubtitleRowHeader({ actions, versions, label, trackNumber = 1 }: { actions?: React.ReactNode; versions?: VideoMediaVersionBinding; label?: string; trackNumber?: number }) {
+export function SubtitleRowHeader({ actions, versions, label, trackNumber = 1, readOnly }: { readOnly?: boolean; actions?: React.ReactNode; versions?: VideoMediaVersionBinding; label?: string; trackNumber?: number }) {
   const _ui = useDesktopUiText();
   return (
     <div
@@ -112,7 +113,7 @@ export function SubtitleRowHeader({ actions, versions, label, trackNumber = 1 }:
         <VideoMediaVersionSelect kind="subtitles" binding={versions} />
       </div>
       <div className="flex items-center justify-between gap-1">
-        <span className="text-[9px] font-normal text-muted-foreground/70">{_ui("点块改字")}</span>
+        <span className="text-[9px] font-normal text-muted-foreground/70">{readOnly ? _ui("只读") : _ui("点块改字")}</span>
         {actions}
       </div>
     </div>
@@ -439,7 +440,7 @@ export function SubtitleTrackRow({
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-0.5 text-[9px] text-muted-foreground/80">
           <div className="flex items-center justify-center gap-2">
             <span>{_ui("还没有字幕")}</span>
-            <button
+            {!binding.readOnly && <button
               type="button"
               disabled={
                 disabled || binding.pending || binding.candidates.length === 0
@@ -448,8 +449,8 @@ export function SubtitleTrackRow({
               data-testid="storyboard-subtitle-generate"
               className="rounded-sm border border-primary/40 px-2 py-0.5 text-[9px] font-medium text-primary transition enabled:hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              {_ui("从当前文字生成字幕")}</button>
-            {binding.candidates.length === 0 ? (
+              {_ui("从当前文字生成字幕")}</button>}
+            {!binding.readOnly && binding.candidates.length === 0 ? (
               <span className="text-[8px] text-muted-foreground/60">
                 {_ui("（镜头里还没有可用的对白文字）")}</span>
             ) : null}
@@ -492,7 +493,7 @@ export function SubtitleTrackRow({
             style={{ left: leftPx, width: widthPx }}
             onPointerDown={event => onPointerDown(event, cue, "move")}
             onClick={() => binding.onSelectCue(cue.id)}
-            onDoubleClick={() => beginEdit(cue)}
+            onDoubleClick={disabled || binding.readOnly ? undefined : () => beginEdit(cue)}
             onKeyDown={event => onBlockKeyDown(event, cue)}
           >
             {editing ? (

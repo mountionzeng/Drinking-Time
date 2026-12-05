@@ -6,7 +6,7 @@ import { isFrameNavigationKey, isFrameNavigationTarget, PAUSED_FRAME_SHORTCUT_EV
 import { shotConversationSelection } from "@/features/storyAgent/shotConversation";
 import { focusShotChat } from "@/features/storyAgent/shotChatFocus";
 import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
-import { Clapperboard, FileUp, Loader2, Upload } from "lucide-react";
+import { Clapperboard, Loader2 } from "lucide-react";
 import { BookVideoStartButton } from "@/features/bookVideo/BookVideoStartButton";
 import {
   useCallback,
@@ -55,7 +55,9 @@ import { createStoryboardSelectionFollow } from "../storyboardSelectionFollow";
 import { useCurrentFrameEditingSession } from "../currentFrameEditingSession";
 import { useVisualObjectEditingSession } from "../useVisualObjectEditingSession";
 import { TimelineAudioPlayback } from "../TimelineAudioPlayback";
-import StoryboardPanel from "@/features/storyAgent/views/StoryboardPanel";
+import EditingStoryboardPanel from "./EditingStoryboardPanel";
+import { EditionStoryboardPanel, editionBoardTimeline } from "../../bookVideo/EditionStoryboardPanel";
+import type { EditionTimeline } from "../../bookVideo/editionTimeline";
 import {
   storyboardAudioTimelineTotalMs,
   type StoryboardAudioClip,
@@ -88,7 +90,7 @@ import {
 } from "@shared/timelineAudioModel";
 import { buildSubtitleRenderPlan } from "@shared/timelineSubtitleModel";
 import type { CreationEditorShot } from "../types";
-import { videoTakeAffordance, videoTakeFrameUrl } from "../videoAssetViewModel";
+import { clipPosterUrl, videoTakeAffordance, videoTakeFrameUrl } from "../videoAssetViewModel";
 import {
   editedTimelineDurationMs,
   normalizeVideoClipEditDraft,
@@ -150,11 +152,6 @@ export {
 } from "../previewPlaybackModel";
 export type { TimelineVideoSource } from "../previewPlaybackModel";
 
-function timelineVisualClipFrameUrl(
-  clip: Pick<StoryTimelineVisualClip, "takeId" | "rangeId" | "sourceStartSec">
-): string {
-  return `/api/video-frames/${clip.takeId}?atSec=${clip.sourceStartSec.toFixed(3)}&rangeId=${clip.rangeId}`;
-}
 
 /** 解析实现已经收敛到 `@shared/timelineLayout`；这里只保留调用点习惯的签名。 */
 export function resolveTimelineImageClip(
@@ -382,123 +379,6 @@ function isVisualFile(file: File) {
   return /^(image|video)\//.test(mediaMime(file));
 }
 
-function EditingStoryboardPanel({
-  presentation,
-  onRelink,
-  relinkProgress,
-  onAttachXml,
-  attachProgress,
-  onEditVideo,
-  onEditImage,
-  onSelectImageForChat,
-  onCopyVideo,
-  onPasteVideo,
-  videoClipboardLabel,
-  boardTimeline,
-}: {
-  presentation?: "manuscript" | "editing";
-  boardTimeline: StoryboardBoardTimeline;
-  onRelink: (files: File[]) => Promise<void>;
-  relinkProgress: string | null;
-  onAttachXml: (file: File) => Promise<void>;
-  attachProgress: string | null;
-  onEditVideo: (target: VideoClipEditorTarget) => void;
-  onEditImage: (target: ImageClipEditorTarget) => void;
-  onSelectImageForChat: (target: ImageClipEditorTarget) => void;
-  onCopyVideo: (target: VideoClipEditorTarget) => void;
-  onPasteVideo: (input: {
-    stableShotId: string;
-    shotNo: number;
-    mode?: "replace" | "append";
-    targetOffsetMs?: number;
-  }) => Promise<void>;
-  videoClipboardLabel: string | null;
-}) {
-  const _ui = useDesktopUiText();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const xmlInputRef = useRef<HTMLInputElement | null>(null);
-  return (
-    <aside
-      className="flex h-full min-h-0 min-w-0 flex-col bg-background"
-      aria-label="Storyboard"
-      data-editing-surface="storyboard"
-    >
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        accept="image/*,video/mp4,video/webm,video/quicktime"
-        className="hidden"
-        onChange={(event: ChangeEvent<HTMLInputElement>) => {
-          const files = Array.from(event.currentTarget.files ?? []);
-          event.currentTarget.value = "";
-          if (files.length > 0) void onRelink(files);
-        }}
-      />
-      <input
-        ref={xmlInputRef}
-        type="file"
-        accept=".xml,text/xml,application/xml"
-        className="hidden"
-        onChange={(event: ChangeEvent<HTMLInputElement>) => {
-          const file = event.currentTarget.files?.[0];
-          event.currentTarget.value = "";
-          if (file) void onAttachXml(file);
-        }}
-      />
-      <div className="min-h-0 flex-1">
-        <StoryboardPanel
-          presentation={presentation}
-          defaultViewMode="full"
-          embeddedEditorMode
-          boardTimeline={boardTimeline}
-          onEditVideo={onEditVideo}
-          onEditImage={onEditImage}
-          onSelectImageForChat={onSelectImageForChat}
-          onCopyVideo={onCopyVideo}
-          onPasteVideo={onPasteVideo}
-          videoClipboardLabel={videoClipboardLabel}
-          headerAction={
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => xmlInputRef.current?.click()}
-                disabled={Boolean(attachProgress)}
-                className="flex h-7 w-7 items-center justify-center rounded-sm bg-muted/50 text-muted-foreground transition hover:bg-muted hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:opacity-60"
-                aria-label={attachProgress || _ui("同步 ChatCut XML")}
-                title={
-                  attachProgress || _ui("把 ChatCut 时间线与音频轨同步到当前故事")
-                }
-              >
-                {attachProgress ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <FileUp className="h-3.5 w-3.5" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={Boolean(relinkProgress)}
-                className="flex h-7 w-7 items-center justify-center rounded-sm bg-muted/50 text-muted-foreground transition hover:bg-muted hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:opacity-60"
-                aria-label={relinkProgress || _ui("关联本地画面素材")}
-                title={
-                  relinkProgress || _ui("选择图片或视频，按 XML 文件名自动关联镜头")
-                }
-              >
-                {relinkProgress ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Upload className="h-3.5 w-3.5" />
-                )}
-              </button>
-            </div>
-          }
-        />
-      </div>
-    </aside>
-  );
-}
 
 type TimelineClipMoveTarget =
   | { kind: "shot"; stableShotId: string }
@@ -789,7 +669,7 @@ export function buildTimelineLanes(
     const derivedVideoClips = (shot?.timelineItem?.visualClips ?? []).map(
       clip => {
         const take = shot?.videoTakes?.find(item => item.id === clip.takeId);
-        const posterUrl = timelineVisualClipFrameUrl(clip);
+        const posterUrl = clipPosterUrl(clip) ?? shot?.imageUrl;
         return {
           id: clip.id,
           label: clip.label,
@@ -941,6 +821,7 @@ export function buildTimelineLanes(
 }
 
 export default function EditingNleWorkspace({
+  edition,
   presentation = "editing",
   suspended = false,
   videoEditorHandoffTarget = null,
@@ -950,6 +831,7 @@ export default function EditingNleWorkspace({
   musicRequest,
   onMusicRequestHandled,
 }: {
+  edition?: EditionTimeline;
   presentation?: "manuscript" | "editing";
   suspended?: boolean;
   videoEditorHandoffTarget?: VideoClipEditorTarget | null;
@@ -961,7 +843,12 @@ export default function EditingNleWorkspace({
   onMusicRequestHandled?: () => void;
 }) {
   const _ui = useDesktopUiText();
-  const creationEditor = useCreationEditor();
+  const liveEditor = useCreationEditor();
+  const [editionShotNo, selectEditionShot] = useState<number | null>(null);
+  const creationEditor = edition ? { ...liveEditor, ...edition, activeStoryId: null, materialState: null,
+    selectedShotNo: editionShotNo, setSelectedShotNo: selectEditionShot, chatCutTimeline: null,
+    editorSessionEpoch: edition.key, visualEditSessionReady: false, initialStoryLoading: false } : liveEditor;
+  const mediaStoryId = edition?.storyId ?? creationEditor.activeStoryId;
   const {
     generateScript,
     setActiveSelection,
@@ -978,6 +865,7 @@ export default function EditingNleWorkspace({
   );
   const {
     visualEditSessionReady,
+    materialState,
     activeStoryId,
     shots,
     timelineShotIds,
@@ -1080,7 +968,7 @@ export default function EditingNleWorkspace({
   const timelineMedia = useTimelineMediaController({
     storyId: activeStoryId,
     editorSessionEpoch: creationEditor.editorSessionEpoch,
-    extensions: creationEditor.materialState?.timeline.extensions,
+    extensions: edition ? edition.extensions : creationEditor.materialState?.timeline.extensions,
     onChanged: () => creationEditor.refetch(),
   });
   const localAudioInputRef = useRef<HTMLInputElement | null>(null);
@@ -1287,11 +1175,11 @@ export default function EditingNleWorkspace({
       if (planned.source.kind === "visual-source") {
         return visualAudioUrlById.get(planned.source.visualSourceId) ?? null;
       }
-      return activeStoryId == null
-        ? null
-        : `/api/story-audio-asset/${activeStoryId}/${planned.source.assetId}`;
+      const assetId = planned.source.assetId;
+      return edition?.legacyAudioSources?.find(s => s.assetId === assetId)?.url ??
+        (mediaStoryId == null ? null : `/api/story-audio-asset/${mediaStoryId}/${assetId}`);
     },
-    [activeStoryId, visualAudioUrlById]
+    [edition, mediaStoryId, visualAudioUrlById]
   );
   const reportTimelineAudioInputError = useCallback(
     (planned: AudioMixPlanInput) => {
@@ -1305,9 +1193,9 @@ export default function EditingNleWorkspace({
   );
   const setSpinePlayheadMs = useStorySpine(state => state.setPlayheadMs);
   useEffect(() => {
-    if (playbackClock.isPlaying) return;
+    if (edition || playbackClock.isPlaying) return;
     setSpinePlayheadMs(Math.max(0, Math.round(playbackClock.playheadMs)));
-  }, [setSpinePlayheadMs, playbackClock.isPlaying, playbackClock.playheadMs]);
+  }, [edition, setSpinePlayheadMs, playbackClock.isPlaying, playbackClock.playheadMs]);
   const setPausedPreviewFrame = useStorySpine(state => state.setPausedPreviewFrame);
   const pausedTimelineVersion = creationEditor.materialState?.timeline.version;
   const adoptPeerClip = useAdoptPeerClip();
@@ -1592,6 +1480,7 @@ export default function EditingNleWorkspace({
   );
 
   useEffect(() => {
+    if (edition) return;
     const handleUndoShortcut = (event: KeyboardEvent) => {
       if (suspended) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
@@ -1626,7 +1515,7 @@ export default function EditingNleWorkspace({
     window.addEventListener("keydown", handleUndoShortcut, true);
     return () =>
       window.removeEventListener("keydown", handleUndoShortcut, true);
-  }, [undoTimeline, suspended]);
+  }, [edition, undoTimeline, suspended]);
 
   const openVideoEditor = useCallback(
     (target: VideoClipEditorTarget) => {
@@ -1675,10 +1564,10 @@ export default function EditingNleWorkspace({
   );
 
   useEffect(() => {
-    if (!videoEditorHandoffTarget) return;
+    if (edition || !videoEditorHandoffTarget) return;
     openVideoEditor(videoEditorHandoffTarget);
     onVideoEditorHandoffHandled?.();
-  }, [onVideoEditorHandoffHandled, openVideoEditor, videoEditorHandoffTarget]);
+  }, [edition, onVideoEditorHandoffHandled, openVideoEditor, videoEditorHandoffTarget]);
 
   const selectImageForChat = useCallback(
     (
@@ -1974,7 +1863,9 @@ export default function EditingNleWorkspace({
         } else if (videoPayload) {
           const take = shots
             .flatMap(shot => shot.videoTakes ?? [])
-            .find(candidate => candidate.id === videoPayload.takeId);
+            .find(candidate => candidate.id === videoPayload.takeId) ??
+            materialState?.unassignedVideoTakes?.find(candidate => candidate.id === videoPayload.takeId) ??
+            materialState?.reusableVideoTakes?.find(candidate => candidate.id === videoPayload.takeId);
           await reuseVideoTake({
             sourceTakeId: videoPayload.takeId,
             targetStableShotId: inserted.stableShotId,
@@ -2018,6 +1909,7 @@ export default function EditingNleWorkspace({
       discardPersistedShot,
       importStoryMaterial,
       insertTimelineShotAt,
+      materialState,
       reuseVideoTake,
       shots,
     ]
@@ -2692,7 +2584,7 @@ export default function EditingNleWorkspace({
       generateSubtitles={() => timelineMedia.initializeSubtitles([...subtitleCandidates])}
       openMusic={() => { timelineMedia.clearError(); setAudioCreationRequest({ kind: "music", targetFrame: 0, initialScope: "story" }); }}
       openBook={() => onOpenBook?.()} />, videoStartHost);
-  if (shots.length === 0) {
+  if (shots.length === 0 && !edition) {
     return (
       <section
         className="flex h-full flex-col items-center justify-center px-6 text-center"
@@ -2776,6 +2668,7 @@ export default function EditingNleWorkspace({
     <div
       className="relative flex h-full min-h-0 flex-col"
       data-testid="editing-nle-workspace"
+      data-edition={edition?.key ?? "current"}
       onKeyDownCapture={event => {
         if (suspended || event.defaultPrevented || !isFrameNavigationKey(event) || !isFrameNavigationTarget(event.target as Element)) return;
         event.preventDefault(); event.stopPropagation();
@@ -2816,7 +2709,9 @@ export default function EditingNleWorkspace({
           maxSize={68}
           className={presentation === "manuscript" ? "min-w-0 !flex-[1_1_0%]" : "min-w-0"}
         >
-          <EditingStoryboardPanel
+          {edition ? <EditionStoryboardPanel edition={edition} selectedShotNo={selectedShotNo}
+            boardTimeline={editionBoardTimeline(boardTimeline, timelineMedia, edition.storyId)}
+            onSelectShot={setSelectedShotNo} /> : <EditingStoryboardPanel
             presentation={presentation}
             boardTimeline={boardTimeline}
             onRelink={relinkFiles}
@@ -2829,7 +2724,7 @@ export default function EditingNleWorkspace({
             onCopyVideo={copyVideo}
             onPasteVideo={pasteVideo}
             videoClipboardLabel={videoClipboard?.label ?? null}
-          />
+          />}
         </ResizablePanel>
         <ResizableHandle
           withHandle
@@ -2860,7 +2755,7 @@ export default function EditingNleWorkspace({
             position={playbackClock.position}
             resolveVideoAt={resolveActiveVideoSource}
             timelineImageSource={previewTimelineImageSource}
-            maskEditTarget={previewObjectMaskTarget}
+            maskEditTarget={edition ? null : previewObjectMaskTarget}
             editorPreview={
               videoEditorTarget && videoEditorPreviewDraft
                 ? {
@@ -2882,7 +2777,7 @@ export default function EditingNleWorkspace({
             }
             keyboardShortcutZoneRef={keyboardShortcutZoneRef}
             onEditImage={
-              previewWholeImageEditTarget
+              !edition && previewWholeImageEditTarget
                 ? () =>
                     openImageEditor(previewWholeImageEditTarget, {
                       preservePlayhead: true,
@@ -2890,7 +2785,7 @@ export default function EditingNleWorkspace({
                 : undefined
             }
             onSelectImageForChat={
-              previewWholeImageEditTarget
+              !edition && previewWholeImageEditTarget
                 ? () =>
                     selectImageForChat(previewWholeImageEditTarget, {
                       preservePlayhead: true,
@@ -2898,7 +2793,7 @@ export default function EditingNleWorkspace({
                 : undefined
             }
             onEditCurrentVideoFrame={
-              previewHasVideo && !videoEditorTarget
+              !edition && previewHasVideo && !videoEditorTarget
                 ? () => void editCurrentVideoFrame()
                 : undefined
             }
@@ -2944,7 +2839,7 @@ export default function EditingNleWorkspace({
         }}
         onImport={openLocalAudioImport}
       />
-      {formalAudioEnabled && activeStoryId != null ? (
+      {formalAudioEnabled && mediaStoryId != null ? (
         <TimelineAudioEngine
           storySessionKey={editingStorySessionKey}
           position={playbackClock.position}

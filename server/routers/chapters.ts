@@ -122,7 +122,7 @@ export const chaptersRouter = router({
       z.object({kind:z.literal("time"),blockId:z.string().min(1).max(100),atFrame:z.number().int().min(0).max(108000).nullable()}),
       z.object({kind:z.literal("append"),imageId:z.number().int().positive()}),
       z.object({kind:z.literal("replace"),blockId:z.string().min(1).max(100),imageId:z.number().int().positive()}),
-      z.object({kind:z.literal("assign"),shotNo:z.number().int().positive(),number:z.number().int().positive(),
+      z.object({kind:z.literal("assign"),keepFraming:z.literal(true).optional(),shotNo:z.number().int().positive(),number:z.number().int().positive(),
         pictureModuleId:z.string().min(1).max(100),imageId:z.number().int().positive(),versionId:z.string().min(1).max(100).optional()}),
     ]),
   })).mutation(({ctx,input})=>{
@@ -211,12 +211,15 @@ export const chaptersRouter = router({
         chatDocument: bookChatDocumentInput.optional(),
         containsAiText: z.boolean().default(false),
         kind: manuscriptKindSchema.optional(),
+        standaloneStoryboard: z.boolean().optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
       requireEnabled();
       await ownStory(input.storyId, ctx.user.id);
       const document = input.chatDocument;
+      if (input.standaloneStoryboard && input.kind !== "storyboard")
+        throw new TRPCError({ code: "BAD_REQUEST", message: "只有分镜章节可标记为独立试样" });
       const body = document ? document.sections.flatMap(section => [section.heading, section.text]).join("\n") : input.body;
       if (body.length > MAX_BODY)
         throw new TRPCError({ code: "BAD_REQUEST", message: "文稿过长，请分开保存" });
@@ -244,6 +247,7 @@ export const chaptersRouter = router({
                 chatDocument: { requestId: document.requestId, fingerprint: draftFingerprint(input.title, JSON.stringify(document.sections)) },
               }),
               manuscriptKind: input.kind,
+              ...(input.standaloneStoryboard && { standaloneStoryboard: true }),
               attribution: { editorName: artworkAuthorName(ctx.user.name), action: "created" },
               containsAiText: input.containsAiText,
               ...(input.draftSource
@@ -270,6 +274,7 @@ export const chaptersRouter = router({
         body: z.string().max(MAX_BODY).optional(),
         writingStyle: bookWritingStyleSchema.optional(),
         changeNote: z.string().trim().max(500).optional(),
+        standaloneStoryboard: z.boolean().optional(),
         layout: chapterLayoutSchema.optional(),
         /** Look of the layout (font, paper style), kept with the chapter so it can be exported. */
         settings: z
@@ -362,6 +367,11 @@ export const chaptersRouter = router({
         });
       let title = input.title ?? chapter.title;
       let blocks = { ...chapter.blocks, images: { ...chapter.blocks.images, ...localFacts } };
+      if (input.standaloneStoryboard === true) {
+        if (blocks.manuscriptKind !== "storyboard")
+          throw new TRPCError({ code: "BAD_REQUEST", message: "只有分镜章节可标记为独立试样" });
+        blocks.standaloneStoryboard = true;
+      } else if (input.standaloneStoryboard === false) delete blocks.standaloneStoryboard;
       let layout = chapter.layout;
       if (input.body !== undefined) {
         blocks.blockIds = realignBlockIds(

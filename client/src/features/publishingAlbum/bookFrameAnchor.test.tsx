@@ -18,6 +18,13 @@ const placed = placeFrameInText(rows,pic.id,anchor);
 const at = (doc:typeof rows) => doc.find(b=>b.id===pic.id)!;
 
 describe("镜头图与原稿文字位置",()=>{
+  it("文字插图可绑定普通段落，保存后重开仍保留，删除段落后解除",()=>{
+    const prose=newWritingBlock("清晨喝咖啡"), frame={...newWritingBlock(bookImageText("/api/images/cup.png")),pictureTextAnchor:{moduleId:prose.id,offset:5}};
+    const updated=reconcileFrameAnchors([prose,frame],[{...prose,text:"我清晨喝咖啡"},frame],true);
+    const reopened=restoreStyledBlocks(blockBody(updated),writingStyleOf(updated));
+    expect(reopened[1].pictureTextAnchor).toEqual({moduleId:prose.id,offset:6});
+    expect(reconcileFrameAnchors(reopened,[frame],true)[0].pictureTextAnchor).toBeUndefined();
+  });
   it("persists an exact inline position without changing the image id, time or any words",()=>{
     expect(blockBody(placed)).toBe(blockBody(rows));
     const style = bookWritingStyleSchema.parse(writingStyleOf(placed));

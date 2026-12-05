@@ -1,7 +1,7 @@
 import { ENV } from "../_core/env";
 import { estimateShotVideoCost } from "../../shared/shotDirector";
 import { guardComputeFetch, ComputeAccessError } from "./computeRequestAccess";
-import { refreshViduTransition, viduSubmissionStateForHttpStatus } from "./videoTransition302";
+import { refreshViduTransition, viduSubmissionStateForHttpStatus, type ViduTransitionRefreshResult } from "./videoTransition302";
 import type { ShotVideoSubmitResult, ShotVideoTaskRefreshResult } from "./videoGen";
 
 import { buildViduSingleRequest } from "./render/adapters/viduSingle";
@@ -47,6 +47,11 @@ export async function refreshViduSingleVideo(
     baseUrl: options.baseUrl,
     pollPath: options.pollPath,
   });
+  return singleVideoRefreshResult(result);
+}
+
+export function singleVideoRefreshResult(result: ViduTransitionRefreshResult): ShotVideoTaskRefreshResult {
+  const { taskId } = result;
   if (result.status === "available" || result.status === "processing") return result;
   if (result.status === "task_failed") {
     return { status: "failed", providerConfirmed: true, ...(result.cancelled ? { cancelled: true } : {}), taskId, message: result.message };

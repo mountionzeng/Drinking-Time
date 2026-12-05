@@ -52,7 +52,9 @@ import {
   updateVideoTake,
 } from "../db";
 import { getStoryTimeline as readPictureTimeline } from "../repositories/timelines";
-import { reflectVideoPictures } from "../services/bookShotPictures";
+import { bookShotPictures, reflectVideoPictures } from "../services/bookShotPictures";
+import { bookVideoShotId } from "../../shared/warehouseVideoSequence";
+import { timelineFramesToMs } from "../../shared/storyMaterial";
 import {
   addTimelineAnchorForStory,
   applyVisualLayerActionForStory,
@@ -1044,10 +1046,20 @@ export const creationAgentRouter = router({
         if (bytes.byteLength > 200 * 1024 * 1024) {
           return { status: "error" as const, error: "视频超过 200MB" };
         }
-        const target = resolveStoryShotTarget(
-          story,
-          input.targetStableShotId ?? null
-        );
+        let target: {stableShotId:string; durationSec:number} | null =
+          resolveStoryShotTarget(story,input.targetStableShotId);
+        // A book shot can own video candidates before its first timeline placement.
+        const bookTarget = /^book:([1-9]\d*):[a-f0-9]{32}$/u.exec(input.targetStableShotId ?? "");
+        if (!target && bookTarget) {
+          const shots = await bookShotPictures({storyId:input.storyId,userId:ctx.user.id});
+          for (const shot of shots.filter(s => s.chapterId === Number(bookTarget[1]))) {
+            const id = await bookVideoShotId(shot.chapterId,shot.moduleId);
+            if (id === input.targetStableShotId && shot.durationFrames) {
+              target = {stableShotId:id,durationSec:timelineFramesToMs(shot.durationFrames)/1000};
+              break;
+            }
+          }
+        }
         if (!target) {
           return { status: "error" as const, error: "导入视频前需要先有镜头" };
         }

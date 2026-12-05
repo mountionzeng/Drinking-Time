@@ -7,6 +7,27 @@ import { insertShotPictureFields, setShotParagraphFormat, shotParagraphs } from 
 const shot = { ...newWritingBlock("雨停"), format: "shot" as const };
 const child = (text: string) => newWritingBlock(text, shot.id);
 
+it("retains an edited supplementary frame's source beat when reopening the manuscript",()=>{
+  const first=child("画面｜第 1 张：他先推开门。随后他递出包裹。");
+  const beat={sourceId:first.id,key:"fnv1a:abcd1234:12"};
+  const {blocks,added}=insertShotPictureFields([shot,first],shot.id,["门口的人伸手，包裹刚刚交接。"],"append",[beat]);
+  const restored=restoreStyledBlocks(blockBody(blocks),writingStyleOf(blocks));
+  expect(restored.find(r=>r.id===added[0].id)?.pictureBeat).toEqual(beat);
+  expect(restored[1]).toEqual(first);
+});
+
+it.each([true,false])("appends to a shot with two existing cues and preserves all source IDs (numbered=%s)", numbered=>{
+  const one=child(numbered ? "画面｜第 1 张：雨落在窗台。" : "画面：雨落在窗台。");
+  const two=child(numbered ? "画面｜第 2 张：水滴落下。路人抬头。云散开。" : "画面：水滴落下。路人抬头。云散开。");
+  const motion=child("视频：镜头慢慢抬起。");
+  const {blocks,added}=insertShotPictureFields([shot,one,two,motion],shot.id,["路人抬头。","云散开。"],"append");
+  expect(blocks).toEqual([shot,one,two,...added,motion]);
+  const reopened=restoreStyledBlocks(blockBody(blocks),writingStyleOf(blocks));
+  expect(numberedBookPictureSources(reopened,shot.id).map(p=>[p.number,p.moduleId])).toEqual([
+    [1,one.id],[2,two.id],[3,added[0].id],[4,added[1].id],
+  ]);
+});
+
 it("adds a second picture after the full legacy description and keeps the render targets after reopening", () => {
   const heading = child("画面提示词");
   const visual = child("守门人站在桥上。");

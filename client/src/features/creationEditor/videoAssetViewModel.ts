@@ -259,6 +259,12 @@ function selectedVideoRange(take: VideoTakeAsset) {
     : null;
 }
 
+export function clipPosterUrl(clip: { takeId:number; rangeId:number; sourceStartSec:number }) {
+  if (clip.takeId <= 0) return undefined;
+  const range = clip.rangeId > 0 ? `&rangeId=${clip.rangeId}` : "";
+  return `/api/video-frames/${clip.takeId}?atSec=${clip.sourceStartSec.toFixed(3)}${range}`;
+}
+
 export function videoTakeFrameUrl(
   take: VideoTakeAsset,
   role: "start" | "end"

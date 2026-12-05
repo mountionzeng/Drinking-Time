@@ -44,7 +44,7 @@ it("reads current live references only after finding a unique matching book sour
   expect(bookRenderSlot(shot,{chapterId:21,moduleId:"picture"})?.number).toBe(1);
   expect(bookRenderSlot(shot,{chapterId:22,moduleId:"picture"})).toBeUndefined();
   expect(bookRenderSlot(shot,{chapterId:21,moduleId:"other"})).toBeUndefined();
-  expect(shot.items.map(item => [item.id, item.role])).toEqual([[31, "第 1 张 · 候选"]]);
+  expect(shot.items.map(item => [item.id, item.role])).toEqual([[31, "第 1 张 · 分镜候选"]]);
   const [ambiguous] = bookWarehouseGroups({ ...book, liveChapters: [live, { ...live, id: 22 }] }, material, ui);
   expect(ambiguous.live).toBeUndefined();
   expect(ambiguous.items).toEqual([]);
@@ -58,4 +58,15 @@ it("never adds current candidates to a different picture which reused a shot mod
   expect(shot.shotCode).toBe("01");
   expect(shot.live).toBeUndefined();
   expect(shot.items).toEqual([]);
+});
+
+it("identifies edits of the placed original separately from independent storyboard candidates",()=>{
+  const edit={...photo,id:33,parentImageId:31,imageUrl:"/33.png",generationType:"inpaint" as const,assignment:"unassigned" as const};
+  const other={...photo,id:32,imageUrl:"/32.png"};
+  const row={...pictures[0],choices:[...pictures[0].choices,{...pictures[0].choices[0],id:32,url:other.imageUrl}],
+    plan:[{...pictures[0].plan![0],url:edit.imageUrl,adopted:true}],placements:[{blockId:"place",imageId:33,url:edit.imageUrl,name:"#33",atFrame:undefined,authoredAtFrame:undefined}]};
+  const [shot]=bookWarehouseGroups({edition:"working",trial:false,chapters:[live],liveChapters:[live],livePictures:[row],loading:false},
+    {warehouseImages:[photo,other,edit,{...edit,id:34,imageUrl:"/34.png"}]},ui);
+  expect(shot.items.map(i=>[i.id,i.role])).toEqual([[33,"第 1 张 · 已插入 · 改自 #31"],[31,"第 1 张 · 修改前"],
+    [34,"第 1 张 · 改自 #31"],[32,"第 1 张 · 分镜候选"]]);
 });

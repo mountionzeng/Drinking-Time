@@ -9,6 +9,7 @@ import { readBookImage } from "@shared/bookImageBlock";
 import { readBookAudio } from "@shared/bookAudioBlock";
 import { readShotField } from "@shared/bookShotFormat";
 import { BookInlineImage } from "./BookImageCrop";
+import { BookStoryboardTable, storyboardTableBlocks } from "./BookStoryboardTable";
 import { BookFrameCatalog, BookFrameChip, MotionPictureChip, type BookPictureChatSource } from "./BookFrameChip";
 import { bookMotionPictures } from "./bookMotionPictures";
 import { inlineFrameText, type InlineFrame } from "./BookFrameText";
@@ -18,6 +19,7 @@ import { pictureCastDescription } from "@shared/bookCharacters";
 import { PictureCharacterChips } from "./BookCharacterReview";
 import { ShotCueButton } from "./ShotCueButton";
 import { BookConfirmedShotVideo } from "./BookConfirmedShotVideo";
+import type { storyboardChapterChoices } from "./workingManuscripts";
 import { savedStoryboardChapterLookup, shotCueSourceKey } from "./savedShotCue";
 
 type PickerProps = {
@@ -26,20 +28,20 @@ type PickerProps = {
   versions: ManuscriptVersion[];
   readings: ConversionDraft[];
   disabled: boolean;
-  shotDraftNumber?: number;
+  chapterChoices: ReturnType<typeof storyboardChapterChoices>;
+  storyboardOnly?: boolean;
   onSelect(value: string): void;
 };
 
-export function BookManuscriptPicker({ value, kind, versions, readings, disabled, shotDraftNumber, onSelect }: PickerProps) {
+export function BookManuscriptPicker({ value, kind, versions, readings, disabled, chapterChoices, storyboardOnly, onSelect }: PickerProps) {
   const ui = useUiText();
-  const order = [kind, kind === "text" ? "storyboard" : "text"] as const;
+  const order: ManuscriptKind[] = storyboardOnly ? ["storyboard"] : [kind, kind === "text" ? "storyboard" : "text"];
   const selected = versions.find(v => v.id === value);
   const trial = readings.find(d => d.id === value);
   const kindName = ui(kind === "text" ? "文字版" : "分镜版");
-  const workingName = (k: ManuscriptKind) => k === "storyboard" && shotDraftNumber
-    ? ui("第 {0} 镜工作稿", [String(shotDraftNumber).padStart(2,"0")]) : ui("当前工作稿");
+  const chapter = chapterChoices.find(choice => choice.value === value);
   const caption = selected ? kindName + " V" + selected.number : trial ? trialComparisonLabel(trial)
-    : value === "text" || value === "storyboard" ? kindName + " · " + workingName(kind) : ui("选择版本");
+    : chapter ? chapter.label : value === "text" || value === "storyboard" ? kindName + " · " + ui("当前工作稿") : ui("选择版本");
   return <Select value={value} disabled={disabled} onValueChange={onSelect}>
     <SelectTrigger size="sm" aria-label={ui("查看稿件版本")} className="max-w-full">
       <span className="text-muted-foreground">{ui("版本")}</span><span className="truncate">{caption}</span>
@@ -49,8 +51,9 @@ export function BookManuscriptPicker({ value, kind, versions, readings, disabled
         const name = ui(k === "storyboard" ? "分镜版" : "文字版");
         return <SelectGroup key={k}>
           <SelectLabel>{name}</SelectLabel>
-          <SelectItem value={k}>{name} · {workingName(k)}</SelectItem>
-          {k === "storyboard" && shotDraftNumber && <SelectItem value="storyboard:main">{name} · {ui("全片工作稿")}</SelectItem>}
+          {k === "storyboard" && chapterChoices.length ? chapterChoices.map(choice =>
+            <SelectItem key={choice.value} value={choice.value}>{choice.label}</SelectItem>
+          ) : <SelectItem value={k}>{name} · {ui("当前工作稿")}</SelectItem>}
           {versions.filter(v => v.kind === k).sort((a,b) => b.number - a.number).map(v =>
             <SelectItem key={v.id} value={v.id} textValue={name+" V"+v.number}>
               <span className="shrink-0">{name} V{v.number}</span>
@@ -67,7 +70,8 @@ export function BookManuscriptPicker({ value, kind, versions, readings, disabled
 
 export type SavedShotCue = { moduleId: string; output: ShotOutput; sourceKey: string; originTrialId?: string };
 
-export function SavedManuscriptReader({ version, onProduce, onEditImage, busy, pictureVersions, castChapters }: {
+export function SavedManuscriptReader({ version, table, onProduce, onEditImage, busy, pictureVersions, castChapters }: {
+  table?: boolean;
   pictureVersions?(moduleId:string,chapterId?:number,inlineIds?:ReadonlySet<string>):React.ReactNode;
   castChapters?: Parameters<typeof savedStoryboardChapterLookup>[0];
   version: ManuscriptVersion;
@@ -85,6 +89,18 @@ export function SavedManuscriptReader({ version, onProduce, onEditImage, busy, p
       <p className="mt-1 text-sm text-muted-foreground">{version.summary}</p></header>
     {version.chapters.map((chapter, i) => {
       const { body, writingStyle, shotTextOrigin } = chapter.blocks;
+      if (table && version.kind === "storyboard") {
+        const offset = shotTextOrigin ? (shotTextOrigin.shotNo ?? 1) - 1 : preceding;
+        if (!shotTextOrigin) preceding += writingStyle?.filter(row => row.format === "shot").length ?? 0;
+        const blocks = storyboardTableBlocks(body,writingStyle);
+        return <section key={i}><h3 className="mb-2 font-medium">{chapter.title}</h3>
+          <BookStoryboardTable blocks={blocks} preceding={offset} disabled={busy} onEditImage={onEditImage}
+            pictureChapter={pictureChapter && (p=>pictureChapter(shotTextOrigin?.trialId,p.moduleId,p.shotId,p.description))}
+            onProduce={onProduce && ((index,output)=>{
+              const sourceKey = shotCueSourceKey(blocks,index,output);
+              if (sourceKey) onProduce({moduleId:blocks[index].id,output,sourceKey,originTrialId:shotTextOrigin?.trialId});
+            })}/></section>;
+      }
       const texts = writingModuleTexts(body, writingStyle);
       const rows = (writingStyle ?? []).map((row, index) => ({...row, text: texts[index]}));
       const liveShots = new Map(rows.filter(row => row.format === "shot").map(row => {

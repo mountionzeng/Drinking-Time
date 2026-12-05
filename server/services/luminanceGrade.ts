@@ -265,15 +265,20 @@ export type LuminanceImageResult = { strength: LuminanceStrength; png: Buffer; m
 export async function gradeImageLuminance(
   referenceBytes: Uint8Array,
   targetBytes: Uint8Array,
-  strengths: readonly LuminanceStrength[] = ["mid", "full"]
+  strengths: readonly LuminanceStrength[] = ["mid", "full"],
+  referenceRange: "highlights" | "whole-frame" = "highlights",
 ): Promise<LuminanceImageResult[]> {
   const [ref, tgt] = await Promise.all([decodeImage(referenceBytes), decodeImage(targetBytes)]);
-  const dst = referenceBodyL(rgbToLab(ref.data, ref.width, ref.height, ref.channels));
+  const refLab=rgbToLab(ref.data,ref.width,ref.height,ref.channels);
+  const dst = referenceRange==="whole-frame"
+    ? refLab.L.filter((_,i)=>ref.channels!==4 || ref.data[i*4+3]>0)
+    : referenceBodyL(refLab);
   const target = rgbToLab(tgt.data, tgt.width, tgt.height, tgt.channels);
+  const src=referenceRange==="whole-frame" && tgt.channels===4 ? target.L.filter((_,i)=>tgt.data[i*4+3]>0) : target.L;
   const dstMean = dst.reduce((s, v) => s + v, 0) / dst.length;
   const results: LuminanceImageResult[] = [];
   for (const strength of strengths) {
-    const curve = buildLuminanceCurve(target.L, dst, LUMINANCE_STRENGTH_VALUE[strength]);
+    const curve = buildLuminanceCurve(src, dst, LUMINANCE_STRENGTH_VALUE[strength]);
     const out = new Uint8Array(tgt.data.length);
     const cache = new Map<number, number>();
     for (let o = 0; o < tgt.data.length; o += tgt.channels) {

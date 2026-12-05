@@ -20,6 +20,15 @@ it("does not present a failed render as a playable video", () => {
   expect(html).toContain("Failed"); expect(html).toContain('disabled=""'); expect(html).not.toContain("<video");
 });
 
+it("shows the actual failure on the card even without a playable URL", () => {
+  vi.stubGlobal("React", React);
+  const reason = "第 1 张输入图未通过 Vidu 审核（AuditSubmitIllegal）";
+  const html = renderToStaticMarkup(<WarehouseVideoThumbnail url={null} label="视频" ready={false} state="failed"
+    errorMessage={reason} onSelect={() => {}} />);
+  expect(html).toContain(`>${reason}</span>`);
+  expect(html).toContain('disabled=""');
+});
+
 it("freezes the clicked source time before the click handler and never renders image operations", () => {
   vi.stubGlobal("React", React);
   const select = vi.fn(); const media = { currentTime: 2.375, readyState: 4, pause: vi.fn() };

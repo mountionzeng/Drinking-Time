@@ -142,8 +142,10 @@ it("restores the exact book picture round and refreshes its account's candidates
     requestId:"client-request",bookPicture:target,startedAt:Date.now()}]),setItem:vi.fn()});
   h.utils.storyAgent.bookModuleImageTask={fetch:vi.fn().mockResolvedValue({status:"succeeded",candidates:[{imageId:24,imageUrl:"/24.png"}]})};
   h.utils.chapters={shotPictures:{invalidate:vi.fn()}};
+  h.utils.bookMedia={feedbackHistory:{invalidate:vi.fn()}};
   start();
   await vi.waitFor(()=>expect(h.utils.chapters.shotPictures.invalidate).toHaveBeenCalledWith({storyId:7,accountId:1}));
+  expect(h.utils.bookMedia.feedbackHistory.invalidate).toHaveBeenCalledWith({storyId:7});
   expect(h.utils.storyAgent.bookModuleImageTask.fetch).toHaveBeenCalledWith({storyId:7,chapterId:21,moduleId:"part",
     attempt:{requestId:"client-request",previousTaskId:"prior"}},{staleTime:0});
   expect(h.refresh).not.toHaveBeenCalled();

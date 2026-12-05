@@ -350,8 +350,10 @@ describe("creation editor spine boundary", () => {
     expect(editingPage).toContain("<DailyLetterWelcome");
     expect(editingPage).toContain("forceOpen={dailyLetterOpen}");
     expect(editingPage).not.toContain("{dailyLetterOpen ? (");
-    expect(editingWorkspace).toContain("<StoryboardPanel");
-    expect(editingWorkspace).toContain("embeddedEditorMode");
+    expect(editingWorkspace).toContain("<EditingStoryboardPanel");
+    const storyboardPanel = source("client/src/features/creationEditor/views/EditingStoryboardPanel.tsx");
+    expect(storyboardPanel).toContain("<StoryboardPanel");
+    expect(storyboardPanel).toContain("embeddedEditorMode");
     // 播放时镜头详情要跟着播放头走。2026-08-24 底部时间线删除后，这段逻辑
     // 从被删组件的 `selectShot: true` 搬到了父层的 selectShotFromPlayhead，
     // 行为不变，锚点跟着改——守的是行为，不是某一版的写法。
@@ -363,7 +365,7 @@ describe("creation editor spine boundary", () => {
     expect(editingWorkspace).toContain(
       'autoSaveId="editing-storyboard-preview-widths-v3"'
     );
-    expect(editingWorkspace).toContain('defaultViewMode="full"');
+    expect(storyboardPanel).toContain('defaultViewMode="full"');
     expect(editingWorkspace).toContain("videoEditorHandoffTarget");
     expect(editingWorkspace).toContain("onVideoEditorHandoffHandled");
     expect(editingWorkspace).toContain(

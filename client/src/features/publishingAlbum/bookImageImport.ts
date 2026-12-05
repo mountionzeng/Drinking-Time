@@ -1,4 +1,5 @@
 import { blobToBase64 } from "@/lib/imageUpload";
+import { MAX_BOOK_IMAGE_BATCH } from "@shared/bookImageBlock";
 
 const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
 export type BookImageSource = File | { url: string };
@@ -94,7 +95,7 @@ export async function importBookImages(
 ) {
   const urls: string[] = [],
     errors: string[] = [];
-  if (sources.length > 20)
+  if (sources.length > MAX_BOOK_IMAGE_BATCH)
     throw new Error("一次最多加入20张图片，请分批拖入。");
   for (let index = 0; index < sources.length; index++) {
     if (!current()) break;

@@ -29,7 +29,6 @@ export function BookCharacterPortrait({
   const quote = trpc.visualAssets.quoteCharacterPortrait.useMutation();
   const generate = trpc.visualAssets.generateCharacterPortrait.useMutation();
   const refresh = trpc.visualAssets.refreshCharacterPortrait.useMutation();
-  const select = trpc.visualAssets.selectCharacterPortrait.useMutation();
   const [direction, setDirection] = useState("");
   const [showReferences, setShowReferences] = useState(false);
   const warehouse = trpc.storyAgent.storyMaterialState.useQuery({storyId}, {enabled:showReferences});
@@ -71,7 +70,6 @@ export function BookCharacterPortrait({
       clearTimeout(timer);
     };
   }, [storyId, name, state?.status, utils]);
-  const error = read.error || select.error || refresh.error || generate.error || quote.error;
   const inputs = JSON.stringify([castInputs, direction, identityImageId]);
   const plan = !importing && !needsSave && quotedInputs === inputs ? quote.data : undefined;
   async function requestQuote() {
@@ -89,6 +87,41 @@ export function BookCharacterPortrait({
     }
   }
   const report = bookActionReceipt(storyId);
+  const select = trpc.visualAssets.selectCharacterPortrait.useMutation({
+    // Mutation callbacks still run if the author closes the cast dialog during the save.
+    onSuccess: async result => {
+      utils.visualAssets.characterPortrait.setData(input, result);
+      const scope = { storyId };
+      const materials = utils.storyAgent.storyMaterialState;
+      const selected = result.candidates.find(candidate => candidate.versionId === result.selected);
+      if (selected && result.assetId) {
+        await materials.cancel(scope);
+        materials.setData(scope, current => {
+          const visualAssets = current?.visualAssets;
+          if (!current || !visualAssets || !visualAssets.assets.some(asset =>
+            asset.id === result.assetId && asset.versions.some(version => version.id === selected.versionId)
+          )) return current;
+          return {
+            ...current,
+            visualAssets: {
+              ...visualAssets,
+              assets: visualAssets.assets.map(asset => asset.id === result.assetId
+                ? { ...asset, portraitVersionId: selected.versionId } : asset),
+            },
+          };
+        });
+      }
+      void materials.invalidate(scope);
+      void utils.visualAssets.read.invalidate(scope);
+      void utils.storyAgent.bookModuleVisualBasis.invalidate(scope);
+      if (selected) void report(
+        "已采用" + name + "的造型 #" + selected.imageId + "。可回到有这个人物的画面核对人物参考。",
+        undefined,
+        "portrait:" + name + ":" + selected.imageId
+      );
+    },
+  });
+  const error = read.error || select.error || refresh.error || generate.error || quote.error;
   return (
     <div className="space-y-2 text-xs">
       {read.isLoading && <p role="status">{ui("正在读取人物造型…")}</p>}
@@ -209,22 +242,7 @@ export function BookCharacterPortrait({
               aria-pressed={state.selected === p.versionId}
               aria-label={ui("采用") + name + " · " + (i + 1)}
               className="overflow-hidden rounded-md border text-left aria-pressed:border-primary"
-              onClick={() =>
-                select.mutate(
-                  { ...input, versionId: p.versionId },
-                  {
-                    onSuccess: result => {
-                      update(result);
-                      void utils.storyAgent.bookModuleVisualBasis.invalidate({ storyId });
-                      void report(
-                        "已采用" + name + "的造型 #" + p.imageId + "。可回到有这个人物的画面核对人物参考。",
-                        undefined,
-                        "portrait:" + name + ":" + p.imageId
-                      );
-                    },
-                  }
-                )
-              }
+              onClick={() => select.mutate({ ...input, versionId: p.versionId })}
             >
               <img className="aspect-square w-full object-contain" src={p.imageUrl} alt={name + " · " + (i + 1)} />
               <span className="block p-1">

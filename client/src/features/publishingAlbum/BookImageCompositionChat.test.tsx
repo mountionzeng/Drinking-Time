@@ -11,6 +11,8 @@ vi.mock('@/features/uiLanguage/UiLanguage',()=>({useUiText:()=> (s:string,args:a
 vi.mock('./bookImageCompositionSession',()=>({useBookImageCompositionSession:{getState:()=>({session:h.session,setSession:(s:any)=>{h.session=s;}})}}));
 vi.mock('@/lib/trpc',()=>({trpc:{useUtils:()=>({storyAgent:{storyImages:{invalidate:h.invalidate},storyMaterialState:{invalidate:h.invalidate},storyGet:{invalidate:h.invalidate}},bookMedia:{compositionHistory:{invalidate:h.invalidate}}}),bookMedia:{composition:{useQuery:()=>h.query},generateComposition:{useMutation:()=>({mutateAsync:h.generate})},refreshComposition:{useMutation:()=>({mutateAsync:h.refresh,isPending:false})}}}}));
 import { BookImageCompositionChat } from './BookImageCompositionChat';
+import { recordBookProductionTurn } from './bookProductionChat';
+vi.mock('./bookProductionChat',()=>({recordBookProductionTurn:vi.fn()}));
 const handle={current:null as any};
 function nodes(node:any):any[]{return !node||typeof node!=='object'?[]:Array.isArray(node)?node.flatMap(nodes):[node,...nodes(node.props?.children)];}
 function draw(){h.s=h.r=h.e=0;h.queue=[];const tree=BookImageCompositionChat({session:h.session,handle});h.queue.forEach(f=>f());return nodes(tree);}
@@ -26,6 +28,54 @@ it('only submits on the single confirmation, bringing the selected sources and l
 it('restores accepted work and polls instead of generating again',async()=>{
   h.query.data=task();draw();draw();expect(handle.current.submit('改红')).toBe(false);h.refresh.mockResolvedValue(task());
   await vi.advanceTimersByTimeAsync(6000);expect(h.refresh).toHaveBeenCalledOnce();expect(h.generate).not.toHaveBeenCalled();
+});
+it('records the exact revision and a failed preflight in the conversation without ordering',async()=>{
+  draw();handle.current.submit('只调整杯子的颜色');
+  expect(recordBookProductionTurn).toHaveBeenCalledWith(1,'只调整杯子的颜色',expect.stringContaining('等你确认'));
+  h.session.prepare.mockRejectedValueOnce(Error('原素材已变化'));
+  draw().find(n=>n.type==='button'&&String(n.props.children).startsWith('确认生成')).props.onClick();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(recordBookProductionTurn).toHaveBeenLastCalledWith(1,'确认生成书稿图像 V1',expect.stringMatching(/未发出[\s\S]*只调整杯子的颜色[\s\S]*原素材已变化/));
+  expect(h.generate).not.toHaveBeenCalled();
+});
+
+it('opens a fresh proposal from a legacy single-image result without inserting that result',()=>{
+  h.session.sources=h.session.sources.slice(0,1);
+  h.session.articleContext=[{id:'body',text:'她举起杯子，突然笑了。'}];
+  h.session.instruction='';
+  h.query.data={...task('succeeded'),composition:{...task().composition,instructions:[]}};
+  draw();const tree=draw();
+  expect(tree.some(n=>n.type==='button' && String(n.props.children).startsWith('确认生成'))).toBe(true);
+  expect(h.session.insert).not.toHaveBeenCalled();
+});
+it('lets a failed MJ round switch to GPT and back without a new chat instruction',async()=>{
+  h.session.instruction='';
+  h.query.data={...task('failed'),provider:'midjourney',error:'The Prompt image has not passed the review'};
+  draw();
+  let tree=draw();
+  expect(tree.find(n=>n.props.role==='alert').props.children).toContain('参考图未通过');
+  expect(tree.some(n=>n.type==='button' && String(n.props.children).startsWith('重新生成'))).toBe(true);
+  for(const provider of ['gpt-image','midjourney']){
+    tree.find(n=>n.type==='select').props.onChange({target:{value:provider}});
+    tree=draw();expect(tree.find(n=>n.type==='select').props.value).toBe(provider);
+    expect(h.generate).not.toHaveBeenCalled();
+  }
+  tree.find(n=>n.type==='button'&&String(n.props.children).startsWith('确认生成')).props.onClick();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.generate.mock.calls[0][0]).toMatchObject({provider:'midjourney',previousTaskId:'task1',instruction:''});
+});
+it('requotes a Midjourney proposal before its single explicit confirmation',async()=>{
+  const confirm=(tree:any[])=>tree.find(n=>n.type==='button'&&String(n.props.children).startsWith('确认生成'));
+  const tree=draw();
+  const select=tree.find(n=>n.type==='select');
+  expect(select.props.value).toBe('gpt-image');
+  select.props.onChange({target:{value:'midjourney'}});
+  const next=draw();
+  expect(confirm(next).props.children).not.toBe(confirm(tree).props.children);
+  expect(h.generate).not.toHaveBeenCalled();
+  confirm(next).props.onClick();confirm(next).props.onClick();await vi.advanceTimersByTimeAsync(0);
+  expect(h.generate).toHaveBeenCalledOnce();
+  expect(h.generate.mock.calls[0][0]).toMatchObject({provider:'midjourney',estimatedCny:0.68,accepted:true});
 });
 it('does not submit when the editor session changes during preparation',async()=>{
   let release!:()=>void;h.session.prepare.mockReturnValue(new Promise<void>(r=>release=r));

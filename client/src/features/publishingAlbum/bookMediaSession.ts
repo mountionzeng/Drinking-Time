@@ -28,15 +28,19 @@ export type BookMediaSession = {
   shotNo?: number;
   imageUrl: string;
   motionPrompt?: string;
+  candidateImageId?: number;
+  renderConfirmedCut?: boolean;
   durationSec?: number;
   startShotVideo?(): void;
   addPicturePlan?(descriptions: string[], mode: "split" | "append"): Promise<void>;
-  prepare(): Promise<void>;
-  replace(
+  prepare?(): Promise<void>;
+  replace?(
     sourceUrl: string,
-    result: { imageUrl?: string; videoUrl?: string; cropped?: boolean }
+    result: { imageUrl?: string; videoUrl?: string; cropped?: boolean },
+    options?: { onlyThisPlacement: true }
   ): Promise<boolean>;
 };
+export const confirmedBookCutToken = (fingerprint: string) => "book-cut:" + fingerprint;
 export const useBookMediaSession = create<{
   session: BookMediaSession | null;
   setSession(session: BookMediaSession | null): void;

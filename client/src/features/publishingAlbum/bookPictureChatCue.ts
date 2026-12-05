@@ -2,7 +2,7 @@ import {
   bookBlockNumbers,
   chineseBookNumber,
 } from "@shared/bookBlockNumbering";
-import { bookPictureSlots } from "@shared/bookShotActions";
+import { bookPictureAddRequest, bookPictureSlots, bookPictureSplitRequest, maxExtraBookPictures } from "@shared/bookShotActions";
 import { writingModuleTexts } from "@shared/bookWritingStyle";
 import { selectionContentFingerprint } from "@shared/selectionContext";
 import type { ManuscriptContent } from "@shared/bookWorkflow";
@@ -15,13 +15,14 @@ type Chapter = {
     "body" | "writingStyle" | "shotTextOrigin"
   >;
 };
-type Request = { shot?: string; picture?: string; description?: string };
+type Request = { shot?: string; picture?: string; description?: string; extraPictures?: number };
 export type BookShotPictureTarget = Request & {
   storyId: number;
   accountId: number;
   action: string;
   basis?: string;
   origin?: string;
+  focusedCue?: {chapterId: number; moduleId: string};
 };
 const number = "([0-9一二两三四五六七八九十百零]+)";
 const shotAndPicture = new RegExp(
@@ -37,6 +38,8 @@ export const matchesBookOrdinal = (requested: string, n: number) =>
   chineseBookNumber(n) === requested.replace("两", "二");
 
 export function pictureChatRequest(text: string): Request | undefined {
+  const addition = extraPictureRequest(text);
+  if (addition) return addition;
   const separator = text.search(/[：:]/u);
   const head = separator < 0 ? text : text.slice(0, separator);
   const description = separator < 0 ? "" : text.slice(separator + 1).trim();
@@ -69,6 +72,27 @@ export function pictureChatRequest(text: string): Request | undefined {
       picture: target[2],
       description: description || undefined,
     };
+}
+
+function extraPictureRequest(text: string): Request | undefined {
+  if (/(?:不要|不用|不需要|无需|不想|别|取消|暂缓).{0,8}(?:加|补|配|拆|分成)|(?:参考图|候选)/u.test(text)) return;
+  // Leave existing commands with authored captions to the manuscript editor.
+  if (bookPictureAddRequest(text)?.description || bookPictureSplitRequest(text)?.some(Boolean)) return;
+  const add = /(?:增加|添加|加|补充|补|多配|配上|配(?=\s*[0-9一两二三四五六七八九几])|多放)\s*([0-9零一两二三四五六七八九十百]+|几|多)?\s*[张幅]?\s*(?:图片|图像|插图|画面|图)(?:数量)?(?=$|[\s，。；！？、：:,;!?]|吧|吗|就|来|以便)/u.exec(text.trim());
+  const split = /(?:拆成|拆为|分成|分为)\s*([0-9零一两二三四五六七八九十百]+|几|多)\s*[张幅](?:图片|插图|画面|图)?/u.exec(text);
+  const insufficient = /一张图.{0,10}(?:(?:讲|说|交代|表现|画)不(?:清|完|下)|(?:没办法|不能|无法).{0,12}(?:交代|讲|说|表现))/u.test(text);
+  if (!add && !split && !insufficient) return;
+  const quantity = (add ?? split)?.[1];
+  let extraPictures = 0;
+  if (quantity && !["几","多"].includes(quantity)) {
+    const n = /^\d+$/u.test(quantity) ? Number(quantity) :
+      Array.from({length:100}, (_,i)=>i+1).find(i=>matchesBookOrdinal(quantity,i)) ?? Infinity;
+    extraPictures = add ? n : n - 1;
+    if (extraPictures <= 0) return;
+  }
+  const shot = new RegExp("第?\\s*"+number+"\\s*镜","u").exec(text)?.[1];
+  const picture = new RegExp("第\\s*"+number+"\\s*[张幅]","u").exec(text)?.[1];
+  return {shot, picture, extraPictures};
 }
 
 // The prompt stays in the original user turn. Only the current edition and shot selection travel in the receipt ID.
@@ -104,11 +128,13 @@ export function pictureChatAnswer(
   const first = messages.find(
     row => row.role === "user" && row.id === "book-production:" + origin
   );
+  const original = first && pictureChatRequest(first.content);
   return {
     ...target,
     basis,
     origin,
-    description: first && pictureChatRequest(first.content)?.description,
+    description: original?.description,
+    extraPictures: original?.extraPictures,
   };
 }
 
@@ -159,16 +185,24 @@ export function resolvePictureChat(
   if (request.basis && request.basis !== basis)
     return { reply: "分镜已切换或修改，请重新指定要制作的镜头。" };
   if (!shots.length) return { reply: "这份分镜还没有镜头。" };
-  const { shot: shotNumber, picture: pictureNumber } = request;
+  if (request.extraPictures !== undefined && request.extraPictures > maxExtraBookPictures)
+    return { reply: "每次可以增加 1 到 8 张图，请指定这次要补几张。" };
+  const cue = request.extraPictures !== undefined && !request.basis ? request.focusedCue : undefined;
+  const focus = cue && shots.find(s => s.chapterId === cue.chapterId &&
+      (!request.shot || matchesBookOrdinal(request.shot,s.number)) &&
+      s.rows.some(row=>row.id===cue.moduleId && row.parentId===s.row.id));
+  const focusedSlot = focus && bookPictureSlots(focus.rows,focus.row.id).find(p=>p.moduleId===cue?.moduleId);
+  const shotNumber = request.shot ?? (focus && focusedSlot ? String(focus.number) : undefined);
+  const pictureNumber = request.picture ?? (focusedSlot ? String(focusedSlot.number) : undefined);
   const candidates = shotNumber
     ? shots.filter(s => matchesBookOrdinal(shotNumber, s.number))
     : shots;
-  if (!request.shot && candidates.length > 1)
+  if (!shotNumber && candidates.length > 1)
     return {
       basis,
       pick: 0,
       reply:
-        "想先做第几镜的图？也可以直接回复「第几镜第几张」。\n" +
+        (request.extraPictures !== undefined ? "想给哪一镜的文字增加配图？" : "想先做第几镜的图？") + "也可以直接回复「第几镜第几张」。\n" +
         shots
           .map(s => "第 " + s.number + " 镜 · " + s.row.text.split("\n")[0])
           .join("\n"),
@@ -177,20 +211,20 @@ export function resolvePictureChat(
     return { basis, pick:0, reply: "这份分镜里找不到对应的镜头，请重新说一次镜号。" };
   const shot = candidates[0];
   const slots = bookPictureSlots(shot.rows, shot.row.id);
-  if (!request.picture && slots.length > 1)
+  if (!pictureNumber && slots.length > 1)
     return {
       basis,
       pick: shot.number,
       reply:
         "第 " +
         shot.number +
-        " 镜想先做哪张？\n" +
+        (request.extraPictures !== undefined ? " 镜，想给哪一段增加配图？\n" : " 镜想先做哪张？\n") +
         slots.map(p => "第 " + p.number + " 张 · " + p.prompt).join("\n"),
     };
   const pictures = pictureNumber
     ? slots.filter(p => matchesBookOrdinal(pictureNumber, p.number))
     : slots;
-  if (request.picture && pictures.length !== 1)
+  if (pictureNumber && pictures.length !== 1)
     return {
       basis,
       pick: shot.number,

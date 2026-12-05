@@ -22,6 +22,34 @@ function deferred() {
 }
 
 describe("desktop sequential chat", () => {
+  it("sends a queued book frame request and its explicit order supplement as one turn", async () => {
+    const queue = new DesktopChatQueue("a", storage());
+    queue.enqueue("第一帧是01镜的最后一帧", undefined, "book");
+    queue.enqueue("你从新拍一下顺序", undefined, "book");
+    const run = vi.fn(async () => true);
+    expect(queue.snapshot().items).toHaveLength(1);
+    await queue.drain(run, () => true);
+    expect(run).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({text:"第一帧是01镜的最后一帧\n补充要求：你从新拍一下顺序"}));
+  });
+  it("preserves an in-flight request and combines its interrupted follow-up only on explicit action", async () => {
+    const queue = new DesktopChatQueue("a", storage());
+    const first = deferred();
+    const run = vi.fn(() => first.promise);
+    queue.enqueue("第一帧是01镜的最后一帧", undefined, "book");
+    const pending = queue.drain(run, () => true);
+    queue.enqueue("重新排一下顺序", undefined, "book");
+    expect(queue.snapshot().items[0].text).toBe("第一帧是01镜的最后一帧");
+    first.resolve(false);
+    await pending;
+    const second = queue.snapshot().items[1];
+    expect(queue.canMerge(second.id)).toBe(true);
+    expect(queue.mergeWithPrevious(second.id)).toBe(true);
+    expect(queue.snapshot()).toMatchObject({paused:true,items:[
+      {status:"queued",text:"第一帧是01镜的最后一帧\n补充要求：重新排一下顺序"},
+    ]});
+    expect(run).toHaveBeenCalledOnce();
+  });
   it("freezes the module, crop and visual preview per send and restores that snapshot after reload", () => {
     const saved = storage();
     const queue = new DesktopChatQueue("a", saved);
@@ -278,4 +306,34 @@ it("retains the exact selected image and provider while another task is thinking
   const restored = new DesktopChatQueue("revision", saved).snapshot();
   expect(restored.items[0]).toMatchObject({ selection: { imageId: 20, stableShotId: "s1" }, imageProvider: "gpt-image" });
   expect(restored.paused).toBe(true);
+});
+
+it("removes only an older unsent supplement covered by a confirmed same-scope turn", () => {
+  const saved = storage();
+  const name = "recovered";
+  const text = "你从新拍一下顺序";
+  const base = {text,createdAt:10,status:"queued",workspaceContext:"book",writingContext:{draft:"稿",scope:"chapter",cursor:0}};
+  saved.setItem(name,JSON.stringify([
+    {...base,id:"covered"},
+    {...base,id:"other-chapter",writingContext:{...base.writingContext,scope:"other"}},
+    {...base,id:"later",createdAt:30},
+    {...base,id:"unconfirmed",status:"failed"},
+    {...base,id:"ordinary",text:"换个标题"},
+  ]));
+  const queue = new DesktopChatQueue(name,saved);
+  queue.clearCompletedVideoSupplements([{text,timestamp:20}],"chapter");
+  const restored = new DesktopChatQueue(name,saved).snapshot();
+  expect(restored.paused).toBe(true);
+  expect(restored.items.map(item => item.id)).toEqual(["other-chapter","later","unconfirmed","ordinary"]);
+});
+
+it("continues an active queue when an unsent item is removed", async () => {
+  const queue = new DesktopChatQueue("active",storage());
+  queue.enqueue("one");
+  queue.enqueue("two");
+  queue.takeBack(queue.snapshot().items[0].id);
+  const run = vi.fn(async () => true);
+  await queue.drain(run,() => true);
+  expect(run.mock.calls).toHaveLength(1);
+  expect(queue.snapshot()).toEqual({items:[],paused:false});
 });

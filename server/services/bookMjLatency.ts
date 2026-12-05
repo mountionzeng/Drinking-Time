@@ -147,8 +147,8 @@ export class BookMjLatency {
     this.pending.delete(id);
     this.dropFollow(id);
     if (
-      now - job.acceptedAt >= slowMs &&
-      now - job.acceptedAt < slowMs + cooldownMs
+      result.errorCode === "upstream_timeout" ||
+      (now - job.acceptedAt >= slowMs && now - job.acceptedAt < slowMs + cooldownMs)
     )
       this.congested(job.gateway, now);
     else this.persist();

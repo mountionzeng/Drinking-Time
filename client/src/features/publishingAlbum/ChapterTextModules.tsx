@@ -3,7 +3,7 @@ import { BookPageOrImage, BookPageCatalog } from "./BookPageExcerpt";
 import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
 import { MediaPlayer } from "@/components/ui/media-player";
 import { useBookModuleActions } from "./bookModuleActions";
-import { compositionSources } from '@shared/bookImageComposition';
+import { compositionSources, compositionArticleContext, illustrationContext, illustrationParagraphs } from '@shared/bookImageComposition';
 import { gatherBookMaterials, useBookImageCompositionSession } from './bookImageCompositionSession';
 import { toast } from 'sonner';
 import { BookVideoStartButton } from "@/features/bookVideo/BookVideoStartButton";
@@ -14,8 +14,12 @@ import { BookModuleConvert, type ModuleConversion } from "./BookModuleConvert";
 import { readBookAudio } from "@shared/bookAudioBlock";
 import { BookMusicInsert } from "./BookMusicInsert";
 import { normalizeWritingColumns } from '@shared/bookWritingStyle';
-import { focusBookPictureChat, referenceBookPictureForEdit, useBookMediaSession } from "./bookMediaSession";
-import type { BookPictureChatSource } from "./BookFrameChip";
+import { confirmedBookCutToken, focusBookPictureChat, referenceBookPictureForEdit, useBookMediaSession } from "./bookMediaSession";
+import { trpc } from "@/lib/trpc";
+import { BookFrameCatalog, type BookPictureChatSource } from "./BookFrameChip";
+import { shotVideoCandidateFrames } from "./bookVideoFrames";
+import { bookVideoShotId } from "@shared/warehouseVideoSequence";
+import { BookShotJoinPreview, type ShotJoinPreview } from "./BookShotJoinPreview";
 import { bookBlockNumbers, chineseBookNumber } from "@shared/bookBlockNumbering";
 import { storySpineStore } from "@/features/storyAgent/spine/storySpine";
 import type { BookWritingStyle } from '@shared/bookWritingStyle';
@@ -23,7 +27,7 @@ import { blockAncestors, writingStyleOf, restoreStyledBlocks } from './chapterBl
 import type { BookShotEditTarget } from "./BookShotDocument";
 import { BookInlineImage } from "./BookImageCrop";
 import { bookImageUrl, bookImageText, readBookImage } from "@shared/bookImageBlock";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode } from 'react';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode } from 'react';
 import { type TextPosition } from './moduleTextEditing';
 import { writingBlockOffset, writingBlockPosition, splitWritingBlock, insertBlockText, blockBody, mergeWritingBlocks, restoreWritingBlocks, newWritingBlock, blockSubtreeEnd, isHeading, type WritingBlock } from './chapterBlockTree';
 import { BookBlockCanvas } from './BookBlockCanvas';
@@ -51,14 +55,16 @@ import { continuesShotHeading, insertShotPictureFields, shotParagraphs } from ".
 import { readShotField } from "@shared/bookShotFormat";
 import { ShotSubtitlePreview } from "./ShotSubtitlePreview";
 import { openReading, selectedBookVersion, selectedReading } from "../publishingDraft/readingTrialSelection";
+import { useBookPictureFocus } from "./bookPictureNavigation";
 import { selectionContentFingerprint } from "@shared/selectionContext";
 import { askProductionQuestion, bookActionReceipt, clearProductionQuestion, recordBookProductionTurn, videoFrameOrdinal } from "./bookProductionChat";
 import { answeredSeconds, productionTurnHint, productionLabels, readProductionSeconds } from "@shared/bookShotProduction";
 import { motionTextPrefix, readMotionDraft } from "./bookShotMotion";
-import { bookPictureSlots, numberedBookPictureSources, requestsSilentTrack, shotActionHeading, shotOutputLabels, shotOutputSource, type ShotOutput } from "@shared/bookShotActions";
+import { bookPictureCoverage, bookPictureSlots, numberedBookPictureSources, requestsSilentTrack, shotActionHeading, shotOutputLabels, shotOutputSource, type ShotOutput } from "@shared/bookShotActions";
 
 import { matchesPictureScene, revisePictureDescription, type PictureSelection } from "./savedPictureSource";
 import { ShotCueButton } from "./ShotCueButton";
+import { BookStoryboardTable } from "./BookStoryboardTable";
 import { BookConfirmedShotVideoForShot } from "./BookConfirmedShotVideo";
 import { shotCueSourceKey } from "./savedShotCue";
 
@@ -68,8 +74,10 @@ function readEditorShots(blocks: WritingBlock[], chapterId: number, showScenes?:
     body: blockBody(blocks), writingStyle: writingStyleOf(blocks),
   } }, showScenes, preceding).shots;
 }
-export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, onShotFocused, reviewMedia, precedingShots, footerActions, importedChapterIds, prepareMedia, writingStyle, onFormattedChange, imageInsert, value, onChange, disabled, selection, formatScope, contextSource, onContextChange, comparison }: {
+type ChapterTextModulesProps = {
   storyboard?:boolean;
+  manuscriptKind?: import('@shared/bookWorkflow').ManuscriptKind;
+  table?:boolean;
   showScenes?: boolean;
   reviewMedia?: boolean;
   shotTarget?: BookShotEditTarget | null; onShotFocused?(): void;
@@ -85,7 +93,18 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
   selection: MutableRefObject<TextPosition | null>; formatScope?: string;
   contextSource?: { storyId: number; scope: string; chapterId: string };
   onContextChange?(context: LayoutModuleContext | null): void;
-}) {
+};
+
+export function ChapterTextModules(props: ChapterTextModulesProps) {
+  return props.contextSource ? <ConnectedChapterTextModules {...props} /> : <ChapterTextEditor {...props} />;
+}
+
+function ConnectedChapterTextModules(props: ChapterTextModulesProps) {
+  const utils = trpc.useUtils();
+  return <ChapterTextEditor {...props} utils={utils} />;
+}
+
+function ChapterTextEditor({ storyboard=false, manuscriptKind=storyboard?'storyboard':'text', table=false, showScenes, shotTarget, onShotFocused, reviewMedia, precedingShots, footerActions, importedChapterIds, prepareMedia, writingStyle, onFormattedChange, imageInsert, value, onChange, disabled, selection, formatScope, contextSource, onContextChange, comparison , utils }: ChapterTextModulesProps & { utils?: ReturnType<typeof trpc.useUtils> }) {
   const _ui = useDesktopUiText();
   const sentenceReview = useBookSentenceReview(contextSource);
   const changes = useMemo(() => comparison ? textChanges(comparison.body, value) : [], [comparison?.body, value]);
@@ -122,17 +141,21 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
     if (!writingStyle && onFormattedChange && blockBody(blocks) === value)
       onFormattedChange(value, writingStyleOf(blocks));
   }, [writingStyle, value, blocks, onFormattedChange]);
-  const [conversion,setConversion]=useState<(ModuleConversion & { fromSavedVersion?: boolean }) | null>(null);
+  const [conversion,setConversion]=useState<(ModuleConversion & { fromSavedVersion?: boolean; edition?: {version:string;reading:string} }) | null>(null);
   // Reset the old chapter before a pending cue opens its dialog in the new chapter.
   useLayoutEffect(()=>setConversion(null),[formatScope]);
-  const motion = useRef<{id: string; prompt: string; durationSec: number} | null>(null);
+  const motion = useRef<{id: string; prompt: string; durationSec: number; renderConfirmedCut: boolean} | null>(null);
   const [editingHeading, setEditingHeading] = useState<string | null>(null);
   const pendingMotion = useRef(0);
   const [captions,setCaptions] = useState<{moduleId:string; title:string; text:string; heading:string; seconds:number}|null>(null);
   const questionOwner = useRef<string | null>(null);
+  const frameCatalog = useContext(BookFrameCatalog);
+  const [joinPreview, setJoinPreview] = useState<ShotJoinPreview>();
+  const currentFrameCatalog = useRef(frameCatalog);
+  currentFrameCatalog.current = frameCatalog;
   useEffect(() => () => clearProductionQuestion(formatScope), [formatScope]);
   const shotSeconds = (rows: WritingBlock[], id: string) => readProductionSeconds(rows.filter(b=>b.parentId===id).map(b=>b.text));
-  async function prepareShotVideo(shotId:string, prompt:string, durationSec:number, image:Pick<WritingBlock,"id"|"text">) {
+  async function prepareShotVideo(shotId:string, prompt:string, durationSec:number, image:Pick<WritingBlock,"id"|"text">, renderConfirmedCut = false) {
     const scope = mountedScope.current, request = ++pendingMotion.current;
     const latest = mediaLatest.current;
     if (!scope || latest.disabled || !latest.prepareMedia) return;
@@ -144,7 +167,7 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
         shotSeconds(current,shotId) !== durationSec || !current.some(b=>b.id===image.id && b.text===image.text) ||
         !blockAncestors(current,image.id).includes(shotId))
       throw Error("本镜已变化，请重新选择。");
-    motion.current={id:image.id,prompt,durationSec}; setSelectedModuleIds([]); setActiveId(image.id); setMediaSelection(n=>n+1);
+    motion.current={id:image.id,prompt,durationSec,renderConfirmedCut}; setSelectedModuleIds([]); setActiveId(image.id); setMediaSelection(n=>n+1);
     return true;
   }
   function videoFrameKey(rows: WritingBlock[], shotIndex: number) {
@@ -153,24 +176,82 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
       selectedReading(accountId, activeStoryId), activeStoryId && selectedBookVersion(accountId, activeStoryId),
       shotCueSourceKey(rows, shotIndex, "video")]));
   }
-  async function selectVideoFrame(shotNo: number, sourceKey: string, ordinal: string) {
+  function previousShotVideo(rows: WritingBlock[], shotIndex: number) {
+    const previous = rows.slice(0, shotIndex).findLast(row => row.format === "shot");
+    return previous && currentFrameCatalog.current.find(row =>
+      row.chapterId === Number(contextSource?.chapterId) && row.moduleId === previous.id)?.confirmedVideo;
+  }
+  async function selectVideoFrame(shotNo: number, sourceKey: string, ordinal: string, join?: Pick<ShotJoinPreview, "takeId" | "endSec">) {
     const rows = mediaLatest.current.blocks;
     const numbers = bookBlockNumbers(writingStyleOf(rows), precedingShots);
     const index = rows.findIndex(row => row.format === "shot" && numbers.get(row.id)?.shotNumber === shotNo);
     if (index < 0 || videoFrameKey(rows, index) !== sourceKey) return "本镜内容已变化，请重新点视频标签选择起始图。";
     const shot = rows[index];
     const frames = shotOutputSource(rows, index, "video")?.images ?? [];
+    if (ordinal === "join") {
+      const video = previousShotVideo(rows, index);
+      const opening = frames[0] && bookImageUrl(frames[0].text);
+      if (!video?.endSec || !opening) return "上一镜的确认视频或本镜开场图已变化，请重新点视频标签。";
+      setJoinPreview({ shotNo, takeId: video.takeId, endSec: Number(video.endSec.toFixed(3)), tailUrl: `/api/video-frames/${video.takeId}?atSec=${video.endSec.toFixed(3)}&before=1`, opening, sourceKey });
+      return "已打开上一镜实际尾帧到本镜第一张的叠化预览。看完可以继续准备本镜视频。";
+    }
+    if (join) {
+      const video = previousShotVideo(rows,index);
+      if (video?.takeId !== join.takeId || Number(video?.endSec?.toFixed(3)) !== join.endSec)
+        return "上一镜确认视频已变化，请重新选择。";
+    }
     const frameIndex = frames.findIndex((_, i) => Number(ordinal) === i + 1 || ordinal === chineseBookNumber(i + 1));
     if (frameIndex < 0) return;
     const prompt = readMotionDraft(rows, shot.id).values.map(value => value.trim()).filter(Boolean).join("\n\n");
     const seconds = shotSeconds(rows, shot.id);
-    if (!seconds || !await prepareShotVideo(shot.id, prompt, seconds, frames[frameIndex])) return "本镜已切换，请重新选择。";
-    return `第 ${String(shotNo).padStart(2, "0")} 镜已选第 ${frameIndex + 1} 张作起始画面，请核对视频报价。`;
+    const frame = frames[frameIndex];
+    if (!utils || !contextSource || !seconds || (!join && !await prepareShotVideo(shot.id, prompt, seconds, frame, true))) return "本镜已切换，请重新选择。";
+    const target = {storyId:contextSource.storyId, chapterId:Number(contextSource.chapterId), moduleId:frame.id};
+    const stillCurrent = () => {
+      const latest = mediaLatest.current;
+      const owner = latest.blocks.findIndex(row => row.id === shot.id);
+      return mountedScope.current === contextSource.scope && !latest.disabled &&
+        owner >= 0 && videoFrameKey(latest.blocks,owner) === sourceKey;
+    };
+    const label = `第 ${String(shotNo).padStart(2, "0")} 镜`;
+    if (join) {
+      await mediaLatest.current.prepareMedia?.();
+      if (!stillCurrent()) return "本镜已变化，请重新选择。";
+    }
+    const quote = await utils.bookMedia.resolve.fetch({...target,durationSec:seconds,videoPrompt:prompt},{staleTime:0});
+    if (!stillCurrent()) return "本镜已变化，请重新选择。";
+    if (!quote.image || quote.image.url !== bookImageUrl(frame.text)) return label + "的起始图已变化，请重新选择。";
+    if (quote.videoIssue) return label + " · " + quote.videoIssue;
+    const fingerprint = quote.videoQuoteFingerprint;
+    if (!quote.videoCutPreview || quote.videoCost !== 0 || quote.videoDurationSec !== seconds || !fingerprint)
+      return join ? `${label}还缺明确的片内切点和完整时长。可以在书稿补上「第几秒切到第二张」，再发这条要求。`
+        : `${label}已选第 ${frameIndex + 1} 张作起始画面。涉及费用时，请在视频卡片确认后生成。`;
+    const takeQuery = {...target,imageId:quote.image.id,pictureCutQuote:fingerprint};
+    const readyReceipt = (takeId: number) => join
+      ? `${label}的衔接渲染计划 · 预览 #${takeId} · 上一镜 #${join.takeId} · ${join.endSec} 秒`
+      : `${label}的切换预览 #${takeId} 已可播放。`;
+    const existing = await utils.bookMedia.latestVideo.fetch(takeQuery,{staleTime:0});
+    if (!stillCurrent()) return "本镜已变化，请重新选择。";
+    if (existing?.status === "available" && existing.videoUrl) return readyReceipt(existing.id);
+    if (existing?.status === "processing") return `${label}正在本地渲染，可在视频卡片查看进度。`;
+    if (existing?.status === "failed") return `${label}上次本地渲染失败，可在视频卡片重试。`;
+    const reply = await utils.client.bookMedia.video.mutate({
+      ...target,imageId:quote.image.id,prompt,durationSec:seconds,quoteFingerprint:fingerprint,
+      pictureCutPreview:true,estimatedCny:0,operationToken:confirmedBookCutToken(fingerprint),
+    });
+    if ("take" in reply && reply.take) utils.bookMedia.latestVideo.setData(takeQuery,reply.take);
+    if (reply.status !== "ok") return `${label}本地渲染失败。${reply.error}`;
+    void utils.bookMedia.latestVideo.invalidate({...target,imageId:quote.image.id,localCutHistory:true});
+    void utils.storyAgent.storyVideoAssets.invalidate({storyId:target.storyId});
+    void utils.storyAgent.storyMaterialState.invalidate({storyId:target.storyId});
+    return reply.take.videoUrl ? (join ? readyReceipt(reply.take.id) : `${label}已渲染完成。可播放切换预览 #${reply.take.id}，确认后再放回书稿。`)
+      : `${label}正在本地渲染，可在视频卡片查看进度。`;
   }
-  function produceShot(index:number,kind:ShotOutput,selectedImage?:string,fromSavedVersion=false,chatAction?:string,initialDescription?:string) {
+  async function produceShot(index:number,kind:ShotOutput,selectedImage?:string,fromSavedVersion=false,chatAction?:string,initialDescription?:string,extraPictures?:number) {
     const rows = mediaLatest.current.blocks;
     const source=shotOutputSource(rows,index,kind,kind === "image");
     if(!source || !contextSource || disabled || comparison)return;
+    const request = ++pendingMotion.current;
     clearProductionQuestion(formatScope);
     questionOwner.current = source.owner.id;
     const {id:ownerId} = source.owner;
@@ -178,17 +259,19 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
     const shotNo = bookBlockNumbers(writingStyleOf(rows),precedingShots).get(ownerId)?.shotNumber ?? 1;
     const title = "第 " + String(shotNo).padStart(2,"0") + " 镜";
     const reading = selectedReading(spine.accountId,storyId);
+    const version = selectedBookVersion(spine.accountId,storyId);
     const sameScope = () => {
       const now = storySpineStore.getState();
       return mountedScope.current===scope && !mediaLatest.current.disabled && now.activeStoryId===storyId &&
-        now.accountId===spine.accountId && now.storyScopeEpoch===spine.storyScopeEpoch && selectedReading(now.accountId,storyId)===reading;
+        now.accountId===spine.accountId && now.storyScopeEpoch===spine.storyScopeEpoch && selectedReading(now.accountId,storyId)===reading &&
+        selectedBookVersion(now.accountId,storyId)===version;
     };
     const fingerprint = (items:WritingBlock[])=>JSON.stringify(items.filter(b=>b.id===ownerId || b.parentId===ownerId).map(b=>[b.id,b.text,b.videoRole]));
     const original = fingerprint(rows);
     const current = () => sameScope() && fingerprint(mediaLatest.current.blocks)===original;
-    const ask = (prompt:string, answer:(text:string)=>Promise<string>, frame?: {shotNo:number;sourceKey:string})=>{
+    const ask = (prompt:string, answer:(text:string)=>Promise<string>, frame?: {shotNo:number;sourceKey:string;choices?:"join"|"stills"})=>{
       askProductionQuestion({storyId,scope:formatScope ?? scope,current,answer,frame},title+" · "+prompt,chatAction ?? "制作"+title+"的"+(kind==="sfx"||kind==="subtitle"?shotOutputLabels[kind].name:productionLabels[kind]));
-      window.dispatchEvent(new CustomEvent("dt:open-creation-chat",{detail:{focusComposer:true,preserveSelection:true}}));
+      window.dispatchEvent(new CustomEvent("dt:open-creation-chat",{detail:{focusComposer:true,preserveSelection:true,followLatest:true}}));
     };
     const appendCue = async(label:string,value:string)=>{
       if (!current()) throw Error("本镜内容已变化，请重新点选。");
@@ -224,17 +307,80 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
       if (!prompt) {collect("video","这段视频里，主体或镜头要怎样动？也可以说「固定机位」。");return;}
       const seconds=shotSeconds(rows,ownerId);
       if (seconds===undefined) { collect("duration","这段视频总共几秒？当前可制作 1–10 秒。");return; }
-      if (!Number.isInteger(seconds) || seconds<1 || seconds>10) {toast.info("当前只支持 1–10 整秒，请在原文调整视频时长。");return;}
       const chosen = selectedImage ?? (bookImageUrl(rows[index].text) ? rows[index].id : undefined);
+      if (!chosen && spine.accountId && (!fromSavedVersion || shotTarget?.currentEditionPictures)) {
+        const chapterId = Number(contextSource.chapterId);
+        const matchesShot = (shot: (typeof frameCatalog)[number]) => shot.chapterId === chapterId && shot.moduleId === ownerId;
+        const stillCurrent = () => current() && request === pendingMotion.current;
+        try {
+          let shot = currentFrameCatalog.current.find(matchesShot);
+          if (utils && !shot && !source.images.length && bookPictureSlots(rows, ownerId).length) {
+            const catalog = await utils.chapters.shotPictures.fetch({storyId,accountId:spine.accountId});
+            if (!stillCurrent()) return;
+            shot = catalog.find(matchesShot);
+          }
+          const frames = shotVideoCandidateFrames(rows, ownerId, shot, table);
+          if (frames && frames.length <= 2) {
+            const missing = frames.find(frame => !frame.displayed);
+            if (missing) {
+              const question = missing.url ? `第 ${missing.number} 张尚未关联到本镜仓库，请核对这张图。`
+                : `第 ${missing.number} 张还缺画面。回复「先做画面」即可准备这张图。`;
+              const choose = async (text:string) => {
+                if (/^(?:先做画面|先出图|生成图片)[。！!]?$/u.test(text))
+                  await produceShot(mediaLatest.current.blocks.findIndex(row => row.id === missing.moduleId), "image");
+                else ask(question,choose);
+                return "";
+              };
+              ask(question,choose);
+              return;
+            }
+            const limit = frames.length === 2 ? 16 : 10;
+            const min = frames.length;
+            if (!Number.isInteger(seconds) || seconds < min || seconds > limit) {
+              toast.info(`请在书稿把本镜时长设为 ${min}–${limit} 整秒。`);
+              return;
+            }
+            await mediaLatest.current.prepareMedia?.();
+            const target = await bookVideoShotId(chapterId, ownerId);
+            if (!stillCurrent()) return;
+            const action = chatAction ?? "制作" + title + "的视频";
+            const first = frames[0].displayed!;
+            const second = frames[1]?.displayed;
+            useBookImageCompositionSession.getState().setSession(null);
+            if (second) {
+              useBookMediaSession.getState().setSession(null);
+              recordBookProductionTurn(storyId, action, `${title}用 #${first.id} 开场，切到 #${second.id}。请核对两段动作和报价。`,
+                () => `book-selected-video:${first.id}:${second.id}:${target}:${crypto.randomUUID()}`);
+            } else {
+              useBookMediaSession.getState().setSession({key:"candidate-video:"+first.id, accountId:spine.accountId,
+                epoch:spine.storyScopeEpoch, storyId, chapterId, moduleId:frames[0].moduleId, shotNo,
+                candidateImageId:first.id, imageUrl:first.url, durationSec:seconds, motionPrompt:prompt});
+              recordBookProductionTurn(storyId, action, `${title}已用图片 #${first.id} 准备 ${seconds} 秒视频，请核对运镜和报价。`);
+            }
+            window.dispatchEvent(new CustomEvent("dt:open-creation-chat",{detail:{storyId,focusComposer:true,preserveSelection:true,followLatest:true}}));
+            return;
+          }
+        } catch (error) {
+          if (stillCurrent()) toast.error(error instanceof Error ? error.message : "暂时无法读取本镜画面，请再试一次。");
+          return;
+        }
+      }
+      if (!Number.isInteger(seconds) || seconds<1 || seconds>10) {toast.info("当前只支持 1–10 整秒，请在原文调整视频时长。");return;}
       // An explicitly opened video block may reuse its own poster. The shot picker lists only placed stills.
       const image = chosen ? source.images.find(b=>b.id===chosen) ?? (chosen===rows[index].id && bookImageUrl(rows[index].text) ? rows[index] : undefined)
         : source.images.length===1 ? source.images[0] : undefined;
-      if (!image) {
+      const shotIndex = rows.findIndex(row => row.id === ownerId);
+      const priorVideo = !chosen && source.images.length ? previousShotVideo(rows, shotIndex) : undefined;
+      if (!image || priorVideo?.endSec) {
         const options = source.images;
-        const frame = options.length ? {shotNo, sourceKey:videoFrameKey(rows, rows.findIndex(row => row.id === ownerId))} : undefined;
-        const question=options.length ? "本镜有 "+options.length+" 张图片。按正文顺序，用第几张做起始画面？" : "本镜还缺起始图。回复「先做画面」准备一张，或将已有图片插入本镜。";
+        const choices = priorVideo?.endSec ? "join" : options.length > 1 ? "stills" : undefined;
+        const frame = options.length ? {shotNo, sourceKey:videoFrameKey(rows, shotIndex), choices} as const : undefined;
+        const question = choices === "join"
+          ? "建议先用上一镜已确认视频的尾帧接到本镜第一张，再决定是否直接开场。也可以在下面写你的衔接想法。"
+          : options.length ? "我建议从正文第一张开始，按现有顺序接后面的画面。你也可以改选第二张，或写自己的想法。"
+            : "本镜还缺起始图。回复「先做画面」准备一张，或将已有图片插入本镜。";
         const choose=async(text:string):Promise<string>=>{
-          const ordinal = videoFrameOrdinal(text);
+          const ordinal = text === "join" || text === "1" || text === "2" ? text : videoFrameOrdinal(text);
           if (frame && ordinal) {
             const receipt = await selectVideoFrame(shotNo, frame.sourceKey, ordinal);
             if (receipt) return receipt;
@@ -280,16 +426,21 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
     }
     const parts=source.parts.map(({id,text})=>({id,text}));
     const linkPicture = kind === "image" && storyboard;
-    const slot = linkPicture && bookPictureSlots(rows,ownerId).find(p=>p.partIds.has(parts[0].id));
+    const slots = linkPicture ? bookPictureSlots(rows,ownerId) : [];
+    const slot = slots.find(p=>p.partIds.has(parts[0].id));
+    if (slot) useBookPictureFocus.setState({at:{chapterId:Number(contextSource.chapterId), moduleId:slot.moduleId, shotId:ownerId,
+      shotNo, number:slot.number, storyId, epoch:spine.storyScopeEpoch, versionId:version, reading}});
     const sceneLink = linkPicture ? (rows === blocks ? shotRelations :
       readEditorShots(rows, Number(contextSource.chapterId), showScenes, precedingShots)).find(s => s.moduleId === ownerId)?.link : undefined;
     if (chatAction && sameScope()) {
-      recordBookProductionTurn(storyId, chatAction, title + (slot ? "第 "+slot.number+" 张" : "") + "的画面已打开，可以在渲染窗口核对描述、提示词和参考图。");
+      recordBookProductionTurn(storyId, chatAction, title + (slot ? "第 "+slot.number+" 张" : "") + (extraPictures === undefined
+        ? "的画面已打开，可以在渲染窗口核对描述、提示词和参考图。" : "的原文已定位。可以核对每张补图的描述，确认后写入本镜。"));
     }
     setConversion({
       ...parts[0], kind, selectionId: rows[index].id, prompt: source.prompt, fromSavedVersion,
       pictureFields: source.pictureFields, initialDescription,
-      ...(slot ? {pictureModuleId:slot.moduleId} : {}),
+      ...(slot ? {pictureModuleId:slot.moduleId, nextPicture:Math.max(...slots.map(p=>p.number))+1, extraPictures,
+        sequence:bookPictureCoverage(slots,slot.moduleId), edition:{version,reading}} : {}),
       heading: _ui(shotOutputLabels[kind].name) + (shotActionHeading(source.label)?.detail ?? ""),
       ...(linkPicture ? { shotOwner: ownerId, precedingShots, sceneLink: sceneLink?.reason === "同一场景" ? sceneLink : undefined } : {}),
       ...(parts.length > 1 ? { parts } : {}),
@@ -337,16 +488,16 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
   const mediaLatest = useRef({ blocks, disabled, prepareMedia });
   mediaLatest.current = { blocks, disabled, prepareMedia };
   const commitLatest = useRef(commit); commitLatest.current = commit;
-  function addShotPictureFields(ownerId: string, descriptions: string[], mode: "split" | "append") {
+  function addShotPictureFields(ownerId: string, descriptions: string[], mode: "split" | "append", beats?:WritingBlock["pictureBeat"][]) {
     const { blocks: rows, disabled: blocked } = mediaLatest.current;
     if (blocked) throw new Error("本镜已变化，请重新选择。");
-    const { blocks: next, at, added } = insertShotPictureFields(rows, ownerId, descriptions, mode);
+    const { blocks: next, at, added } = insertShotPictureFields(rows, ownerId, descriptions, mode,beats);
     if (!commitLatest.current(next, writingBlockOffset(next, at) + added[0].text.length, true))
       throw new Error("无法在当前稿件添加画面。");
     return added;
   }
-  async function savePictureFields(scope: string, ownerId: string, descriptions: string[], mode: "split" | "append") {
-    const added = addShotPictureFields(ownerId, descriptions, mode);
+  async function savePictureFields(scope: string, ownerId: string, descriptions: string[], mode: "split" | "append", beats?:WritingBlock["pictureBeat"][]) {
+    const added = addShotPictureFields(ownerId, descriptions, mode,beats);
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     const { blocks: current, prepareMedia: save } = mediaLatest.current;
     if (mountedScope.current !== scope || !added.every(field => current.some(row => row.id === field.id && row.text === field.text)))
@@ -358,15 +509,24 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
   compositionSelection.current = selectedModuleIds.length ? selectedModuleIds : activeId ? [activeId] : [];
   const mountedScope = useRef(contextSource?.scope);
   mountedScope.current = contextSource?.scope;
-  useEffect(() => () => { mountedScope.current = undefined; }, []);
-  async function composeImage(instruction = '', requestedIds?: string[], resumeOnly = false) {
+  useEffect(() => {
+    mountedScope.current = contextSource?.scope;
+    return () => { mountedScope.current = undefined; };
+  }, [contextSource?.scope]);
+  async function composeImage(instruction = '', requestedIds?: string[], resumeOnly = false, openParameters = false) {
     if (!contextSource || !mediaLatest.current.prepareMedia || mediaLatest.current.disabled) throw new Error('请先打开可编辑的文章');
     const scope = contextSource.scope, spine = storySpineStore.getState();
     const sources = compositionSources(mediaLatest.current.blocks, requestedIds ?? compositionSelection.current);
-    const assertSource = () => {
+    const articleContext = compositionArticleContext(mediaLatest.current.blocks, sources);
+    const assertSource = (context?: typeof sources) => {
       const latest = mediaLatest.current, current = storySpineStore.getState();
-      if (mountedScope.current !== scope || latest.disabled || current.accountId !== spine.accountId || current.storyScopeEpoch !== spine.storyScopeEpoch || sources.some(s => latest.blocks.find(b => b.id === s.id)?.text !== s.text))
+      if (mountedScope.current !== scope || current.accountId !== spine.accountId || current.storyScopeEpoch !== spine.storyScopeEpoch)
+        throw new Error('书稿页面已重新打开，请从图像记录接续方案');
+      if (latest.disabled) throw new Error('书稿正在保存，请稍后再确认');
+      if (sources.some(s => latest.blocks.find(b => b.id === s.id)?.text !== s.text))
         throw new Error('文章或所选模块已变化，请重新选择');
+      if (context?.length && JSON.stringify(compositionArticleContext(latest.blocks, sources)) !== JSON.stringify(context))
+        throw new Error('插画对应的正文已变化，请重新打开方案');
     };
     assertSource();
     await mediaLatest.current.prepareMedia();
@@ -376,18 +536,25 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
     useBookVideoSession.getState().setSession(null);
     useBookImageCompositionSession.getState().setSession({
       key: crypto.randomUUID(), scope, accountId: spine.accountId, epoch: spine.storyScopeEpoch,
-      createdAt:Date.now(),resumeOnly,
-      storyId: contextSource.storyId, chapterId: Number(contextSource.chapterId), sources, instruction,
-      prepare: async () => { assertSource(); await mediaLatest.current.prepareMedia!(); assertSource(); },
-      insert: async (url, previousUrl) => {
-        assertSource();
+      createdAt:Date.now(),resumeOnly,openParameters,manuscriptKind,
+      illustration:manuscriptKind==='text' ? illustrationContext(mediaLatest.current.blocks,sources) : undefined,
+      storyId: contextSource.storyId, chapterId: Number(contextSource.chapterId), sources, articleContext, instruction,
+      prepare: async context => { assertSource(context); await mediaLatest.current.prepareMedia!(); assertSource(context); },
+      insert: async (url, previousUrl, context) => {
+        assertSource(context);
         const latest = mediaLatest.current.blocks;
         if (latest.some(b => bookImageUrl(b.text) === url)) return;
         const previousIndex = previousUrl ? latest.findIndex(b => bookImageUrl(b.text) === previousUrl) : -1;
         const anchor = Math.max(...sources.map(source => latest.findIndex(b => b.id === source.id)));
         const at = previousIndex >= 0 ? previousIndex : isHeading(latest[anchor]) ? blockSubtreeEnd(latest, anchor) : anchor + 1;
+        const added = newWritingBlock(bookImageText(url), ['scene','shot'].includes(latest[anchor].format) ? latest[anchor].id : latest[anchor].parentId);
+        if (manuscriptKind==='text' && sources.length===1) {
+          const source = latest[anchor];
+          if (illustrationParagraphs([source]).length) added.pictureTextAnchor = {moduleId:source.id,offset:source.text.length};
+          else if (bookImageUrl(source.text)) added.pictureTextAnchor = source.pictureTextAnchor;
+        }
         let next = previousIndex >= 0 ? latest.map((b,i) => i === at ? { ...b, text: bookImageText(url) } : b)
-          : [...latest.slice(0, at), newWritingBlock(bookImageText(url), latest[anchor].format === 'scene' || latest[anchor].format === 'shot' ? latest[anchor].id : latest[anchor].parentId), ...latest.slice(at)];
+          : [...latest.slice(0, at), added, ...latest.slice(at)];
         if (previousIndex < 0 && (latest[anchor].format === 'scene' || latest[anchor].format === 'shot'))
           next = next.map(b => b.id === latest[anchor].id ? {...b, collapsed:false} : b);
         if (blockBody(next).length > 200000) throw new Error('文章已达到长度上限');
@@ -406,8 +573,41 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
     const session = {
       scope: contextSource.scope, storyId: contextSource.storyId,
       chapterId:Number(contextSource.chapterId),
+      async linkIllustration(blockId:string,url:string,paragraphId:string) {
+        assertCurrent();
+        const row = blocks.find(b=>b.id===blockId && bookImageUrl(b.text)===url);
+        const host = illustrationParagraphs(blocks).find(b=>b.id===paragraphId);
+        if (manuscriptKind!=='text' || !row || (paragraphId && !host) || !mediaLatest.current.prepareMedia)
+          throw new Error('请重新打开当前文字稿并选择插图和段落');
+        const next = blocks.map(b=>b===row ? {...b,pictureTextAnchor:host?{moduleId:host.id,offset:host.text.length}:undefined} : b);
+        if (!commitLatest.current(next,writingBlockOffset(next,blocks.indexOf(row)),false))
+          throw new Error('未能保存段落关联，请核对当前书稿。');
+        await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+        if(mountedScope.current!==contextSource.scope) throw new Error('已切换文章');
+        await mediaLatest.current.prepareMedia!();
+        await utils?.bookMedia.compositionHistory.invalidate({storyId:contextSource.storyId});
+      },
       chapterDocument: { body: value, blocks, chapterId: contextSource.chapterId },
       selectVideoFrame,
+      async preparePreviousTailPlan(shotNo: number, previousShotNo: number) {
+        const rows = mediaLatest.current.blocks;
+        const numbers = bookBlockNumbers(writingStyleOf(rows), precedingShots);
+        const index = rows.findIndex(row => row.format === "shot" && numbers.get(row.id)?.shotNumber === shotNo);
+        const previous = rows.slice(0, Math.max(0,index)).findLast(row => row.format === "shot");
+        if (index < 0 || !previous || numbers.get(previous.id)?.shotNumber !== previousShotNo)
+          return "请打开同时包含这两个相邻镜头的分镜稿，再发这条要求。";
+        const video = previousShotVideo(rows,index);
+        if (!video?.endSec) return "上一镜还没有已确认的视频。确认后，我才能用它的实际尾帧做这镜的开场。";
+        const frames = shotOutputSource(rows,index,"video")?.images ?? [];
+        if (frames.length !== 2) return "这个衔接方案需要本镜已有两张按顺序放进书稿的画面。";
+        return selectVideoFrame(shotNo,videoFrameKey(rows,index),"1",{
+          takeId:video.takeId,endSec:Number(video.endSec.toFixed(3)),
+        });
+      },
+      editPicture(source: BookPictureChatSource) {
+        assertCurrent();
+        editPictureInChat(source);
+      },
       composeImage: (instruction?: string, ids?: string[]) => composeLatest.current(instruction, ids),
       applyPicturePlan: async (descriptions: string[], mode: "split" | "append", target: { moduleId?: string; shotNo?: number }) => {
         assertCurrent();
@@ -418,13 +618,15 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
         if (!owner) throw new Error("请指定镜号，或先选中书页里的镜头。");
         await savePictureFields(contextSource.scope, owner, descriptions, mode);
       },
-      resumeImageComposition: async (task: import('@shared/bookModuleImageTask').BookModuleImageTask) => {
+      resumeImageComposition: async (task: import('@shared/bookModuleImageTask').BookModuleImageTask, openParameters = false) => {
         assertCurrent();
         if(task.chapterId!==Number(contextSource.chapterId) || !task.composition) throw new Error('请先打开此方案对应的文章');
         const expected=task.composition.sources;
         const actual=compositionSources(mediaLatest.current.blocks,expected.map(s=>s.id));
         if(JSON.stringify(actual)!==JSON.stringify(expected)) throw new Error('原素材已变化，请重新选择素材开始方案；旧版仍可查看');
-        await composeLatest.current('',expected.map(s=>s.id),true);
+        if (task.composition.articleContext?.length && JSON.stringify(compositionArticleContext(mediaLatest.current.blocks, actual)) !== JSON.stringify(task.composition.articleContext))
+          throw new Error('原正文已变化，请重新选择素材开始方案；旧版仍可查看');
+        await composeLatest.current('',expected.map(s=>s.id),true,openParameters);
       },
       modules: blocks.filter(block => !readBookImage(block.text) && !readBookAudio(block.text))
         .map(block => ({ id: block.id, text: block.text })),
@@ -477,7 +679,7 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
     }
     useBookModuleActions.getState().setSession(session);
     return () => { if (useBookModuleActions.getState().session === session) useBookModuleActions.getState().setSession(null); };
-  }, [contextSource?.scope, contextSource?.storyId, blocks, disabled, comparison, value, precedingShots]);
+  }, [contextSource?.scope, contextSource?.storyId, blocks, disabled, comparison, value, precedingShots, manuscriptKind]);
 
   useEffect(()=>{
     const insert=(event:Event)=>{
@@ -515,7 +717,8 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
     }
     const key = `${formatScope}:${block.id}:${durationSec??""}${motionPrompt ? ":motion:" + mediaSelection : ""}`;
     useBookMediaSession.getState().setSession({
-      key, motionPrompt, durationSec, startShotVideo: owner && !motionPrompt ? () => produceShot(blocks.indexOf(block),"video",block.id) : undefined, shotNo, accountId: spine.accountId, epoch: spine.storyScopeEpoch,
+      key, motionPrompt, durationSec, renderConfirmedCut: Boolean(motionPrompt && motion.current?.renderConfirmedCut),
+      startShotVideo: owner && !motionPrompt ? () => produceShot(blocks.indexOf(block),"video",block.id) : undefined, shotNo, accountId: spine.accountId, epoch: spine.storyScopeEpoch,
       storyId: contextSource.storyId, chapterId: Number(contextSource.chapterId), moduleId: block.id, imageUrl: media.url,
       prepare: () => mediaLatest.current.prepareMedia!(),
       ...(owner && !comparison ? { addPicturePlan: async (descriptions: string[], mode: "split" | "append") => {
@@ -527,23 +730,24 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
           throw new Error("本镜已变化，请重新选图。");
         await savePictureFields(contextSource.scope, owner.id, descriptions, mode);
       } } : {}),
-      replace: async (sourceUrl, result) => {
+      replace: async (sourceUrl, result, options) => {
         const latest = mediaLatest.current;
         const currentSpine = storySpineStore.getState();
-        if (latest.disabled || currentSpine.accountId !== spine.accountId || currentSpine.storyScopeEpoch !== spine.storyScopeEpoch) return false;
+        if (latest.disabled || currentSpine.accountId !== spine.accountId || currentSpine.storyScopeEpoch !== spine.storyScopeEpoch ||
+            mountedScope.current !== contextSource.scope || currentSpine.activeStoryId !== contextSource.storyId) return false;
         const index = latest.blocks.findIndex(item => item.id === block.id);
         const original = index >= 0 && readBookImage(latest.blocks[index].text);
         if (!original || original.url !== sourceUrl) return false;
         const next = latest.blocks.map((item, i) => {
           const picture = readBookImage(item.text);
-          if (!picture || picture.url !== sourceUrl || (i !== index && !result.imageUrl)) return item;
+          if (!picture || picture.url !== sourceUrl || (i !== index && (options?.onlyThisPlacement || !result.imageUrl))) return item;
           return { ...item,
             ...(result.imageUrl && result.imageUrl !== sourceUrl ? {revisedBookImageFrom: sourceUrl} : {}),
             text: bookImageText(result.imageUrl ?? sourceUrl, result.cropped ? undefined : picture.crop,
-              picture.scale, picture.frame, result.videoUrl),
+              picture.scale, picture.frame, result.videoUrl ?? (options?.onlyThisPlacement ? picture.videoUrl : undefined)),
           };
         });
-        commitLatest.current(next, writingBlockOffset(next, index), false);
+        if (!commitLatest.current(next, writingBlockOffset(next, index), false)) return false;
         await mediaLatest.current.prepareMedia!();
         return true;
       },
@@ -571,7 +775,7 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
       return;
     }
     if (index < 0) { onShotFocused?.(); return; }
-    if (shotTarget.output) { produceShot(index,shotTarget.output,undefined,Boolean(shotTarget.savedSourceKey),shotTarget.chatAction,shotTarget.initialDescription); onShotFocused?.(); return; }
+    if (shotTarget.output) { produceShot(index,shotTarget.output,undefined,Boolean(shotTarget.savedSourceKey),shotTarget.chatAction,shotTarget.initialDescription,shotTarget.extraPictures); onShotFocused?.(); return; }
     const open = new Set([...blockAncestors(blocks, shotTarget.moduleId), shotTarget.moduleId]);
     if (blocks.some(b => open.has(b.id) && b.collapsed)) {
       commit(blocks.map(b => open.has(b.id) ? { ...b, collapsed: false } : b), writingBlockOffset(blocks, index) + shotTarget.offset);
@@ -622,7 +826,7 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
   function snapshot(): Snapshot { return { blocks, ...(selection.current ?? { start: value.length, end: value.length }) }; }
   function commit(next: WritingBlock[], position: number, restoreFocus = true) {
     if (disabled || next === blocks || blockBody(next).length > 200000) return false;
-    next = normalizeWritingColumns(reconcileFrameAnchors(blocks, next));
+    next = normalizeWritingColumns(reconcileFrameAnchors(blocks, next, manuscriptKind==='text'));
     history.current.past.push(snapshot()); history.current.past = history.current.past.slice(-50); history.current.future = [];
     selection.current = { start: position, end: position };
     if (restoreFocus) focus.current = selection.current;
@@ -868,7 +1072,23 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
           <div className="space-y-0">{blocks.map((block, index) => renderField(block, index, { fontSize: 16, lineHeight: 1.6, overflowWrap: 'anywhere' }))}</div>
         </article>
       </div>
-    </div> : <BookBlockCanvas sourceStoryId={storyboard ? contextSource?.storyId : undefined} storyboard={storyboard} shotMenu={storyboard && contextSource && prepareMedia ? produceShot : undefined}
+    </div> : table ? <BookStoryboardTable blocks={blocks} chapterId={Number(contextSource?.chapterId)} preceding={precedingShots} disabled={disabled} onFocusBlock={selected}
+      onEditImage={contextSource && prepareMedia ? editPictureInChat : undefined}
+      onAddField={(shotId,label,text) => {
+        const index = blocks.findIndex(block => block.id === shotId && block.format === "shot");
+        if (index < 0) return;
+        const at = blockSubtreeEnd(blocks,index);
+        const fields = label === "台词" ? [newWritingBlock(label + "：",shotId), {...newWritingBlock(text,shotId),videoRole:"dialogue" as const}]
+          : [newWritingBlock(label + "：" + text,shotId)];
+        const next = [...blocks.slice(0,at),...fields,...blocks.slice(at)];
+        const last = at + fields.length - 1;
+        commit(next,writingBlockOffset(next,last)+next[last].text.length,false);
+      }}
+      onChange={(index,text) => {
+        const next = blocks.map((block,i) => i === index ? {...block,text} : block);
+        commit(next,writingBlockOffset(next,index),false);
+      }} onProduce={contextSource && prepareMedia ? produceShot : undefined}/>
+      : <BookBlockCanvas sourceStoryId={storyboard ? contextSource?.storyId : undefined} storyboard={storyboard} shotMenu={storyboard && contextSource && prepareMedia ? produceShot : undefined}
       onEditPicture={contextSource && prepareMedia && !disabled ? editPictureInChat : undefined}
       onGenerateShotPicture={storyboard && contextSource && !comparison && !reviewMedia ? shotId => {
         try {
@@ -912,6 +1132,12 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
       commit(next, writingBlockOffset(next, Math.max(0, next.findIndex(block => block.id === id))) + cursorOffset, restoreFocus);
     }}>{renderField}
     </BookBlockCanvas>}
+    {joinPreview && contextSource && <BookShotJoinPreview preview={joinPreview} onClose={() => setJoinPreview(undefined)} onContinue={() => {
+      setJoinPreview(undefined);
+      void selectVideoFrame(joinPreview.shotNo, joinPreview.sourceKey, "1", joinPreview).then(reply => {
+        if (reply) void bookActionReceipt(contextSource.storyId)(reply);
+      }).catch(error => toast.error(error.message));
+    }} />}
     {captions && contextSource && prepareMedia && <ShotSubtitlePreview {...captions} storyId={contextSource.storyId} chapterId={Number(contextSource.chapterId)} prepare={prepareMedia} close={()=>setCaptions(null)}/>}
     {conversion && contextSource && prepareMedia && <BookModuleConvert key={`${formatScope}:${conversion.id}:${conversion.kind}`} source={conversion} reviewMedia={reviewMedia || conversion.fromSavedVersion} storyId={contextSource.storyId} chapterId={Number(contextSource.chapterId)} onClose={()=>setConversion(null)}
       onSaveDescription={!comparison && conversion.pictureFields?.length ? async values => {
@@ -927,10 +1153,49 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
           const at = rows.findIndex(row => row.id === updated.id);
           if (!commitLatest.current(rows, writingBlockOffset(rows,at), false)) throw new Error("文章过长，无法保存修改。");
         }
-        setConversion({ ...conversion, ...updated });
+        const sequence = conversion.shotOwner && conversion.pictureModuleId
+          ? bookPictureCoverage(bookPictureSlots(rows,conversion.shotOwner),conversion.pictureModuleId) : undefined;
+        setConversion({ ...conversion, ...updated, sequence });
         await latest.prepareMedia(updated);
         if (conversion.fromSavedVersion && mountedScope.current === contextSource.scope && rows.some((row,i) => row !== latest.blocks[i]))
           openReading(storySpineStore.getState().accountId, contextSource.storyId, "");
+      } : undefined}
+      onAddPictures={conversion.shotOwner && conversion.nextPicture && !comparison && !disabled ? async (descriptions,beatKeys) => {
+        const {storyId,scope} = contextSource;
+        const ownerId = conversion.shotOwner!;
+        const report = bookActionReceipt(storyId);
+        const account = storySpineStore.getState().accountId;
+        const sameEdition = () => mountedScope.current === scope && storySpineStore.getState().activeStoryId === storyId &&
+          account === storySpineStore.getState().accountId && conversion.edition?.version === selectedBookVersion(account,storyId) &&
+          conversion.edition?.reading === selectedReading(account,storyId);
+        if (!sameEdition() || mediaLatest.current.disabled) throw new Error("稿件已切换，请重新打开这段。");
+        // Flush pending edits first, including a local insertion whose previous save failed.
+        await mediaLatest.current.prepareMedia!();
+        const latest = mediaLatest.current;
+        const slots = bookPictureSlots(latest.blocks,ownerId);
+        const source = slots.find(p=>p.moduleId===conversion.pictureModuleId);
+        if (!sameEdition() || latest.disabled || !source || (conversion.parts ?? [conversion]).some(p=>
+          !source.partIds.has(p.id) || latest.blocks.find(row=>row.id===p.id)?.text!==p.text))
+          throw new Error("这段画面已变化，请重新打开。");
+        const existing = slots.find((p,i)=>p.number>source.number &&
+          descriptions.every((value,j)=>slots[i+j]?.number===p.number+j && slots[i+j]?.prompt===value));
+        const first = existing?.number ?? Math.max(...slots.map(p=>p.number))+1;
+        if (!existing) {
+          if (first!==conversion.nextPicture) throw new Error("本镜的配图数量已变化，请重新打开核对。");
+          const sequence=beatKeys && bookPictureCoverage(slots,source.moduleId);
+          const beats=beatKeys?.map(key=>{
+            if (!key) return;
+            if (!sequence?.frames.some(f=>f.key===key && f.number===undefined)) throw new Error("本段的配图已变化，请重新打开核对。");
+            return {sourceId:source.moduleId,key};
+          });
+          await savePictureFields(scope,ownerId,descriptions,"append",beats);
+        }
+        if (!sameEdition()) return;
+        if (conversion.fromSavedVersion) openReading(account,storyId,"");
+        void utils?.chapters.shotPictures.invalidate({storyId});
+        const numbers = descriptions.map((_,i)=>String(first+i)).join("、");
+        void report(`本镜第 ${numbers} 张的补图描述已保存。点相应的画面描述即可出图。`);
+        setConversion(null);
       } : undefined}
       onPicturePlan={conversion.shotOwner && !comparison && !reviewMedia && !conversion.fromSavedVersion ? async descriptions => {
         if (mountedScope.current !== contextSource.scope) throw new Error("已切换文章。");
@@ -952,7 +1217,7 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
       const index=latest.blocks.findLastIndex(b=>parts.some(part=>part.id===b.id));
       const image = readBookImage(text);
       if(latest.disabled || index<0 || parts.some(part=>latest.blocks.find(b=>b.id===part.id)?.text!==part.text))throw new Error('原模块已变化，结果仍保留，请重新选择插入位置');
-      const reportPicture = (message: string) => {
+      const reportPicture = (message: string,blockId:string) => {
         const report = bookActionReceipt(contextSource.storyId);
         const shots = readEditorShots(latest.blocks, Number(contextSource.chapterId), showScenes, precedingShots);
         const index = shots.findIndex(shot => shot.moduleId === conversion.shotOwner);
@@ -960,7 +1225,7 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
         const advice = next
           ? `接下来可以打开第 ${String(bookBlockNumbers(writingStyleOf(latest.blocks), precedingShots).get(next.moduleId)?.shotNumber ?? (precedingShots ?? 0) + index + 2).padStart(2, "0")} 镜的画面描述。若这一镜的选图改变了人物、机位或动作，可以更新下一镜的描述和提示词。`
           : "接下来可以核对前后画面，以及还有哪些图位待确认。";
-        void report(message + advice);
+        void report(message + advice,undefined,`inserted:${contextSource.chapterId}:${blockId}:${crypto.randomUUID()}`);
       };
       if (image && conversion.pictureModuleId && conversion.shotOwner) {
         const slot = bookPictureSlots(latest.blocks,conversion.shotOwner).find(p=>p.moduleId===conversion.pictureModuleId);
@@ -972,7 +1237,7 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
             const at = latest.blocks.findIndex(b=>b.id===slot.placed!.id);
             const next = latest.blocks.map((b,i)=>i===at ? {...b,text:bookImageText(image.url,undefined,previous.scale,previous.frame)} : b);
             if (!commitLatest.current(next,writingBlockOffset(next,at),false)) throw new Error("无法插入当前稿件。");
-            reportPicture(`已替换本镜第 ${slot.number} 张画面。`);
+            reportPicture(`已替换本镜第 ${slot.number} 张画面。`,slot.placed.id);
           }
           setActiveId(slot.placed.id); setConversion(null); return;
         }
@@ -982,7 +1247,7 @@ export function ChapterTextModules({ storyboard=false, showScenes, shotTarget, o
       const added=newWritingBlock(text,container?current.id:current.parentId),next=[...latest.blocks.slice(0,at),added,...latest.blocks.slice(at)].map(b=>container&&b.id===current.id?{...b,collapsed:false}:b);
       if(blockBody(next).length>200000)throw new Error('文章过长，无法插入');
       if (!commitLatest.current(next,writingBlockOffset(next,at),false)) throw new Error("无法插入当前稿件。");
-      if (image) reportPicture("图片已插入稿件。");
+      if (image) reportPicture("图片已插入稿件。",added.id);
       setActiveId(added.id);setConversion(null);
     }}/>}
     {contextSource && !comparison && <div className="flex flex-wrap items-center gap-3"><BookVideoStartButton storyId={contextSource.storyId} disabled={disabled} />{footerActions}<BookMusicInsert key={formatScope} storyId={contextSource.storyId} disabled={disabled} wholeBook={{ chapterId: Number(contextSource.chapterId), kind: blocks.some(block => block.format === "shot") ? "storyboard" : "text" }} prepare={prepareMedia} onInsert={text => {

@@ -19,6 +19,7 @@ import { jsonRecord } from "../repositories/storyValues";
 import { getStoryMaterialState } from "./storyMaterials";
 import { updateStoryTimeline } from "../repositories/timelines";
 import { adoptedBookPictureChanges } from "./bookPictureVersions";
+import type { Task as StoryboardImageTask } from "./storyboardImageTask";
 import { checkBookFrameTimes } from "./bookFrameClips";
 import { resolveImageAvailability } from "./imageAssets";
 import { syncLinkedShots } from "./bookShotSync";
@@ -96,7 +97,10 @@ async function pictureCatalog(scope: Scope) {
     const edition = videoRow?.item.primaryVideoEdit;
     const range = take?.ranges.find(entry => entry.id === take.selectedRangeId);
     const edit = edition?.takeId === take?.id ? edition : undefined;
+    const cut = jsonRecord(jsonRecord(take?.parameterSnapshot).bookCut);
+    const offsetSec = cut.chapterId===chapter.id && cut.moduleId===shot.moduleId && typeof cut.offsetSec==="number" ? cut.offsetSec : undefined;
     const confirmedVideo = take?.videoUrl ? { takeId: take.id, url: take.videoUrl, poster: currentUrl,
+      ...(offsetSec ? {offsetSec} : {}),
       startSec: edit?.sourceStartSec ?? range?.startSec ?? 0,
       endSec: edit?.sourceEndSec ?? range?.endSec ?? take.durationSec,
       playbackRate: edit?.effects.playbackRate ?? 1, muted: edit?.effects.muted ?? false } : undefined;
@@ -119,6 +123,32 @@ async function pictureCatalog(scope: Scope) {
       hasVideo: Boolean(video?.currentVideo), choices, ...(plan.length ? { plan } : {}), ...(confirmedVideo ? { confirmedVideo } : {}) };
     });
   });
+  // A book-chat edit stays unassigned in the warehouse. Its completed receipt
+  // and the stored image parent must agree before it can be shown beside a base.
+  const receipts: StoryboardImageTask[] = Array.isArray(body.storyboardImageTasks) ? body.storyboardImageTasks : [];
+  const parents = new Map<number, number>();
+  for (const task of receipts) {
+    if (task?.status !== "succeeded" || task.shotIdentity !== "book-chat:" + task.requestId ||
+        !task.meta?.detached || !task.meta.parentImageId || task.result?.status !== "ok") continue;
+    for (const output of task.result.candidates ?? []) parents.set(output.imageId, task.meta.parentImageId);
+  }
+  if (parents.size) {
+    type Row = (typeof rows)[number];
+    const locations = new Map<number, { row: Row; choice: Row["choices"][number] } | null>();
+    for (const row of rows) for (const choice of row.choices) {
+      locations.set(choice.id, locations.has(choice.id) ? null : {row, choice});
+    }
+    // ID order lets a later edit inherit the same slot from its previous candidate.
+    for (const image of archive.filter(i => parents.has(i.id)).sort((a,b) => a.id-b.id)) {
+      const parent = parents.get(image.id)!;
+      if (locations.has(image.id) || image.parentImageId !== parent || parent >= image.id) continue;
+      const location = locations.get(parent);
+      if (!location) continue;
+      const choice = { ...location.choice, id: image.id, url: image.imageUrl, name: "#" + image.id, status: "candidate" as const };
+      location.row.choices.push(choice);
+      locations.set(image.id, {row: location.row, choice});
+    }
+  }
   return { rows, timeline: material.timeline, archive, workflow:body.bookWorkflow };
 }
 
@@ -158,7 +188,7 @@ export async function validateBookPlacementDraft(scope: Scope, chapter: BookShot
 }
 
 type PlacementAction = { kind:"remove"; blockId:string } | {kind:"time"; blockId:string; atFrame:number | null} | {kind:"append"; imageId:number} | {kind:"replace"; blockId:string; imageId:number}
-  | {kind:"assign"; imageId:number; shotNo:number; number:number; pictureModuleId:string; versionId?:string};
+  | {kind:"assign"; imageId:number; shotNo:number; number:number; pictureModuleId:string; versionId?:string; keepFraming?:true};
 export async function editBookShotPlacement(input: Scope & {chapterId:number; moduleId:string; expectedVersion:number; editorName:string; action:PlacementAction}) {
   const {action} = input;
   const chapter = await getChapter(input.chapterId,input.userId);
@@ -191,7 +221,7 @@ export async function editBookShotPlacement(input: Scope & {chapterId:number; mo
     if (!image || await resolveImageAvailability(image.imageUrl)==="missing") throw missing();
     const previous=slot.placed && readBookImage(slot.placed.text);
     if (previous?.url===image.imageUrl) return {version:chapter.version};
-    const text=bookImageText(image.imageUrl,undefined,previous?.scale,previous?.frame);
+    const text=bookImageText(image.imageUrl,action.keepFraming ? previous?.crop : undefined,previous?.scale,previous?.frame,action.keepFraming ? previous?.videoUrl : undefined);
     if (slot.placed) texts[style.findIndex(row => row.id === slot.placed?.id)] = text;
     else {
       style.splice(slot.anchor+1,0,{id:randomUUID(),parentId:shot.moduleId,format:"text",collapsed:false});

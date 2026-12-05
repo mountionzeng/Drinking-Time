@@ -3,10 +3,14 @@ import type { CompositionSource } from '@shared/bookImageComposition';
 export type BookImageCompositionSession = {
   key: string; scope: string; accountId: number | null; epoch: number;
   storyId: number; chapterId: number; sources: CompositionSource[]; instruction: string;
+  articleContext?: CompositionSource[];
+  manuscriptKind?: import('@shared/bookWorkflow').ManuscriptKind;
+  illustration?: import('@shared/bookImageComposition').IllustrationContext;
   createdAt?: number;
   resumeOnly?: boolean;
-  prepare(): Promise<void>;
-  insert(imageUrl: string, previousUrl?: string): Promise<void>;
+  openParameters?: boolean;
+  prepare(articleContext?: CompositionSource[]): Promise<void>;
+  insert(imageUrl: string, previousUrl?: string, articleContext?: CompositionSource[]): Promise<void>;
 };
 export const useBookImageCompositionSession = create<{
   session: BookImageCompositionSession | null;

@@ -245,5 +245,6 @@ export function useChapters(storyId: number, releaseCleanText?: (latest: Chapter
       setEpoch(value => value + 1);
     },
     reloadList: () => utils.chapters.list.invalidate({ storyId }),
+    selectPreparedChapter: setOpenId,
   };
 }

@@ -120,6 +120,21 @@ function providerCode(value: unknown) {
   return undefined;
 }
 
+function viduTaskFailure(record: Record<string, unknown>) {
+  const code = providerCode(record);
+  if (code === "AuditSubmitIllegal") {
+    const blocked = Array.isArray(record.blocked_resources) ? record.blocked_resources.map(jsonRecord) : [];
+    const pictures = blocked.flatMap(resource => resource.content_type === "image" &&
+      typeof resource.index === "number" && Number.isSafeInteger(resource.index) && resource.index >= 0
+      ? [resource.index + 1] : []);
+    const subject = pictures.length ? `第 ${[...new Set(pictures)].join("、")} 张输入图` : "提交内容";
+    return `${subject}未通过 Vidu 审核（${code}）`;
+  }
+  const fallback = code && /^[A-Za-z0-9_.-]{1,80}$/u.test(code)
+    ? `Vidu 视频生成失败（${code}）` : "Vidu 未提供具体失败原因";
+  return failureMessage(record, fallback);
+}
+
 function requestDeadline(timeoutMs: number) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -530,7 +545,8 @@ export async function refreshViduTransition(
       status: "task_failed",
       ...(["cancelled", "canceled"].includes(state) ? { cancelled: true as const } : {}),
       taskId,
-      message: failureMessage(json, "Vidu 视频生成失败"),
+      message: ["cancelled", "canceled"].includes(state)
+        ? failureMessage(json, "Vidu 任务已取消") : viduTaskFailure(record),
       providerCode: providerCode(json),
     };
   }

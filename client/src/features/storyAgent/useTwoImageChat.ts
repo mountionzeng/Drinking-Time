@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
+import { IMAGE_TASK_POLL_MS, shouldKeepPolling } from "@/lib/imageTaskPolling";
 import { estimateStoryboardMaskedEditCost } from "@shared/imageRenderCost";
 import { buildChatImageRemixRequest, type ChatImageRef } from "./chatImageRefs";
 import {
-  generateTwoImageCandidates,
-  orderTwoImageReferences,
-  twoImageInstruction,
+  generateImageCandidates,
+  twoImageRenderInput,
+  type BookCandidateOptions,
   twoImageReply,
 } from "./twoImageChat";
 import { storySpineStore } from "./spine/storySpine";
+import { chatImageRefsStore } from "./chatImageRefsStore";
+import { MAX_CHAT_IMAGE_REFS } from "@shared/chatImageRefs";
 
 type Candidate = { imageId: number; imageUrl: string; index: number; warning?: string };
 type Draft = {
@@ -18,6 +21,8 @@ type Draft = {
   shotLabel: string;
   unitCost: number;
   requestIds?: string[];
+  bookEdits?: BookCandidateOptions["bookEdits"];
+  singleOutput?: BookCandidateOptions["singleOutput"];
 };
 type State = {
   scope: string;
@@ -26,6 +31,7 @@ type State = {
   candidates: Candidate[];
   adopted: number[];
   error?: string;
+  nextReceiptCheckAt?: number;
 };
 const storageKey = (accountId: number, storyId: number, book: boolean) =>
   `dt:two-image-chat:${accountId}:${storyId}${book ? ":book" : ""}`;
@@ -34,6 +40,7 @@ export function useTwoImageChat(input: {
   storyId: number | null;
   accountId: number | null;
   book?: boolean;
+  recordTurn?: (storyId:number, action:string, reply:string)=>void;
   adopt: (imageId: number, shotId: string) => Promise<void>;
 }) {
   const { storyId, accountId } = input;
@@ -43,6 +50,7 @@ export function useTwoImageChat(input: {
   const live = useRef(input);
   live.current = input;
   const lock = useRef(false);
+  const restoredReceipt = useRef<{key:string; startedAt:number} | null>(null);
   const generate = trpc.storyAgent.generateForMobile.useMutation();
   const utils = trpc.useUtils();
   const save = useCallback(
@@ -62,6 +70,7 @@ export function useTwoImageChat(input: {
     [storyId, accountId, book]
   );
   useEffect(() => {
+    restoredReceipt.current = null;
     try {
       const raw =
         storyId && accountId
@@ -71,12 +80,22 @@ export function useTwoImageChat(input: {
       const saved = parsed && parsed.draft && Array.isArray(parsed.candidates) && Array.isArray(parsed.adopted) &&
         ["confirming", "generating", "done", "uncertain"].includes(parsed.status)
         ? { ...parsed, scope } : null;
+      const single = saved?.draft.singleOutput;
+      if (book && storyId && saved?.status === "confirming" && single &&
+          (single.refs.length === 1 || single.editSelectedFrame) &&
+          saved.draft.refs?.length === single.refs.length && storySpineStore.getState().activeStoryId === storyId) {
+        const tray = chatImageRefsStore.getState();
+        if ((tray.storyId !== storyId || !tray.refs.length) && saved.draft.refs.every((ref,i)=>
+          Number.isSafeInteger(ref.imageId) && ref.imageUrl && ref.imageId === single.refs[i].imageId))
+          for (const ref of saved.draft.refs) tray.toggle(storyId,ref);
+      }
       setState(
         saved?.status === "generating"
           ? {
               ...saved,
               status: "uncertain",
-              error: "刷新时图片任务仍在进行，请先在仓库查看，避免重复生成。",
+              error: book && saved.draft.requestIds?.length ? "正在核对之前的图片任务。" :
+                "刷新时图片任务仍在进行，请先在仓库查看，避免重复生成。",
             }
           : saved
       );
@@ -89,7 +108,8 @@ export function useTwoImageChat(input: {
       refs: ChatImageRef[],
       instruction: string,
       shotId?: string,
-      shotLabel = ""
+      shotLabel = "",
+      bookOptions?: BookCandidateOptions
     ) => {
       if (
         !storyId ||
@@ -97,6 +117,10 @@ export function useTwoImageChat(input: {
         (!book && !shotId) ||
         !instruction.trim() ||
         !refs.length ||
+        (bookOptions && (!book || (bookOptions.singleOutput?.editSelectedFrame
+          ? refs.length > MAX_CHAT_IMAGE_REFS || refs.length !== bookOptions.singleOutput.refs.length ||
+            refs.some((ref,i)=>ref.imageId!==bookOptions.singleOutput!.refs[i].imageId)
+          : refs.length !== 2 && !(bookOptions.singleOutput?.refs.length === 1 && refs.length === 1)))) ||
         lock.current || (book && state?.scope === scope && (state.status === "uncertain" || state.status === "generating"))
       )
         return false;
@@ -110,12 +134,17 @@ export function useTwoImageChat(input: {
           instruction,
           shotId,
           shotLabel,
+          ...bookOptions,
           unitCost: estimateStoryboardMaskedEditCost().estimatedCny,
-          ...(book ? {requestIds:[crypto.randomUUID(), crypto.randomUUID()]} : {}),
+          ...(book ? {requestIds: Array.from({length: bookOptions?.singleOutput ? 1 : 2}, () => crypto.randomUUID())} : {}),
         },
         candidates: [],
         adopted: [],
       });
+      if (bookOptions?.singleOutput) {
+        const targets = bookOptions.singleOutput.editSelectedFrame ? refs.slice(0,1) : refs;
+        live.current.recordTurn?.(storyId, instruction, `修改图片 ${targets.map(ref=>"#"+ref.imageId).join("、")}。请核对报价后确认生成。`);
+      }
       return true;
     },
     [accountId, storyId, save, scope, book, state]
@@ -145,21 +174,22 @@ export function useTwoImageChat(input: {
         save(next);
         try {
           const errors: string[] = [];
-          const { candidates, failures } = await generateTwoImageCandidates(
+          const { candidates, failures } = await generateImageCandidates(
             async index => {
               // In the book tray the author can explicitly promote any selected image to be the base.
-              const ordered = book ? { refs: draft.refs, lockedBase: false } : orderTwoImageReferences(draft.refs, draft.instruction);
-              const instruction = twoImageInstruction(draft.instruction, index, ordered.lockedBase);
-              const request = buildChatImageRemixRequest({
-                refs: ordered.refs,
-                instruction,
-              });
+              const render = twoImageRenderInput(draft,index,book);
+              const request = buildChatImageRemixRequest(render);
               if ("error" in request) throw Error(request.error);
               const requestId = draft.requestIds?.[index];
               if (book && !requestId) throw Error("报价已过期，请重新报价。");
               const result = await generate.mutateAsync({
                 storyId,
-                ...(book ? {bookChatImageIds:ordered.refs.map(ref => ref.imageId), shotImageRequestId:requestId} : {}),
+                ...(book ? {bookChatImageIds:render.refs.map(ref => ref.imageId), shotImageRequestId:requestId} : {}),
+                ...(draft.singleOutput ? {bookChatPicture:draft.singleOutput.bookPicture, ...(draft.singleOutput.portraitParentId
+                  ? {bookPortraitParentId:draft.singleOutput.portraitParentId} : render.refs.length===2 && !draft.singleOutput.editSelectedFrame ? {bookBackgroundReplacement:true} : {})} : {}),
+                ...(draft.bookEdits ? {bookChatPicture:{
+                  chapterId:draft.bookEdits.chapterId,moduleId:draft.bookEdits.moduleIds[index],
+                }} : {}),
                 conversationShotId: draft.shotId,
                 prompt: request.prompt,
                 explicitInstruction: request.explicitInstruction,
@@ -196,7 +226,7 @@ export function useTwoImageChat(input: {
                 warning: "timelinePlacementWarning" in result ? result.timelinePlacementWarning : undefined,
                 index,
               };
-            }
+            }, draft.singleOutput ? 1 : 2
           );
           save(
             {
@@ -210,8 +240,17 @@ export function useTwoImageChat(input: {
             storyId,
             accountId
           );
-          if (current())
+          if (current()) {
+            if (book && draft.singleOutput) {
+              const targets = draft.singleOutput.editSelectedFrame ? draft.refs.slice(0,1) : draft.refs;
+              const target = targets.map(ref=>"#"+ref.imageId).join("、");
+              const result = candidates.length ? "已生成候选图 " + candidates.map(c=>"#"+c.imageId).join("、")
+                : errors.join(" ") || "尚未取得结果，请查询原单。";
+              live.current.recordTurn?.(storyId, text, `修改图片 ${target}：${result}`);
+            }
             void Promise.allSettled([utils.storyAgent.storyMaterialState.invalidate({ storyId }), utils.storyAgent.chatImageRevisions.invalidate({ storyId })]);
+            if (book && candidates.length) void utils.chapters.shotPictures.invalidate({storyId, accountId});
+          }
         } finally {
           lock.current = false;
         }
@@ -280,23 +319,44 @@ export function useTwoImageChat(input: {
   const dismiss = () => {
     if (state?.status !== "generating" && !lock.current) save(null);
   };
-  const recover = async () => {
-    if (!book || !storyId || state?.scope !== scope || !state.draft.requestIds || lock.current) return;
+  const recover = useCallback(async () => {
+    if (!book || !storyId || !accountId || state?.scope !== scope || !state.draft.requestIds?.length ||
+        state.status === "confirming" || state.status === "generating" || lock.current) return;
     lock.current = true;
     try {
       const candidates = [...state.candidates];
       const errors: string[] = [];
+      let nextReceiptCheckAt: number | undefined;
       await Promise.all(state.draft.requestIds.map(async (requestId, index) => {
         if (candidates.some(c => c.index === index)) return;
         try {
           const r = await utils.client.storyAgent.recoverStoryboardImage.mutate({storyId,requestId});
           if (r.status === "ok") candidates.push({index,imageId:r.imageId,imageUrl:r.imageUrl});
-          else errors.push(`第${index+1}张：${r.error}`);
-        } catch { errors.push(`第${index+1}张的原单暂时无法查询。`); }
+          else {
+            errors.push(`第${index+1}张：${r.error}`);
+            if (state.draft.requestIds?.length === 1 && r.recoveryPending && r.providerTaskId) {
+              nextReceiptCheckAt = Date.now() + IMAGE_TASK_POLL_MS;
+            }
+          }
+        } catch { errors.push(state.error || `第${index+1}张的原单暂时无法查询。`); }
       }));
-      save({...state, candidates:candidates.sort((a,b)=>a.index-b.index), status:candidates.length ? "done" : "uncertain", error:errors.join(" ") || undefined});
-      void utils.storyAgent.storyMaterialState.invalidate({storyId});
+      save({...state, candidates:candidates.sort((a,b)=>a.index-b.index), status:candidates.length ? "done" : "uncertain", error:[...new Set(errors)].join(" ") || undefined, nextReceiptCheckAt});
+      if (!nextReceiptCheckAt) void utils.storyAgent.storyMaterialState.invalidate({storyId});
+      if (candidates.length) void utils.chapters.shotPictures.invalidate({storyId,accountId});
     } finally { lock.current = false; }
-  };
+  }, [book, storyId, accountId, scope, state, utils, save]);
+  useEffect(() => {
+    if (!book || state?.scope !== scope || lock.current || !state.draft.requestIds?.length ||
+        !(state.status === "uncertain" || state.status === "done" && state.error) ||
+        state.candidates.length >= state.draft.requestIds.length) return;
+    const key = JSON.stringify([scope, ...state.draft.requestIds]);
+    if (restoredReceipt.current?.key !== key) {
+      restoredReceipt.current = {key, startedAt:Date.now()};
+      void recover();
+    } else if (state.nextReceiptCheckAt && shouldKeepPolling("accepted", restoredReceipt.current.startedAt)) {
+      const timer = setTimeout(() => void recover(), Math.max(0, state.nextReceiptCheckAt - Date.now()));
+      return () => clearTimeout(timer);
+    }
+  }, [book, scope, state, recover]);
   return { state: state?.scope === scope ? state : null, arm, answer, revise, dismiss, recover };
 }

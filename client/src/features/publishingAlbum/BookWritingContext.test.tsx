@@ -5,10 +5,19 @@ vi.mock('react', async () => ({
   ...await vi.importActual<typeof import('react')>('react'),
   useState(initial: any) { const i = hooks.state++; if (!(i in hooks.states)) hooks.states[i] = typeof initial === 'function' ? initial() : initial; return [hooks.states[i], (next: any) => { hooks.states[i] = typeof next === 'function' ? next(hooks.states[i]) : next; }]; },
   useRef(initial: any) { const i = hooks.ref++; return hooks.refs[i] ?? (hooks.refs[i] = { current: initial }); },
+  useContext: (context: { _currentValue: unknown }) => context._currentValue,
   useMemo: (fn: () => any) => fn(), useCallback: (fn: any) => fn, useEffect() {},
   useLayoutEffect: (fn: () => void) => { hooks.effects.push(fn); },
 }));
 vi.mock('./BookSentenceReview', () => ({ useBookSentenceReview: () => null }));
+vi.mock('./bookPictureNavigation', async importOriginal => {
+  const module = await importOriginal<typeof import('./bookPictureNavigation')>();
+  const store = module.useBookPictureFocus;
+  // This harness invokes the canvas directly. Read the real focus state without mounting a hook.
+  const select = <T,>(selector: (state: ReturnType<typeof store.getState>) => T) => selector(store.getState());
+  return { ...module, useBookPictureFocus: Object.assign(select,store) };
+});
+vi.mock('@/lib/trpc', () => ({ trpc: { useUtils: () => ({bookMedia:{compositionHistory:{invalidate:vi.fn()}}}) } }));
 vi.mock('./BookPageExcerpt',async()=>({...await vi.importActual<typeof import('./BookPageExcerpt')>('./BookPageExcerpt'),useBookPageReadings:()=>new Map()}));
 import { ChapterTextModules } from './ChapterTextModules';
 import { BookBlockCanvas } from './BookBlockCanvas';
@@ -24,6 +33,8 @@ import { deleteBookBlocks } from './bookBlockLayout';
 import { answerProductionQuestion, clearProductionQuestion } from './bookProductionChat';
 import { storySpineStore } from '../storyAgent/spine/storySpine';
 import type { BookShotEditTarget } from './BookShotDocument';
+import { bookImageText } from '@shared/bookImageBlock';
+import { shotCueSourceKey } from './savedShotCue';
 
 function nodes(node: any): any[] { return !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)]; }
 function textField(canvas: any, index: number) { return nodes(canvas.children(canvas.blocks[index], index, {})).find(node => node.type === 'textarea').props; }
@@ -132,6 +143,113 @@ it.each([1, 2])('opens the requested shot from chat with %i planned stills and k
     expect(fetch).not.toHaveBeenCalled();
   } finally {
     clearProductionQuestion();
+    storySpineStore.setState(before);
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([false,true])('opens the two displayed candidates from the shot video control (table: %s)', async table => {
+  const {BookFrameCatalog} = await import('./BookFrameChip');
+  const {BookStoryboardTable} = await import('./BookStoryboardTable');
+  const {selectedBookVideoSource} = await import('./BookSelectedVideoPlan');
+  const before = storySpineStore.getState();
+  const shot = {...newWritingBlock('过桥'),format:'shot' as const};
+  const first = newWritingBlock('画面｜第 1 张：桥头。',shot.id);
+  const second = newWritingBlock('画面｜第 2 张：桥下。',shot.id);
+  const motion = newWritingBlock('视频｜8秒：先看桥头，切到第二张，船走远。',shot.id);
+  const rows = [shot,first,second,motion];
+  const catalog = {moduleId:shot.id,chapterId:21,placements:[],choices:[first,second].map((row,i)=>({
+    id:100+i,status:'candidate',url:'/frame-'+i+'.png',sourceModuleIds:[row.id],
+  }))};
+  const context = BookFrameCatalog as typeof BookFrameCatalog & {_currentValue:unknown};
+  const savedCatalog = context._currentValue;
+  const save = vi.fn();
+  try {
+    vi.stubGlobal('window',Object.assign(new EventTarget(),{location:{search:'?storyId=7&chapterId=21'}}));
+    context._currentValue = [{...catalog,chapterId:49,choices:[]},catalog];
+    storySpineStore.setState({accountId:4,activeStoryId:7,messages:[]});
+    const tree = render(()=>ChapterTextModules({table,storyboard:true,disabled:false,
+      value:blockBody(rows),writingStyle:writingStyleOf(rows),selection:{current:null},onChange:vi.fn(),
+      prepareMedia:save,contextSource:{storyId:7,scope:'book-video',chapterId:'21'}}));
+    const editor = nodes(tree).find(n=>n.type===(table ? BookStoryboardTable : BookBlockCanvas));
+    await (table ? editor.props.onProduce : editor.props.shotMenu)(3,'video');
+    expect(save).toHaveBeenCalledOnce();
+    const turn = storySpineStore.getState().messages;
+    expect(turn[0].content).toBe('制作第 01 镜的视频');
+    expect(selectedBookVideoSource(turn[1])).toEqual({imageIds:[100,101],stableShotId:expect.stringMatching(/^book:21:/)});
+  } finally {
+    context._currentValue = savedCatalog;
+    storySpineStore.setState(before);
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([false,true])('replaces only the chosen frame, then opens video on that exact image (reload: %s)', async reload => {
+  const {BookModuleConvert} = await import('./BookModuleConvert');
+  const before = storySpineStore.getState();
+  const previousSession = useBookMediaSession.getState().session;
+  const previousEditor = useBookModuleActions.getState().session;
+  const shot = {...newWritingBlock('渡口'),format:'shot' as const};
+  const a = newWritingBlock('画面｜第 1 张：船在远处。',shot.id);
+  const b = newWritingBlock('画面｜第 2 张：船靠岸。',shot.id);
+  const first = newWritingBlock('![图片](/api/images/boat.png)',shot.id);
+  const second = {...newWritingBlock('![图片](/api/images/old.png)',shot.id),pictureAtFrame:90};
+  const motion = newWritingBlock('视频｜8秒：向岸边推进。',shot.id);
+  const clip = newWritingBlock('![图片](/api/images/poster.png "video:/api/clip.mp4")',shot.id);
+  const nextShot = {...newWritingBlock('夜渡'),format:'shot' as const};
+  const reused = newWritingBlock('![图片](/api/images/dock.png)',nextShot.id);
+  const savedRows = [shot,a,first,b,second,motion,clip,nextShot,reused];
+  let body = blockBody(savedRows), style = writingStyleOf(savedRows);
+  let target: BookShotEditTarget | null = {chapterId:21,moduleId:b.id,offset:0,output:'image'};
+  vi.stubGlobal('window',Object.assign(new EventTarget(),{location:{search:'?storyId=7&chapterId=21'}}));
+  storySpineStore.setState({accountId:4,activeStoryId:7,messages:[]});
+  const draw = () => nodes(render(()=>ChapterTextModules({storyboard:true,value:body,writingStyle:style,disabled:false,
+    formatScope:'frames',contextSource:{storyId:7,scope:'frames',chapterId:'21'},prepareMedia:async()=>{},
+    selection:{current:null},onChange:vi.fn(),onFormattedChange:(value,formats)=>{body=value;style=formats;},
+    shotTarget:target,onShotFocused:()=>{target=null;}})));
+  try {
+    draw();
+    const dialog = draw().find(n=>n.type===BookModuleConvert);
+    expect(dialog.props.source.pictureModuleId).toBe(b.id);
+    dialog.props.onInsert(reused.text,true);
+    expect(body).toBe(blockBody(savedRows));
+    dialog.props.onInsert(reused.text);
+    expect(style.map(r=>r.id)).toEqual(savedRows.map(r=>r.id));
+    expect(style.find(r=>r.id===second.id)?.pictureAtFrame).toBe(90);
+    const liveRows = savedRows.map(r=>r.id===second.id ? {...r,text:reused.text} : r);
+    expect(body).toBe(blockBody(liveRows));
+    const frames = [{blockId:first.id,url:'/api/images/boat.png'},{blockId:second.id,url:'/api/images/dock.png'}];
+    const currentKey = shotCueSourceKey(savedRows,5,'video',frames);
+    expect(currentKey).toBe(shotCueSourceKey(liveRows,5,'video'));
+    expect(currentKey).not.toBe(shotCueSourceKey(savedRows,5,'video'));
+    expect(currentKey).not.toBe(shotCueSourceKey(liveRows,5,'video',frames.slice().reverse()));
+    expect(currentKey).not.toBe(shotCueSourceKey(liveRows.map(r=>r.id===motion.id ? {...r,text:'视频｜6秒：摇到桥下。'} : r),5,'video'));
+    target={chapterId:21,moduleId:motion.id,offset:0,output:'video',savedSourceKey:currentKey};
+    draw();
+    expect(storySpineStore.getState().messages.at(-1)?.content).toMatch(/第一张.*改选第二张/);
+    if (reload) {
+      clearProductionQuestion();
+      hooks.refs = []; hooks.states = [];
+      useBookModuleActions.getState().setSession(null);
+      draw();
+    }
+    expect(await answerProductionQuestion(7,'第二张')).toBe(true);
+    draw();
+    expect(useBookMediaSession.getState().session).toMatchObject({chapterId:21,moduleId:second.id,imageUrl:frames[1].url,durationSec:8,motionPrompt:'向岸边推进。'});
+    expect(await answerProductionQuestion(7,'第二张')).toBe(false);
+    if (reload) {
+      target={chapterId:21,moduleId:motion.id,offset:0,output:'video',savedSourceKey:currentKey};
+      draw(); clearProductionQuestion();
+      hooks.refs = []; hooks.states = [];
+      body=blockBody(savedRows);
+      draw();
+      expect(await answerProductionQuestion(7,'第二张')).toBe(true);
+      expect(storySpineStore.getState().messages.at(-1)?.content).toContain('本镜内容已变化');
+    }
+  } finally {
+    clearProductionQuestion();
+    useBookModuleActions.getState().setSession(previousEditor);
+    useBookMediaSession.getState().setSession(previousSession);
     storySpineStore.setState(before);
     vi.unstubAllGlobals();
   }
@@ -457,6 +575,41 @@ it('forwards multiselection from canvas to the writing conversation and returns 
   expect(onContextChange.mock.lastCall?.[0].text).toBe('第一块');
 });
 
+it('uses a history image only in the selected placement, even when the old URL is reused', async () => {
+  const before = storySpineStore.getState();
+  const previousSession = useBookMediaSession.getState().session;
+  const source = "/api/images/old.png";
+  const picked = "/api/images/revision.png";
+  const crop = { x: 0.1, y: 0, width: 0.8, height: 1 };
+  const frame = { x: 10, y: 20, width: 300, height: 320 };
+  const first = newWritingBlock(bookImageText(source, crop, 1.2, frame));
+  const second = newWritingBlock(bookImageText(source));
+  let body = blockBody([first, second]), style = writingStyleOf([first, second]);
+  const save = vi.fn(async () => {});
+  storySpineStore.setState({ accountId: 4, activeStoryId: 7 });
+  const draw = () => nodes(render(() => ChapterTextModules({
+    value: body, writingStyle: style, disabled: false, selection: { current: null },
+    formatScope: "history-placement", contextSource: { storyId: 7, scope: "history-placement", chapterId: "21" },
+    prepareMedia: save, onChange: vi.fn(), onFormattedChange: (next, formats) => { body = next; style = formats; },
+  }))).find(node => node.type === BookBlockCanvas).props;
+  try {
+    draw().onSelect(first.id);
+    draw();
+    const edit = useBookMediaSession.getState().session!;
+    if (!edit.replace) throw new Error("The selected placement must allow image replacement");
+    expect(await edit.replace(source, { imageUrl: picked }, { onlyThisPlacement: true })).toBe(true);
+    expect(body).toBe(blockBody([{ ...first, text: bookImageText(picked, crop, 1.2, frame) }, second]));
+    expect(style.map(row => row.id)).toEqual([first.id, second.id]);
+    expect(save).toHaveBeenCalledOnce();
+    draw();
+    expect(await edit.replace(source, { imageUrl: "/api/images/another.png" }, { onlyThisPlacement: true })).toBe(false);
+    expect(save).toHaveBeenCalledOnce();
+  } finally {
+    useBookMediaSession.getState().setSession(previousSession);
+    storySpineStore.setState(before);
+  }
+});
+
 it('mixed image/text selection closes the single-image edit session', () => {
   const value='![图片](https://example.com/image.png)\n配图文字';
   const draw=()=>render(()=>ChapterTextModules({value,onChange:vi.fn(),disabled:false,selection:{current:null},formatScope:'test-group',prepareMedia:async()=>{},contextSource:{storyId:7,scope:'mixed',chapterId:'2'}}));
@@ -638,6 +791,19 @@ it('opens image composition from a mixed selection and preserves source modules'
   expect(canvas.blocks.slice(0,3)).toEqual(original.slice(0,3));expect(value).toContain('/api/images/newer.png');expect(value).not.toContain('/api/images/new.png');
   canvas.onSelect(null);draw();await useBookModuleActions.getState().session!.composeImage!('全文画一张图');
   expect(useBookImageCompositionSession.getState().session!.sources).toHaveLength(4);
+});
+it('saves the selected paragraph on the exact illustration without changing prose or siblings',async()=>{
+ vi.stubGlobal('requestAnimationFrame',(fn:()=>void)=>{fn();return 1;});
+ const rows=[newWritingBlock('清晨'),newWritingBlock('早餐'),newWritingBlock(bookImageText('/api/images/first.png')),newWritingBlock(bookImageText('/api/images/second.png'))];
+ const formatted=vi.fn(),save=vi.fn().mockResolvedValue(undefined);
+ render(()=>ChapterTextModules({value:blockBody(rows),writingStyle:writingStyleOf(rows),onChange:vi.fn(),onFormattedChange:formatted,
+   disabled:false,selection:{current:null},prepareMedia:save,contextSource:{storyId:7,chapterId:'2',scope:'illustration-test'}}));
+ const link=useBookModuleActions.getState().session!.linkIllustration!;
+ await expect(link(rows[2].id,'/api/images/second.png',rows[1].id)).rejects.toThrow();
+ await link(rows[2].id,'/api/images/first.png',rows[1].id);
+ const [body,style]=formatted.mock.calls[0];
+ expect(body).toBe(blockBody(rows));expect(style[2].pictureTextAnchor).toEqual({moduleId:rows[1].id,offset:2});
+ expect(style[3].pictureTextAnchor).toBeUndefined();expect(save).toHaveBeenCalledOnce();
 });
 it('resumes an archived image plan using its exact source snapshot without editing the manuscript',async()=>{
  const {useBookImageCompositionSession}=await import('./bookImageCompositionSession');

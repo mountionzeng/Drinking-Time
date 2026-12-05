@@ -147,6 +147,7 @@ export function restoreWritingBlocks(value: string, saved: unknown): WritingBloc
         ...(raw.backdrop === true ? { backdrop: true } : {}),
         ...(typeof raw.revisedBookImageFrom === "string" ? {revisedBookImageFrom:raw.revisedBookImageFrom} : {}),
         ...(Number.isSafeInteger(raw.pictureAtFrame) && raw.pictureAtFrame >= 0 ? { pictureAtFrame:raw.pictureAtFrame } : {}),
+        ...(typeof raw.pictureBeat?.sourceId === "string" && typeof raw.pictureBeat.key === "string" ? {pictureBeat:{sourceId:raw.pictureBeat.sourceId,key:raw.pictureBeat.key}} : {}),
         ...(typeof raw.pictureTextAnchor?.moduleId === "string" && Number.isSafeInteger(raw.pictureTextAnchor.offset) && raw.pictureTextAnchor.offset >= 0
           ? { pictureTextAnchor: { moduleId: raw.pictureTextAnchor.moduleId, offset: raw.pictureTextAnchor.offset } } : {}),
         ...(readBookPlacement(raw.book) ? { book: readBookPlacement(raw.book) } : {}),

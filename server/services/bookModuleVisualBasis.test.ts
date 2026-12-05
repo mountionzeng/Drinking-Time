@@ -34,6 +34,25 @@ const styleUrl = "/api/images/style.png";
 const publicUrl = "https://files.example.com/hosted-style.jpg";
 const scope = { storyId: 1, userId: 2, chapterId: 10, moduleId: "m" };
 
+it("previews and submits the same opening beat while retaining the complete authored paragraph",async()=>{
+  stub(publicUrl);
+  const authored="门被推开了。随后孩子走进院子。最后孩子回头递出书包。";
+  const blocks={body:["归家","画面描述｜第 1 张："+authored].join("\n"),writingStyle:[
+    {id:"s",format:"shot",parentId:null,collapsed:false},{id:"m",format:"text",parentId:"s",collapsed:false},
+  ]};
+  mocks.chapter.mockResolvedValue({id:10,storyId:1,blocks});
+  const basis=await bookModuleVisualBasis(scope,{description:authored});
+  expect(basis).toMatchObject({shotPicture:authored,opening:"门被推开了。"});
+  const preview=basis && "promptPreview" in basis ? basis.promptPreview : undefined;
+  expect(preview).toContain("门被推开了");
+  expect(preview).not.toContain("递出书包");
+  for(const gpt of [true,false]){
+    const style=await bookModuleRenderStyle(scope,{requestId:"beat-proof",basisHash:basis!.fingerprint,gpt,omitFilmStyleImage:true});
+    expect(style?.shotPicture).toBe("门被推开了。");
+  }
+  expect(blocks.body).toContain(authored);
+});
+
 function stub(imageUrl = styleUrl) {
   mocks.story.mockResolvedValue({
     story: { title: "Harbour" },
@@ -53,6 +72,40 @@ function stub(imageUrl = styleUrl) {
 }
 
 beforeEach(() => { vi.resetAllMocks(); stub(); });
+
+it("prepares a selected private scene as an owned thumbnail for MJ", async () => {
+  stub(publicUrl);
+  const scene = {id: 40, storyId: 1, userId: 2, imageUrl: "data:image/png;base64,cGl4ZWxz"};
+  mocks.assets.mockResolvedValue([scene]);
+  const copy = "https://files.example.com/scene.jpg";
+  mocks.open.mockResolvedValue({source: scene.imageUrl, url: copy});
+  const basis = await bookModuleVisualBasis(scope);
+  const style = await bookModuleRenderStyle(scope, {
+    requestId: "scene-round", basisHash: basis!.fingerprint, sceneReferenceImageId: scene.id,
+  });
+  expect(bookMjOptions(style, "1:1", false)).toMatchObject({referenceImageUrl: copy, styleRef: publicUrl});
+  expect(mocks.prepare).toHaveBeenCalledWith(expect.objectContaining({imageId: 40, roundId: "scene-round", userId: 2, storyId: 1}), scene.imageUrl);
+});
+
+it("checks every scene before preparing thumbnails and enforces GPT's combined reference limit", async () => {
+  stub(publicUrl);
+  const images = [45, 46, 47, 48].map(id => ({ id, storyId:1, userId:2, imageUrl:`/api/images/${id}.png` }));
+  mocks.assets.mockResolvedValue([...images, { ...images[0], id:49, status:"rejected" }]);
+  const basis = await bookModuleVisualBasis(scope);
+  const opts = {requestId:"multi", basisHash:basis!.fingerprint};
+  for (const selection of [[45,49], [46,46], [46,999]]) {
+    await expect(bookModuleRenderStyle(scope, {...opts, sceneReferenceImageIds:selection})).rejects.toThrow("本故事仓库");
+  }
+  await expect(bookModuleRenderStyle(scope, {...opts, sceneReferenceImageId:45, sceneReferenceImageIds:[46]})).rejects.toThrow("本故事仓库");
+  const sceneReferenceImageIds = [47,45,48,46];
+  await expect(bookModuleRenderStyle(scope, {...opts, sceneReferenceImageIds, gpt:true})).rejects.toThrow("四张");
+  expect(mocks.prepare).not.toHaveBeenCalled();
+  mocks.open.mockImplementation(async (_receipt, { imageId }) => ({url:`https://files.example.com/${imageId}`}));
+  const result = await bookModuleRenderStyle(scope, {...opts, sceneReferenceImageIds});
+  expect(bookMjOptions(result, "1:1", false)).toMatchObject({
+    referenceImageUrl:"https://files.example.com/47", referenceContextImageUrls:[45,48,46].map(id => `https://files.example.com/${id}`), styleRef:publicUrl,
+  });
+});
 
 it("passes only the selected owned identity to Legnext, separate from the film swatch", async () => {
   stub(publicUrl);
@@ -142,6 +195,27 @@ it("previews an unsaved description with its own cast and canvas without hosting
   expect(mocks.host).not.toHaveBeenCalled();
 });
 
+it("carries only the confirmed exposure into the next shot's preview and render settings", async () => {
+  stub(publicUrl);
+  const saved = await mocks.story();
+  const ref = {imageId:55, levels:[15,34,66]};
+  saved.body.bookExposureReferences = {"10:street":ref};
+  mocks.chapter.mockResolvedValue({id:10,storyId:1,blocks:{body:"街口\n城墙\n画面｜第 1 张\n两个人在墙下等候。",
+    writingStyle:[
+      {id:"street",format:"shot",parentId:null}, {id:"wall",format:"shot",parentId:null},
+      {id:"picture",format:"text",parentId:"wall"}, {id:"p",format:"text",parentId:"wall"},
+    ].map(row=>({...row,collapsed:false}))}});
+  const target = {...scope,moduleId:"p"};
+  const basis = await bookModuleVisualBasis(target,{description:"墙下一盏小灯。"});
+  expect(basis).toMatchObject({exposure:{...ref,shotNo:1},promptPreview:expect.stringContaining("15、34、66")});
+  const options = {requestId:"exposure-preview",basisHash:basis!.fingerprint};
+  expect(await bookModuleRenderStyle(target,options)).toMatchObject({exposure:{...ref,shotNo:1}});
+  const override = await bookModuleVisualBasis(target,{description:"墙下一盏小灯。这一镜整体再亮一点。"});
+  expect(override && "promptPreview" in override && override.promptPreview).not.toContain("15、34、66");
+  saved.body.bookExposureReferences["10:street"] = {imageId:67,levels:[20,46,74]};
+  await expect(bookModuleRenderStyle(target,options)).rejects.toThrow("已变化");
+});
+
 it("takes an adopted portrait from the visual asset warehouse and exposes only this picture's cast", async () => {
   stub(publicUrl);
   const saved=await mocks.story();
@@ -161,6 +235,7 @@ it("takes an adopted portrait from the visual asset warehouse and exposes only t
   await expect(bookModuleRenderStyle(target,{...opts,characterImageId:51})).resolves.toMatchObject({characterRef:imgs[1].imageUrl});
   await expect(bookModuleRenderStyle(target,{...opts,characterImageId:52})).rejects.toThrow("出场人物");
   const automatic = {...opts, mjGateways:"legnext-and-302" as const};
+  await expect(bookModuleRenderStyle(target,{...opts,mjGateways:"302-only",characterImageId:50})).resolves.toMatchObject({characterRef:imgs[0].imageUrl});
   await expect(bookModuleRenderStyle(target,{...automatic,characterImageId:50})).resolves.toMatchObject({characterRef:imgs[0].imageUrl});
   await expect(bookModuleRenderStyle(target,{...automatic,useCharacterReference:false})).resolves.toMatchObject({characterRef:undefined});
   await expect(bookModuleRenderStyle(target,{requestId:"round",basisHash:basis!.fingerprint,gpt:true,gptCharacterImageIds:[52]})).rejects.toThrow("出场人物");
@@ -273,6 +348,14 @@ it("returns the prepared thumbnail as coverCopy so generation can use the public
   const styled = await bookModuleRenderStyle(scope, { requestId: "round-1", basisHash: basis!.fingerprint, copyImageId: 22 });
   expect(styled).toMatchObject({ styleRef: publicUrl, coverCopy: { source: styleUrl, url: publicUrl }, aspectRatio: "1:1" });
   expect(mocks.prepare).toHaveBeenCalledWith(expect.objectContaining({ imageId: 22, roundId: "round-1", storyId: 1, userId: 2 }), styleUrl);
+});
+
+it.each([false,true])("keeps textual style while omitting the bound style image (GPT: %s)", async gpt => {
+  const basis = await bookModuleVisualBasis(scope);
+  const rendered = await bookModuleRenderStyle(scope, {requestId:"round-omit",basisHash:basis!.fingerprint,omitFilmStyleImage:true,gpt});
+  expect(rendered).toMatchObject({styleImageId:null,styleRef:undefined,coverCopy:undefined,direction:basis!.direction});
+  expect(mocks.prepare).not.toHaveBeenCalled();
+  expect(mocks.host).not.toHaveBeenCalled();
 });
 
 it("passes through an already public style URL without requiring a thumbnail", async () => {

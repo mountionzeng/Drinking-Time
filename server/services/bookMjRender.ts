@@ -19,7 +19,7 @@ export function bookMjOptions(
   inlinePoll: boolean
 ): BookMjOptions {
   if (style?.sourceImage) return { aspectRatio, inlinePoll, reviewedSourceImage: style.sourceImage.input };
-  const sceneReference = style?.related.find(ref => ref.kind === "content");
+  const [sceneReference, ...context] = (style?.related ?? []).filter(ref => ref.kind === "content");
   const styles = (style?.related ?? [])
     .filter(ref => ref.kind === "style")
     .map(ref => ref.url);
@@ -27,6 +27,7 @@ export function bookMjOptions(
     aspectRatio,
     inlinePoll,
     ...(sceneReference ? { referenceImageUrl: sceneReference.url } : {}),
+    ...(context.length ? { referenceContextImageUrls: context.map(ref => ref.url) } : {}),
     ...(styles.length ? { additionalStyleRefs: styles } : {}),
     ...(style?.styleRef ? { styleRef: style.styleRef } : {}),
     ...(style?.characterRef ? { characterRef: style.characterRef } : {}),
@@ -37,7 +38,8 @@ export async function submitBookMj(
   prompt: string,
   options: BookMjOptions,
   onAccepted: (id: string) => Promise<void>,
-  routing: boolean | BookMjGateway
+  routing: boolean | BookMjGateway,
+  beforeAttempt?: (gateway: BookMjGateway) => Promise<void>
 ): Promise<ImageGenResult> {
   if (options.reviewedSourceImage && (options.referenceImageUrl || options.referenceContextImageUrls?.length ||
       options.characterRef || options.styleRef || options.additionalStyleRefs?.length))
@@ -68,6 +70,7 @@ export async function submitBookMj(
     } catch {
       return {
         status: "error",
+        submissionNotStarted: true, errorCode: "reference_unavailable",
         message: "参考图暂时无法读取，请稍后重试。本次未提交。",
       };
     }
@@ -87,6 +90,7 @@ export async function submitBookMj(
     });
   };
   const attempt = async (gateway: BookMjGateway) => {
+    await beforeAttempt?.(gateway);
     const result = await submit(gateway);
     if (receipt) bookMjLatency.observed(receipt, result);
     if (
@@ -95,6 +99,7 @@ export async function submitBookMj(
       !result.providerResultUrl &&
       !result.submissionUncertain &&
       result.status === "error" &&
+      result.errorCode !== "reference_unavailable" &&
       !isReviewFailure([result.message, result.providerError?.message].join(" ")) &&
       (result.errorCode === "overloaded" || result.errorCode === "cooling_down" || result.submissionNotStarted === true ||
         gateway === "302" && result.providerError?.provider === "302-midjourney" && result.providerError.httpStatus === 404)

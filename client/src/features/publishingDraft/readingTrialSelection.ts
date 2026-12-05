@@ -22,12 +22,15 @@ export function openReading(
   accountId: number | null | undefined,
   storyId: number,
   id: string,
-  bookVersion = ""
+  bookVersion = "",
+  videoVersion = "",
+  workingChapterId?: number
 ) {
   if (!accountId) return;
   try {
     sessionStorage.setItem("dt.reading." + accountId + "." + storyId, id);
     sessionStorage.setItem("dt.bookVersion." + accountId + "." + storyId, bookVersion);
+    sessionStorage.setItem("dt.videoVersion." + accountId + "." + storyId, videoVersion);
   } catch {
     /* URL carries this selection. */
   }
@@ -37,6 +40,9 @@ export function openReading(
     else url.searchParams.delete("reading");
     if (bookVersion) url.searchParams.set("bookVersion", bookVersion);
     else url.searchParams.delete("bookVersion");
+    if (videoVersion) url.searchParams.set("videoVersion", videoVersion);
+    else url.searchParams.delete("videoVersion");
+    if (workingChapterId !== undefined) url.searchParams.set("chapterId", String(workingChapterId));
     history.replaceState(history.state, "", url);
   }
   window.dispatchEvent(new CustomEvent(changed));
@@ -49,13 +55,28 @@ function subscribe(listener: () => void) {
     window.removeEventListener("popstate", listener);
   };
 }
+export function useWorkingChapterId(storyId: number) {
+  return useSyncExternalStore(subscribe, () => {
+    const query = new URLSearchParams(window.location.search);
+    return query.get("storyId") === String(storyId) ? Number(query.get("chapterId")) : 0;
+  }, () => 0);
+}
 /** A saved manuscript is a read-only snapshot. The chat's editable trial stays separate. */
 export function selectedBookVersion(accountId: number | null | undefined, storyId: number) {
+  return selectedEdition("bookVersion", accountId, storyId);
+}
+function selectedEdition(key: "bookVersion" | "videoVersion", accountId: number | null | undefined, storyId: number) {
   if (!accountId || typeof window === "undefined") return "";
   const query = new URLSearchParams(window.location.search);
-  if (query.get("storyId") === String(storyId)) return query.get("bookVersion") ?? "";
-  try { return sessionStorage.getItem("dt.bookVersion." + accountId + "." + storyId) ?? ""; }
+  if (query.get("storyId") === String(storyId)) return query.get(key) ?? "";
+  try { return sessionStorage.getItem("dt." + key + "." + accountId + "." + storyId) ?? ""; }
   catch { return ""; }
+}
+export function selectedVideoVersion(accountId: number | null | undefined, storyId: number) {
+  return selectedEdition("videoVersion", accountId, storyId);
+}
+export function useVideoVersionSelection(accountId: number | null | undefined, storyId: number) {
+  return useSyncExternalStore(subscribe, () => selectedVideoVersion(accountId, storyId), () => "");
 }
 export function useBookVersionSelection(accountId: number | null | undefined, storyId: number) {
   return useSyncExternalStore(subscribe, () => selectedBookVersion(accountId, storyId), () => "");

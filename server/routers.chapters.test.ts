@@ -131,6 +131,18 @@ describe("chapter CRUD and order", () => {
     expect(await owner.bookEntry({ storyId })).toEqual({ kind: "text", chapterId: text.id });
     await expect(caller(11).bookEntry({ storyId, chapterId: shot.id })).rejects.toThrow("故事不存在");
   });
+  it("marks an existing independent storyboard study without replacing its film or its contents", async () => {
+    const storyId = await story(), owner = caller(10);
+    const main = await owner.create({ storyId, kind: "storyboard", title: "全片" });
+    const study = await owner.create({ storyId, kind: "storyboard", title: "单镜复现" });
+    const marked = await owner.save({ chapterId: study.id, expectedVersion: study.version, standaloneStoryboard: true });
+    expect(marked.blocks).toMatchObject({ body: study.blocks.body, writingStyle: study.blocks.writingStyle, standaloneStoryboard: true });
+    expect((await owner.bookEntry({ storyId })).chapterId).toBe(main.id);
+    expect((await owner.bookEntry({ storyId, chapterId: study.id })).chapterId).toBe(study.id);
+    await expect(owner.save({ chapterId: study.id, expectedVersion: study.version, standaloneStoryboard: false })).rejects.toThrow("已有新版本");
+    const restored = await owner.save({ chapterId: study.id, expectedVersion: marked.version, standaloneStoryboard: false });
+    expect(restored.blocks.standaloneStoryboard).toBeUndefined();
+  });
   it("creates, reorders and deletes chapters", async () => {
     const id = await story();
     const a = await caller(10).create({

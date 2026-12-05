@@ -3,15 +3,19 @@ import { storyCharactersForBook } from "../../shared/bookCharacters";
 import { stillVisualDescription } from "../../shared/stillVisualDescription";
 import { storyEmotion } from "./creationEmotion";
 import type { RenderContext } from "./renderGate";
+import { withMidjourneyNegativeTerms } from "./render/adapters/midjourney302";
 
 type StoryImage = NonNullable<RenderContext["storyImage"]>;
 type PictureBasis = {
+  exposure?:StoryImage["exposure"];
   aspectRatio: string;
   shotNo?: number;
   stableShotId?: string;
   confirmedCast?: string[];
   placementPicture?: string;
   sceneFacts?: string;
+  continuityText?: string;
+  matchUses?: string[];
   separatePicture?: boolean;
 };
 
@@ -37,18 +41,24 @@ export function bookPicturePromptContext(body: StoryImage["body"], memory: Story
   const picture = canonicalPictureNames(stillVisualDescription(description), body);
   const setting = frameSetting(picture);
   const layout = bindBookFrame(picture) ?? (!setting && basis.placementPicture && bindBookFrame(canonicalPictureNames(basis.placementPicture, body)));
-  const source = [picture, layout ? layout.prompt : frameActionGuidance(picture)].filter(Boolean).join("\n");
+  const matchUses=basis.matchUses?.map(use=>`匹配的内容参考：${use}。`).join("\n");
+  const source = [picture, basis.continuityText, matchUses, layout ? layout.prompt : frameActionGuidance(picture)].filter(Boolean).join("\n");
   const staging = setting ? "" : canonicalPictureNames([!basis.separatePicture && !layout && (basis.sceneFacts || memory.staging), reference].filter(Boolean).join("\n"), body);
   return {
     prompt: picture, outputPurpose: "story-frame",
     creationEmotion: storyEmotion(body, {chapterId: String(chapterId), shotId: basis.stableShotId || undefined}),
-    storyImage: { body, memory: {...memory, staging: ""}, source, staging, compact:true, descriptionFirst:true,
+    storyImage: { body, memory: {...memory, staging: ""}, source, staging, exposure:basis.exposure, compact:true, descriptionFirst:true,
       shot:{shotNo:basis.shotNo, shotId:basis.stableShotId || undefined}, aspectRatio:basis.aspectRatio,
       confirmedCast:basis.confirmedCast, useShotSource },
   };
 }
 
-export function bookMjFramePrompt(prompt: string, sourceImage: boolean, monochrome = false) {
-  if (sourceImage) return /黑白|灰阶|单色|\b(?:black.and.white|grayscale|monochrome)\b/iu.test(prompt) ? prompt + " --no color" : prompt;
-  return prompt + " --no text, lettering, typography, captions, borders, frames" + (monochrome ? ", color" : "");
+export function bookMjFramePrompt(prompt: string, sourceImage: boolean, monochrome = false, artNegatives: readonly string[] = []) {
+  const terms = sourceImage ? [] : ["text", "lettering", "typography", "captions", "borders", "frames"];
+  if (sourceImage ? /黑白|灰阶|单色|\b(?:black.and.white|grayscale|monochrome)\b/iu.test(prompt) : monochrome)
+    terms.push("color");
+  // Only apply this medium constraint when the current shot inherits it from its art recipe.
+  if (artNegatives.some(term => /^(?:摄影写实|写实摄影|照片写实|photography|photorealism|photorealistic)$/iu.test(term.trim())))
+    terms.push("photography", "photorealism");
+  return terms.length ? withMidjourneyNegativeTerms(prompt, terms) : prompt;
 }

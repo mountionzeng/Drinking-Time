@@ -61,7 +61,8 @@ export function bookEntry(rows: StoryChapter[], state: BookWorkflowState, chapte
       new Date(row.updatedAt).getTime() || 0, row.blocks.attribution?.editedAt ?? 0
     );
     const lastEdit = (row: StoryChapter) => row.blocks.attribution?.editedAt ?? 0;
-    const latest = chapters.reduce((a, b) => {
+    const regular = chapters.filter(c => !c.blocks.standaloneStoryboard);
+    const latest = (regular.length ? regular : chapters).reduce((a, b) => {
       const order = editTime(b) - editTime(a) || lastEdit(b) - lastEdit(a);
       return order > 0 ? b : a;
     });

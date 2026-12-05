@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { displayShotCode, promptShotCode } from "./shotIdentity";
+import { displayShotCode, promptShotCode, shotIdentityMatchKeys, shotNumberFromIdentity } from "./shotIdentity";
+
+it("keeps book shots from the same chapter distinct from each other and legacy shots", () => {
+  for (const id of ["book-shot-21-first", "book-shot-21-shot-03"]) {
+    expect(shotNumberFromIdentity(id)).toBeNull();
+    expect(shotIdentityMatchKeys(id, 2)).toEqual([id]);
+  }
+  expect(shotIdentityMatchKeys("legacy-sh02-shot")).toContain("sh02");
+});
 
 describe("displayShotCode", () => {
   it("uses the story cue code instead of the legacy SH key", () => {

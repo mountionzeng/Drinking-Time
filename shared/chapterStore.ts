@@ -18,6 +18,8 @@ export const CHAPTER_MAX_PER_STORY = 100;
 export type StoredChapterBlocks = {
   receivedVideoStoryboard?: { id: string; shotId: string; take?: true };
   shotTextOrigin?: { trialId: string; shotId: string; source: string; shotNo?: number; formatVersion?: 1 };
+  /** An independently authored storyboard study, outside the continuous film chapters. */
+  standaloneStoryboard?: boolean;
   manuscriptKind?: "text" | "storyboard";
   /** Set when the author requested a scene outline for this manuscript. */
   storyboardScenes?: boolean;

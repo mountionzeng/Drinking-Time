@@ -6,7 +6,7 @@ import { beginLiveManuscript } from "./liveManuscript";
 import { namedTrialLabel, requestsWholeStoryboardRewrite } from "../../shared/storyboardTrial";
 import { editTrialTexts, importedReading, organizeChapterCues, trialEditor, trialImport } from "./storyboardTrial";
 import { routeStoryboardCues } from "../../shared/routeStoryboardCues";
-import { bookProductionChapters, expandShotDescriptions, sceneSetting, shotFormatGuide, storyboardUsesScenes } from "../../shared/bookShotFormat";
+import { bookProductionChapters, expandShotDescriptions, isSeparateStoryboard, sceneSetting, shotFormatGuide, storyboardUsesScenes } from "../../shared/bookShotFormat";
 import { needsFilmSubject } from "../../shared/creativeConversation";
 import { storyboardEmotionBrief } from "../../shared/creationEmotion";
 import { storyEmotion } from "./creationEmotion";
@@ -582,6 +582,7 @@ const filmDirection = [
   "先从作者最新要求和正文识别叙事主体：谁经历了什么、最想让观众看懂什么。材料的载体（书页、扫描件、截图、录音或文档）只说明证据从哪里来。上传材料、引用页码或旧稿的文献镜头都不代表作者想拍材料本身。",
   "按导演的顺序先做全片节拍再落到逐镜：开场用一个可见的动作、反常或悬念把观众带进现场；接着让行动、受阻、选择和后果推进。每镜交代一条新信息或情绪变化，镜尾为什么切到下一镜。按目标片长分配长短、切点和留白；让快慢、景别和声音为故事服务，避免每镜均匀慢推和旁白复述画面。",
   "每镜先决定要几张可制作的图。一个画面状态能交代清楚就用一张；动作前后、反应、信息揭示或明确改变视点确实需要不同画面时才用多张。每镜写独立的「时长：X秒」和「时长与节奏：用N张图，说明各图承担的剧情信息」。用现有栏目逐张写独立text模块，标题为「画面描述｜第 N 张：」，从1起连续编号，即使只有一张。每张写一个能独立出图的可见瞬间，写清人物是谁、位置和朝向、当下姿态、关键物件、景别和光线。同一动作的前后图保持轴线、人物左右位置和光向，除非运镜明确交代变化。",
+  "能同框看清的细节放在一张，例如两个人在同一瞬间交接物件。沿叙事顺序逐张核对：观众看完上一张已经知道什么，下一张具体补上哪个动作、反应或结果？已有画面已经交代的内容直接承接。",
   "独立的「视频：」模块用本镜内的秒数写相机起点和终点、机位与景别、跟谁或停在哪、人物何时动、如何从第几张接到第几张、声音或动作何时引出切点。固定机位也要写清为什么停、等到什么再切。时间、运动和声音只写在视频、台词时间或音效栏，逐图描述只写可见画面。",
   "把史料里的事件转成现场的空间、动作、阻力、反应或声音。书页、铅字、翻页、读页码、文献影印和图注只留在「出处与创作处理」。只有作者本轮明确要求某件文献出镜，或作者明确把文献本身定为影片主体，才让它进入画面和运镜。史实、由史实支持的视觉复原与创作处理分开写，不虚构具体人物做过的事或说过的话。",
 ].join("\n");
@@ -847,7 +848,7 @@ function manuscriptEmotion(body: unknown, chapters: ManuscriptContent[]) {
 }
 
 function filmPageReadings(input: Owner, rows: Awaited<ReturnType<typeof listChapters>>, extra: string[]) {
-  const originals = rows.filter(c => !c.blocks.manuscriptArchived && !c.blocks.shotTextOrigin).map(c => c.blocks.body);
+  const originals = rows.filter(c => !c.blocks.manuscriptArchived && !isSeparateStoryboard(c.blocks)).map(c => c.blocks.body);
   return manuscriptReadings(input, [...originals, ...extra]);
 }
 
@@ -1058,7 +1059,7 @@ function readingBasis(
     };
   }
   const chosen = bookProductionChapters(all).filter(
-    c => !c.blocks.shotTextOrigin
+    c => !isSeparateStoryboard(c.blocks)
   );
   if (!chosen.length) throw bad("请先打开一份整片分镜稿。");
   return {

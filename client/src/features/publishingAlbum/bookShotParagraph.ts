@@ -1,12 +1,12 @@
 import { readBookAudio } from "@shared/bookAudioBlock";
 import { readBookImage } from "@shared/bookImageBlock";
-import { numberedBookPictureSources, shotActionHeading, shotOutputLabels, shotOutputSource, type ShotOutput } from "@shared/bookShotActions";
+import { bookPictureSlots, numberedBookPictureSources, shotActionHeading, shotOutputLabels, shotOutputSource, type ShotOutput } from "@shared/bookShotActions";
 import { readShotField } from "@shared/bookShotFormat";
 import { blockBody, blockSubtreeEnd, newWritingBlock, type WritingBlock } from "./chapterBlockTree";
 
 type Paragraph = { start: number; output: ShotOutput };
 
-export function insertShotPictureFields(rows: WritingBlock[], ownerId: string, descriptions: string[], mode: "split" | "append") {
+export function insertShotPictureFields(rows: WritingBlock[], ownerId: string, descriptions: string[], mode: "split" | "append", beats?: WritingBlock["pictureBeat"][]) {
   const ownerIndex = rows.findIndex(row => row.id === ownerId && row.format === "shot");
   if (ownerIndex < 0) throw new Error("本镜已变化，请重新选择。");
   const planned = numberedBookPictureSources(rows, ownerId);
@@ -17,13 +17,17 @@ export function insertShotPictureFields(rows: WritingBlock[], ownerId: string, d
 
   const legacy = rows.findIndex(row => row.parentId === ownerId && shotActionHeading(row.text)?.output === "image");
   const legacyHasPrompt = Boolean(shotOutputSource(rows, legacy, "image")?.prompt);
-  const first = mode === "split" ? 1 : Math.max(legacyHasPrompt ? 1 : 0, ...planned.map(picture => picture.number)) + 1;
+  const used = planned.length ? planned : (legacyHasPrompt ? bookPictureSlots(rows,ownerId) : []);
+  const first = mode === "split" ? 1 : Math.max(0, ...used.map(picture => picture.number)) + 1;
   const source = shotOutputSource(rows, ownerIndex, "image");
   const partIds = new Set(source?.parts.map(part => part.id));
   const lastPicture = rows.findLastIndex(row => row.parentId === ownerId &&
     (partIds.has(row.id) || readBookImage(row.text) || shotActionHeading(row.text)?.output === "image"));
   const at = lastPicture < 0 ? blockSubtreeEnd(rows, ownerIndex) : blockSubtreeEnd(rows, lastPicture);
-  const added = descriptions.map((text, index) => newWritingBlock(`画面｜第 ${first + index} 张：${text.trim()}`, ownerId));
+  const added = descriptions.map((text, index) => ({
+    ...newWritingBlock(`画面｜第 ${first + index} 张：${text.trim()}`, ownerId),
+    ...(beats?.[index] && {pictureBeat:beats[index]}),
+  }));
   const blocks = [...rows.slice(0, at), ...added, ...rows.slice(at)]
     .map(row => row.id === ownerId && row.collapsed ? { ...row, collapsed: false } : row);
   if (blockBody(blocks).length > 200000) throw new Error("文章过长，无法插入画面描述。");

@@ -147,6 +147,7 @@ export function StoryboardCostCell({
 }
 
 export function StoryboardVoiceCell({
+  onEditSource,
   shot,
   shotLabel,
   selected,
@@ -161,6 +162,7 @@ export function StoryboardVoiceCell({
   shotLabel: string;
   selected: boolean;
   editable: boolean;
+  onEditSource?: (field: "dialogue" | "sound") => void;
   generating: boolean;
   generationError?: string;
   onFocus: () => void;
@@ -212,7 +214,8 @@ export function StoryboardVoiceCell({
           rows={2}
           placeholder={_ui("暂用文字稿原文，可在这里调整朗读内容")}
           disabled={!editable}
-          onFocus={onFocus}
+          readOnly={Boolean(onEditSource)}
+          onFocus={onEditSource ? () => onEditSource("dialogue") : onFocus}
           onChange={event => setNarrationText(event.currentTarget.value)}
           onBlur={() => commit("dialogue", narrationText, narrationValue)}
           onPointerDown={event => event.stopPropagation()}
@@ -226,7 +229,8 @@ export function StoryboardVoiceCell({
           rows={1}
           placeholder={_ui("环境声、音乐、音效或声音桥")}
           disabled={!editable}
-          onFocus={onFocus}
+          readOnly={Boolean(onEditSource)}
+          onFocus={onEditSource ? () => onEditSource("sound") : onFocus}
           onChange={event => setSoundText(event.currentTarget.value)}
           onBlur={() => commit("sound", soundText, soundValue)}
           onPointerDown={event => event.stopPropagation()}
@@ -374,6 +378,7 @@ export function storyboardMatrixSwapPlan(
 }
 
 export function StoryboardMatrixFieldCell({
+  onEditSource,
   value,
   row,
   shotLabel,
@@ -393,6 +398,7 @@ export function StoryboardMatrixFieldCell({
   value?: string | null;
   row: StoryboardMatrixRow;
   shotLabel: string;
+  onEditSource?: () => void;
   selected: boolean;
   dropTarget: boolean;
   editable: boolean;
@@ -443,11 +449,11 @@ export function StoryboardMatrixFieldCell({
             ? "color-mix(in srgb, var(--nayin-glow) 46%, transparent)"
             : "transparent",
       }}
-      onDragOver={onDragOver}
-      onDragLeave={onDragLeave}
-      onDrop={onDrop}
+      onDragOver={onEditSource ? undefined : onDragOver}
+      onDragLeave={onEditSource ? undefined : onDragLeave}
+      onDrop={onEditSource ? undefined : onDrop}
     >
-      {editable && draftValue.trim() ? (
+      {editable && !onEditSource && draftValue.trim() ? (
         <button
           type="button"
           draggable
@@ -467,7 +473,9 @@ export function StoryboardMatrixFieldCell({
         rows={1}
         placeholder={_ui(row.placeholder)}
         disabled={!editable}
+        readOnly={Boolean(onEditSource)}
         onFocus={() => {
+          if (onEditSource) { onEditSource(); return; }
           setIsFocused(true);
           onFocus();
         }}

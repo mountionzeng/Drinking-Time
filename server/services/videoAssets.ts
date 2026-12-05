@@ -49,6 +49,39 @@ function safeSnapshot(value: unknown): Record<string, unknown> | null {
   ]) {
     if (record[key] !== undefined) safe[key] = record[key];
   }
+  if (record.kind === "book-picture-cut-preview" && typeof record.atSec === "number" &&
+      Number.isFinite(record.atSec) && Array.isArray(record.sourceImageIds) &&
+      record.sourceImageIds.length === 2 && record.sourceImageIds.every(id => Number.isSafeInteger(id) && id > 0)) {
+    safe.atSec = record.atSec;
+    safe.sourceImageIds = record.sourceImageIds;
+  }
+  if (record.kind === "warehouse-image-sequence" && record.bookCut && typeof record.bookCut === "object") {
+    const {chapterId,moduleId,revision,onlySegment,fromSelection,edit} = record.bookCut as Record<string,unknown>;
+    if (typeof chapterId === "number" && Number.isSafeInteger(chapterId) && chapterId > 0 &&
+        typeof moduleId === "string" && moduleId.length > 0 && moduleId.length <= 100) {
+      const request = (revision as {request?: unknown} | undefined)?.request;
+      const feedback = typeof request === "string" ? request.trim().slice(0, 1000) : "";
+      const cut = record.segmentSeconds;
+      const change = edit as {turnId?:string;keepFromTakeId?:number} | undefined;
+      const whole = !onlySegment || Boolean(change?.keepFromTakeId);
+      const ids = change ? record.bookImageIds : record.imageIds;
+      if (fromSelection === true && whole && !record.reusedFromTakeId && Array.isArray(ids) &&
+          ids.length === 2 && ids.every(id => Number.isSafeInteger(id) && id > 0)) {
+        safe.selectedBookImageIds = ids;
+        if (typeof cut==="number" && Number.isInteger(cut) && cut>0 && cut<=8) safe.bookCutSecond=cut;
+        if (change?.turnId) safe.bookEditTurnId=change.turnId;
+      }
+      safe.bookCut = {chapterId,moduleId, ...(feedback && { feedback }),
+        ...(!whole && onlySegment===2 && typeof cut==="number" && Number.isInteger(cut) && cut>0 && cut<=8 ? {offsetSec:cut} : {})};
+    }
+  }
+  if (record.kind === "shot-start-end" && typeof record.sequenceParentTakeId === "number" &&
+      Number.isSafeInteger(record.sequenceParentTakeId) && record.sequenceParentTakeId > 0)
+    safe.sequenceParentTakeId = record.sequenceParentTakeId;
+  // The warehouse locates a placed copy using the original Take's identity.
+  if (typeof record.reusedFromTakeId === "number" &&
+      Number.isSafeInteger(record.reusedFromTakeId) && record.reusedFromTakeId > 0)
+    safe.reusedFromTakeId = record.reusedFromTakeId;
   return safe;
 }
 

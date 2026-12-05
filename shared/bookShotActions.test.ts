@@ -2,11 +2,48 @@ import { expect, it } from "vitest";
 import { requestsSilentTrack, resolveShotAction, shotActionHeading, shotOutputSource, shotOutputLabels } from "./bookShotActions";
 import { stillVisualDescription } from "./stillVisualDescription";
 import { shotDirections, shotMediaDirections } from "./bookShotDocument";
-import { bookPictureAddRequest, bookPictureSplitRequest, numberedBookPictureSources, suggestBookPictureSequence } from "./bookShotActions";
+import { bookBeatContinuity, bookPictureCoverage, bookPictureAddRequest, bookPictureSplitRequest, extraBookPictureDescriptions, numberedBookPictureSources, suggestBookPictureSequence } from "./bookShotActions";
 
 const row = (id: string, text: string, parentId: string | null = "shot") =>
   ({ id, text, parentId, format: parentId ? "text" : "shot" });
 const shot = row("shot", "开场", null);
+
+it("groups simultaneous details and separates later actions, reactions and outcomes",()=>{
+  const plan=(s:string)=>suggestBookPictureSequence(s)?.descriptions;
+  expect(plan("步道上，孩子先跑进阳光里。老人还在树荫下。孩子回头，把手递给他。两个人并肩走出画幅。")).toEqual([
+    "步道上，孩子先跑进阳光里。老人还在树荫下。","孩子回头，把手递给他。","两个人并肩走出画幅。",
+  ]);
+  for (const text of ["五人站在碑前。最左的人穿着蓝衣。最右边是位老人。","女孩抬头看着窗外。男孩举起灯照着她。",
+    "墙上写着“先把门打开。然后走进去。”。旁边是一盏灯。","只画一张图，同时表现人物转身。随后走出大门。"])
+    expect(plan(text)).toHaveLength(1);
+  expect(plan("他先推开门再走进去。")).toHaveLength(2);
+});
+
+it("recognises existing and reworded continuations, scoped to the originating picture and its current action",()=>{
+  const slot={moduleId:"p2",number:2,prompt:"绳子贴着砖面往下走。墙下的人伸出双手，托住木箱。绳子松了，他抬头，还有下一批。"};
+  const other={moduleId:"p3",number:3,prompt:"墙下的人伸出双手，托住木箱。"};
+  const later={moduleId:"p4",number:4,prompt:"绳子松了，墙下的人抬头望向墙上，等着下一批。"};
+  const stages=bookPictureCoverage([slot,other,later],"p2")!.frames;
+  expect(stages.map(f=>f.number)).toEqual([2,3,4]);
+  const revised={...other,prompt:"指尖刚碰上箱底。",pictureBeat:{sourceId:"p2",key:stages[1].key}};
+  expect(bookPictureCoverage([slot,revised,later],"p2")!.frames.map(f=>f.number)).toEqual([2,3,4]);
+  expect(bookBeatContinuity([slot,revised],"p3")).toContain(stages[0].text);
+  expect(bookBeatContinuity([slot,other,later],"p4")).toContain(stages[0].text);
+  expect(bookBeatContinuity([{...slot,moduleId:"other-source",number:1},slot,other],"p3")).toBeUndefined();
+  expect(bookBeatContinuity([other,slot],"p3")).toBeUndefined();
+  expect(bookBeatContinuity([{...slot,prompt:"空无一人。"},revised],"p3")).toBeUndefined();
+  expect(bookPictureCoverage([slot,{...revised,pictureBeat:{...revised.pictureBeat,sourceId:"other"}},later],"p2")!.frames.map(f=>f.number)).toEqual([2,undefined,4]);
+});
+
+it("derives editable extra frames from later beats without inventing content or dropping the ending",()=>{
+  const source="绳子往下走。墙下的人接住。绳子松了，他抬头。";
+  expect(extraBookPictureDescriptions(source)).toEqual(["墙下的人接住。","绳子松了，他抬头。"]);
+  expect(extraBookPictureDescriptions(source,1)).toEqual(["墙下的人接住。绳子松了，他抬头。"]);
+  expect(extraBookPictureDescriptions(source,3)).toEqual(["墙下的人接住。","绳子松了，他抬头。",""]);
+  expect(extraBookPictureDescriptions("一盏灯。")).toEqual([""]);
+  expect(extraBookPictureDescriptions("门开了，然后他进屋")).toEqual(["然后他进屋"]);
+  expect(()=>extraBookPictureDescriptions(source,9)).toThrow();
+});
 
 it("turns explicit split and add requests into independently renderable directions within one shot", () => {
   const split = bookPictureSplitRequest("这张图的结构不对，咱们可以分成两张图。一张讲的是城墙上的人物，一张讲的是城墙下的人和马。");

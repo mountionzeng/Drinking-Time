@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
+import { matchBookImageTone, matchShotContinuity } from "./bookToneMatch";
 
 const spies = vi.hoisted(() => ({
   generateImage: vi.fn(), editImage: vi.fn(), runImageRenderProfile: vi.fn(),
@@ -69,6 +70,56 @@ it("does not add unsolicited luminance variants to a masked cloud edit", async (
 });
 
 describe("transferStoryImageColor (image.local-color-transfer)", () => {
+  it("uses every prior reference locally, keeps the original parent, and never regrades its own matching result",async()=>{
+    const refs=[ids.source,ids.t1];
+    const input={storyId,userId,requestId:"previous-shot-colours",instruction:"和前面几张同色",source:{imageId:refs[0]},
+      referenceImageIds:refs,targets:[{imageId:ids.loose}],bookCandidate:true,matchTone:"continuity" as const};
+    const first=await transferStoryImageColor(input);
+    const item=first.results[0];
+    expect(item.status).toBe("ok"); if(item.status!=="ok")throw Error("grade failed");
+    expect(await transferStoryImageColor({...input,requestId:"repeat-in-chat"})).toEqual(first);
+    const repeat=await transferStoryImageColor({...input,targets:[{imageId:item.imageId}]});
+    expect(repeat.results[0]).toMatchObject({imageId:item.imageId,status:"ok"});
+    expect((await getStoryGeneratedImages(storyId,userId)).find(im=>im.id===item.imageId)?.parentImageId).toBe(ids.loose);
+    expect((await getStoryById(storyId,userId))?.body).toMatchObject({storyboardImageTasks:[
+      {meta:{localGrade:{referenceImageIds:refs,targetImageId:ids.loose,costCny:0}}}]});
+    await expect(transferStoryImageColor({...input,referenceImageIds:[refs[0],999999]})).rejects.toThrow("当前故事");
+    for (const spy of Object.values(spies)) expect(spy).not.toHaveBeenCalled();
+  });
+  it("matches the cooler shot to the warmer shot without reversing or flattening its ink shadows", async () => {
+    const ramp=(warm:boolean)=>sharp(Buffer.from(Array.from({length:64},(_,i)=>warm ?
+      [22+i*2,20+i*2,12+i*2,255] : [30+i*2,33+i*2,38+i*2,255]).flat()),{raw:{width:64,height:1,channels:4}}).png().toBuffer();
+    const {data}=await sharp(await matchShotContinuity(await ramp(true),await ramp(false))).raw().toBuffer({resolveWithObject:true});
+    for(let i=0;i<64;i++) {
+      const at=i*4;
+      expect(data[at+3]).toBe(255);
+      expect(data[at]).toBeGreaterThan(data[at+2]);
+      if(i>0) expect(data[at]).toBeGreaterThan(data[at-4]);
+    }
+  });
+  it("keeps an opaque wall dark red, preserving the target silhouette and transparency", async () => {
+    const png = (bytes:number[]) => sharp(Buffer.from(bytes),{raw:{width:2,height:2,channels:4}}).png().toBuffer();
+    const ref=await png([58,15,20,255,190,184,160,255,58,15,20,255,190,184,160,255]);
+    const target=await png([184,75,55,255,184,75,55,123,230,223,205,255,0,0,0,0]);
+    const {data,info}=await sharp(await matchBookImageTone(ref,target)).raw().toBuffer({resolveWithObject:true});
+    expect([info.width,info.height,info.channels]).toEqual([2,2,4]);
+    expect([data[3],data[7],data[11],data[15]]).toEqual([255,123,255,0]);
+    expect(data[0]).toBeLessThan(100);
+    expect(data[0]).toBeGreaterThan(data[1]*2);
+    expect(Math.abs(data[1]-data[2])).toBeLessThan(18);
+    expect(data[8]).toBeGreaterThan(data[0]+65);
+  });
+  it("records one detached, free book candidate even when the request is replayed", async () => {
+    const request = {storyId,userId,requestId:"tone-original",instruction:"统一色调",source:{imageId:ids.source},
+      targets:[{imageId:ids.loose}],bookCandidate:true,matchTone:true};
+    const first = await transferStoryImageColor(request);
+    expect(first.results[0]).toMatchObject({status:"ok",awaitingDecision:false,targetImageId:ids.loose});
+    expect(await transferStoryImageColor(request)).toEqual(first);
+    const story = await getStoryById(storyId,userId);
+    expect(story?.body).toMatchObject({storyboardImageTasks:[{meta:{detached:true,parentImageId:ids.loose,
+      localGrade:{mode:"tone",computeUnits:0,costCny:0}}}]});
+    for (const spy of Object.values(spies)) expect(spy).not.toHaveBeenCalled();
+  });
   it("makes new versions for every target, keeps originals, records 替换/保留 candidates, spends nothing", async () => {
     const result = await transferStoryImageColor({
       storyId, userId, requestId: "req-00000001", instruction: "按照图一的颜色改图二图三",

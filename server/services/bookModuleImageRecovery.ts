@@ -25,9 +25,10 @@ const matches = (task: BookModuleImageTask, scope: BookModuleImageTarget) => tas
 type ModuleAttempt = { requestId: string; previousTaskId?: string };
 type RunScope = Scope & { creation?: BookModuleImageTask["creation"]; previousTaskId?: string; requestId: string; expectedText: string; provider: "midjourney" | "gpt-image"; secondOf?: string; billingOperationId?: string | null };
 
-export function bookImageReferenceIds(task: Pick<BookModuleImageTask, "mjRecipe">) {
+export function bookImageReferenceIds(task: Pick<BookModuleImageTask, "mjRecipe" | "creation">) {
   const recipe = task.mjRecipe;
-  return [...new Set([recipe?.sourceImageId, recipe?.sceneReferenceImageId, recipe?.styleImageId, recipe?.copyImageId, recipe?.characterImageId, recipe?.reference?.imageId, ...(recipe?.relatedImageIds ?? [])].filter((id): id is number => typeof id === "number"))];
+  const continuity = recipe?.continuityImageIds ?? task.creation?.references?.continuityImageIds ?? [];
+  return [...new Set([recipe?.sourceImageId, ...(recipe?.sceneReferenceImageIds ?? []), recipe?.sceneReferenceImageId, recipe?.styleImageId, recipe?.copyImageId, recipe?.characterImageId, recipe?.reference?.imageId, ...(recipe?.relatedImageIds ?? []), ...continuity].filter((id): id is number => typeof id === "number"))];
 }
 
 function moduleRequestId(scope: Scope, attempt: ModuleAttempt) {
@@ -240,6 +241,18 @@ async function readExistingResult(scope: Scope, task: BookModuleImageTask, recei
 
 const activeReads = new Map<string, ReturnType<typeof readExistingResult>>();
 async function recoverSaved(scope: Scope, task: BookModuleImageTask) {
+  if (task.status === "failed" && task.providerTaskId && isLegnextReceipt(task.providerTaskId) &&
+      task.error === "供应商确认本次图片生成失败（500），请联系支持核对费用。") {
+    const detail = await resumeLegnextImage(task.providerTaskId);
+    if (detail.providerConfirmedFailure && detail.errorCode === "upstream_timeout" && detail.message) {
+      const message = detail.message;
+      await mutateModuleImageTasks(scope, tasks=>{
+        const saved = tasks.find(t=>matches(t,scope) && t.id === task.id && t.status === "failed" && t.providerTaskId === task.providerTaskId);
+        if (saved) saved.error = message;
+      });
+      task = {...task,error:message};
+    }
+  }
   if (task.status !== "accepted" || !task.providerTaskId) {
     if (task.billingOperationId && (task.status === "succeeded" || task.status === "failed"))
       await finishPublishingCoverBilling(task.billingOperationId, task.status === "succeeded" ? "succeeded" : "definite_failure");

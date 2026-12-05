@@ -22,18 +22,20 @@ import { BookShotDocument, type BookShotEditTarget } from "../publishingAlbum/Bo
 import type { MotionPicture } from "../publishingAlbum/bookMotionPictures";
 import { shotCueSourceKey } from "../publishingAlbum/savedShotCue";
 import { bookActionReceipt } from "../publishingAlbum/bookProductionChat";
+import { BookStoryboardTable, storyboardTableBlocks } from "../publishingAlbum/BookStoryboardTable";
 
 const button = "rounded-md border px-3 py-2 text-sm disabled:opacity-40";
 const isGenerating = (draft: ConversionDraft) =>
   draft.status === "generating" && Date.now() - draft.createdAt < 15 * 60 * 1000;
 type FilmQuote = { input: RouterInputs["bookWorkflow"]["generateFilm"]; amount: number };
 export function FilmVersionDraft({ storyId, request, blocked, onDone, target = "storyboard",
-  chatTurnId, startOnOpen, approveRef, readingId, trialBase, writingOnly, flushRef, sourceChapterId, onAdoptPicture,
+  chatTurnId, startOnOpen, approveRef, readingId, trialBase, writingOnly, flushRef, sourceChapterId, onAdoptPicture, table,
 }: {
   target?: "text" | "storyboard"; storyId: number; request: string; blocked: boolean; onDone(): void;
   flushRef?: RefObject<(() => Promise<void>) | null>; writingOnly?: boolean; readingId?: string; trialBase?: string;
   chatTurnId?: string; startOnOpen?: boolean; approveRef?: RefObject<(() => void) | null>;
   sourceChapterId?: number;
+  table?: boolean;
   onAdoptPicture?(target: BookShotEditTarget, revision: number): Promise<void>;
 }) {
   const ui = useUiText();
@@ -201,7 +203,15 @@ export function FilmVersionDraft({ storyId, request, blocked, onDone, target = "
   return <div className="space-y-3">
     {readingId ? <p className="text-xs text-muted-foreground">{ui("待采用试稿")}{preview?.trial && (preview.trial.base==="import" ? " · "+preview.trial.sourceLabel : " · "+ui("从《{0}》续改",[conversions.find(d=>d.id===preview.trial?.base)?.trial?.label ?? ui("本地分镜工作稿")]))}</p> : chatTurnId ? <p className="font-medium">{ui("分镜版")} · {ui(preview?.status === "adopted" ? "已确认" : "文字预览")}</p> :
       <p className="text-sm text-muted-foreground">{ui(target === "text" ? "将分镜改写成文字，原分镜和旧版本会保留。" : "先把书稿和聊天整理成可拍摄的分镜，确认后继续编排视频素材。旧版本会保留。")}</p>}
-    {readingId && chapters && !editing ? <BookShotDocument initiallyOpen sourceStoryId={storyId} showScenes={showScenes}
+    {table && readingId && chapters ? chapters.map((chapter,i) => {
+      const blocks = storyboardTableBlocks(chapter.blocks.body,chapter.blocks.writingStyle);
+      const preceding = chapter.blocks.shotTextOrigin ? (chapter.blocks.shotTextOrigin.shotNo ?? 1)-1 : shotNumber;
+      if (!chapter.blocks.shotTextOrigin) shotNumber += blocks.filter(b=>b.format === "shot").length;
+      return <section key={i}><h3 className="mb-2 font-medium">{chapter.title}</h3>
+        <BookStoryboardTable preceding={preceding} blocks={blocks.map((b,j)=>({...b,text:editing?.values[i]?.[j] ?? b.text}))}
+          disabled={busy} onChange={editing ? (j,text)=>setEditing(current => current && ({...current,
+            values:current.values.map((row,a)=>a===i ? row.map((v,b)=>b===j ? text : v) : row)})) : undefined}/></section>;
+    }) : readingId && chapters && !editing ? <BookShotDocument initiallyOpen sourceStoryId={storyId} showScenes={showScenes}
       onPicture={!busy && preview?.status === "review" ? (ordinal, picture) => setPictureReview({ picture, chapterIndex: ordinal - 1, revision: preview.revision }) : undefined}
       chapters={chapters.map((c,i)=>({id:i+1,blocks:c.blocks}))} /> : chapters && <div className="max-h-72 space-y-3 overflow-y-auto rounded-md border p-3" aria-label={ui(target === "text" ? "文字预览" : "分镜预览")}>
       {chapters.map((c, i) => <section key={i}><h3 className="font-medium">{c.title}</h3>

@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { bookMotionPictures, pictureBeats } from "./bookMotionPictures";
 import { BookFrameCatalog, MotionPictureChip } from "./BookFrameChip";
+import { shotVideoCandidateFrames } from "./bookVideoFrames";
 import * as spine from "../storyAgent/spine/storySpine";
 import { BookFrameText, BookFrameTextContext, inlineFrameText } from "./BookFrameText";
 import { blockBody, newWritingBlock, writingStyleOf } from "./chapterBlockTree";
@@ -80,12 +81,22 @@ describe("运镜中的画面标签", () => {
     const catalog: React.ContextType<typeof BookFrameCatalog> = [{moduleId: shot.id, chapterId:1,
       title:"山路", revision:1, placements:[], picture:"", hasVideo:false,
       videoShotId:undefined, timelineVersion:undefined, durationFrames:undefined, pageUrl:"/api/images/unrelated.png", currentUrl:"/api/images/unrelated.png",
-      choices:[{id:3, name:"#3", status:"candidate", url:"/api/images/ridge.png", sourceModuleIds:[ridge.id]}]}];
+      choices:[{id:1, name:"#1", status:"candidate", url:"/api/images/old.png", sourceModuleIds:[ridge.id]},
+        {id:3, name:"#3", status:"candidate", url:"/api/images/ridge.png", sourceModuleIds:[ridge.id]}]}];
     const html = (picture:typeof a) => renderToStaticMarkup(<BookFrameCatalog.Provider value={catalog}><MotionPictureChip picture={picture}/></BookFrameCatalog.Provider>);
     expect(html(a)).toContain("ridge.png");
+    expect(html(a)).not.toContain("old.png");
     expect(html(a)).toContain("候选图，尚未采用");
     expect(html(b)).not.toContain("ridge.png");
     expect(html(b)).not.toContain("unrelated.png");
+    const [first, missing] = shotVideoCandidateFrames(rows, shot.id, catalog[0])!;
+    expect(first.displayed?.id).toBe(3);
+    expect(missing.displayed).toBeUndefined();
+    const adopted = field("![图片](/api/images/old.png)");
+    expect(shotVideoCandidateFrames([shot,ridge,adopted,bridge,motion],shot.id,catalog[0])).toBeUndefined();
+    const mixed = {...catalog[0],choices:[...catalog[0].choices,
+      {id:4,name:"#4",status:"candidate" as const,url:"/bridge.png",sourceModuleIds:[bridge.id]}]};
+    expect(shotVideoCandidateFrames([shot,ridge,adopted,bridge,motion],shot.id,mixed)?.map(p=>p.displayed?.id)).toEqual([1,4]);
     const store = spine.storySpineStore.getState();
     const active = vi.spyOn(spine, "useStorySpine").mockImplementation(select => select({...store, activeStoryId:7}));
     try {

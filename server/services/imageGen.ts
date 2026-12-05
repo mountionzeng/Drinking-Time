@@ -97,6 +97,8 @@ export interface ImageGenResult {
 }
 
 export type ImageGenErrorCode =
+  | "reference_unavailable"
+  | "upstream_timeout"
   | "overloaded"
   | "cooling_down"
   | "timeout_pending"

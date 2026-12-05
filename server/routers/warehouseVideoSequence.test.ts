@@ -48,3 +48,19 @@ it("uses the authenticated owner for receipt recovery", async () => {
   ).toEqual({ take: null });
   expect(mocks.status).toHaveBeenCalledWith(7, input.requestId, 11);
 });
+
+it("limits new alternative-model orders to single-segment edits with a retained take", async () => {
+  const caller = warehouseVideoSequenceRouter.createCaller({ user: { id: 11 } } as any);
+  const alternate = { ...input, motionProfile: "video.wan-fast" as const };
+  const costConfirmation = { accepted: true as const, estimatedCny: 1 };
+  mocks.status.mockResolvedValue(null);
+  const cut = { chapterId: 1, moduleId: "synthetic", durationSec: 8, fromSelection: true as const, onlySegment: 1 as const };
+  for (const request of [alternate, { ...alternate, bookCut: cut }]) {
+    await expect(caller.quote(request)).rejects.toThrow(/单段/);
+    await expect(caller.submit({ ...request, costConfirmation })).rejects.toThrow(/单段/);
+  }
+  expect(mocks.submit).not.toHaveBeenCalled();
+  expect(mocks.quote).not.toHaveBeenCalled();
+  await caller.quote({ ...alternate, bookCut: { ...cut, edit: { turnId: input.requestId, directions: ["修改第一段", null], keepFromTakeId: 12 } } });
+  expect(mocks.quote).toHaveBeenCalledTimes(1);
+});
