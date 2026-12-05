@@ -19,7 +19,14 @@ vi.mock('./bookPictureNavigation', async importOriginal => {
 });
 vi.mock('@/lib/trpc', () => ({ trpc: { useUtils: () => ({bookMedia:{compositionHistory:{invalidate:vi.fn()}}}) } }));
 vi.mock('./BookPageExcerpt',async()=>({...await vi.importActual<typeof import('./BookPageExcerpt')>('./BookPageExcerpt'),useBookPageReadings:()=>new Map()}));
-import { ChapterTextModules } from './ChapterTextModules';
+import { ChapterTextModules as ChapterTextModulesRoot } from './ChapterTextModules';
+
+// Exercise the connected and standalone editor boundaries with this suite's hook harness.
+function ChapterTextModules(props: Parameters<typeof ChapterTextModulesRoot>[0]) {
+  let element = ChapterTextModulesRoot(props);
+  while (typeof element.type === 'function' && element.type !== BookImageImportBoundary) element = element.type(element.props);
+  return element;
+}
 import { BookBlockCanvas } from './BookBlockCanvas';
 import { ChapterWriting } from './ChapterWriting';
 import { DesktopWritingContext } from '../writingCompanion/DesktopWritingContext';
@@ -454,7 +461,7 @@ it('the chapter chat snapshot carries the selected block and rejects an old vers
   const tree = render(() => ChapterWriting({ chapter: { id: 2, storyId: 7, version: 3, title: '标题', blocks: { body: '原文' } } as any,
     scope: 'account1:story7', handle: { current: null }, save: vi.fn(), onChange: vi.fn(), disabled: false }));
   const context = nodes(tree).find(node => node.type === DesktopWritingContext).props;
-  const editor = nodes(tree).find(node => node.type === ChapterTextModules).props;
+  const editor = nodes(tree).find(node => node.type === ChapterTextModulesRoot).props;
   const module = { storyId: 7, scope: editor.contextSource.scope, moduleId: 'b2', text: '新内容' };
   editor.onChange('新内容'); editor.onContextChange(module);
   expect(context.getSnapshot()).toMatchObject({ chapterId: '2', draft: '新内容', module });
@@ -687,7 +694,7 @@ it('applies generated prose through the mounted book editor, saving the original
   const tree = render(() => ChapterWriting({ chapter: {id:2,storyId:7,version:3,title:'原题',blocks:{body:'原稿'}} as any,
     scope:'9:7',handle:{current:null},save,onChange:vi.fn(),disabled:false }));
   const context = nodes(tree).find(node => node.type === DesktopWritingContext).props;
-  const editor = nodes(tree).find(node => node.type === ChapterTextModules).props;
+  const editor = nodes(tree).find(node => node.type === ChapterTextModulesRoot).props;
   editor.onChange('未保存的旧稿');
   const expected = context.getSnapshot();
   await context.applyGenerated('生成的新稿', expected);
