@@ -321,3 +321,18 @@ export function manuscriptTimeline(input: {
 export type EditionTimeline =
   | ReturnType<typeof savedEditionTimeline>
   | ReturnType<typeof manuscriptTimeline>;
+
+export function selectEditionShot(
+  timeline: { onTogglePlay(playing: boolean): void; onSeek(ms: number): void } | undefined,
+  rows: readonly { shotNo: number; startMs: number }[],
+  select?: (shotNo: number | null) => void,
+) {
+  return (shotNo: number | null) => {
+    const timing = timeline && shotNo !== null && rows.find(row => row.shotNo === shotNo);
+    if (timing && timeline) {
+      timeline.onTogglePlay(false);
+      timeline.onSeek(timing.startMs);
+    }
+    select?.(shotNo);
+  };
+}

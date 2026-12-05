@@ -1,3 +1,4 @@
+import { selectEditionShot } from "@/features/bookVideo/editionTimeline";
 import { useBookVideoWorkspace } from "@/features/bookVideo/BookVideoWorkspace";
 import { bookSourceCell } from "@/features/bookVideo/bookSourceField";
 import { useCollaborationVideoTracks } from "@/features/storyMailbox/useCollaborationVideoTracks";
@@ -1759,16 +1760,7 @@ export function StoryboardReviewBoard({
     matrixShotColumnWidth,
     renderCompactShots,
   ]);
-  function openShot(shotNo: number | null) {
-    if (editionSource && boardTimeline && shotNo != null) {
-      const timing = storyboardTimingRows.find(row => row.shotNo === shotNo);
-      if (timing) {
-        boardTimeline.onTogglePlay(false);
-        boardTimeline.onSeek(timing.startMs);
-      }
-    }
-    onSelectShot?.(shotNo);
-  }
+  const openShot = selectEditionShot(editionSource ? boardTimeline : undefined, storyboardTimingRows, onSelectShot);
   const selectMatrixShot = (shotNo: number | null, fromTimeline = false) => {
     if (shotNo == null) {
       setCompactExpandedShotNo(null);

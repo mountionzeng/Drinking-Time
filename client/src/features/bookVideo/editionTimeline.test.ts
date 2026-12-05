@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readBookShotChapter } from "@shared/bookShotDocument";
 import { clipPosterUrl } from "../creationEditor/videoAssetViewModel";
-import { manuscriptTimeline } from "./editionTimeline";
+import { manuscriptTimeline, selectEditionShot } from "./editionTimeline";
 
 function chapter(id: number) {
   const content = [
@@ -101,4 +101,19 @@ describe("manuscript in the editing timeline", () => {
       clipPosterUrl({ takeId: -1, rangeId: 0, sourceStartSec: 1 })
     ).toBeUndefined();
   });
+});
+
+it("pauses and seeks the edition timeline before selecting a known shot", () => {
+  const events: unknown[] = [];
+  const select = (shot: number | null) => { events.push(["select", shot]); };
+  const timeline = {
+    onTogglePlay: (value: boolean) => { events.push(["play", value]); },
+    onSeek: (ms: number) => { events.push(["seek", ms]); },
+  };
+  const rows = [{ shotNo: 2, startMs: 4000 }];
+  const open = selectEditionShot(timeline, rows, select);
+  open(2);
+  open(null);
+  selectEditionShot(undefined, rows, select)(2);
+  expect(events).toEqual([["play", false], ["seek", 4000], ["select", 2], ["select", null], ["select", 2]]);
 });
