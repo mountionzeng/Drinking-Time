@@ -28,7 +28,7 @@ import { authoredCollaborations, mailboxCollaborationUpdates } from "../reposito
 import { refreshMailboxThread } from "../repositories/storyMailboxActions";
 import { MAX_MAILBOX_AVATAR_BASE64, saveCollaborationAvatar } from "../repositories/storyMailboxAvatar";
 import { desktopCollaborationPath } from "../repositories/storyMailboxCollaboration";
-import { bookFilmFile, findNativeBookFilm, findNativeBookFilms, finishedExports } from "../repositories/storyMailboxBookFilm";
+import { bookFilmFile, findNativeBookFilm, findNativeBookFilms, findNativeStory, finishedExports } from "../repositories/storyMailboxBookFilm";
 import { getStoryById } from "../repositories/stories";
 import { localVideoDir } from "../services/videoMedia";
 import { resolveManagedAudioPath } from "../services/audioMedia";
@@ -39,6 +39,7 @@ import {
   readStoryFilmUpdateStatus,
   retryStoryFilmUpdate,
   saveStoryFilmEdits,
+  startStoryFilmExport,
   startStoryFilmUpdate,
 } from "../services/storyFilmUpdate";
 import { READ_ONLY_FILM_CAPABILITIES, filmCapabilities } from "../../shared/storyFinishedFilm";
@@ -87,6 +88,8 @@ const requestSchema = z.discriminatedUnion("action", [
     expectedStoryRevision: z.number().int().nonnegative(),
     edits: filmEditBatchSchema,
   }).strict(),
+  z.object({ action: z.literal("startBookFilmExport"), storyId: nativeStoryIdSchema,
+    expectedStoryRevision: z.number().int().nonnegative() }).strict(),
   z.object({ action: z.literal("bookFilmUpdateStatus"), storyId: nativeStoryIdSchema,
     jobId: z.string().uuid() }).strict(),
   z.object({ action: z.literal("retryBookFilmUpdate"), storyId: nativeStoryIdSchema,
@@ -159,7 +162,16 @@ export async function executeNativeMailbox(
         capabilities: READ_ONLY_FILM_CAPABILITIES,
       };
     }
-    if (!film) return { film: null, versions: [], draft: null, capabilities: READ_ONLY_FILM_CAPABILITIES };
+    if (!film) {
+      const native = await findNativeStory(subject, input.storyId);
+      const state = native
+        ? await readStoryFilmState({ userId: native.userId, storyId: native.storyId })
+        : null;
+      if (state) {
+        return { film: null, versions: state.versions, draft: state.draft, capabilities: state.capabilities };
+      }
+      return { film: null, versions: [], draft: null, capabilities: READ_ONLY_FILM_CAPABILITIES };
+    }
     const state = await readStoryFilmState({ userId: film.userId, storyId: film.storyId, filmCreatedAt: film.createdAt });
     const expires = Date.now() + 20 * 60 * 1000;
     const signature = handoffMac(`book-film:${film.userId}:${film.storyId}:${film.createdAt}:${expires}`);
@@ -195,6 +207,15 @@ export async function executeNativeMailbox(
       expectedStoryRevision: input.expectedStoryRevision,
       filmCreatedAt: input.filmCreatedAt,
       edits: input.edits,
+    });
+  }
+  if (input.action === "startBookFilmExport") {
+    const native = await findNativeStory(subject, input.storyId);
+    if (!native) return { status: "conflict", error: "这本书暂时无法读取。" };
+    return startStoryFilmExport({
+      userId: native.userId,
+      storyId: native.storyId,
+      expectedStoryRevision: input.expectedStoryRevision,
     });
   }
   if (input.action === "bookFilmUpdateStatus") {

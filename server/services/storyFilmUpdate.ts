@@ -23,6 +23,7 @@ import {
   type FilmShotDraft,
   type FilmUpdatePlan,
 } from "../../shared/storyFilmUpdate";
+import { getStoryTimeline } from "../repositories/timelines";
 import { applyStoryShotFieldPatch } from "./storyShotFieldPatch";
 import { getStoryRevision } from "./storySync";
 import { exportStoryTimeline } from "./videoExport";
@@ -146,14 +147,27 @@ export async function readStoryFilmState(input: {
       : (films.find(candidate => candidate.createdAt === input.filmCreatedAt) ??
         null);
   const versions = films.map(versionOf);
-  const editable = Boolean(film && versionOf(film).editable);
+  if (!film) {
+    const shots = readStoryShotDrafts(story.body);
+    const timeline = await getStoryTimeline(input.storyId, input.userId);
+    const hasTimeline = Array.isArray(timeline?.items) && timeline.items.length > 0;
+    const canGenerate = shots.length > 0 && hasTimeline;
+    return {
+      film: null,
+      versions,
+      draft: shots.length
+        ? { storyId: input.storyId, filmCreatedAt: 0, storyRevision: getStoryRevision(story.body), shots }
+        : null,
+      capabilities: filmCapabilities({ canPlay: false, canEdit: false, canGenerate, canShare: false }),
+    };
+  }
+  const editable = versionOf(film).editable;
   const capabilities = filmCapabilities({
-    canPlay: Boolean(film),
+    canPlay: true,
     canEdit: editable,
     canGenerate: editable,
-    canShare: Boolean(film),
+    canShare: true,
   });
-  if (!film) return { film: null, versions, draft: null, capabilities };
   return {
     film,
     versions,
@@ -332,4 +346,47 @@ export async function retryStoryFilmUpdate(
   const state = await readStoryFilmState({ userId: input.userId, storyId: input.storyId });
   if (!state?.draft || state.draft.storyRevision !== job.storyRevision) return null;
   return retryStoryFilmUpdateJob(input, executor);
+}
+
+export type StoryFilmExportStartResult =
+  | { status: "queued"; storyRevision: number; plan: FilmUpdatePlan; job: StoryFilmUpdateJob }
+  | { status: "conflict"; storyRevision?: number; error: string }
+  | { status: "empty"; error: string };
+
+/** First render for a story that has a confirmed storyboard and timeline. */
+export async function startStoryFilmExport(
+  input: { userId: number; storyId: number; expectedStoryRevision: number },
+  executor: StoryFilmUpdateExecutor = exportStoryFilmUpdate
+): Promise<StoryFilmExportStartResult> {
+  const state = await readStoryFilmState({ userId: input.userId, storyId: input.storyId });
+  if (!state) return { status: "conflict", error: "这本书暂时无法读取。" };
+  if (state.film) {
+    return { status: "conflict", storyRevision: state.draft?.storyRevision, error: "这本书已经有成片，请用更新。" };
+  }
+  if (!state.draft || !state.capabilities.canGenerate) {
+    return { status: "empty", error: "还没有已确认的分镜或时间轴，暂时无法生成成片。" };
+  }
+  if (state.draft.storyRevision !== input.expectedStoryRevision) {
+    return { status: "conflict", storyRevision: state.draft.storyRevision, error: "分镜已在别处更新，请刷新后重试。" };
+  }
+  const shotIds = state.draft.shots.map(shot => shot.shotId);
+  const plan: FilmUpdatePlan = {
+    status: "ready",
+    actions: [{ kind: "timeline", shotIds, fields: [] }],
+    changes: [],
+    changedShotIds: shotIds,
+    reusedShotIds: [],
+    generatedMedia: [],
+    renderRequired: true,
+    requiresQuote: false,
+  };
+  const job = await startStoryFilmUpdateJob({
+    userId: input.userId,
+    storyId: input.storyId,
+    baseFilmCreatedAt: 0,
+    storyRevision: state.draft.storyRevision,
+    plan,
+    edits: [],
+  }, executor);
+  return { status: "queued", storyRevision: state.draft.storyRevision, plan, job };
 }

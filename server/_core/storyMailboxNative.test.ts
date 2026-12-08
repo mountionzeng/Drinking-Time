@@ -241,6 +241,33 @@ it("returns the author's editable draft and saves one shot edit through the chec
   expect(strangerSave.status).toBe("conflict");
 });
 
+it("returns the first-render draft before any film exists, only to its author", async () => {
+  const owner = `shiguang:${"a".repeat(64)}`, stranger = `shiguang:${"b".repeat(64)}`;
+  const at = new Date();
+  memoryState.users.push({ id: 1, name: "Author" } as User, { id: 2, name: "Stranger" } as User);
+  for (const [index, subject] of [owner, stranger].entries())
+    memoryState.accountIdentities.push({ id: index + 1, userId: index + 1, provider: "wechat", subject,
+      verifiedAt: at, createdAt: at, updatedAt: at });
+  const { id: storyId } = await createStory({ userId: 1, title: "还没成片",
+    body: { _revision: 2, shots: [{ stableShotId: "stable-1", shotNo: 1, scriptText: "说明" }] } });
+  const book = "story-first-render";
+  memoryState.storyChapters.push({ storyId, userId: 1, blocks: { wechatImport: { storyId: book } } } as StoryChapter);
+  memoryState.storyTimelines.push({ id: 700, storyId, userId: 1, version: 1,
+    items: [{ stableShotId: "stable-1", included: true, position: 0, plannedDurationMs: 3000 }],
+    createdAt: at, updatedAt: at } as never);
+  const own = await (await post({ subject: owner, action: "bookFilm", storyId: book }, randomUUID())).json() as {
+    film: unknown; draft: { filmCreatedAt: number; shots: unknown[] }; capabilities: Record<string, boolean>;
+  };
+  expect(own.film).toBeNull();
+  expect(own.draft.filmCreatedAt).toBe(0);
+  expect(own.draft.shots).toHaveLength(1);
+  expect(own.capabilities).toMatchObject({ canGenerate: true, canEdit: false });
+  const other = await (await post({ subject: stranger, action: "bookFilm", storyId: book }, randomUUID())).json() as {
+    film: unknown; draft: unknown; capabilities: Record<string, boolean>;
+  };
+  expect(other).toMatchObject({ film: null, draft: null, capabilities: { canGenerate: false } });
+});
+
 it("saves an update through the bridge and stops a paid voice change at the quote boundary", async () => {
   const owner = `shiguang:${"a".repeat(64)}`, stranger = `shiguang:${"b".repeat(64)}`;
   const at = new Date(), stamp = +at;

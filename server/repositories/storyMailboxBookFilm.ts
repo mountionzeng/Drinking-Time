@@ -101,6 +101,23 @@ export async function findNativeBookFilms(
   return present;
 }
 
+/** Resolve the author's story from the same verified import receipt, even before a film exists. */
+export async function findNativeStory(subject: string, nativeStoryId: string) {
+  const userId = await findWechatWalletOwner(subject);
+  if (userId === null) return null;
+  const db = await getDb();
+  const imported = db
+    ? await db.selectDistinct({ storyId: storyChapters.storyId }).from(storyChapters)
+        .where(and(eq(storyChapters.userId, userId),
+          sql`JSON_UNQUOTE(JSON_EXTRACT(${storyChapters.blocks}, '$.wechatImport.storyId')) = ${nativeStoryId}`))
+    : memoryState.storyChapters.filter(c => c.userId === userId && c.blocks.wechatImport?.storyId === nativeStoryId);
+  for (const storyId of [...new Set(imported.map(chapter => chapter.storyId))]) {
+    const story = await getStoryById(storyId, userId);
+    if (story) return { userId, storyId };
+  }
+  return null;
+}
+
 /** The exact native story ID comes from a verified WeChat book-import receipt. */
 export async function findNativeBookFilm(
   subject: string,

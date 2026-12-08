@@ -13,6 +13,7 @@ import {
   readStoryFilmState,
   readStoryFilmUpdateStatus,
   saveStoryFilmEdits,
+  startStoryFilmExport,
   startStoryFilmUpdate,
 } from "./storyFilmUpdate";
 import {
@@ -322,5 +323,59 @@ describe("startStoryFilmUpdate", () => {
     }, fake.run);
     expect(result.status).toBe("conflict");
     expect(fake.calls).toEqual([]);
+  });
+});
+
+describe("first film generation", () => {
+  const seedStoryboard = async (withTimeline = true) => {
+    const { id } = await createStory({ userId: 1, title: "待生成短片",
+      body: { _revision: 2, shots: [shot(1), shot(2)] } });
+    if (withTimeline) {
+      memoryState.storyTimelines.push({
+        id: 900 + id, storyId: id, userId: 1, version: 1,
+        items: [{ stableShotId: "stable-1", included: true, position: 0, plannedDurationMs: 3000 }],
+        createdAt: new Date(), updatedAt: new Date(),
+      } as never);
+    }
+    return id;
+  };
+
+  it("offers generation from a confirmed storyboard and queues the first render", async () => {
+    const storyId = await seedStoryboard();
+    const state = await readStoryFilmState({ userId: 1, storyId });
+    expect(state?.film).toBeNull();
+    expect(state?.capabilities).toMatchObject({ canPlay: false, canEdit: false, canGenerate: true });
+    expect(state?.draft).toMatchObject({ filmCreatedAt: 0 });
+    expect(state?.draft?.shots.map(item => item.shotId)).toEqual(["stable-1", "stable-2"]);
+    const calls: unknown[] = [];
+    const result = await startStoryFilmExport({ userId: 1, storyId,
+      expectedStoryRevision: state!.draft!.storyRevision }, async job => {
+      calls.push(job);
+      return { ok: true, filmCreatedAt: 1_800_000_000_000 };
+    });
+    expect(result.status).toBe("queued");
+    if (result.status !== "queued") return;
+    expect(result.job.baseFilmCreatedAt).toBe(0);
+    await waitForStoryFilmUpdateJob(result.job.id);
+    expect(await readStoryFilmUpdateStatus({ userId: 1, storyId, jobId: result.job.id })).toMatchObject({
+      status: "succeeded", filmCreatedAt: 1_800_000_000_000,
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("refuses to re-render a story that already has a film", async () => {
+    const storyId = await seed();
+    const result = await startStoryFilmExport({ userId: 1, storyId, expectedStoryRevision: 3 },
+      async () => ({ ok: true, filmCreatedAt: 1 }));
+    expect(result.status).toBe("conflict");
+  });
+
+  it("does not offer generation without a confirmed timeline", async () => {
+    const storyId = await seedStoryboard(false);
+    const state = await readStoryFilmState({ userId: 1, storyId });
+    expect(state?.capabilities.canGenerate).toBe(false);
+    const result = await startStoryFilmExport({ userId: 1, storyId,
+      expectedStoryRevision: state!.draft!.storyRevision });
+    expect(result.status).toBe("empty");
   });
 });

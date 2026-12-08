@@ -99,7 +99,7 @@ function isJob(value: unknown): value is StoryFilmUpdateJobRecord {
   return typeof value.id === "string" && value.id.length > 0 &&
     Number.isSafeInteger(value.userId) && (value.userId as number) > 0 &&
     Number.isSafeInteger(value.storyId) && (value.storyId as number) > 0 &&
-    Number.isSafeInteger(value.baseFilmCreatedAt) && (value.baseFilmCreatedAt as number) > 0 &&
+    Number.isSafeInteger(value.baseFilmCreatedAt) && (value.baseFilmCreatedAt as number) >= 0 &&
     Number.isSafeInteger(value.storyRevision) && (value.storyRevision as number) >= 0 &&
     typeof value.fingerprint === "string" && /^[a-f0-9]{64}$/.test(value.fingerprint) &&
     isRecord(value.plan) && typeof value.plan.status === "string" &&
