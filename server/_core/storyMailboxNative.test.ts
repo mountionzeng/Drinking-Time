@@ -187,8 +187,8 @@ it("only streams the finished export linked to the exact native book and verifie
   await mkdir(localVideoDir(), { recursive: true });
   await writeFile(path.join(localVideoDir(), `export-${id}-${stamp}.mp4`), "0123456789");
   const request = { action: "bookFilm", storyId: book };
-  expect(await (await post({ ...request, subject: stranger }, "book-film-stranger-0001")).json()).toEqual({ film: null });
-  expect(await (await post({ ...request, subject: owner, storyId: "story-unlinked" }, "book-film-unlinked-0001")).json()).toEqual({ film: null });
+  expect(await (await post({ ...request, subject: stranger }, "book-film-stranger-0001")).json()).toMatchObject({ film: null });
+  expect(await (await post({ ...request, subject: owner, storyId: "story-unlinked" }, "book-film-unlinked-0001")).json()).toMatchObject({ film: null });
   const response = await post({ ...request, subject: owner }, "book-film-owner-00001");
   expect(response.status).toBe(200);
   const { film } = await response.json() as { film: { url: string; shotRanges: unknown } };
@@ -199,6 +199,46 @@ it("only streams the finished export linked to the exact native book and verifie
   expect(await bytes.text()).toBe("2345");
   local.searchParams.set("u", "2");
   expect((await fetch(local)).status).toBe(404);
+});
+
+it("returns the author's editable draft and saves one shot edit through the checked bridge", async () => {
+  const owner = `shiguang:${"a".repeat(64)}`, stranger = `shiguang:${"b".repeat(64)}`;
+  const at = new Date(), stamp = +at;
+  memoryState.users.push({ id: 1, name: "Author" } as User, { id: 2, name: "Stranger" } as User);
+  for (const [index, subject] of [owner, stranger].entries())
+    memoryState.accountIdentities.push({ id: index + 1, userId: index + 1, provider: "wechat", subject,
+      verifiedAt: at, createdAt: at, updatedAt: at });
+  const { id: storyId } = await createStory({ userId: 1, title: "可编辑短片",
+    body: { _revision: 1, shots: [{ stableShotId: "stable-1", shotNo: 1, scriptText: "原来的说明", dialogue: "原来的台词" }] } });
+  const book = "story-editable-film";
+  memoryState.storyChapters.push({ storyId, userId: 1, blocks: { wechatImport: { storyId: book } } } as StoryChapter);
+  const { rememberStoryFinishedFilm } = await import("../repositories/storyFinishedFilm");
+  const shotRanges = [{ shotNo: 1, shotId: "stable-1", startMs: 0, endMs: 2000 }];
+  await rememberStoryFinishedFilm(1, storyId, { createdAt: stamp, videoUrl: `/api/videos/export-${storyId}-${stamp}.mp4`, durationSec: 2, shotRanges });
+  await mkdir(localVideoDir(), { recursive: true });
+  await writeFile(path.join(localVideoDir(), `export-${storyId}-${stamp}.mp4`), "0123456789");
+
+  const state = await (await post({ subject: owner, action: "bookFilm", storyId: book }, randomUUID())).json() as {
+    film: { shotRanges: unknown }; versions: unknown[]; draft: { storyRevision: number; shots: Array<Record<string, unknown>> };
+    capabilities: Record<string, boolean>;
+  };
+  expect(state.film.shotRanges).toEqual(shotRanges);
+  expect(state.versions).toHaveLength(1);
+  expect(state.capabilities).toMatchObject({ canPlay: true, canEdit: true });
+  expect(state.draft.shots[0]).toMatchObject({ shotId: "stable-1", dialogue: "原来的台词" });
+
+  const save = (subject: string, body: Record<string, unknown>) => post({ subject, action: "saveBookFilmEdits", storyId: book,
+    filmCreatedAt: stamp, ...body }, randomUUID());
+  const saved = await save(owner, { expectedStoryRevision: state.draft.storyRevision,
+    edits: [{ shotId: "stable-1", field: "dialogue", value: "改好的台词" }] });
+  expect(saved.status).toBe(200);
+  expect(await saved.json()).toMatchObject({ status: "ok", plan: { actions: [{ kind: "voice", shotIds: ["stable-1"] }] } });
+  const stale = await (await save(owner, { expectedStoryRevision: state.draft.storyRevision,
+    edits: [{ shotId: "stable-1", field: "dialogue", value: "再次改" }] })).json() as { status: string };
+  expect(stale.status).toBe("conflict");
+  const strangerSave = await (await save(stranger, { expectedStoryRevision: state.draft.storyRevision,
+    edits: [{ shotId: "stable-1", field: "dialogue", value: "不该写入" }] })).json() as { status: string };
+  expect(strangerSave.status).toBe("conflict");
 });
 
 it("forwards the same playable film and lets a collaborator preview only the friend's saved cut", async () => {

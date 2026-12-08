@@ -28,12 +28,16 @@ import { authoredCollaborations, mailboxCollaborationUpdates } from "../reposito
 import { refreshMailboxThread } from "../repositories/storyMailboxActions";
 import { MAX_MAILBOX_AVATAR_BASE64, saveCollaborationAvatar } from "../repositories/storyMailboxAvatar";
 import { desktopCollaborationPath } from "../repositories/storyMailboxCollaboration";
-import { bookFilmFile, findNativeBookFilm, finishedExports } from "../repositories/storyMailboxBookFilm";
+import { bookFilmFile, findNativeBookFilm, findNativeBookFilms, finishedExports } from "../repositories/storyMailboxBookFilm";
 import { getStoryById } from "../repositories/stories";
 import { localVideoDir } from "../services/videoMedia";
 import { resolveManagedAudioPath } from "../services/audioMedia";
 import { nativeMailboxVideo } from "./storyMailboxNativeVideo";
 import { shelfCopyId, readShelfCopy } from "../repositories/storyMailboxShelfCopy";
+import { readStoryFilmState, saveStoryFilmEdits } from "../services/storyFilmUpdate";
+import { READ_ONLY_FILM_CAPABILITIES, filmCapabilities } from "../../shared/storyFinishedFilm";
+import { FILM_EDITABLE_FIELDS } from "../../shared/storyFilmUpdate";
+import type { FinishedFilmShot, FilmStoryboardPage } from "../../shared/storyFinishedFilm";
 const receiptToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional();
 const requestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("receiveBook"), id: z.string().uuid(), token: receiptToken }).strict(),
@@ -55,7 +59,19 @@ const requestSchema = z.discriminatedUnion("action", [
     token: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(), withStoryboard: z.literal(true).optional() }).strict(),
   z.object({ action: z.literal("readSharedFilm"), proof: z.string().regex(nativeFilmProofPattern) }).strict(),
   z.object({ action: z.literal("list") }).strict(),
-  z.object({ action: z.literal("bookFilm"), storyId: z.string().regex(/^story-[a-z0-9-]{1,100}$/) }).strict(),
+  z.object({ action: z.literal("bookFilm"), storyId: z.string().regex(/^story-[a-z0-9-]{1,100}$/),
+    exportedAt: z.number().int().positive().optional() }).strict(),
+  z.object({
+    action: z.literal("saveBookFilmEdits"),
+    storyId: z.string().regex(/^story-[a-z0-9-]{1,100}$/),
+    filmCreatedAt: z.number().int().positive(),
+    expectedStoryRevision: z.number().int().nonnegative(),
+    edits: z.array(z.object({
+      shotId: z.string().regex(/^[A-Za-z0-9:_-]{1,96}$/),
+      field: z.enum(FILM_EDITABLE_FIELDS),
+      value: z.union([z.string().max(8000), z.number().int().nonnegative()]),
+    }).strict()).min(1).max(200),
+  }).strict(),
   z
     .object({
       action: z.literal("read"),
@@ -98,17 +114,58 @@ export async function executeNativeMailbox(
     return { document: nativeMailboxDocument(row, false) };
   }
   if (input.action === "bookFilm") {
-    const film = await findNativeBookFilm(subject, input.storyId);
+    const films = await findNativeBookFilms(subject, input.storyId);
+    const film = input.exportedAt === undefined
+      ? films[0]
+      : films.find(candidate => candidate.createdAt === input.exportedAt);
     if (!film && input.storyId.startsWith("story-received-")) {
       const row = await readShelfCopy(subject, input.storyId);
       if (!row) throw new Error("mailbox_unavailable");
-      return { film: nativeMailboxDocument(row, false).media.find(item => item.finished) ?? null };
+      const media = nativeMailboxDocument(row, false).media.find(item => item.finished) as
+        (Record<string, unknown> & { url?: string }) | undefined;
+      const shotRanges = Array.isArray(media?.shotRanges) ? media.shotRanges as FinishedFilmShot[] : undefined;
+      const storyboard = Array.isArray(media?.storyboard) ? media.storyboard as FilmStoryboardPage[] : undefined;
+      const createdAt = typeof media?.completedAt === "number" ? media.completedAt : undefined;
+      const fallback = media?.url
+        ? { url: media.url, ...(createdAt ? { exportedAt: createdAt } : {}),
+            ...(shotRanges ? { shotRanges } : {}), ...(storyboard ? { storyboard } : {}) }
+        : null;
+      return {
+        film: fallback,
+        versions: createdAt
+          ? [{ createdAt, durationSec: (shotRanges?.at(-1)?.endMs ?? 0) / 1000,
+              shotCount: shotRanges?.length ?? 0, editable: false }]
+          : [],
+        draft: null,
+        capabilities: READ_ONLY_FILM_CAPABILITIES,
+      };
     }
-    if (!film) return { film: null };
+    if (!film) return { film: null, versions: [], draft: null, capabilities: READ_ONLY_FILM_CAPABILITIES };
+    const state = await readStoryFilmState({ userId: film.userId, storyId: film.storyId, filmCreatedAt: film.createdAt });
     const expires = Date.now() + 20 * 60 * 1000;
     const signature = handoffMac(`book-film:${film.userId}:${film.storyId}:${film.createdAt}:${expires}`);
-    return { film: { url: `${mailboxPublicOrigin()}/api/mailbox-native-media/book/${film.storyId}/${film.createdAt}?u=${film.userId}&e=${expires}&token=${signature}`,
-      exportedAt: film.createdAt, shotRanges: film.shotRanges } };
+    return {
+      film: {
+        url: `${mailboxPublicOrigin()}/api/mailbox-native-media/book/${film.storyId}/${film.createdAt}?u=${film.userId}&e=${expires}&token=${signature}`,
+        exportedAt: film.createdAt,
+        shotRanges: film.shotRanges,
+        ...(film.storyboard ? { storyboard: film.storyboard } : {}),
+      },
+      versions: state?.versions ?? [],
+      draft: state?.draft ?? null,
+      capabilities: state?.capabilities ?? filmCapabilities({ canPlay: true, canEdit: false, canShare: true }),
+    };
+  }
+  if (input.action === "saveBookFilmEdits") {
+    const film = await findNativeBookFilm(subject, input.storyId, input.filmCreatedAt);
+    if (!film) return { status: "conflict", error: "成片版本已经变化，请刷新后重试。" };
+    return saveStoryFilmEdits({
+      userId: film.userId,
+      storyId: film.storyId,
+      expectedStoryRevision: input.expectedStoryRevision,
+      filmCreatedAt: input.filmCreatedAt,
+      edits: input.edits,
+    });
   }
   if (input.action === "avatar") {
     await saveCollaborationAvatar(subject, input.id, input.token, input.base64);
