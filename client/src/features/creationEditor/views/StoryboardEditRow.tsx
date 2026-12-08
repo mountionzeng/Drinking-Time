@@ -3562,6 +3562,7 @@ export function StoryboardEditRow({
           .finally(() => { toast.dismiss(notice); setCopyingPeerClip(false); });
       }}>
       <CollaborationVideoTrackRows key={collaborationStoryId} storyId={collaborationStoryId} tracks={collaborationTracks} syncFailed={collaborationSyncFailed} viewport={viewport} columnSpan={columnSpan}
+        copyDisabledHint={collaborationTracks.length && (timeline.writePending || copyingPeerClip || timeline.version == null) ? "正在保存自己的剪辑，保存完成后才能拖入好友片段" : undefined}
         onStartCopy={!collaborationStoryId || !timeline.onAdoptPeerClip || timeline.version == null || timeline.writePending || copyingPeerClip ? undefined : (threadId, clip, transfer) => {
           if (!clip.revision) return;
           peerDrag.current = { storyId: collaborationStoryId, threadId, clipId: clip.id, revision: clip.revision, expectedVersion: timeline.version! };

@@ -228,3 +228,26 @@ export async function reviewMailboxCollaboration(userId: number, storyId: number
       removed: priorShots.flatMap((shot, index) => friendShots.some(next => next.stableShotId === shot.stableShotId) ? [] : [index + 1]) },
   };
 }
+
+/**
+ * 作者采用好友改过的一章。只写作者自己的章节，并保留被替换前的正文为一个版本；
+ * 好友副本、协作快照和剪辑线都不动。
+ */
+export async function adoptMailboxCollaborationChapter(userId: number, storyId: number, entryId: string, friendChapterId: number) {
+  const entry = await mailboxEntry(userId, entryId);
+  const match = (await authoredCollaborations(userId, storyId)).find(p => p.thread.id === entry.threadId);
+  if (!match || entry.recipientId !== userId || entry.senderId !== match.thread.recipientId) throw mailboxGone();
+  const incoming = chapterText(entry.snapshot).find(chapter => chapter.id === friendChapterId);
+  if (!incoming) throw new TRPCError({ code: "NOT_FOUND", message: "这个协作版本里已经没有这一章。" });
+  const ownerId = Number(Object.entries(match.collaboration.chapters ?? {})
+    .find(([, friend]) => friend === friendChapterId)?.[0]);
+  if (!Number.isInteger(ownerId) || ownerId <= 0) throw mailboxGone();
+  const { listChapters, saveChapterContent } = await import("./chapters");
+  const chapter = (await listChapters(storyId, userId, "all")).find(row => row.id === ownerId);
+  if (!chapter) throw mailboxGone();
+  const saved = await saveChapterContent({
+    id: chapter.id, userId, expectedVersion: chapter.version, reason: "adopt-collaboration",
+    content: { blocks: { ...chapter.blocks, body: incoming.text } },
+  });
+  return { chapterId: saved.id, version: saved.version, title: saved.title };
+}

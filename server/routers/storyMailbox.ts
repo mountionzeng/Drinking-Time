@@ -32,7 +32,7 @@ import {
   mailboxStoryChoices,
 } from "../repositories/storyMailboxActions";
 import { mailboxCollaborationInvite } from "../../shared/mailboxCollaboration";
-import { authoredCollaborations, mailboxCollaborationUpdates, reviewMailboxCollaboration, storyCollaborations, mailboxPeerVideoTracks } from "../repositories/storyMailboxCollaborationReview";
+import { authoredCollaborations, adoptMailboxCollaborationChapter, mailboxCollaborationUpdates, reviewMailboxCollaboration, storyCollaborations, mailboxPeerVideoTracks } from "../repositories/storyMailboxCollaborationReview";
 import { authorizeMailboxCollaboration, webFriendInvitation } from "../repositories/storyMailboxCollaboration";
 import { receiveMailboxStory, joinMailboxCollaboration, existingCollaboratorCopy } from "../repositories/storyMailboxImport";
 import { AUDIO_TRACK_KINDS } from "../../shared/timelineAudioModel";
@@ -121,6 +121,9 @@ export const storyMailboxRouter = router({
       ctx.res.setHeader?.("Cache-Control", "private, no-store");
       return reviewMailboxCollaboration(ctx.user.id, input.storyId, input.entryId);
     }),
+  adoptCollaborationText: protectedProcedure.input(z.object({ storyId: z.number().int().positive(),
+    entryId: z.string().uuid(), friendChapterId: z.number().int().nonnegative() }))
+    .mutation(({ ctx, input }) => adoptMailboxCollaborationChapter(ctx.user.id, input.storyId, input.entryId, input.friendChapterId)),
   nativeStatus: protectedProcedure.query(async ({ ctx }) => ({
     friendInviteEnabled: mailboxHandoffCanCreate(ctx.user.id),
     enabled: mailboxHandoffCanCreate(ctx.user.id) && wechatLoginQrConfigured(),

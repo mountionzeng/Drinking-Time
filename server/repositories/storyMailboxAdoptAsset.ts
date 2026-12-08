@@ -37,7 +37,7 @@ export async function adoptPeerAsset(userId: number, input: AdoptPeerClip & { st
     await copyFile(src, dest, constants.COPYFILE_EXCL);
     files.push(dest);
   };
-  const conflict = () => new TRPCError({ code: "CONFLICT", message: "素材或剪辑已更新，请重新拖入。" });
+  const conflict = () => new TRPCError({ code: "CONFLICT", message: "自己的剪辑线或好友素材已更新，请刷新页面后重新拖入。" });
   try {
     return await withMailboxPair(userId, peerId, async sql => {
       await requireMailboxPair(sql, userId, peerId);

@@ -5,6 +5,7 @@ import { useCollaborationVideoTracks } from "@/features/storyMailbox/useCollabor
 import { useStoryboardPlaybackFollow } from "./useStoryboardPlaybackFollow";
 import { videoSubmitNoticeKey } from "./videoSubmitNotice";
 import { useVideoSubmitNotices } from "./useVideoSubmitNotices";
+import { CollaborationUpdateNotice } from "@/features/storyMailbox/CollaborationUpdateNotice";
 import { VideoSubmitNotices } from "./VideoSubmitNotices";
 import { useStoryboardViewportGestures } from "./useStoryboardViewportGestures";
 import { prepareVideoFrame } from "./prepareVideoFrame";
@@ -3304,6 +3305,7 @@ export function StoryboardReviewBoard({
         </div>
       ) : null}
 
+      {storyId ? <CollaborationUpdateNotice key={storyId} storyId={storyId} /> : null}
       <VideoSubmitNotices storyId={storyId} shots={creationShots} notices={videoSubmitNotices} onDismiss={key => recordVideoSubmitNotice(key, null)} />
       <StoryboardManuscriptSection visible={presentation === "manuscript"} timeline={boardTimeline}
         timelineDurationMs={storyboardTimelineDurationMs} collaborationTracks={collaborationTracks} collaborationSyncFailed={collaborationSyncFailed} timingGestureBlocked={Boolean(shotTimingPreview)}

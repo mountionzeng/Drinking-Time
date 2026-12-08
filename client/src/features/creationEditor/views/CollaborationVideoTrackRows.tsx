@@ -35,7 +35,7 @@ function PeerAvatar({ src, name }: { src?: string; name: string }) {
       </span>;
 }
 
-export function CollaborationVideoTrackRows({ tracks, viewport, columnSpan, syncFailed, storyId, onStartCopy, onEndCopy }: {
+export function CollaborationVideoTrackRows({ tracks, viewport, columnSpan, syncFailed, storyId, onStartCopy, onEndCopy, copyDisabledHint }: {
   tracks: readonly CollaborationVideoTrack[];
   viewport: TimelineViewport;
   columnSpan: number;
@@ -43,6 +43,8 @@ export function CollaborationVideoTrackRows({ tracks, viewport, columnSpan, sync
   storyId?: number | null;
   onStartCopy?: (trackId: string, clip: Pick<CollaborationVideoClip, "id" | "revision">, transfer: DataTransfer) => void;
   onEndCopy?: () => void;
+  /** 当前不能拖入时的原因，必须写成用户能看懂的整句。 */
+  copyDisabledHint?: string;
 }) {
   const t = useUiText();
   const [preview, setPreview] = useState<{ author: string; shot: string; url: string; kind?: "image" | "audio" | "video" } | null>(null);
@@ -62,6 +64,9 @@ export function CollaborationVideoTrackRows({ tracks, viewport, columnSpan, sync
     </Dialog>
     {syncFailed && <div role="cell" style={{ gridColumn: "1 / -1" }} className="border-b py-1 pl-2 text-xs text-amber-800 dark:text-amber-200">
       <span role="status">{t("协作画面暂时无法同步")}</span>
+    </div>}
+    {!syncFailed && copyDisabledHint && tracks.length > 0 && <div role="cell" style={{ gridColumn: "1 / -1" }} className="border-b py-1 pl-2 text-xs text-muted-foreground">
+      <span role="status" data-testid="collaboration-copy-disabled">{t(copyDisabledHint)}</span>
     </div>}
     {tracks.map(track => {
     const { placements, laneCount, endFrame } = placeClips(track.clips);

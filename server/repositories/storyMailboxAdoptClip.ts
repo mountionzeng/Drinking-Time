@@ -21,7 +21,7 @@ import { decodeStoryTimelinePayload, encodeStoryTimelinePayload } from "./timeli
 import { getStoryTimeline } from "./timelines";
 import { getStoryById } from "./stories";
 
-const conflict = () => new TRPCError({ code: "CONFLICT", message: "剪辑已更新，请重新查看后再拖入。" });
+const conflict = () => new TRPCError({ code: "CONFLICT", message: "自己的剪辑线已在别处更新，请刷新页面后重新拖入。" });
 type Placement = NonNullable<ReturnType<typeof collaborationPlacement>>;
 type Input = { storyId: number; threadId: string; clipId: string; revision: string; expectedVersion: number; layer: number };
 
