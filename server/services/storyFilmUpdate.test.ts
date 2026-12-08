@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   getDb,
   memoryState,
@@ -6,7 +9,17 @@ import {
 } from "../repositories/runtime";
 import { createStory, getStoryById } from "../repositories/stories";
 import { rememberStoryFinishedFilm } from "../repositories/storyFinishedFilm";
-import { readStoryFilmState, saveStoryFilmEdits } from "./storyFilmUpdate";
+import {
+  readStoryFilmState,
+  readStoryFilmUpdateStatus,
+  saveStoryFilmEdits,
+  startStoryFilmUpdate,
+} from "./storyFilmUpdate";
+import {
+  resetStoryFilmUpdateJobsForTesting,
+  waitForStoryFilmUpdateJob,
+  type StoryFilmUpdateExecutor,
+} from "./storyFilmUpdateJobs";
 
 const filmAt = 1_700_000_000_000;
 
@@ -45,13 +58,20 @@ async function seed(options: { withShotIds?: boolean } = {}) {
   return id;
 }
 
+let jobDir = "";
 beforeEach(async () => {
   vi.stubEnv("DATABASE_URL", "");
   resetMemoryStateForTesting();
   await getDb();
+  jobDir = await mkdtemp(path.join(tmpdir(), "film-update-start-"));
+  process.env.STORY_FILM_UPDATE_JOBS_FILE = path.join(jobDir, "jobs.json");
+  resetStoryFilmUpdateJobsForTesting();
 });
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
+  delete process.env.STORY_FILM_UPDATE_JOBS_FILE;
+  resetStoryFilmUpdateJobsForTesting();
+  await rm(jobDir, { recursive: true, force: true });
 });
 
 describe("readStoryFilmState", () => {
@@ -234,5 +254,73 @@ describe("saveStoryFilmEdits", () => {
     expect(memoryState.stories[0]!.body).toMatchObject({
       _revision: before!.draft!.storyRevision,
     });
+  });
+});
+
+describe("startStoryFilmUpdate", () => {
+  const executor = (filmCreatedAt = filmAt + 1000) => {
+    const calls: unknown[] = [];
+    const run: StoryFilmUpdateExecutor = async job => {
+      calls.push(job);
+      return { ok: true, filmCreatedAt };
+    };
+    return { calls, run };
+  };
+
+  it("saves a manuscript-only change without starting a render", async () => {
+    const storyId = await seed();
+    const before = await readStoryFilmState({ userId: 1, storyId });
+    const fake = executor();
+    const result = await startStoryFilmUpdate({
+      userId: 1, storyId, expectedStoryRevision: before!.draft!.storyRevision, filmCreatedAt: filmAt,
+      edits: [{ shotId: "stable-1", field: "scriptText", value: "只改说明" }],
+    }, fake.run);
+    expect(result.status).toBe("saved");
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("queues an audio-only export and reports it through the receipt", async () => {
+    const storyId = await seed();
+    const before = await readStoryFilmState({ userId: 1, storyId });
+    const fake = executor();
+    const result = await startStoryFilmUpdate({
+      userId: 1, storyId, expectedStoryRevision: before!.draft!.storyRevision, filmCreatedAt: filmAt,
+      edits: [{ shotId: "stable-2", field: "sound", value: "雨声渐强" }],
+    }, fake.run);
+    expect(result.status).toBe("queued");
+    if (result.status !== "queued") return;
+    await waitForStoryFilmUpdateJob(result.job.id);
+    expect(await readStoryFilmUpdateStatus({ userId: 1, storyId, jobId: result.job.id })).toMatchObject({
+      status: "succeeded", filmCreatedAt: filmAt + 1000,
+    });
+    expect(fake.calls).toHaveLength(1);
+  });
+
+  it("stops a dialogue change at the quote boundary", async () => {
+    const storyId = await seed();
+    const before = await readStoryFilmState({ userId: 1, storyId });
+    const fake = executor();
+    const result = await startStoryFilmUpdate({
+      userId: 1, storyId, expectedStoryRevision: before!.draft!.storyRevision, filmCreatedAt: filmAt,
+      edits: [{ shotId: "stable-2", field: "dialogue", value: "新的台词" }],
+    }, fake.run);
+    expect(result.status).toBe("quote_required");
+    if (result.status !== "quote_required") return;
+    expect(result.plan.generatedMedia).toEqual(["voice"]);
+    expect(fake.calls).toEqual([]);
+    expect(await readStoryFilmUpdateStatus({ userId: 1, storyId, jobId: result.job.id })).toMatchObject({
+      status: "awaiting_confirmation",
+    });
+  });
+
+  it("does not queue anything when another device already saved", async () => {
+    const storyId = await seed();
+    const fake = executor();
+    const result = await startStoryFilmUpdate({
+      userId: 1, storyId, expectedStoryRevision: 1, filmCreatedAt: filmAt,
+      edits: [{ shotId: "stable-2", field: "sound", value: "雨声" }],
+    }, fake.run);
+    expect(result.status).toBe("conflict");
+    expect(fake.calls).toEqual([]);
   });
 });

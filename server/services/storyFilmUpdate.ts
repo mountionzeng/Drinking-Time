@@ -25,6 +25,14 @@ import {
 } from "../../shared/storyFilmUpdate";
 import { applyStoryShotFieldPatch } from "./storyShotFieldPatch";
 import { getStoryRevision } from "./storySync";
+import { exportStoryTimeline } from "./videoExport";
+import {
+  readStoryFilmUpdateJob,
+  retryStoryFilmUpdateJob,
+  startStoryFilmUpdateJob,
+  type StoryFilmUpdateExecutor,
+  type StoryFilmUpdateJob,
+} from "./storyFilmUpdateJobs";
 
 type Data = Record<string, unknown>;
 
@@ -251,4 +259,77 @@ export async function saveStoryFilmEdits(input: {
     currentRevision = getStoryRevision(result.story.body);
   }
   return { status: "ok", storyRevision: currentRevision, plan };
+}
+
+export type StoryFilmUpdateStartResult =
+  | StoryFilmEditResult
+  | { status: "saved"; storyRevision: number; plan: FilmUpdatePlan }
+  | { status: "quote_required"; storyRevision: number; plan: FilmUpdatePlan; job: StoryFilmUpdateJob }
+  | { status: "queued"; storyRevision: number; plan: FilmUpdatePlan; job: StoryFilmUpdateJob };
+
+/**
+ * Re-export the current timeline after a checked save. Paid generation is not
+ * started here: `requiresQuote` plans stop at `awaiting_confirmation` so the
+ * existing quote flow stays the only way to spend the author's budget.
+ */
+const exportStoryFilmUpdate: StoryFilmUpdateExecutor = async (job, onStage) => {
+  const result = await exportStoryTimeline({ storyId: job.storyId, userId: job.userId, onStage });
+  if (result.status !== "ok") return { ok: false, error: result.error };
+  if (result.mailboxRecorded === false) return { ok: false, error: "成片已生成但未能登记，请重试。" };
+  const state = await readStoryFilmState({ userId: job.userId, storyId: job.storyId });
+  const filmCreatedAt = state?.film?.createdAt;
+  return filmCreatedAt ? { ok: true, filmCreatedAt } : { ok: false, error: "成片登记缺失，请重试。" };
+};
+
+export async function startStoryFilmUpdate(
+  input: {
+    userId: number;
+    storyId: number;
+    expectedStoryRevision: number;
+    filmCreatedAt: number;
+    edits: readonly FilmEdit[];
+  },
+  executor: StoryFilmUpdateExecutor = exportStoryFilmUpdate
+): Promise<StoryFilmUpdateStartResult> {
+  const saved = await saveStoryFilmEdits(input);
+  if (saved.status !== "ok") return saved;
+  if (!saved.plan.renderRequired) {
+    return { status: "saved", storyRevision: saved.storyRevision, plan: saved.plan };
+  }
+  const job = await startStoryFilmUpdateJob({
+    userId: input.userId,
+    storyId: input.storyId,
+    baseFilmCreatedAt: input.filmCreatedAt,
+    storyRevision: saved.storyRevision,
+    plan: saved.plan,
+    edits: input.edits,
+  }, executor);
+  return {
+    status: job.status === "awaiting_confirmation" ? "quote_required" : "queued",
+    storyRevision: saved.storyRevision,
+    plan: saved.plan,
+    job,
+  };
+}
+
+export async function readStoryFilmUpdateStatus(input: {
+  userId: number;
+  storyId: number;
+  jobId: string;
+}): Promise<StoryFilmUpdateJob | null> {
+  return readStoryFilmUpdateJob(input);
+}
+
+export async function retryStoryFilmUpdate(
+  input: { userId: number; storyId: number; jobId: string },
+  executor: StoryFilmUpdateExecutor = exportStoryFilmUpdate
+): Promise<StoryFilmUpdateJob | null> {
+  const job = await readStoryFilmUpdateJob(input);
+  if (!job) return null;
+  // A retry must still describe the draft the author confirmed. If the story
+  // moved on, the page asks them to choose the shot again instead of rendering
+  // an older plan over newer text.
+  const state = await readStoryFilmState({ userId: input.userId, storyId: input.storyId });
+  if (!state?.draft || state.draft.storyRevision !== job.storyRevision) return null;
+  return retryStoryFilmUpdateJob(input, executor);
 }

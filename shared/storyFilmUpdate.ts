@@ -99,7 +99,7 @@ export type FilmUpdatePlan = {
   changes: FilmUpdateChange[];
   changedShotIds: string[];
   reusedShotIds: string[];
-  generatedMedia: Array<"image" | "video">;
+  generatedMedia: Array<"image" | "video" | "voice">;
   renderRequired: boolean;
   requiresQuote: boolean;
   clarification?: string;
@@ -289,10 +289,12 @@ export function planFilmUpdate(input: {
       actions.push({ kind: "timeline", shotIds: shotIdsOf(fields), fields });
   }
 
-  const generatedMedia = new Set<"image" | "video">();
+  const generatedMedia = new Set<"image" | "video" | "voice">();
   for (const action of actions) {
     if (action.kind === "picture")
       action.media.forEach(item => generatedMedia.add(item));
+    // A changed line needs new speech before the subtitle can be rebuilt.
+    if (action.kind === "voice") generatedMedia.add("voice");
   }
   const renderRequired = actions.some(action => action.kind !== "manuscript");
 

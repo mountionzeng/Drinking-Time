@@ -241,6 +241,40 @@ it("returns the author's editable draft and saves one shot edit through the chec
   expect(strangerSave.status).toBe("conflict");
 });
 
+it("saves an update through the bridge and stops a paid voice change at the quote boundary", async () => {
+  const owner = `shiguang:${"a".repeat(64)}`, stranger = `shiguang:${"b".repeat(64)}`;
+  const at = new Date(), stamp = +at;
+  memoryState.users.push({ id: 1, name: "Author" } as User, { id: 2, name: "Stranger" } as User);
+  for (const [index, subject] of [owner, stranger].entries())
+    memoryState.accountIdentities.push({ id: index + 1, userId: index + 1, provider: "wechat", subject,
+      verifiedAt: at, createdAt: at, updatedAt: at });
+  const { id: storyId } = await createStory({ userId: 1, title: "更新短片",
+    body: { _revision: 1, shots: [{ stableShotId: "stable-1", shotNo: 1, dialogue: "原来的台词", sound: "风声" }] } });
+  const book = "story-update-film";
+  memoryState.storyChapters.push({ storyId, userId: 1, blocks: { wechatImport: { storyId: book } } } as StoryChapter);
+  const { rememberStoryFinishedFilm } = await import("../repositories/storyFinishedFilm");
+  const shotRanges = [{ shotNo: 1, shotId: "stable-1", startMs: 0, endMs: 2000 }];
+  await rememberStoryFinishedFilm(1, storyId, { createdAt: stamp, videoUrl: `/api/videos/export-${storyId}-${stamp}.mp4`, durationSec: 2, shotRanges });
+  await mkdir(localVideoDir(), { recursive: true });
+  await writeFile(path.join(localVideoDir(), `export-${storyId}-${stamp}.mp4`), "0123456789");
+  const state = await (await post({ subject: owner, action: "bookFilm", storyId: book }, randomUUID())).json() as {
+    draft: { storyRevision: number };
+  };
+  const voice = await (await post({ subject: owner, action: "startBookFilmUpdate", storyId: book,
+    filmCreatedAt: stamp, expectedStoryRevision: state.draft.storyRevision,
+    edits: [{ shotId: "stable-1", field: "dialogue", value: "改好的台词" }] }, randomUUID())).json() as {
+    status: string; job: { id: string; status: string };
+  };
+  expect(voice.status).toBe("quote_required");
+  expect(voice.job.status).toBe("awaiting_confirmation");
+  const status = await (await post({ subject: owner, action: "bookFilmUpdateStatus", storyId: book,
+    jobId: voice.job.id }, randomUUID())).json() as { job: { status: string } | null };
+  expect(status.job?.status).toBe("awaiting_confirmation");
+  const strangerStatus = await (await post({ subject: stranger, action: "bookFilmUpdateStatus", storyId: book,
+    jobId: voice.job.id }, randomUUID())).json() as { job: unknown };
+  expect(strangerStatus.job).toBeNull();
+});
+
 it("forwards the same playable film and lets a collaborator preview only the friend's saved cut", async () => {
   const owner = `shiguang:${"a".repeat(64)}`, friend = `shiguang:${"b".repeat(64)}`;
   const at = new Date();

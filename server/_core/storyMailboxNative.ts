@@ -34,11 +34,23 @@ import { localVideoDir } from "../services/videoMedia";
 import { resolveManagedAudioPath } from "../services/audioMedia";
 import { nativeMailboxVideo } from "./storyMailboxNativeVideo";
 import { shelfCopyId, readShelfCopy } from "../repositories/storyMailboxShelfCopy";
-import { readStoryFilmState, saveStoryFilmEdits } from "../services/storyFilmUpdate";
+import {
+  readStoryFilmState,
+  readStoryFilmUpdateStatus,
+  retryStoryFilmUpdate,
+  saveStoryFilmEdits,
+  startStoryFilmUpdate,
+} from "../services/storyFilmUpdate";
 import { READ_ONLY_FILM_CAPABILITIES, filmCapabilities } from "../../shared/storyFinishedFilm";
 import { FILM_EDITABLE_FIELDS } from "../../shared/storyFilmUpdate";
 import type { FinishedFilmShot, FilmStoryboardPage } from "../../shared/storyFinishedFilm";
 const receiptToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional();
+const filmEditBatchSchema = z.array(z.object({
+  shotId: z.string().regex(/^[A-Za-z0-9:_-]{1,96}$/),
+  field: z.enum(FILM_EDITABLE_FIELDS),
+  value: z.union([z.string().max(8000), z.number().int().nonnegative()]),
+}).strict()).min(1).max(200);
+const nativeStoryIdSchema = z.string().regex(/^story-[a-z0-9-]{1,100}$/);
 const requestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("receiveBook"), id: z.string().uuid(), token: receiptToken }).strict(),
   z.object({ action: z.literal("savedBook"), storyId: z.string().regex(/^story-received-[0-9a-f-]{36}-[0-9a-f]{44}$/) }).strict(),
@@ -63,15 +75,22 @@ const requestSchema = z.discriminatedUnion("action", [
     exportedAt: z.number().int().positive().optional() }).strict(),
   z.object({
     action: z.literal("saveBookFilmEdits"),
-    storyId: z.string().regex(/^story-[a-z0-9-]{1,100}$/),
+    storyId: nativeStoryIdSchema,
     filmCreatedAt: z.number().int().positive(),
     expectedStoryRevision: z.number().int().nonnegative(),
-    edits: z.array(z.object({
-      shotId: z.string().regex(/^[A-Za-z0-9:_-]{1,96}$/),
-      field: z.enum(FILM_EDITABLE_FIELDS),
-      value: z.union([z.string().max(8000), z.number().int().nonnegative()]),
-    }).strict()).min(1).max(200),
+    edits: filmEditBatchSchema,
   }).strict(),
+  z.object({
+    action: z.literal("startBookFilmUpdate"),
+    storyId: nativeStoryIdSchema,
+    filmCreatedAt: z.number().int().positive(),
+    expectedStoryRevision: z.number().int().nonnegative(),
+    edits: filmEditBatchSchema,
+  }).strict(),
+  z.object({ action: z.literal("bookFilmUpdateStatus"), storyId: nativeStoryIdSchema,
+    jobId: z.string().uuid() }).strict(),
+  z.object({ action: z.literal("retryBookFilmUpdate"), storyId: nativeStoryIdSchema,
+    jobId: z.string().uuid() }).strict(),
   z
     .object({
       action: z.literal("read"),
@@ -166,6 +185,31 @@ export async function executeNativeMailbox(
       filmCreatedAt: input.filmCreatedAt,
       edits: input.edits,
     });
+  }
+  if (input.action === "startBookFilmUpdate") {
+    const film = await findNativeBookFilm(subject, input.storyId, input.filmCreatedAt);
+    if (!film) return { status: "conflict", error: "成片版本已经变化，请刷新后重试。" };
+    return startStoryFilmUpdate({
+      userId: film.userId,
+      storyId: film.storyId,
+      expectedStoryRevision: input.expectedStoryRevision,
+      filmCreatedAt: input.filmCreatedAt,
+      edits: input.edits,
+    });
+  }
+  if (input.action === "bookFilmUpdateStatus") {
+    const film = await findNativeBookFilm(subject, input.storyId);
+    if (!film) return { job: null };
+    return { job: await readStoryFilmUpdateStatus({
+      userId: film.userId, storyId: film.storyId, jobId: input.jobId,
+    }) };
+  }
+  if (input.action === "retryBookFilmUpdate") {
+    const film = await findNativeBookFilm(subject, input.storyId);
+    if (!film) return { job: null };
+    return { job: await retryStoryFilmUpdate({
+      userId: film.userId, storyId: film.storyId, jobId: input.jobId,
+    }) };
   }
   if (input.action === "avatar") {
     await saveCollaborationAvatar(subject, input.id, input.token, input.base64);

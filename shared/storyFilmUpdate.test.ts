@@ -62,8 +62,8 @@ describe("planFilmUpdate", () => {
     expect(plan.actions).toEqual([
       { kind: "voice", shotIds: ["stable-2"], includesSubtitle: true },
     ]);
-    expect(plan.generatedMedia).toEqual([]);
-    expect(plan.requiresQuote).toBe(false);
+    expect(plan.generatedMedia).toEqual(["voice"]);
+    expect(plan.requiresQuote).toBe(true);
   });
 
   it("asks for media generation only on the target shot when the camera changes", () => {
