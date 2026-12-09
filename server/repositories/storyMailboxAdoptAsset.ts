@@ -1,5 +1,5 @@
 import { TRPCError } from "@trpc/server";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, rm } from "node:fs/promises";
@@ -22,6 +22,7 @@ import { captureMailboxPackage } from "./storyMailboxPackage";
 import { peerAssetList } from "./storyMailboxPeerAssets";
 import { decodeStoryTimelinePayload, encodeStoryTimelinePayload } from "./timelineCodec";
 import { placePeerVideo } from "./storyMailboxAdoptClip";
+import { authorTimelineForAdopt } from "./storyMailboxAdoptTimeline";
 
 /** Copy only the dropped asset and commit its placement with the target timeline revision. */
 export async function adoptPeerAsset(userId: number, input: AdoptPeerClip & { startFrame: number }) {
@@ -47,9 +48,10 @@ export async function adoptPeerAsset(userId: number, input: AdoptPeerClip & { st
       const stories = sql ? await sql.select().from(s.stories).where(inArray(s.stories.id, [input.storyId, peerStory])).orderBy(asc(s.stories.id)).for("update") : memoryState.stories;
       const target = stories.find(st => st.id === input.storyId && st.userId === userId);
       if (!target || !stories.some(st => st.id === peerStory && st.userId === peerId)) throw mailboxGone();
-      const [timeline] = sql ? await sql.select().from(s.storyTimelines).where(and(eq(s.storyTimelines.storyId, input.storyId), eq(s.storyTimelines.userId, userId))).for("update")
-        : memoryState.storyTimelines.filter(r => r.storyId === input.storyId && r.userId === userId);
-      if (!timeline || timeline.version !== input.expectedVersion) throw conflict();
+      // 作者自己的剪辑线还没落库时按投影补一条，而不是误判成并发冲突。
+      const adoptedTimeline = await authorTimelineForAdopt(target, input.expectedVersion, sql, undo);
+      if (!adoptedTimeline) throw conflict();
+      const timeline = adoptedTimeline.timeline;
       const asset = (await peerAssetList(peerStory, peerId, base.snapshot, sql)).find(a => a.id === input.clipId);
       if (!asset || asset.revision !== input.revision) throw conflict();
       const sourceId = Number(asset.id.split(":")[2]), at = new Date(), start = input.startFrame;

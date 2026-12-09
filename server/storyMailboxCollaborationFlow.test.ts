@@ -25,6 +25,8 @@ beforeEach(async () => {
   vi.stubEnv("LOCAL_AUDIO_DIR", dir);
   resetMemoryStateForTesting();
   await getDb();
+  // 同一文件里的多个用例共用测试媒体目录，先清干净，避免 take 文件名撞车。
+  await rm(localVideoDir(), { recursive: true, force: true });
   vi.spyOn(ENV, "cookieSecret", "get").mockReturnValue("collab-flow-cookie-secret-32-characters");
   memoryState.users.push(
     { id: 1, name: "作者林" } as s.User,
@@ -167,4 +169,36 @@ it("refuses a second window of the author's own account and does not fake a peer
   await expect(alice.joinCollaboration(invite)).rejects.toBeTruthy();
   expect(await alice.collaborations({ storyId })).toEqual([]);
   expect(await alice.peerVideoTracks({ storyId })).toEqual({ hasPeers: false, tracks: [] });
+});
+
+it("adopts a peer clip into a story whose own timeline was never saved", async () => {
+  vi.stubEnv("WECHAT_MAILBOX_ENABLED", "true");
+  const alice = api(1), bob = api(2);
+  const storyId = await authorStory();
+  const preview = await alice.preview({ storyId });
+  const issued = await alice.prepareFriendInvite({ storyId, mode: "edit", requestId: randomUUID(),
+    fingerprint: preview.fingerprint });
+  const invite = { id: issued.id, proof: issued.path.split("/").at(-1)! };
+  const copy = await bob.joinCollaboration(invite);
+  const { updateStoryTimeline, getStoryTimeline } = await import("./repositories/timelines");
+  const friendTimeline = await getStoryTimeline(copy.storyId, 2);
+  await updateStoryTimeline({ storyId: copy.storyId, userId: 2, expectedVersion: friendTimeline!.version, items: [
+    { stableShotId: "paper", included: true, position: 0, timelineStartFrame: 30, durationFrames: 120,
+      plannedDurationMs: 4000, transform: DEFAULT_TIMELINE_TRANSFORM },
+    { stableShotId: "window", included: true, position: 1, timelineStartFrame: 180, durationFrames: 30,
+      plannedDurationMs: 1000, transform: DEFAULT_TIMELINE_TRANSFORM },
+  ] });
+  await alice.refreshCollaborations({ storyId });
+  const tracks = await alice.peerVideoTracks({ storyId });
+  const peerClip = tracks.tracks[0].clips[0];
+  // 作者的故事从没保存过剪辑线：这正是正式站上真实存在的状态。
+  memoryState.storyTimelines = memoryState.storyTimelines.filter(row => !(row.storyId === storyId && row.userId === 1));
+  await alice.adoptPeerClip({ storyId, threadId: tracks.tracks[0].id, clipId: peerClip.id,
+    revision: peerClip.revision!, expectedVersion: 0, layer: 0 });
+  const materialized = await getStoryTimeline(storyId, 1);
+  expect(materialized).toBeTruthy();
+  // 采用产生的片段真的进了作者素材库，原来的 take 仍在。
+  const ownerTakes = memoryState.videoTakes.filter(t => t.storyId === storyId && t.userId === 1);
+  expect(ownerTakes.map(t => t.id)).toContain(501);
+  expect(ownerTakes.some(t => t.model === "collaboration" && t.provider === "local")).toBe(true);
 });

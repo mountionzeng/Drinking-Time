@@ -14,6 +14,7 @@ import { probeVideoFileMetadata } from "../services/videoConform";
 import { memoryState, nextMemoryId } from "./runtime";
 import { mailboxGone, requireMailboxPair, withMailboxPair } from "./storyMailbox";
 import { storyCollaborations, mailboxPeerVideoPreview, receivedVideoBaseline } from "./storyMailboxCollaborationReview";
+import { authorTimelineForAdopt } from "./storyMailboxAdoptTimeline";
 import { getMailboxHandoff, mailboxHandoffEnabled } from "./storyMailboxHandoff";
 import { captureMailboxPackage, mailboxDigest } from "./storyMailboxPackage";
 import { collaborationPlacement, changedPreviewSegment } from "./storyMailboxVideoTracks";
@@ -89,11 +90,14 @@ async function importClip(userId: number, input: Input) {
   const segment = await mailboxPeerVideoPreview(userId, input.storyId, input.threadId, input.clipId, input.revision);
   if (!segment || !baseline) throw mailboxGone();
   if (!(await getStoryById(input.storyId, userId))) throw mailboxGone();
-  if ((await getStoryTimeline(input.storyId, userId))?.version !== input.expectedVersion) throw conflict();
+  // 还没落库的剪辑线在客户端看来是版本 0；只有真的存在记录时才比对版本。
+  const existingTimeline = await getStoryTimeline(input.storyId, userId);
+  if (existingTimeline ? existingTimeline.version !== input.expectedVersion : input.expectedVersion !== 0) throw conflict();
   const directory = await mkdtemp(path.join(os.tmpdir(), "adopt-friend-cut-"));
   const rendered = path.join(directory, "selected.mp4");
   const source = path.join(localVideoDir(), segment.file);
   let createdFile: string | undefined;
+  const undo: Array<() => void> = [];
   let rollback = () => {};
   try {
     const meta = await probeVideoFileMetadata(source);
@@ -104,17 +108,18 @@ async function importClip(userId: number, input: Input) {
       if (!mailboxHandoffEnabled() || !handoff?.confirmedAt || !handoff.snapshot.shareCollaboration || handoff.snapshot.selection ||
           handoff.shareHash !== match.collaboration.generation || handoff.userId !== match.thread.senderId || handoff.sourceStoryId !== match.thread.sourceStoryId) throw mailboxGone();
       if (sql) await sql.select({ id: s.stories.id }).from(s.stories).where(inArray(s.stories.id, [input.storyId, peerStoryId])).orderBy(asc(s.stories.id)).for("update");
-      const [row] = sql ? await sql.select().from(s.storyTimelines).where(and(eq(s.storyTimelines.storyId, input.storyId), eq(s.storyTimelines.userId, userId))).for("update")
-        : memoryState.storyTimelines.filter(r => r.storyId === input.storyId && r.userId === userId);
-      if (!row || row.version !== input.expectedVersion) throw conflict();
+      const [story] = sql ? await sql.select().from(s.stories).where(and(eq(s.stories.id, input.storyId), eq(s.stories.userId, userId)))
+        : memoryState.stories.filter(r => r.id === input.storyId && r.userId === userId);
+      if (!story) throw mailboxGone();
+      // 作者自己的剪辑线还没落库时按投影补一条，而不是误判成并发冲突。
+      const adoptedTimeline = await authorTimelineForAdopt(story, input.expectedVersion, sql, undo);
+      if (!adoptedTimeline) throw conflict();
+      const row = adoptedTimeline.timeline;
       const peer = await captureMailboxPackage(peerStoryId, peerId, sql);
       const current = { ...peer, videoFiles: undefined };
       const placement = collaborationPlacement(baseline.snapshot, current, input.clipId);
       const latest = changedPreviewSegment(baseline.snapshot, current, input.clipId);
       if (!placement || placement.revision !== input.revision || mailboxDigest(latest) !== mailboxDigest(segment)) throw conflict();
-      const [story] = sql ? await sql.select().from(s.stories).where(and(eq(s.stories.id, input.storyId), eq(s.stories.userId, userId)))
-        : memoryState.stories.filter(r => r.id === input.storyId && r.userId === userId);
-      if (!story) throw mailboxGone();
       const payload = decodeStoryTimelinePayload(row.items);
       const items = payload.items as StoryTimelineItem[];
       const host = placementHost(buildTimelineLayout(items.filter(i => i.included !== false)), input.clipId, placement);
@@ -146,6 +151,7 @@ async function importClip(userId: number, input: Input) {
           Object.assign(row, original);
           memoryState.videoTakes = memoryState.videoTakes.filter(t => t.id !== takeId);
           memoryState.videoTakeRanges = memoryState.videoTakeRanges.filter(r => r.id !== rangeId);
+          undo.reverse().forEach(revert => revert());
         };
         memoryState.videoTakes.push({ ...take, id: takeId, videoKey: key, videoUrl: url });
         memoryState.videoTakeRanges.push({ ...range, id: rangeId });
