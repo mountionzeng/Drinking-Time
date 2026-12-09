@@ -46,3 +46,18 @@ it("never generates from an expired token or a public six-character code", async
     ).rejects.toThrow("request_invalid");
   expect(request).not.toHaveBeenCalled();
 });
+it("每次出码都裁掉小程序码四周自带的白边，码本体不被裁", async () => {
+  const size = 400;
+  const circle = Buffer.from(
+    `<svg width="${size}" height="${size}"><rect width="100%" height="100%" fill="white"/><circle cx="200" cy="200" r="140" fill="#222"/></svg>`
+  );
+  const image = await sharp(circle).png().toBuffer();
+  const request = vi.fn().mockResolvedValue({ base64: image.toString("base64") });
+  const dataUrl = await createWechatLoginQr(code, new Date(Date.now() + 120000), request);
+  const out = Buffer.from(dataUrl.split(",")[1], "base64");
+  const meta = await sharp(out).metadata();
+  expect(meta.width).toBeLessThan(size);
+  expect(meta.width).toBeGreaterThanOrEqual(270);
+  expect(meta.width).toBeLessThanOrEqual(290);
+  expect(meta.height).toBeGreaterThanOrEqual(270);
+});

@@ -55,6 +55,8 @@ describe("LoginPage", () => {
     expect(html).toContain('aria-label="拾光家忆"');
     expect(html).toContain('aria-label="Drinking Time"');
     expect(html).toContain("Drinking Time");
+    expect(html).toContain('src="/shiguang/login-logo.png"');
+    expect(html).not.toContain("shiguang-login-title");
     expect(html).toContain("拾光");
     expect(html).toContain('data-testid="auth-entry">email');
     expect(html).not.toContain("/shiguang/landing/bird.png");

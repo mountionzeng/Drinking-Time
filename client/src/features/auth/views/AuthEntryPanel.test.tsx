@@ -56,23 +56,56 @@ describe("AuthEntryPanel", () => {
     expect(html).not.toContain("用 Google 帐号继续");
   });
 
-  it("邮箱登录视图使用验证码并保留 Google、手机号和折叠配对入口", () => {
+  it("邮箱登录视图先只显示四个入口，不摊开任何表单", () => {
     const html = renderToStaticMarkup(<AuthEntryPanel variant="email" />);
-    expect(html).toContain('href="/api/auth/google"');
-    expect(html).toContain('autoComplete="one-time-code"');
-    expect(html).toContain("获取验证码");
-    expect(html.match(/使用微信登录/g)).toHaveLength(1);
-    expect(html).toContain("shiguang-auth-button-google");
+    expect(html).toContain('aria-label="选择登录方式"');
+    for (const title of ["微信登录", "Google 登录", "邮箱登录", "手机登录"])
+      expect(html).toContain(title);
+    expect(html).not.toContain('href="/api/auth/google"');
     expect(html).toContain("shiguang-auth-entry");
-    expect(html).toContain("或使用手机号");
-    expect(html).toContain('aria-label="手机号登录"');
-    expect(html).toContain('data-testid="phone-login-panel"');
-    expect(html).toContain("正在检查登录服务…");
-    expect(html).not.toContain('aria-label="登录方式"');
-    expect(html).not.toContain("目前仅支持邮箱登录");
+    expect(html).not.toContain('autoComplete="one-time-code"');
+    expect(html).not.toContain('data-testid="phone-login-panel"');
+    expect(html).not.toContain('aria-label="邮箱"');
+    expect(html).not.toContain("或使用手机号");
     expect(html).not.toContain('placeholder="邀请码"');
     expect(html).not.toContain("使用邀请码登录");
     expect(html).toContain('<details class="group">');
+  });
+
+  it("点开邮箱入口后，验证码表单在图标行下方展开，图标行仍在", () => {
+    const html = renderToStaticMarkup(
+      <AuthEntryPanel variant="email" initialMethod="email" />
+    );
+    expect(html).toContain('aria-label="选择登录方式"');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('autoComplete="one-time-code"');
+    expect(html).toContain("获取验证码");
+    expect(html).toContain("登录拾光");
+    expect(html).not.toContain("返回");
+    expect(html).not.toContain('data-testid="phone-login-panel"');
+    expect(html).not.toContain('placeholder="邀请码"');
+  });
+
+  it("点开手机入口后，手机号面板在图标行下方展开，并隐藏配对码折叠入口", () => {
+    const html = renderToStaticMarkup(
+      <AuthEntryPanel variant="email" initialMethod="phone" />
+    );
+    expect(html).toContain('aria-label="选择登录方式"');
+    expect(html).toContain('aria-label="手机号登录"');
+    expect(html).toContain('data-testid="phone-login-panel"');
+    expect(html).toContain("正在检查登录服务…");
+    expect(html).not.toContain('aria-label="邮箱"');
+    expect(html).toMatch(/<details[^>]*hidden/);
+  });
+
+  it("点开微信入口后只挂载一个微信登录组件，图标行仍在", () => {
+    const html = renderToStaticMarkup(
+      <AuthEntryPanel variant="email" initialMethod="wechat" />
+    );
+    expect(html).toContain('aria-label="选择登录方式"');
+    expect(html.match(/使用微信登录|正在生成登录二维码/g)).toHaveLength(1);
+    expect(html).not.toContain('data-testid="phone-login-panel"');
+    expect(html).not.toContain('aria-label="邮箱"');
   });
 
   it("配对码视图不挂载手机号入口", () => {
@@ -81,11 +114,24 @@ describe("AuthEntryPanel", () => {
     expect(html).not.toContain("或使用手机号");
   });
 
-  it("手机入口把受控返回路径带到 Google 登录", () => {
+  it("点开 Google 入口后，图标行下方展开 Google 登录链接，图标行仍在", () => {
     const html = renderToStaticMarkup(
-      <AuthEntryPanel returnPath="/m" variant="email" />
+      <AuthEntryPanel variant="email" initialMethod="google" />
+    );
+    expect(html).toContain('aria-label="选择登录方式"');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('href="/api/auth/google"');
+    expect(html).toContain("使用 Google 账号登录");
+    expect(html).not.toContain('aria-label="邮箱"');
+    expect(html).not.toContain('data-testid="phone-login-panel"');
+  });
+
+  it("手机入口把受控返回路径带到展开后的 Google 登录", () => {
+    const html = renderToStaticMarkup(
+      <AuthEntryPanel returnPath="/m" variant="email" initialMethod="google" />
     );
     expect(html).toContain('href="/api/auth/google?returnTo=%2Fm"');
+    expect(html).toContain("Google 登录");
   });
 
   it("微信登录视图接收拾光家忆为所选故事生成的一次性电脑登录码", () => {

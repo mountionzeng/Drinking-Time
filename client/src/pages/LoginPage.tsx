@@ -78,13 +78,23 @@ export default function LoginPage() {
         >
           <div className="shiguang-login-brand text-center">
             <div className="shiguang-login-logo" aria-label="Drinking Time">
-              <span className="shiguang-login-title">Drinking Time</span>
+              <picture>
+                <source srcSet="/shiguang/login-logo.webp" type="image/webp" />
+                <img
+                  className="shiguang-login-logo-img"
+                  src="/shiguang/login-logo.png"
+                  alt="Drinking Time"
+                  width={1442}
+                  height={351}
+                  decoding="async"
+                />
+              </picture>
             </div>
           </div>
         </header>
 
         <section
-          className="shiguang-login-card relative mt-8 w-full max-w-md px-5 pb-7 pt-5 sm:mt-10 sm:px-8 sm:pb-9 sm:pt-6"
+          className="shiguang-login-card relative mt-2 w-full max-w-md px-5 pb-7 pt-3 sm:px-8 sm:pb-9 sm:pt-4"
           aria-label={_ui("登录拾光")}
         >
           <p className="mb-3 text-center text-[10px] tracking-[0.28em] text-muted-foreground">

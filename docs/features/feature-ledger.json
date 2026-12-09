@@ -8740,6 +8740,8 @@
         "server/_core/oauth.account.test.ts",
         "server/repositories/stateCompatibility.test.ts",
         "client/src/pages/LoginPage.test.tsx",
+        "client/src/features/auth/views/AuthEntryPanel.test.tsx",
+        "client/src/features/auth/views/LoginMethodIllustrations.tsx",
         "server/integration/phoneLogin.mysql.test.ts",
         "server/integration/migrationBaseline.mysql.test.ts",
         "scripts/check-phone-login.ts",
@@ -8755,7 +8757,7 @@
         "验证码五分钟有效、一次性使用、五次错误锁住当前挑战；只存带独立密钥的摘要，重发替换旧挑战。",
         "供应商明确接受后才激活验证码；失败或超时不假报成功、不自动重试收费，不记录明文验证码或供应商凭据。",
         "每手机号、IP 和全站发送/验证限流须持久化；MySQL 消费使用行锁防止跨进程重放。",
-        "原邮箱/Google及设备配对码能力继续保留；按用户2026-10-19明确要求，登录页暂时只开放邮箱标签，手机号/微信标签不可切换，误点时将邮箱可用性提示标红。手机号服务端仍复用30天HttpOnly和会话版本校验，跳转沿用现有返回白名单。",
+        "原邮箱/Google及设备配对码能力继续保留；按用户2026-12-09明确要求，登录页改为微信、Google、邮箱、手机四个入口菜单，悬停停留或点击某一入口即在图标行下方展开对应内容（取代2026-10-19的仅邮箱标签限制）；各入口原有的验证码、限流、微信扫码和未开放提示全部保留，配对码入口只在菜单页显示。手机号服务端仍复用30天HttpOnly和会话版本校验，跳转沿用现有返回白名单。",
         "配置缺失或开关关闭时明确提示未开放；生产环境需要真实数据库，不能回退本机数据完成手机号登录。"
       ],
       "dependencies": [
@@ -8808,6 +8810,11 @@
           "date": "2026-11-09",
           "kind": "fix",
           "summary": "线上只读确认验证码已成功消费但手机号身份未建成，users.openId宽64而旧phone:加SHA256 hex长70，错误日志4次字段超长。新账号改用完整SHA256 base64url（49字符），既有身份先查找不迁移；补长度回归和长等待单位提示。尚未发布、未恢复发送额度、未发送真实短信。"
+        },
+        {
+          "date": "2026-12-09",
+          "kind": "feature",
+          "summary": "按用户要求只改登录页的四个入口界面和Drinking Time字标：AuthEntryPanel的email变体先显示微信/Google/邮箱/手机四幅水彩插画（LoginMethodIllustrations）横向排成一行，鼠标悬停或键盘聚焦停留约150ms即切换，点击/轻触立即切换，下方原地直接展开对应内容（微信二维码、邮箱/手机表单），鼠标移开保留最后选择、不再收起；Google也同样悬停/点击后在下方展开“使用 Google 账号登录”入口，再点该入口才跳转授权（returnTo照旧带上），触屏图标下直接显示名称；不跳转新界面、无返回按钮；登录卡片去掉边框与上下条纹；欢迎页legacy布局和pairing变体不变；微信入口点入后自动出码。字标改为一张图（scripts/make-login-logo.py 合成：手写字、水彩晕染，已按用户要求去掉枝条且无小鸟，图高642使下方内容上提），放大并下移。服务端只在微信出码处（server/services/wechatLoginQr.ts）每次裁掉小程序码四周自带的白边（裁得过小则保留原图），页面不再给二维码加白底和内边距；未改任何认证、短信、限流逻辑。定向测试40项通过，tsc仅余本机缺qrcode.react的既有错误；浏览器验证横排菜单、悬停微信/邮箱/手机即切换并在下方展开、手机号未开放提示和无横向溢出（悬停计时器行为仅浏览器实测，未写自动化测试），真实微信出码与短信未验证。"
         }
       ]
     },
@@ -15130,5 +15137,5 @@
     }
   ],
   "schemaVersion": 1,
-  "updatedAt": "2026-11-17"
+  "updatedAt": "2026-12-09"
 }

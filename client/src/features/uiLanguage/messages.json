@@ -15077,5 +15077,14 @@
   "订单待核对。尚未收到供应商回执，拾光不会自动重买。请通过「反馈问题」提供镜号，以便核对原单。": {
     "en": "No provider receipt yet. We won’t place another order. Send the shot number through Report a problem to check this order.",
     "fr": "Le reçu du fournisseur est en attente. Aucune nouvelle commande ne sera passée. Signalez le numéro du plan pour vérifier cette commande."
-  }
+  },
+  "选择登录方式": {"en": "Choose how to sign in", "fr": "Choisir un mode de connexion"},
+  "微信登录": {"en": "Sign in with WeChat", "fr": "Se connecter avec WeChat"},
+  "用微信扫一扫，一步进入": {"en": "Scan with WeChat to enter in one step", "fr": "Scannez avec WeChat pour entrer en une étape"},
+  "Google 登录": {"en": "Sign in with Google", "fr": "Se connecter avec Google"},
+  "使用 Google 账号": {"en": "Use your Google account", "fr": "Utiliser votre compte Google"},
+  "邮箱登录": {"en": "Sign in with email", "fr": "Se connecter par e-mail"},
+  "邮箱验证码，免记密码": {"en": "Email code, no password to remember", "fr": "Code par e-mail, sans mot de passe"},
+  "短信验证码，未注册自动创建": {"en": "SMS code; an account is created if new", "fr": "Code par SMS ; compte créé s’il n’existe pas"},
+  "微信扫码登录暂不可用，请改用上方其他方式登录。": {"en": "WeChat sign-in is unavailable. Please use another method above.", "fr": "La connexion WeChat est indisponible. Veuillez utiliser un autre mode ci-dessus."}
 }
