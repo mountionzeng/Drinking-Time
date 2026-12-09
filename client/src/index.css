@@ -1796,7 +1796,8 @@ select option {
 
 [data-visual-theme="shiguang"] .shiguang-login-shell {
   min-height: 100dvh;
-  justify-content: center;
+  justify-content: flex-start;
+  padding-top: clamp(3.5rem, 14dvh, 8rem);
 }
 
 [data-visual-theme="shiguang"] .shiguang-login-brand {
@@ -1813,16 +1814,23 @@ select option {
   color: var(--shiguang-sage-deep);
 }
 
+[data-visual-theme="shiguang"] .shiguang-login-logo-img {
+  display: block;
+  width: min(92vw, 30rem);
+  height: auto;
+}
+
 [data-visual-theme="shiguang"] .shiguang-login-title {
   margin: 0;
   max-width: 100%;
   color: var(--shiguang-sage-deep);
   font-family: "Honglei Zhuoshu", "Noto Serif SC", "Songti SC", serif;
-  font-size: clamp(1.85rem, 8.4vw, 3.4rem);
+  font-size: clamp(3.1rem, 15vw, 5.2rem);
   font-weight: 400;
-  line-height: 1.15;
+  line-height: 1.1;
   letter-spacing: 0.02em;
   text-align: center;
+  text-wrap: balance;
   white-space: normal;
   overflow: visible;
 }
@@ -1830,14 +1838,8 @@ select option {
 [data-visual-theme="shiguang"] .shiguang-login-card {
   isolation: isolate;
   border: 0;
-  border-top: 1px solid oklch(0.5 0.045 151 / 19%);
-  border-bottom: 1px solid oklch(0.5 0.045 151 / 13%);
   border-radius: 0;
-  background: linear-gradient(
-    145deg,
-    oklch(0.985 0.015 119 / 68%),
-    oklch(0.93 0.031 153 / 52%)
-  );
+  background: none;
   box-shadow: none;
   animation: shiguang-paper-arrive 420ms cubic-bezier(0.2, 0.72, 0.24, 1) both;
 }
@@ -1892,6 +1894,187 @@ select option {
 [data-visual-theme="shiguang"] .shiguang-auth-button:active {
   box-shadow: inset 0 2px 4px oklch(0.38 0.04 151 / 10%);
   transform: translateY(1px);
+}
+
+/* 登录菜单：四幅插画横向排成一行，鼠标放上去（或键盘聚焦）时，在这一行下方浮出对应文字。 */
+.shiguang-login-menu {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.25rem;
+  margin: 0;
+  /* 下方给悬停文字留出固定位置，文字出现时整块不跳动。 */
+  padding: 0.5rem 0 3.6rem;
+  list-style: none;
+}
+
+.shiguang-login-menu li {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* row 和 li 都不设 position：悬停文字以整行 ul 为定位参照，居中显示在整行下方。 */
+.shiguang-login-menu-row {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  padding: 0.35rem 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.shiguang-login-menu-icon {
+  display: grid;
+  width: 100%;
+  max-width: 5rem;
+  aspect-ratio: 1;
+  place-items: center;
+  color: var(--shiguang-sage-deep, var(--foreground));
+  transition: transform 0.25s cubic-bezier(0.2, 0.72, 0.24, 1);
+}
+
+.shiguang-login-menu-icon svg {
+  width: 100%;
+  height: 100%;
+}
+
+.shiguang-login-menu-row:hover .shiguang-login-menu-icon,
+.shiguang-login-menu-row:focus-visible .shiguang-login-menu-icon {
+  transform: translateY(-3px) scale(1.08);
+}
+
+.shiguang-login-menu-text {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% - 3rem);
+  text-align: center;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-0.3rem);
+  transition:
+    opacity 0.2s ease,
+    transform 0.25s cubic-bezier(0.2, 0.72, 0.24, 1);
+}
+
+.shiguang-login-menu-row:hover .shiguang-login-menu-text,
+.shiguang-login-menu-row:focus-visible .shiguang-login-menu-text,
+.shiguang-login-menu-row.is-active .shiguang-login-menu-text {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* 鼠标移到别的图标上时，已展开那个图标的文字让位，避免两行字叠在一起。 */
+.shiguang-login-menu:hover .shiguang-login-menu-row.is-active:not(:hover) .shiguang-login-menu-text {
+  opacity: 0;
+}
+
+.shiguang-login-menu-row.is-active .shiguang-login-menu-icon {
+  transform: translateY(-3px) scale(1.08);
+}
+
+.shiguang-login-menu-text b {
+  display: block;
+  font-size: 1rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+}
+
+.shiguang-login-menu-text small {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--muted-foreground, currentColor);
+}
+
+/* 触屏没有悬停：每个图标下方直接写它的名字，说明小字省掉。 */
+@media (hover: none) {
+  .shiguang-login-menu {
+    padding-bottom: 0.5rem;
+  }
+  .shiguang-login-menu-text {
+    position: static;
+    margin-top: 0.2rem;
+    opacity: 1;
+    transform: none;
+  }
+  .shiguang-login-menu-text b {
+    font-size: 0.78rem;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+  .shiguang-login-menu-text small {
+    display: none;
+  }
+}
+
+.shiguang-login-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.25rem 0;
+  border: 0;
+  background: none;
+  font-size: 0.8rem;
+  letter-spacing: 0.1em;
+  color: var(--muted-foreground, currentColor);
+  cursor: pointer;
+}
+
+.shiguang-login-back:hover {
+  color: var(--shiguang-sage-deep, var(--foreground));
+}
+
+/* 横向切换：进入某个登录方式时从右侧滑入，返回菜单时从左侧滑回。 */
+.shiguang-login-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.shiguang-login-pane.is-detail {
+  animation: shiguang-pane-in-right 320ms cubic-bezier(0.2, 0.72, 0.24, 1) both;
+}
+
+.shiguang-login-pane.is-menu {
+  animation: shiguang-pane-in-left 320ms cubic-bezier(0.2, 0.72, 0.24, 1) both;
+}
+
+@keyframes shiguang-pane-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(2.5rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes shiguang-pane-in-left {
+  from {
+    opacity: 0;
+    transform: translateX(-2.5rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shiguang-login-pane {
+    animation: none !important;
+  }
+  .shiguang-login-menu-icon,
+  .shiguang-login-menu-text {
+    transition: none;
+  }
 }
 
 @keyframes shiguang-paper-arrive {

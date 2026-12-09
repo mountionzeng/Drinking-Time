@@ -50,5 +50,14 @@ export async function createWechatLoginQr(
     expiresAt.getTime() <= Date.now()
   )
     throw new Error("wechat_qr_response_invalid");
+  // 去掉小程序码四周自带的白边；裁得过小（异常图）就保留原图
+  try {
+    const trimmed = await sharp(bytes, { limitInputPixels: 1_000_000 })
+      .trim({ background: "#ffffff", threshold: 12 })
+      .png()
+      .toBuffer({ resolveWithObject: true });
+    if (trimmed.info.width >= 150 && trimmed.info.height >= 150)
+      return `data:image/png;base64,${trimmed.data.toString("base64")}`;
+  } catch {}
   return `data:image/${metadata.format};base64,${base64}`;
 }

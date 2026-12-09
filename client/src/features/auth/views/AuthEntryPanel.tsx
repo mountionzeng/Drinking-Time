@@ -3,7 +3,7 @@ import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage"
  * AuthEntryPanel - 可嵌入欢迎页的登录面板。
  * 登录页使用邮箱验证码；欢迎页保留已有的邀请码入口。
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "wouter";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { resolvePostLoginDestination } from "../mobileReturnPath";
@@ -12,13 +12,24 @@ import {
   reconcileMobileRecoveryOwner,
 } from "@/features/mobileWorkspace/mobileRecoveryIdentity";
 import { rootWorkspacePath } from "@/features/mobileWorkspace/mobileWorkspaceEntry";
+import {
+  EmailIllustration,
+  GoogleIllustration,
+  PhoneIllustration,
+  WechatIllustration,
+} from "./LoginMethodIllustrations";
 import WechatCodeLogin from "./WechatCodeLogin";
 import PhoneLoginPanel from "./PhoneLoginPanel";
+
+/** 登录页（email 变体）先展示四个入口，点进去才展开对应的表单。 */
+export type LoginMethod = "wechat" | "google" | "email" | "phone";
 
 type AuthEntryPanelProps = {
   autofocus?: boolean;
   returnPath?: string | null;
   variant?: "legacy" | "email" | "pairing";
+  /** 仅用于测试和预览：直接展开某个入口。 */
+  initialMethod?: LoginMethod | null;
 };
 
 const REMEMBERED_EMAIL_KEY = "dt:rememberedLoginEmail";
@@ -39,10 +50,38 @@ export default function AuthEntryPanel({
   autofocus = false,
   returnPath = null,
   variant = "legacy",
+  initialMethod = null,
 }: AuthEntryPanelProps) {
   const _ui = useDesktopUiText();
   const compact = variant !== "legacy";
   const pairingOnly = variant === "pairing";
+  const menuMode = variant === "email";
+  const [method, setMethod] = useState<LoginMethod | null>(initialMethod);
+  /** 非菜单布局（欢迎页）里所有方式照旧摊开。 */
+  const show = (key: LoginMethod) => !menuMode || method === key;
+  /**
+   * 悬停或键盘聚焦停留片刻就切换，点击/轻触立即切换；鼠标移开后保留最后一次选择，
+   * 内容在图标行下方原地展开，不换界面。短暂停留再切换，避免快速划过图标时反复请求二维码。
+   */
+  const hoverTimerRef = useRef<number | null>(null);
+  const cancelPreview = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  };
+  const previewMethod = (key: LoginMethod) => {
+    cancelPreview();
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      setMethod(key);
+    }, 150);
+  };
+  const selectMethod = (key: LoginMethod) => {
+    cancelPreview();
+    setMethod(key);
+  };
+  useEffect(() => cancelPreview, []);
   const { refresh } = useAuth();
   const [, navigate] = useLocation();
   const mountedRef = useRef(true);
@@ -264,11 +303,15 @@ export default function AuthEntryPanel({
         className={
           compact ? "overflow-hidden" : "monitor-panel overflow-hidden"
         }
-        style={{
-          background:
-            "color-mix(in oklab, var(--background) 92%, var(--nayin-surface) 8%)",
-          backdropFilter: "blur(10px)",
-        }}
+        style={
+          menuMode
+            ? undefined
+            : {
+                background:
+                  "color-mix(in oklab, var(--background) 92%, var(--nayin-surface) 8%)",
+                backdropFilter: "blur(10px)",
+              }
+        }
       >
         {!compact && (
           <div className="monitor-panel-header justify-center text-center text-base font-medium normal-case tracking-normal text-foreground">
@@ -284,25 +327,6 @@ export default function AuthEntryPanel({
           }
         >
           {!pairingOnly && <>
-            <WechatCodeLogin onLoggedIn={handleWechatScanLoggedIn} />
-            <a
-              href={googleLoginHref}
-              className="shiguang-auth-button shiguang-auth-button-google flex h-12 items-center justify-center rounded-md border border-border bg-background text-sm font-medium transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {_ui("使用 Google 账号登录")}</a>
-            <div className="flex items-center gap-3 py-1 text-xs text-muted-foreground">
-              <span className="h-px flex-1 bg-border" />
-              {_ui("或使用手机号")}
-              <span className="h-px flex-1 bg-border" />
-            </div>
-            <div aria-label={_ui("手机号登录")}>
-              <PhoneLoginPanel returnPath={returnPath} />
-            </div>
-            <div className="flex items-center gap-3 py-2 text-xs text-muted-foreground">
-              <span className="h-px flex-1 bg-border" />
-              {compact ? _ui("或使用邮箱") : _ui("或使用邀请码")}
-              <span className="h-px flex-1 bg-border" />
-            </div>
           {oauthError && (
             <div
               className="rounded-md px-3 py-2 text-center text-xs"
@@ -319,6 +343,105 @@ export default function AuthEntryPanel({
             </div>
           )}
 
+          {menuMode && (
+            <ul className="shiguang-login-menu" aria-label={_ui("选择登录方式")}>
+              <li>
+                <LoginMenuRow
+                  icon={<WechatIllustration />}
+                  title={_ui("微信登录")}
+                  hint={_ui("用微信扫一扫，一步进入")}
+                  active={method === "wechat"}
+                  onClick={() => selectMethod("wechat")}
+                  onPreview={() => previewMethod("wechat")}
+                  onPreviewEnd={cancelPreview}
+                />
+              </li>
+              <li>
+                <LoginMenuRow
+                  icon={<GoogleIllustration />}
+                  title={_ui("Google 登录")}
+                  hint={_ui("使用 Google 账号")}
+                  active={method === "google"}
+                  onClick={() => selectMethod("google")}
+                  onPreview={() => previewMethod("google")}
+                  onPreviewEnd={cancelPreview}
+                />
+              </li>
+              <li>
+                <LoginMenuRow
+                  icon={<EmailIllustration />}
+                  title={_ui("邮箱登录")}
+                  hint={_ui("邮箱验证码，免记密码")}
+                  active={method === "email"}
+                  onClick={() => selectMethod("email")}
+                  onPreview={() => previewMethod("email")}
+                  onPreviewEnd={cancelPreview}
+                />
+              </li>
+              <li>
+                <LoginMenuRow
+                  icon={<PhoneIllustration />}
+                  title={_ui("手机登录")}
+                  hint={_ui("短信验证码，未注册自动创建")}
+                  active={method === "phone"}
+                  onClick={() => selectMethod("phone")}
+                  onPreview={() => previewMethod("phone")}
+                  onPreviewEnd={cancelPreview}
+                />
+              </li>
+            </ul>
+          )}
+
+          <div
+            key={method ?? "none"}
+            className={
+              menuMode
+                ? `shiguang-login-pane${method === null ? "" : " is-detail"}`
+                : "contents"
+            }
+          >
+
+          {show("wechat") && (
+            <WechatCodeLogin
+              onLoggedIn={handleWechatScanLoggedIn}
+              autoStart={menuMode}
+            />
+          )}
+          {menuMode && method === "google" && (
+            <a
+              href={googleLoginHref}
+              className="shiguang-auth-button shiguang-auth-button-google flex h-12 items-center justify-center rounded-md border border-border bg-background text-sm font-medium transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {_ui("使用 Google 账号登录")}</a>
+          )}
+          {!menuMode && (
+            <>
+              <a
+                href={googleLoginHref}
+                className="shiguang-auth-button shiguang-auth-button-google flex h-12 items-center justify-center rounded-md border border-border bg-background text-sm font-medium transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {_ui("使用 Google 账号登录")}</a>
+              <div className="flex items-center gap-3 py-1 text-xs text-muted-foreground">
+                <span className="h-px flex-1 bg-border" />
+                {_ui("或使用手机号")}
+                <span className="h-px flex-1 bg-border" />
+              </div>
+            </>
+          )}
+          {show("phone") && (
+            <div aria-label={_ui("手机号登录")}>
+              <PhoneLoginPanel returnPath={returnPath} />
+            </div>
+          )}
+          {!menuMode && (
+            <div className="flex items-center gap-3 py-2 text-xs text-muted-foreground">
+              <span className="h-px flex-1 bg-border" />
+              {compact ? _ui("或使用邮箱") : _ui("或使用邀请码")}
+              <span className="h-px flex-1 bg-border" />
+            </div>
+          )}
+
+          {show("email") && <>
           <form onSubmit={handleEmailLogin} className="flex flex-col gap-3">
             <input
               ref={emailInputRef}
@@ -449,8 +572,14 @@ export default function AuthEntryPanel({
             </p>
           )}
           </>}
+          </div>
+          </>}
 
-          <details open={pairingOnly ? true : compact ? undefined : true} className="group">
+          <details
+            open={pairingOnly ? true : compact ? undefined : true}
+            className="group"
+            hidden={menuMode && method !== null}
+          >
             <summary
               className={
                 pairingOnly
@@ -536,5 +665,56 @@ export default function AuthEntryPanel({
         </div>
       </div>
     </section>
+  );
+}
+
+/** 登录菜单的一行：插画在前，文字悬停时在整行下方浮出（触屏直接显示在图标下）；有 href 时是链接（Google），否则是按钮。 */
+function LoginMenuRow({
+  icon,
+  title,
+  hint,
+  active = false,
+  href,
+  onClick,
+  onPreview,
+  onPreviewEnd,
+}: {
+  icon: ReactNode;
+  title: string;
+  hint: string;
+  active?: boolean;
+  href?: string;
+  onClick?: () => void;
+  /** 悬停或键盘聚焦停留后切换；移开或失焦时取消尚未触发的切换。 */
+  onPreview?: () => void;
+  onPreviewEnd?: () => void;
+}) {
+  const className = `shiguang-login-menu-row${active ? " is-active" : ""} rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`;
+  const body = (
+    <>
+      <span className="shiguang-login-menu-icon">{icon}</span>
+      <span className="shiguang-login-menu-text">
+        <b>{title}</b>
+        <small>{hint}</small>
+      </span>
+    </>
+  );
+  return href ? (
+    <a href={href} className={className}>
+      {body}
+    </a>
+  ) : (
+    <button
+      type="button"
+      onClick={onClick}
+      onMouseEnter={onPreview}
+      onMouseLeave={onPreviewEnd}
+      onFocus={onPreview}
+      onBlur={onPreviewEnd}
+      className={className}
+      aria-pressed={active}
+    >
+      {body}
+    </button>
   );
 }

@@ -21,7 +21,7 @@ export function isPhoneBrowser(userAgent: string): boolean {
   return /iPhone|iPad|iPod|Android|Mobile/i.test(userAgent);
 }
 
-export default function WechatCodeLogin({ onLoggedIn }: { onLoggedIn: () => void | Promise<void> }) {
+export default function WechatCodeLogin({ onLoggedIn, autoStart = false }: { onLoggedIn: () => void | Promise<void>; autoStart?: boolean }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [created, setCreated] = useState<Created | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
@@ -35,6 +35,12 @@ export default function WechatCodeLogin({ onLoggedIn }: { onLoggedIn: () => void
       mountedRef.current = false;
       runRef.current += 1;
     };
+  }, []);
+
+  // 登录菜单里用户已经点了"微信登录"，直接出二维码，不再让他点第二次。
+  useEffect(() => {
+    if (autoStart) void start();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -123,19 +129,21 @@ export default function WechatCodeLogin({ onLoggedIn }: { onLoggedIn: () => void
     if (current()) setPhase("expired");
   }
 
-  return <WechatCodeLoginView phase={phase} created={created} secondsLeft={secondsLeft} scanned={scanned} onStart={start} />;
+  return <WechatCodeLoginView phase={phase} created={created} secondsLeft={secondsLeft} scanned={scanned} onStart={start} otherMethodsBelow={!autoStart} />;
 }
 
-export function WechatCodeLoginView({ phase, created, secondsLeft, scanned = false, onStart }: {
+export function WechatCodeLoginView({ phase, created, secondsLeft, scanned = false, onStart, otherMethodsBelow = true }: {
   phase: Phase;
   created: Created | null;
   secondsLeft: number;
   scanned?: boolean;
   onStart: () => void;
+  /** 登录菜单里其他方式不在下方，提示改成"返回选择"。 */
+  otherMethodsBelow?: boolean;
 }) {
   const _ui = useDesktopUiText();
   if (phase === "confirmed") return <p role="status" className="text-center text-sm">{_ui("微信已确认。")}<a className="underline" href="/">{_ui("进入网页")}</a></p>;
-  if (phase === "disabled") return <p role="status" className="text-center text-sm text-muted-foreground">{_ui("微信扫码登录暂不可用，请使用下方其他方式登录。")}</p>;
+  if (phase === "disabled") return <p role="status" className="text-center text-sm text-muted-foreground">{otherMethodsBelow ? _ui("微信扫码登录暂不可用，请使用下方其他方式登录。") : _ui("微信扫码登录暂不可用，请改用上方其他方式登录。")}</p>;
   if (phase === "idle" || phase === "creating") {
     return (
       <button
@@ -153,7 +161,7 @@ export function WechatCodeLoginView({ phase, created, secondsLeft, scanned = fal
     return (
       <div className="rounded-md border border-border p-4 text-center" aria-live="polite">
         <p className="text-sm">{scanned ? _ui("已扫码，请在微信中确认登录") : _ui("用微信扫一扫，在拾光家忆中确认登录")}</p>
-        {secondsLeft > 0 && <img className="mx-auto my-4 h-56 w-56 max-w-full rounded-lg bg-white object-contain p-2" src={created.qrDataUrl} alt={_ui("本次网页登录二维码")} width={224} height={224} />}
+        {secondsLeft > 0 && <img className="mx-auto my-4 h-56 w-56 max-w-full rounded-full bg-transparent object-contain" src={created.qrDataUrl} alt={_ui("本次网页登录二维码")} width={224} height={224} />}
         <p className="text-[10px] text-muted-foreground">
           {created.clientHint} · {secondsLeft > 0 ? _ui("{0} 秒内有效，只能使用一次。", [secondsLeft]) : _ui("二维码已到期，正在接收已确认的登录…")}{_ui("请只确认你自己的设备。")}</p>
       </div>
