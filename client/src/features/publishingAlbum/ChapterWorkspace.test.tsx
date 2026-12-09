@@ -62,6 +62,11 @@ vi.mock("./useChapters", () => ({
 }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
+    storyMailbox: {
+      collaborations: { useQuery: () => ({ data: [] }) },
+      reviewCollaboration: { useQuery: () => ({ data: undefined, isPending: false, isError: false }) },
+      adoptCollaborationText: { useMutation: () => ({ isPending: false, mutateAsync: vi.fn() }) },
+    },
     storyAgent: { storyMaterialState: { useQuery: () => ({ data: undefined }) } },
     bookWorkflow: { get: { useQuery: () => ({ data: savedView.workflow }) }, organizeReading: {useMutation: () => ({mutateAsync: vi.fn()})} },
     creationAgent: { importStoryMaterial: { useMutation: () => ({ mutateAsync: vi.fn() }) } },
@@ -103,7 +108,9 @@ vi.mock("@/lib/trpc", () => ({
         },
       ])
     ),
-    useUtils: () => ({ chapters: { get: { fetch: vi.fn() } } }),
+    useUtils: () => ({ chapters: { get: { fetch: vi.fn() } },
+      client: { storyMailbox: { refreshCollaborations: { mutate: async () => [] } } },
+      storyMailbox: { collaborations: { invalidate: async () => {} } }, storyAgent: { storyMaterialState: { invalidate: async () => {} } } }),
   },
 }));
 vi.mock("@/features/writingCompanion/DesktopWritingContext", () => ({ DesktopWritingContext: () => null }));

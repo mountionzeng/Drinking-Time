@@ -22,6 +22,23 @@ import { BookConfirmedShotVideo } from "./BookConfirmedShotVideo";
 import type { storyboardChapterChoices } from "./workingManuscripts";
 import { savedStoryboardChapterLookup, shotCueSourceKey } from "./savedShotCue";
 
+/** 「协作版本」用 collab:<entryId> 作为下拉值；选中它只打开对照，不改当前稿件版本。 */
+export function routeManuscriptSelection(
+  next: string,
+  onSelect: (value: string) => void,
+  onSelectCollaboration?: (entryId: string) => void
+) {
+  if (next.startsWith("collab:")) onSelectCollaboration?.(next.slice(7));
+  else onSelect(next);
+}
+
+export type CollaborationVersionOption = {
+  entryId: string;
+  authorName: string;
+  savedAt: string;
+  joined: boolean;
+};
+
 type PickerProps = {
   value: string;
   kind: ManuscriptKind;
@@ -30,10 +47,13 @@ type PickerProps = {
   disabled: boolean;
   chapterChoices: ReturnType<typeof storyboardChapterChoices>;
   storyboardOnly?: boolean;
+  /** 好友保存过的协作版本；只有作者侧才有数据。 */
+  collaborationVersions?: readonly CollaborationVersionOption[];
   onSelect(value: string): void;
+  onSelectCollaboration?(entryId: string): void;
 };
 
-export function BookManuscriptPicker({ value, kind, versions, readings, disabled, chapterChoices, storyboardOnly, onSelect }: PickerProps) {
+export function BookManuscriptPicker({ value, kind, versions, readings, disabled, chapterChoices, storyboardOnly, collaborationVersions, onSelect, onSelectCollaboration }: PickerProps) {
   const ui = useUiText();
   const order: ManuscriptKind[] = storyboardOnly ? ["storyboard"] : [kind, kind === "text" ? "storyboard" : "text"];
   const selected = versions.find(v => v.id === value);
@@ -42,7 +62,9 @@ export function BookManuscriptPicker({ value, kind, versions, readings, disabled
   const chapter = chapterChoices.find(choice => choice.value === value);
   const caption = selected ? kindName + " V" + selected.number : trial ? trialComparisonLabel(trial)
     : chapter ? chapter.label : value === "text" || value === "storyboard" ? kindName + " · " + ui("当前工作稿") : ui("选择版本");
-  return <Select value={value} disabled={disabled} onValueChange={onSelect}>
+  const collaborationValue = (entryId: string) => `collab:${entryId}`;
+  return <Select value={value} disabled={disabled} onValueChange={next =>
+    routeManuscriptSelection(next, onSelect, onSelectCollaboration)}>
     <SelectTrigger size="sm" aria-label={ui("查看稿件版本")} className="max-w-full">
       <span className="text-muted-foreground">{ui("版本")}</span><span className="truncate">{caption}</span>
     </SelectTrigger>
@@ -64,6 +86,16 @@ export function BookManuscriptPicker({ value, kind, versions, readings, disabled
           </SelectItem>)}
         </SelectGroup>;
       })}
+      {!!collaborationVersions?.length && <SelectGroup>
+        <SelectLabel>{ui("协作版本")}</SelectLabel>
+        {collaborationVersions.map(option => <SelectItem key={option.entryId} value={collaborationValue(option.entryId)}
+          textValue={option.authorName + " " + new Date(option.savedAt).toLocaleString()}>
+          <span className="shrink-0">{option.authorName}</span>
+          <span className="truncate text-xs text-muted-foreground">
+            {ui(option.joined ? "加入了协作" : "更新了版本")} · {new Date(option.savedAt).toLocaleString()}
+          </span>
+        </SelectItem>)}
+      </SelectGroup>}
     </SelectContent>
   </Select>;
 }

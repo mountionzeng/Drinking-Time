@@ -9992,7 +9992,8 @@
         "client/src/features/storyMailbox/useCollaborationUpdates.ts",
         "client/src/features/storyMailbox/collaborationSeen.ts",
         "server/repositories/storyMailboxCollaborationReview.ts",
-        "server/repositories/storyMailboxAdoptTimeline.ts"
+        "server/repositories/storyMailboxAdoptTimeline.ts",
+        "client/src/features/storyMailbox/CollaborationReviewDialog.tsx"
       ],
       "evidence": [
         "server/routers.sharePermissions.test.ts",
@@ -10015,7 +10016,9 @@
         "docs/qa/2026-11-28-wechat-story-collaboration.md",
         "shared/storyTextDiff.test.ts",
         "client/src/features/storyMailbox/CollaborationUpdateNotice.test.tsx",
-        "server/storyMailboxCollaborationFlow.test.ts"
+        "server/storyMailboxCollaborationFlow.test.ts",
+        "client/src/features/creationEditor/views/CollaborationVideoTrackRows.test.tsx",
+        "client/src/features/publishingAlbum/BookManuscriptPicker.collaboration.test.ts"
       ],
       "invariants": [
         "新分享默认只读，两项权限仅由分享者创建时明确授予；任一权限都可「拿来一起改」得到接收者副本，只有改写权限允许从副本「分享回给作者」。2026-10-19 经用户批准合并旧「帮作者改写」文本框入口，旧接口保留兼容。",
@@ -14794,7 +14797,8 @@
         "client/src/features/storyMailbox/collaborationSeen.ts",
         "client/src/features/storyMailbox/CollaborationTextDiff.tsx",
         "server/storyMailboxCollaborationFlow.test.ts",
-        "server/repositories/storyMailboxAdoptTimeline.ts"
+        "server/repositories/storyMailboxAdoptTimeline.ts",
+        "client/src/features/storyMailbox/CollaborationReviewDialog.tsx"
       ],
       "evidence": [
         "server/routers.storyMailbox.test.ts",
@@ -14807,7 +14811,9 @@
         "docs/qa/2026-11-13-mailbox-live-acceptance.md",
         "server/storyMailboxCollaborationFlow.test.ts",
         "shared/storyTextDiff.test.ts",
-        "client/src/features/storyMailbox/CollaborationUpdateNotice.test.tsx"
+        "client/src/features/storyMailbox/CollaborationUpdateNotice.test.tsx",
+        "client/src/features/creationEditor/views/CollaborationVideoTrackRows.test.tsx",
+        "client/src/features/publishingAlbum/BookManuscriptPicker.collaboration.test.ts"
       ],
       "invariants": [
         "好友二维码使用作者明确选择的观看或创作权限；只读和匿名请求不能创建编辑副本。微信来稿仍由原生分享入口核对内容。",
@@ -14836,9 +14842,11 @@
         "小程序本人文字接收及重开/分享撤销已真实验收；好友/媒体边界见wechat-mailbox-private-handoff。",
         "正式站真实双账号局部发送、独立接收、选中修改通知及双向回传已通过；未选内容保持私密。媒体/剪辑线及UI移除联系人未本轮真实验收。",
         "2026-12-08：拖入好友片段在隔离两个不同身份下通过——新片段进入作者素材库、原 take 与其它镜头不动、不产生扣费或预占，剪辑线版本过期时明确要求刷新。真实浏览器拖放、测试站/正式站开关与真实双账号仍未验收。",
-        "2026-12-09 正式站双账号实测：白名单（WECHAT_MAILBOX_ALLOWED_USER_IDS）原来只有 1,133211，Jane #143744 生成不了邀请；补进白名单后邀请、加入、作者看到好友文字与新素材全部通过。同时发现：作者自己的故事若从未保存过剪辑线，拖入好友片段会被误判成并发冲突（旧提示「素材或剪辑已更新」）；本分支已改为按投影补建剪辑线记录，需随下一次上线一起验收。真实浏览器拖放已能触发采用请求（失败原因是上述剪辑线缺失），视频片段改动仍待有可用视频的故事在上线后验收。"
+        "2026-12-09 正式站双账号实测：白名单（WECHAT_MAILBOX_ALLOWED_USER_IDS）原来只有 1,133211，Jane #143744 生成不了邀请；补进白名单后邀请、加入、作者看到好友文字与新素材全部通过。同时发现：作者自己的故事若从未保存过剪辑线，拖入好友片段会被误判成并发冲突（旧提示「素材或剪辑已更新」）；本分支已改为按投影补建剪辑线记录，需随下一次上线一起验收。真实浏览器拖放已能触发采用请求（失败原因是上述剪辑线缺失），视频片段改动仍待有可用视频的故事在上线后验收。",
+        "2026-12-09：好友轨按普通轨道补齐——行头加了与其他图层一致的显示/隐藏小眼睛（按故事记在本机），没有头像时用昵称首字兜底而不是破图；轨道本身已按同一时间尺摆放图片/声音/字幕/视频块。作者侧的书稿「版本」下拉新增「协作版本」分组，列出好友保存过的版本，选中后打开与顶部提示同一个对照弹窗（按句高亮 + 逐章采用 + 忽略），不改变当前稿件版本。"
       ],
       "history": [
+        {"date": "2026-12-09", "kind": "feature", "summary": "好友轨可像普通图层一样隐藏/显示并使用昵称首字兜底；书稿版本下拉新增协作版本分组，点开即用现有对照弹窗。"},
         {"date": "2026-12-09", "kind": "fix", "summary": "修复作者故事没有落库剪辑线时，拖入好友片段被误判为并发冲突的问题：按当前投影补建剪辑线记录，并让采用路径在版本 0 时不再提前报冲突。"},
         {"date": "2026-12-08", "kind": "improvement", "summary": "好友轨拖入补充「正在保存不可拖入」提示与版本冲突刷新指引；采用不重复扣费，隔离双身份回归覆盖文字与视频全流程。"},
         {"date": "2026-11-29", "kind": "fix", "summary": "隔离测试站用两个真实微信账号验证好友加入、独立剪辑及作者查看版本。服务端视频编码尊重时间线水平和垂直翻转，作者收到的 MP4 已核对镜像画面。好友将自己的副本移入回收站后仍能从邮箱读到对方的后续更新，后者使用合成账号验证。", "evidence": ["server/services/videoExport.integration.test.ts", "server/routers.storyMailbox.test.ts", "docs/qa/2026-11-28-wechat-story-collaboration.md"]},

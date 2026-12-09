@@ -1,6 +1,8 @@
 import { FilmVersionDraft } from "../publishingDraft/FilmVersionDraft";
 import { useBookVersionSelection, useReadingSelection, openReading } from "../publishingDraft/readingTrialSelection";
 import { BookManuscriptPicker, SavedManuscriptReader, type SavedShotCue } from "./BookManuscriptPicker";
+import { useCollaborationUpdates } from "@/features/storyMailbox/useCollaborationUpdates";
+import { CollaborationReviewDialog } from "@/features/storyMailbox/CollaborationReviewDialog";
 import { defaultManuscriptChapter, storyboardChapterChoices } from "./workingManuscripts";
 import { LiveBookWriting } from "./LiveBookWriting";
 import { BookFrameCatalog, type BookPictureChatSource } from "./BookFrameChip";
@@ -133,6 +135,9 @@ export function ChapterWorkspace({
   const [generatedOpen, setGeneratedOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [comparingReading, setComparingReading] = useState<string | null>(null);
+  const [collaborationEntryId, setCollaborationEntryId] = useState<string | null>(null);
+  // 好友保存过的协作版本：只有作者侧拿得到数据，非作者时是空数组。
+  const collaborationUpdates = useCollaborationUpdates(props.storyId, true).updates;
   const latestLayout = useRef<ChapterEdit | null>(null);
   const comparisonCurrent = active ? { ...active,
     ...(displayMode === "text" && writingDraft ? { title: writingDraft.title, blocks: { ...active.blocks, body: writingDraft.body } } : {}),
@@ -804,8 +809,11 @@ export function ChapterWorkspace({
       {displayMode === "text" && <LiveBookWriting key={`${props.accountId}:${props.storyId}`} storyId={props.storyId} />}
       {displayMode === "text" && <section aria-label={_ui("稿件版本")} className="space-y-3">
         <BookManuscriptPicker kind={snapshot?.kind ?? currentKind} value={versionId || (selectedTrial && selectedTrial.id) || workingChoice?.value || currentKind} storyboardOnly={storyboardOnly}
-          chapterChoices={chapterChoices}
+          chapterChoices={chapterChoices} collaborationVersions={collaborationUpdates.map(update => ({ entryId: update.entryId,
+            authorName: update.authorName, savedAt: update.savedAt, joined: update.joined }))} onSelectCollaboration={setCollaborationEntryId}
           versions={workflow.data?.state.versions ?? []} readings={readings} disabled={busy || workflow.isPending} onSelect={chooseManuscript}/>
+        <CollaborationReviewDialog storyId={props.storyId} entryId={collaborationEntryId ?? ""} open={Boolean(collaborationEntryId)}
+          onOpenChange={open => { if (!open) setCollaborationEntryId(null); }}/>
         {!viewingSnapshot && !selectedTrial && active && <span className="ml-2 text-xs tabular-nums text-muted-foreground">{_ui("章节草稿修订")} {active.version}</span>}
         {selectedTrial && <span className="ml-2 text-xs tabular-nums text-muted-foreground">{_ui("试稿修订")} {selectedTrial.revision}</span>}
         <BookCharacterInvite/>
