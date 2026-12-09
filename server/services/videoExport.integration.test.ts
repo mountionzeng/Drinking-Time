@@ -165,7 +165,7 @@ it("really encodes selected video, held image, subtitle, sound and an intentiona
   expect(result.status, JSON.stringify(result)).toBe("ok");
   if (result.status !== "ok") return;
   expect(onStage.mock.calls).toEqual([["picture"], ["media"], ["file"]]);
-  const shotRanges = [{ shotNo: 1, startMs: 0, endMs: 1000 }, { shotNo: 2, startMs: 1500, endMs: 2500 }];
+  const shotRanges = [{ shotNo: 1, shotId: "a", startMs: 0, endMs: 1000 }, { shotNo: 2, shotId: "b", startMs: 1500, endMs: 2500 }];
   expect(result).toMatchObject({ mailboxRecorded: false, shotRanges });
   expect(fixture.recordFilm).toHaveBeenCalledWith(1, 1, expect.objectContaining({ shotRanges,
     storyboard: [{ id: expect.any(String), shotId: "a", title: "a", text: "书中分镜 a" }] }));

@@ -1223,7 +1223,9 @@ function finishedShotRanges(plan: ExportPlan, material: StoryMaterialState, rawS
     if (previous && previousShotId === shotId && previous.endMs === startMs) previous.endMs = endMs;
     else {
       const description = descriptions.get(shotId);
-      ranges.push({ shotNo, startMs, endMs, ...(description ? { description } : {}) });
+      // Freeze the stable shot identity with the timing. Later edits must target
+      // this id, because `shotNo` is only the delivery order of this version.
+      ranges.push({ shotNo, shotId, startMs, endMs, ...(description ? { description } : {}) });
     }
     previousShotId = shotId;
   }
