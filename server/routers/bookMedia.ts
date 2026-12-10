@@ -1,9 +1,11 @@
 import { resolveVideoExportAspectRatio } from "../services/videoExport";
+import { quoteShotSound, placeShotSound } from "../services/bookShotSound";
+import { shotSoundKind, shotSoundSettings } from "../../shared/bookShotSound";
 import { getStoryMaterialState } from "../services/storyMaterials";
 import { decideVideoRenderStrategy } from "../../shared/videoMotionPolicy";
 import { wholeBookSoundSchema, narrationSegments } from "../../shared/bookSound";
 import { translateBookModule } from "../services/bookModuleTranslation";
-import { generateBookImageComposition, readBookImageComposition, refreshBookImageComposition, listBookImageCompositions } from '../services/bookImageComposition';
+import { generateBookImageComposition, readBookImageComposition, readCompositionRetryBasis, refreshBookImageComposition, listBookImageCompositions } from '../services/bookImageComposition';
 import { writingModuleTexts } from "../../shared/bookWritingStyle";
 import { imageFailureDescription } from "../../shared/imageFailureDescription";
 import type { BookShotChapter } from "../../shared/bookShotDocument";
@@ -19,6 +21,7 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { protectedProcedure, router } from "../_core/trpc";
 import { bookMediaTargetIsCurrent } from "../services/bookMediaTarget";
+import { adoptedVideoContext, readBookAdoptedExamples } from "../services/bookAdoptedExamples";
 import { quoteBookVideoRetry, submitBookVideoRetry } from "../services/bookVideoRetry";
 import { getStoryImageAssets } from "../services/imageAssets";
 import { getChapter, listChapters } from "../repositories/chapters";
@@ -69,18 +72,23 @@ async function videoTerms(scope: {storyId:number; chapterId:number; moduleId:str
     pictureCut = planned.plan;
   }
   const video = pictureCut ? { durationSec: seconds!, renderMode: undefined, motion: "low" as const, estimatedCny: 0 } : bookVideoQuote(prompt,seconds);
-  if (seconds===undefined) return {status: "ready" as const,...video,aspectRatio:undefined,quoteFingerprint:undefined,pictureCut};
+  const storyLook=prompt && !pictureCut && video.estimatedCny>0 ? adoptedVideoContext(await readBookAdoptedExamples({...scope,userId,imageId},prompt,{assets}),imageId) : "";
+  if (seconds===undefined) return {status: "ready" as const,...video,aspectRatio:undefined,quoteFingerprint:undefined,pictureCut,storyLook};
   const material=await getStoryMaterialState(scope.storyId,userId);
   if (!material) throw new TRPCError({code:"NOT_FOUND",message:"无法读取本片画幅。"});
   const aspectRatio=resolveVideoExportAspectRatio(material);
   const quoteFingerprint=createHash("sha256").update(JSON.stringify([userId,scope.storyId,scope.chapterId,scope.moduleId,chapter.version,
     imageId,prompt.trim(),seconds,video.renderMode,video.motion,video.estimatedCny,aspectRatio,
-    ...(scope.candidateClip ? ["single-candidate"] : []), ...(pictureCut ? [bookPictureCutModel, pictureCut] : [])])).digest("hex");
-  return {status: "ready" as const,...video,aspectRatio,quoteFingerprint,pictureCut};
+    ...(scope.candidateClip ? ["single-candidate"] : []), ...(pictureCut ? [bookPictureCutModel, pictureCut] : []),...(storyLook ? [storyLook] : [])])).digest("hex");
+  return {status: "ready" as const,...video,aspectRatio,quoteFingerprint,pictureCut,storyLook};
 }
 import { shotPictureHistory } from "../services/bookModuleImageRecovery";
 
 export const bookMediaRouter = router({
+  quoteShotSound: protectedProcedure.input(target.extend({kind: shotSoundKind, edits: shotSoundSettings})).mutation(({ctx, input}) =>
+    quoteShotSound({...input, userId: ctx.user.id})),
+  placeShotSound: protectedProcedure.input(z.object({storyId: z.number().int().positive(), assetId: z.number().int().positive()}))
+    .mutation(({ctx, input}) => placeShotSound({storyId: input.storyId, userId: ctx.user.id}, input.assetId)),
   quoteVideoRetry: protectedProcedure.input(z.object({ storyId: z.number().int().positive(), takeId: z.number().int().positive() }))
     .query(({ ctx, input }) => quoteBookVideoRetry(input, ctx.user.id)),
   submitVideoRetry: protectedProcedure.input(z.object({ storyId: z.number().int().positive(), takeId: z.number().int().positive(),
@@ -108,7 +116,7 @@ export const bookMediaRouter = router({
       if (!task?.meta?.detached || task.status !== "succeeded" || task.result?.status !== "ok" ||
           !grade || !Number.isSafeInteger(grade.sourceImageId)) continue;
       const detail=grade.mode==="luminance" ? `本地调色，整体明暗参考图片 #${grade.sourceImageId}。` :
-        grade.mode==="tone" && Array.isArray(grade.referenceImageIds) ? `本地调色，原图 #${grade.targetImageId}，色调参考 ${grade.referenceImageIds.map((id:number)=>"#"+id).join("、")}。` : undefined;
+        (grade.mode==="tone" || grade.mode==="ink") && Array.isArray(grade.referenceImageIds) ? `${grade.mode==="ink" ? "本地画风匹配" : "本地调色"}，原图 #${grade.targetImageId}，${grade.mode==="ink" ? "笔触和色调" : "色调"}参考 ${grade.referenceImageIds.map((id:number)=>"#"+id).join("、")}。` : undefined;
       if (!detail) continue;
       for (const candidate of task.result.candidates ?? []) {
         gradeNotes.set(candidate.imageId, detail);
@@ -150,6 +158,9 @@ export const bookMediaRouter = router({
       ...chatTasks.flatMap(task => task?.status === "succeeded" && task.meta?.detached &&
         task.shotIdentity === "book-chat:" + task.requestId && task.result?.status === "ok"
         ? [task.result.candidates] : []),
+      ...images.filter(image => image.parentImageId && archive.has(image.parentImageId) &&
+        image.generationType === "inpaint" && image.shotNo == null && image.prompt &&
+        historicalBookImageFeedback(image.prompt)).map(image => [{ imageId:image.id }]),
     ];
     const seen = new Set<number>();
     const results = groups.flatMap(group => {
@@ -167,9 +178,11 @@ export const bookMediaRouter = router({
   }),
   compositionHistory: protectedProcedure.input(z.object({storyId:z.number().int().positive()})).query(({ctx,input})=>listBookImageCompositions({...input,userId:ctx.user.id})),
   composition: protectedProcedure.input(compositionTarget).query(({ ctx, input }) => readBookImageComposition({ ...input, userId: ctx.user.id })),
-  refreshComposition: protectedProcedure.input(compositionTarget).mutation(({ ctx, input }) => refreshBookImageComposition({ ...input, userId: ctx.user.id })),
+  compositionRetryBasis: protectedProcedure.input(z.object({storyId:z.number().int().positive(), id:z.string().uuid()}))
+    .query(({ctx,input}) => readCompositionRetryBasis({...input,userId:ctx.user.id})),
+  refreshComposition: protectedProcedure.input(compositionTarget.extend({taskId:z.string().uuid().optional()})).mutation(({ ctx, input }) => refreshBookImageComposition({ ...input, userId: ctx.user.id })),
   generateComposition: protectedProcedure.input(compositionTarget.extend({
-    retryFromId:z.string().uuid().optional(), mjGateway:z.enum(['302','legnext']).optional(), withoutImages:z.boolean().optional(),
+    retryFromId:z.string().uuid().optional(), mjGateway:z.enum(['302','legnext']).optional(), withoutImages:z.boolean().optional(), expectedChapterVersion:z.number().int().positive().optional(),
     provider: z.enum(["gpt-image", "midjourney"]).default("gpt-image"),
     sources: z.array(z.object({ id: z.string().min(1).max(100), text: z.string().max(30000) })).min(1).max(200),
     articleContext: z.array(z.object({ id: z.string().min(1).max(100), text: z.string().max(30000) })).max(200).optional(),
@@ -230,6 +243,7 @@ export const bookMediaRouter = router({
           asset.rawShotNo == null && asset.prompt && asset.prompt.length <= 2000 ? asset.prompt : null },
       ...(motionCues?.length ? { motionCues } : {}),
       videoCost: quote?.estimatedCny ?? null,
+      ...(quote?.storyLook && {storyLook:quote.storyLook}),
       videoIssue: video.status === "blocked" ? video.videoIssue : undefined,
       videoCutPreview: quote?.pictureCut && { atSec: quote.pictureCut.atSec, secondImageId: quote.pictureCut.secondImage.id },
       videoDurationSec: quote?.durationSec, videoQuoteFingerprint:quote?.quoteFingerprint, videoAspectRatio:quote?.aspectRatio,
@@ -303,6 +317,7 @@ export const bookMediaRouter = router({
           bookTarget: { chapterId: input.chapterId, moduleId: input.moduleId, ...(input.candidateClip ? {candidateClip:true} : {}) },
           imageId: input.imageId,
           prompt: input.prompt,
+          bookStoryLook:terms.storyLook,
           durationSec,
           aspectRatio,
           renderMode,

@@ -5,6 +5,7 @@ import { PictureSourceLinks } from "./PictureSourceLinks";
 import { useState, type ReactNode } from "react";
 import { StoryboardEmotion } from "./StoryboardEmotion";
 import { readBookShotChapter, shotDirections, shotMediaDirections, type BookShotChapter } from "@shared/bookShotDocument";
+import { selectedPictureBlock, useBookCutSelection } from "../bookVideo/bookCutSelection";
 import { shotActionHeading, type ShotOutput } from "@shared/bookShotActions";
 import { productionLabels, readProductionSeconds, type ProductionKind } from "@shared/bookShotProduction";
 import { readShotField } from "@shared/bookShotFormat";
@@ -27,6 +28,7 @@ export type BookShotEditTarget = { chapterId: number; moduleId: string; offset: 
 export function BookShotDocument({ chapters, storyId, sourceStoryId = storyId, showScenes, preceding = 0, initiallyOpen = false, onEdit, onPicture, pictureVersions }: { chapters: BookShotChapter[]; storyId?: number; sourceStoryId?: number; showScenes?: boolean; initiallyOpen?: boolean; preceding?: number; onEdit?(target: BookShotEditTarget): void; onPicture?(chapterId: number, picture: MotionPicture): void; pictureVersions?(chapterId: number, moduleId: string): ReactNode }) {
   const ui = useUiText();
   const [open, setOpen] = useState(initiallyOpen);
+  const cutSelection = useBookCutSelection();
   const count = chapters.reduce((sum, c) => sum + (c.blocks.writingStyle?.filter(r => r.format === "shot").length ?? 0), 0);
   if (!count) return null;
   let offset=preceding;
@@ -76,7 +78,11 @@ export function BookShotDocument({ chapters, storyId, sourceStoryId = storyId, s
         const subfield = (kind: "subtitle"|"sfx", label: string, words: string) => words && <div className="mt-1 text-sm">
           {onEdit ? <button type="button" className="mr-2 text-xs text-muted-foreground underline decoration-dotted" onClick={()=>make(kind)}>{ui(label)}</button> :
             <span className="mr-2 text-xs text-muted-foreground">{ui(label)}</span>}{words}</div>;
-        return <article tabIndex={-1} key={shot.id} data-book-shot={shot.id} className="border-b border-[var(--panel-border)] py-4 last:border-0">
+        const remember = (target:EventTarget) => {
+          if (cutSelection) cutSelection.current = {sourceId:shot.id, pictureBlockId:selectedPictureBlock(target)};
+        };
+        return <article tabIndex={-1} key={shot.id} data-book-shot={shot.id} className="border-b border-[var(--panel-border)] py-4 last:border-0"
+          onFocusCapture={e=>remember(e.target)} onPointerDownCapture={e=>remember(e.target)}>
           <h3 className="flex flex-wrap items-baseline gap-x-3 gap-y-1"><span className="text-xs tabular-nums text-muted-foreground">{number}</span><span className="font-semibold">{shot.title}</span>
             {onEdit && <button type="button" className="ml-auto p-1 text-muted-foreground hover:text-foreground" aria-label={ui("编辑第 {0} 镜", [preceding + index + 1])} onClick={edit({ moduleId: shot.moduleId, offset: 0 })}><Pencil size={14} /></button>}</h3>
           {shot.link && <button type="button" className="text-xs text-muted-foreground underline decoration-dotted underline-offset-2"

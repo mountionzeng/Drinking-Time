@@ -13,31 +13,54 @@ import { withDeadline } from "./providerDeadline";
 import { verify302File } from "./verify302File";
 import { isProviderPublicImageUrl } from "../../shared/providerImageUrl";
 
-type Scope = { storyId: number; userId: number; imageId: number; roundId: string; allowPublicHosting?: boolean; reuseHostedThumbnail?: boolean };
+import { bookAppearanceCrop, type BookAppearanceRole } from "./bookAppearanceCrop";
+import { bookSupportSketchSvg, type BookSupportSketch } from "../../shared/bookSupportSketch";
+
+type Scope = { storyId: number; userId: number; imageId: number; roundId: string; allowPublicHosting?: boolean; reuseHostedThumbnail?: boolean; appearance?: BookAppearanceRole };
 const audience = "storyboard-preview-cover-copy";
 const sessionKey = randomBytes(32);
 const key = () => ENV.cookieSecret ? createHash("sha256").update(audience).update("\0").update(ENV.cookieSecret).digest() : sessionKey;
-const subject = (s: Scope) => [s.userId, s.storyId, s.imageId, s.roundId].join("/");
+const subject = (s: Scope) => [s.userId, s.storyId, s.imageId, s.roundId, ...(s.appearance ? [
+  typeof s.appearance==="string" ? s.appearance : "prop:"+encodeURIComponent(s.appearance.prop)] : [])].join("/");
 
-function verifiedCopyPath(scope: Scope, bytes: Buffer) {
-  const key = createHash("sha256").update(JSON.stringify([process.cwd(), scope.userId, scope.storyId, scope.imageId]))
+type ThumbnailScope = Pick<Scope, "userId" | "storyId" | "allowPublicHosting" | "reuseHostedThumbnail"> & {imageId?: number};
+function verifiedCopyPath(scope: ThumbnailScope, bytes: Buffer) {
+  const key = createHash("sha256").update(JSON.stringify([process.cwd(), scope.userId, scope.storyId, scope.imageId ?? "support-sketch"]))
     .update(bytes).digest("hex");
   return join(tmpdir(), `dt-reference-thumbnails-${process.getuid?.() ?? "local"}`, key);
 }
 
 /** Only an explicitly selected, owned private cover can be copied to the provider. */
+export function preparePreviewCoverCopy(scope: Scope & { appearance: BookAppearanceRole }, expectedSource?: string): Promise<string | undefined>;
+export function preparePreviewCoverCopy(scope: Scope & { appearance?: undefined }, expectedSource?: string): Promise<string>;
 export async function preparePreviewCoverCopy(scope: Scope, expectedSource?: string) {
   const image = await getGeneratedImageById(scope.imageId);
   if (!image || image.storyId !== scope.storyId || image.userId !== scope.userId)
     throw new Error("封面已更换，请重新查看试图。");
   if (expectedSource !== undefined && image.imageUrl !== expectedSource) throw new Error("参考图已更换，请重新定位。本次未提交生成。");
   const original = await readOwnedImageBytes(image.imageUrl, scope.userId);
+  if (!original && scope.appearance) return;
   if (!original) throw new Error("这张参考原图已经无法读取，请重新关联。");
-  const pipeline = sharp(original.bytes, { limitInputPixels: 80_000_000 });
+  const crop = scope.appearance && await bookAppearanceCrop(original.bytes, scope.appearance,
+    JSON.stringify([scope.userId,scope.storyId])).catch(() => undefined);
+  if (scope.appearance && !crop) return;
+  const pipeline = sharp(crop ?? original.bytes, { limitInputPixels: 80_000_000 });
   const meta = await pipeline.metadata();
   const side = Math.max(1, Math.min(768, Math.floor(Math.max(meta.width ?? 0, meta.height ?? 0) / 2)));
   const bytes = await pipeline.rotate().resize(side, side, { fit: "inside", withoutEnlargement: true })
     .flatten({ background: "#ffffff" }).jpeg({ quality: 82 }).toBuffer();
+  const verified = await hostVerifiedThumbnail(scope,bytes);
+  return new EncryptJWT({ source: image.imageUrl, url: verified.href }).setProtectedHeader({ alg: "dir", enc: "A256GCM" })
+    .setAudience(audience).setSubject(subject(scope)).setExpirationTime("1h").encrypt(key());
+}
+
+/** The derived reference contains only geometry, without manuscript text or source pixels. */
+export async function prepareBookSupportSketchUrl(scope: Pick<Scope,"userId" | "storyId">, sketch: BookSupportSketch) {
+  const bytes = await sharp(Buffer.from(bookSupportSketchSvg(sketch))).jpeg({quality:88}).toBuffer();
+  return (await hostVerifiedThumbnail({userId:scope.userId,storyId:scope.storyId,reuseHostedThumbnail:true}, bytes)).href;
+}
+
+async function hostVerifiedThumbnail(scope: ThumbnailScope, bytes: Buffer) {
   const fileName = `reference-${randomUUID()}.jpg`;
   const verify = async (url: URL) => {
     const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(20_000) });
@@ -91,9 +114,7 @@ export async function preparePreviewCoverCopy(scope: Scope, expectedSource?: str
       await rename(temporary, cache);
     } catch { /* The verified URL remains usable for this round. */ }
   }
-  // Quotes can travel between workers. Keep the provider URL out of exported story data and UI.
-  return new EncryptJWT({ source: image.imageUrl, url: verified.href }).setProtectedHeader({ alg: "dir", enc: "A256GCM" })
-    .setAudience(audience).setSubject(subject(scope)).setExpirationTime("1h").encrypt(key());
+  return verified;
 }
 
 export async function openPreviewCoverCopy(receipt: string, scope: Scope) {

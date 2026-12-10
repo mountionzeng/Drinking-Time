@@ -37,6 +37,8 @@ describe("renderViaGate（出图网关）", () => {
     expect(ink.match(/--no/g)).toHaveLength(1);
     expect(await prompt("本镜画风改成写实摄影")).not.toContain("photorealism");
     expect(bookMjFramePrompt("still --no watermark",true,false,["摄影写实"])).toBe("still --no watermark, photography, photorealism");
+    expect(bookMjFramePrompt("rope --no text",false,false,[],["pipes"])).toMatch(/--no text, lettering,[^\n]*pipes$/u);
+    expect(bookMjFramePrompt("original",true,false,[],["people"])).toBe("original");
   });
   it("keeps the story's palette, medium and default light when moving indoors without the earlier shot's lighting or staging", async () => {
     const body = {artDirection:{phase:"locked",recipe:{version:1,style:["套色木刻"],material:["印纸纤维"],

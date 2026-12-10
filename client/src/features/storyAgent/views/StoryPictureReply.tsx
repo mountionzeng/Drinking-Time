@@ -6,10 +6,12 @@ export function StoryPictureReply({
   accountId,
   storyId,
   query,
+  onReference,
 }: {
   accountId: number;
   storyId: number;
   query: string;
+  onReference?: (image:{imageId:number;imageUrl:string},query:string)=>void;
 }) {
   const result = trpc.memorySpace.findPictures.useQuery(
     { accountId, storyId, query },
@@ -42,6 +44,7 @@ export function StoryPictureReply({
                   src={p.url}
                   name={p.label}
                   imageId={p.imageId}
+                  onReference={id === storyId && p.imageId && onReference ? ()=>onReference({imageId:p.imageId!,imageUrl:p.url},query) : undefined}
                   saved
                 />
                 <figcaption className="text-xs text-muted-foreground">

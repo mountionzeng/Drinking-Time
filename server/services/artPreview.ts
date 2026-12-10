@@ -19,7 +19,7 @@ import { previewArtBasis } from "./previewArtBasis";
 import { isWechatImportImage, privateReferenceOrigin, wechatProviderReference } from "./wechatVideoImage";
 import { FILM_STYLE_UNREADABLE, inspectFilmStyleImage, styleCopyTarget } from "./filmStyleReference";
 import { preparePreviewCoverCopy } from "./previewCoverCopy";
-import { failedPreviewSource, previewRetryToken } from "./reviewedImageRetry";
+import { failedPreviewSource, previewReceiptRows, previewRetryToken } from "./reviewedImageRetry";
 import { stillVisualDescription } from "./confirmedStoryboardImagePrompt";
 import { compileCreationEmotion } from "../../shared/creationEmotion";
 import { storyEmotion } from "./creationEmotion";
@@ -250,7 +250,14 @@ export async function planArtPreviews(input: { storyId: number; userId: number; 
 
 export async function readArtPreviews(storyId: number, userId: number) {
   const { body } = await ownedCreationStory({ storyId, userId });
-  return readPreviewResults(body);
+  const batches = readPreviewResults(body);
+  const archived = new Map(previewReceiptRows(storyId, body, batches).flatMap(row => row.archivedSource ? [[row.archivedSource.rootId,row] as const] : []));
+  return batches.map(batch => ({
+    ...batch, shots: batch.shots.map(shot => {
+      const row = archived.get(shot.requestId);
+      return { ...shot, archive: row && { status:row.status, error:row.error, action:row.receiptAction } };
+    }),
+  }));
 }
 export function readPreviewResults(body: Record<string, unknown>) {
   const tasks = (Array.isArray(body.storyboardImageTasks) ? body.storyboardImageTasks : []).map(record);

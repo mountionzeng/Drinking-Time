@@ -6,7 +6,7 @@ import { editionBoardTimeline } from "./EditionStoryboardPanel";
 const src = (p: string) => readFileSync(resolve(__dirname, "..", p), "utf8");
 
 /**
- * Regression guards for the right-click menu (Enter-to-pin and image-card guards are deferred) the user relies on in the video editor.
+ * Regression guards for the right-click menu, Enter-to-pin, image-card forwarding and image chips the user relies on in the video editor.
  * History: read-only editions once shipped a right-click menu where every item
  * was "暂不可用", and the selected-image card plus the playhead-frame card went
  * missing. Do not delete these without replacing the behavior they protect.
@@ -38,7 +38,7 @@ describe("video editor regression guards", () => {
   it("selecting a storyboard image inserts its chip in read-only editions too", () => {
     const chat = src("storyAgent/views/StoryAgentChat.tsx");
     // chat must treat the video editor as video context even when workspaceContext is "book"
-    expect(chat).toContain('workspaceContext === "video" || videoWorkspace?.view === "editing" ? <InlineChatComposer');
+    expect(chat).toContain('workspaceContext === "video" || workspaceContext === "book" || videoWorkspace?.view === "editing" ? <InlineChatComposer');
     expect(chat).toContain('const inVideoEditor = workspaceContext === "video" || videoWorkspace?.view === "editing"');
     // editions have no activeStoryId, so the insert event must fall back to the edition's story
     expect(src("creationEditor/views/EditingNleWorkspace.tsx")).toContain("storyId: activeStoryId ?? edition?.storyId ?? null");
@@ -56,5 +56,17 @@ describe("video editor regression guards", () => {
   it("clicking an image chip in the composer seeks the timeline to that image", () => {
     expect(src("storyAgent/views/InlineChatComposer.tsx")).toContain("dt:chat-chip-seek");
     expect(src("creationEditor/views/EditingNleWorkspace.tsx")).toContain('addEventListener("dt:chat-chip-seek"');
+  });
+
+  it("empty composer + Enter pins the playhead frame; text + Enter still sends", () => {
+    const chat = src("storyAgent/views/StoryAgentChat.tsx");
+    const guard = "!input.trim() && !pendingMedia.length && pausedFrameChat.pinLive()";
+    // textarea path and the contentEditable InlineChatComposer path (video/book)
+    expect(chat.split(guard).length - 1).toBeGreaterThanOrEqual(2);
+  });
+
+  it("the projection panel forwards image selection so the reference card can appear", () => {
+    expect(src("bookVideo/EditionStoryboardPanel.tsx")).toContain("onSelectImageForChat={onSelectImageForChat}");
+    expect(src("creationEditor/views/EditingNleWorkspace.tsx")).toContain("onSelectImageForChat={selectImageForChat} /> : <EditingStoryboardPanel");
   });
 });

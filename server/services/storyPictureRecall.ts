@@ -14,6 +14,7 @@ import {
   pictureSearchTerms,
 } from "../../shared/pictureRecall";
 import { readBookImage } from "../../shared/bookImageBlock";
+import { readBookWorkflow } from "../../shared/bookWorkflow";
 import { writingModuleTexts } from "../../shared/bookWritingStyle";
 import { jsonRecord, persistedStoryBodyRevision } from "../repositories/storyValues";
 import { bookPictureVersions, manualImageChoice } from "./bookPictureVersions";
@@ -72,7 +73,8 @@ export async function storyPictures(
   owner: number,
   story: NonNullable<Awaited<ReturnType<typeof getStoryById>>>,
   opened: Set<number>,
-  onlyUrls?: ReadonlySet<string>
+  onlyUrls?: ReadonlySet<string>,
+  recallSavedVersions = false
 ) {
   const body = jsonRecord(story.body);
   const [images, chapters, mentions] = await Promise.all([
@@ -108,10 +110,10 @@ export async function storyPictures(
   // An adopted edit may replace a scan visually; factual text belongs to the supplied original.
   const chapterOriginals = new Map<string, string>();
   const result = new Map<string, Picture & { searchText: string }>();
-  function add(url: unknown, caption: unknown, reason: Picture["reason"]) {
+  function add(url: unknown, caption: unknown, reason: Picture["reason"], keepOriginal = false) {
     if (!safeImage(url)) return;
     const source = byUrl.get(url),
-      image = (source && versions.get(source.id)) || source,
+      image = (!keepOriginal && source && versions.get(source.id)) || source,
       id = image?.id;
     const resolved = image?.imageUrl ?? url;
     if (onlyUrls && !onlyUrls.has(resolved)) return;
@@ -244,6 +246,22 @@ export async function storyPictures(
         );
     }
   }
+  if (recallSavedVersions) {
+    const archive = readBookWorkflow(body.bookWorkflow);
+    const seen = new Set<string>();
+    for (const version of [...archive.versions].reverse()) for (const chapter of version.chapters) {
+      const lines = writingModuleTexts(chapter.blocks.body, chapter.blocks.writingStyle);
+      for (const [i, line] of lines.entries()) {
+        const url = readBookImage(line)?.url;
+        if (!url || !byUrl.has(url)) continue;
+        const context = [chapter.title, ...lines.slice(Math.max(0,i-2),i+4).filter(l=>!readBookImage(l))].join(" ").slice(0,320);
+        const key = url + "\n" + context;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        add(url, "旧稿 V" + version.number + " · " + context, "原稿已用", true);
+      }
+    }
+  }
   const available = await Promise.all(
     [...result.values()].map(async p =>
       (await resolveImageAvailability(p.url)) === "missing" ? [] : [p]
@@ -299,12 +317,12 @@ export async function findStoryPictures(
       scope.slice(at, at + 5).map(async s => {
         const story =
           s.id === current.id ? current : await getStoryById(s.id, owner);
-        return story ? storyPictures(owner, story, opened) : [];
+        return story ? storyPictures(owner, story, opened, undefined, !forManuscript) : [];
       })
     );
     for (const p of batches.flat()) {
       if (forManuscript && p.reason === "已点开") continue;
-      const words = (p.storyTitle + " " + p.searchText).toLowerCase();
+      const words = (p.storyTitle + " " + p.searchText).toLowerCase().replaceAll("合照", "合影");
       const hits = terms.filter(t => words.includes(t));
       if (terms.length && !hits.length) continue;
       best.push({

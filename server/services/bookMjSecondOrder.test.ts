@@ -68,7 +68,7 @@ describe.each(["0", "1"])("accepted book image recovery with table mode %s", tab
     providers.first.mockResolvedValue({ status: "ok", candidates: [{ imageUrl: "/api/images/recovered-original.png" }] });
     await recoverModuleImageTask(scope);
     expect(await readModuleImageTask(scope)).toMatchObject({ status: "succeeded", providerTaskId: receipt });
-    expect(providers.first).toHaveBeenCalledWith(receipt);
+    expect(providers.first).toHaveBeenCalledWith(receipt, "book-diffusion");
     expect(providers.second).not.toHaveBeenCalled();
     expect(providers.submit).not.toHaveBeenCalled();
   });

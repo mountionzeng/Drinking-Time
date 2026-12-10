@@ -22,11 +22,22 @@ import { bookVideoImportReview } from "../../shared/bookVideoImportReview";
 import { bookProductionChapters } from "../../shared/bookShotFormat";
 
 import { syncLinkedShots } from "../services/bookShotSync";
-import { ensureBookShotVideoLink } from "../services/bookShotVideoLink";
+import { bookRenderPlacement, bookRenderPlacements, confirmBookRender, ensureBookShotVideoLink } from "../services/bookShotVideoLink";
+import { withVisualEditServiceLock } from "../services/visualClipEditing";
 
 const owner = z.object({ storyId: z.number().int().positive() });
 const record = owner.extend({ id: z.string().min(8).max(100) });
 export const bookVideoRouter = router({
+  renderPlacements: protectedProcedure.input(owner.extend({ chapterId: z.number().int().positive() }))
+    .query(({ctx,input}) => bookRenderPlacements({ ...input, userId: ctx.user.id }, input.chapterId)),
+  renderPlacement: protectedProcedure.input(owner.extend({ stableShotId: z.string().max(128) }))
+    .query(({ctx,input}) => bookRenderPlacement({ ...input, userId: ctx.user.id }, input.stableShotId)),
+  confirmRender: protectedProcedure.input(owner.extend({
+    takeId: z.number().int().positive(), chapterId: z.number().int().positive(), moduleId: z.string().min(1).max(100),
+    expectedChapterVersion: z.number().int().positive(), expectedTimelineVersion: z.number().int().nonnegative().nullable(),
+    expectedTakeId: z.number().int().positive().nullable(),
+  })).mutation(({ctx,input}) => withVisualEditServiceLock(input.storyId, ctx.user.id,
+    () => confirmBookRender({ ...input, userId: ctx.user.id }))),
   ensureShotLink: protectedProcedure.input(owner.extend({ chapterId: z.number().int().positive(), moduleId: z.string().min(1).max(100),
     expectedChapterVersion: z.number().int().positive() })).mutation(({ctx,input}) => ensureBookShotVideoLink({ ...input, userId: ctx.user.id })),
   syncLinkedShots: protectedProcedure.input(owner).mutation(async ({ctx,input}) => {

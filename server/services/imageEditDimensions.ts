@@ -7,8 +7,8 @@ import { storeImageBytes, type ImageGenResult } from "./imageGen";
 const MAX_BYTES = 40 * 1024 * 1024;
 const MAX_PIXELS = 4096 * 4096;
 
-async function readImage(imageUrl: string) {
-  const input = await materializeImageInput(imageUrl);
+async function readImage(imageUrl: string, userId?: number) {
+  const input = await materializeImageInput(imageUrl,userId);
   const inline = /^data:image\/[a-z+.-]+;base64,(.+)$/i.exec(input);
   let bytes: Buffer;
   if (inline) bytes = Buffer.from(inline[1], "base64");
@@ -30,8 +30,8 @@ async function readImage(imageUrl: string) {
   };
 }
 
-export async function readImageDimensions(imageUrl: string): Promise<ImageDimensions> {
-  return (await readImage(imageUrl)).size;
+export async function readImageDimensions(imageUrl: string, userId?:number): Promise<ImageDimensions> {
+  return (await readImage(imageUrl,userId)).size;
 }
 
 /** Only uniform resizing is allowed. Wrong-aspect/unreadable outputs remain visible but cannot be adopted. */

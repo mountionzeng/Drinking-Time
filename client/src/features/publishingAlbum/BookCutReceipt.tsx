@@ -4,6 +4,7 @@ import { trpc } from "@/lib/trpc";
 import type { ChatMessage } from "@/features/storyAgent/types";
 import type { PictureShot } from "./ShotPictureVersions";
 import { BookCutModelConfirmation } from "./BookCutModelConfirmation";
+import { BookRenderAdoption } from "./BookRenderAdoption";
 
 type CutReceipt = {
   shotNo: number;
@@ -83,6 +84,7 @@ export function BookCutReceipt({ storyId, receipt, shots, content, onReady, offe
     <MediaPlayer kind="video" controls playsInline preload="none" src={playableUrl}
       aria-label={`第 ${String(receipt.shotNo).padStart(2,"0")} 镜切换预览 #${take.id}`}
       className="max-h-56 w-full rounded-md bg-black" />
+    {take.stableShotId?.startsWith("book:") && <BookRenderAdoption storyId={storyId} stableShotId={take.stableShotId} takeId={take.id}/>}
     </>}
     {offerModel && shot && first && frames?.length === 2 && first.imageId === frames[0] &&
       typeof plan?.atSec === "number" && take.durationSec && take.prompt && take.stableShotId && (

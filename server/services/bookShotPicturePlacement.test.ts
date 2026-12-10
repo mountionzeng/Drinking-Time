@@ -51,6 +51,41 @@ const caller = (id = userId) =>
     req: { protocol: "http", headers: {} },
     res: {},
   } as TrpcContext);
+
+it("validates a numbered placement against the selected manuscript, including after another chapter is reordered", async () => {
+  const {api,request,scope,chapter,shots} = await fixture(2);
+  const content = {title:"展柜",layout:null,blocks:{...chapter.blocks,
+    body:"展柜\n画面｜第1张：画轴\n画面｜第2张：茶杯",
+    writingStyle:["display","one","two"].map((id,i)=>({id,format:i?"text" as const:"shot" as const,parentId:i?"display":null,collapsed:false}))}};
+  const tail=await insertChapter({...scope,content});
+  const alternate=await insertChapter({...scope,content:{...content,blocks:{...content.blocks,
+    body:content.blocks.body.replace("茶杯","青瓷碗"),shotTextOrigin:{shotId:"trial-shot",trialId:"trial",source:"单镜",shotNo:3}}}});
+  const lookup=(id:number)=>api.chapters.shotPictures({...request,workingChapterId:id});
+  expect((await lookup(tail.id)).map(row=>row.chapterId)).toEqual([chapter.id,chapter.id,tail.id]);
+  expect(await lookup(alternate.id)).toMatchObject([{chapterId:alternate.id,sourceShotNo:3}]);
+  const place=(id:number,workingChapterId:number,revision:number)=>api.chapters.editShotPlacement({...request,chapterId:id,
+    moduleId:"display",expectedVersion:revision,action:{kind:"assign",workingChapterId,shotNo:3,number:2,
+      pictureModuleId:"two",imageId:shots[0].revision.id}});
+  await expect(place(tail.id,alternate.id,tail.version)).rejects.toThrow();
+  await expect(place(alternate.id,tail.id,alternate.version)).rejects.toThrow();
+  const result=await place(alternate.id,alternate.id,alternate.version);
+  expect((await getChapter(tail.id,userId))?.blocks.body).toBe(content.blocks.body);
+  expect((await lookup(alternate.id))[0].plan?.[1].url).toBe(shots[0].revision.imageUrl);
+  // Another tab adds an earlier shot. The destination chapter still has the very same revision.
+  await api.chapters.save({chapterId:chapter.id,expectedVersion:chapter.version,body:chapter.blocks.body+"\n新镜",
+    writingStyle:[...chapter.blocks.writingStyle!,{id:"extra",format:"shot",parentId:null,collapsed:false}]});
+  await expect(place(tail.id,chapter.id,tail.version)).rejects.toThrow();
+  expect((await getChapter(tail.id,userId))?.blocks.body).toBe(content.blocks.body);
+  // Independent clients submit against the same displayed chapter revision. Exactly one save may win.
+  const current=(await getChapter(alternate.id,userId))!;
+  const bodies=["釉色浅青","釉色深青"].map(t=>current.blocks.body.replace("青瓷碗",t));
+  const saves=await Promise.allSettled(bodies.map(body=>caller().chapters.save({chapterId:alternate.id,
+    expectedVersion:result.version,body,writingStyle:current.blocks.writingStyle})));
+  expect(saves.filter(s=>s.status==="fulfilled")).toHaveLength(1);
+  expect(saves.find(s=>s.status==="rejected")).toMatchObject({reason:{code:"CONFLICT"}});
+  await expect(place(alternate.id,alternate.id,result.version)).rejects.toThrow();
+  expect((await getChapter(alternate.id,userId))?.blocks.body).toBe(bodies[saves.findIndex(s=>s.status==="fulfilled")]);
+});
 async function fixture(count = 2) {
   vi.stubEnv("CHAPTER_PACKAGE_ENABLED", "true");
   const story = await createStory({ userId, title: "纸船", body: {} });

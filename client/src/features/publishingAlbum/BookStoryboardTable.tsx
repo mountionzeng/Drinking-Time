@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { useBookVideoWorkspace } from "../bookVideo/BookVideoWorkspace";
+import { ShotSoundOrder } from "../bookVideo/ShotSoundOrder";
+import { shotSoundSelection } from "@shared/bookShotSound";
+import { readBookShotChapter } from "@shared/bookShotDocument";
+import { selectedPictureBlock, useBookCutSelection } from "../bookVideo/bookCutSelection";
 import { useUiText } from "@/features/uiLanguage/UiLanguage";
 import { MediaPlayer } from "@/components/ui/media-player";
 import { readBookAudio } from "@shared/bookAudioBlock";
@@ -49,7 +54,9 @@ export function storyboardTableBlocks(body: string, style?: BookWritingStyle): B
 type Group = { id: string; number?: number; cells: Map<Column, number[]>; lastColumn: Column };
 export function BookStoryboardTable({
   blocks,
+  soundStoryId,
   chapterId,
+  snapshotChapterId,
   preceding = 0,
   disabled,
   onChange,
@@ -62,6 +69,8 @@ export function BookStoryboardTable({
   onEditImage?(source: BookPictureChatSource): void;
   pictureChapter?(picture: MotionPicture): number | undefined;
   chapterId?: number;
+  soundStoryId?: number;
+  snapshotChapterId?: number;
   onAddField?(shotId: string, label: string, value: string): void;
   blocks: readonly Block[];
   preceding?: number;
@@ -72,7 +81,19 @@ export function BookStoryboardTable({
 }) {
   const ui = useUiText();
   const video = useBookVideoWorkspace();
+  const cutSelection = useBookCutSelection();
+  function selectForCut(group: Group, target: EventTarget) {
+    const id = chapterId ?? snapshotChapterId;
+    if (cutSelection && id && group.number)
+      cutSelection.current = {sourceId:`book-shot-${id}-${group.id}`, snapshot:Boolean(snapshotChapterId), pictureBlockId:selectedPictureBlock(target)};
+  }
   const table = useRef<HTMLTableElement>(null);
+  const soundShots = useMemo(() => {
+    if (!soundStoryId || !chapterId) return [];
+    const body = blocks.map(b => b.text).join("\n");
+    const writingStyle = blocks.map(b => ({...b, lineCount: b.text.split("\n").length}));
+    return readBookShotChapter({id: chapterId, blocks: {body, writingStyle}}).shots.map((s, i) => shotSoundSelection(s, preceding + i + 1));
+  }, [soundStoryId, chapterId, blocks, preceding]);
   const pictures = useMemo(() => {
     const projection = bookMotionPictures([...blocks]);
     return new Map(
@@ -93,6 +114,8 @@ export function BookStoryboardTable({
     const column = target.field === "title" ? columns[0] : columnFor[target.field];
     const field = exact || row.querySelector<HTMLTextAreaElement>(`[data-column="${column}"] textarea`);
     field?.focus();
+    if (target.field === "picture" && (target.moduleId === target.shotId || !exact))
+      toast.info(ui("已打开来源镜头，请选择要编辑的画面。"));
     video.setSourceFocus(null);
   }, [video?.sourceFocus, chapterId, blocks, onChange]);
   useEffect(() => {
@@ -173,13 +196,16 @@ export function BookStoryboardTable({
                 className="border-b-2 border-border bg-muted/50 px-3 py-2 text-left font-medium"
               >
                 {ui(column)}
+                {column === "音乐与音效" && soundStoryId && chapterId && !disabled && soundShots.length > 0 &&
+                  <ShotSoundOrder table={table} storyId={soundStoryId} chapterId={chapterId} shots={soundShots} />}
               </th>
             ))}
           </tr>
         </thead>
         <tbody>
           {groups.map(group => (
-            <tr key={group.id} data-storyboard-row={group.id}>
+            <tr key={group.id} data-storyboard-row={group.id}
+              onPointerDownCapture={e=>selectForCut(group,e.target)} onFocusCapture={e=>selectForCut(group,e.target)}>
               {columns.map((column, col) => (
                 <td
                   data-column={column}
@@ -214,6 +240,7 @@ export function BookStoryboardTable({
                         <button
                           type="button"
                           key={block.id}
+                          data-book-cut-picture={block.id}
                           aria-label={ui("在对话中编辑图片")}
                           disabled={disabled}
                           onClick={() => onEditImage({ blockId: block.id, url: image.url })}
@@ -224,7 +251,7 @@ export function BookStoryboardTable({
                       );
                     if (image)
                       return (
-                        <div key={block.id} className="my-1 h-20 max-w-32">
+                        <div key={block.id} data-book-cut-picture={block.id} className="my-1 h-20 max-w-32">
                           <BookInlineImage text={block.text} />
                         </div>
                       );
@@ -242,7 +269,7 @@ export function BookStoryboardTable({
                       shotActionHeading(block.text);
                     const picture = pictures.get(block.id);
                     return (
-                      <div key={block.id} className="py-0.5">
+                      <div key={block.id} data-book-cut-picture={picture?.placementId} className="py-0.5">
                         {picture ? (
                           <MotionPictureChip
                             compact

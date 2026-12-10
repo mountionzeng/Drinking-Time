@@ -1,3 +1,4 @@
+import { filmFrames } from "./bookFilmFrames";
 import { z } from "zod";
 import { bookMotionProfiles } from "./bookMotionModels";
 import { frameReviewVideoBindingSchema } from "./frameReviewVideo";
@@ -17,22 +18,26 @@ export const warehouseVideoSequenceInput = z.object({
   stableShotId: z.string().trim().min(1).max(128),
   imageIds: z
     .array(z.number().int().positive())
-    .min(2)
+    .min(1)
     .max(5)
     .refine((ids) => new Set(ids).size === ids.length, "请选择不同的图片"),
-  segmentSeconds: z.number().int().min(1).max(8),
+  /** 允许非整数段（已批准的放宽）：供应商可能取整，报价必须提示总长风险。 */
+  segmentSeconds: z.number().min(1).max(10),
   secondCues: z.array(z.array(z.string().trim().min(1).max(120)).min(1).max(8)).min(1).max(4).optional(),
   objectOrigin: videoObjectOrigin.optional(),
-  prompt: z.string().trim().min(1).max(700),
+  prompt: z.string().trim().min(1).max(1200),
   motionProfile: z.enum(bookMotionProfiles).optional(),
   cameraMoves: z.tuple([z.string().trim().min(1).max(180),z.string().trim().min(1).max(180)]).optional(),
   review: frameReviewVideoBindingSchema.optional(),
   bookCut: z.object({
     chapterId: z.number().int().positive(),
     moduleId: z.string().min(1).max(100),
-    durationSec: z.number().int().min(2).max(16),
+    durationSec: z.number().int().min(2).max(20),
     sourceTakeId: z.number().int().positive().optional(),
     fromSelection: z.literal(true).optional(),
+    coverageFrames: filmFrames.optional(),
+    sameSceneShot: z.number().int().positive().optional(),
+    fallbackFromTakeId: z.number().int().positive().optional(),
     onlySegment: z.union([z.literal(1), z.literal(2)]).optional(),
     edit: z.object({
       turnId:z.string().uuid(),

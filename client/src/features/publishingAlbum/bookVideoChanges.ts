@@ -32,10 +32,10 @@ export function bookToneThenMotion(text: string) {
 export function selectedBookVideoSource(message: ChatMessage) {
   if (message.role !== "assistant") return;
   const match =
-    /^book-selected-video:([1-9]\d*):([1-9]\d*):(?:(book:[1-9]\d*:[a-f0-9]{32}):|book-production:)/u.exec(
+    /^book-selected-video:((?:[1-9]\d*:){1,4}[1-9]\d*):(?:(book:[1-9]\d*:[a-f0-9]{32}):|book-production:)/u.exec(
       message.id
     );
-  return match ? { imageIds: [Number(match[1]), Number(match[2])], stableShotId: match[3] } : undefined;
+  return match ? { imageIds: match[1].split(":").map(Number), stableShotId: match[2] } : undefined;
 }
 export type BookVideoCard = {
   root: string;

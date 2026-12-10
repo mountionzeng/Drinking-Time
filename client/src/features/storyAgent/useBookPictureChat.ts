@@ -9,9 +9,12 @@ import { pictureChosenEvent, type PictureShot } from "../publishingAlbum/ShotPic
 import { trpc } from "@/lib/trpc";
 import type { ChatMessage } from "./types";
 import { storySpineStore } from "./spine/storySpine";
+import type { bookPropStop } from "@shared/bookPropStop";
+import { chatImageRefsStore } from "./chatImageRefsStore";
 import { useBookPictureFocus } from "../publishingAlbum/bookPictureNavigation";
 import { prepareBookShotPictureEvent, recordBookProductionTurn } from "../publishingAlbum/bookProductionChat";
-import { matchesBookOrdinal, pictureChatRequest, pictureChatAnswer, type BookShotPictureTarget } from "../publishingAlbum/bookPictureChatCue";
+import { matchesBookOrdinal, pictureChatRequest, pictureChatAnswer, type BookPicturePlacement, type BookShotPictureTarget } from "../publishingAlbum/bookPictureChatCue";
+import { prepareMountedBook } from "../bookVideo/bookPreparation";
 
 export function receiptPictureShot(row: ChatMessage, shots: PictureShot[]) {
   if (!row.id.startsWith("book-image-progress:")) return;
@@ -40,7 +43,8 @@ export function useBookPictureChat(
   storyId: number | null,
   enabled: boolean,
   manual: boolean,
-  messages: ChatMessage[]
+  messages: ChatMessage[],
+  workingChapterId?: number
 ) {
   const versionId = useBookVersionSelection(accountId, storyId ?? 0);
   const reading = useReadingSelection(accountId, storyId);
@@ -64,25 +68,78 @@ export function useBookPictureChat(
     refetchOnMount: "always",
   });
   const shots = working ? (query.data ?? []) : [];
-  async function assign(target:NonNullable<ReturnType<typeof bookPicturePlacementRequest>>, imageId:number) {
+  const editionPictures = trpc.chapters.shotPictures.useQuery({...scope,workingChapterId}, {
+    enabled: Boolean(working && workingChapterId && accountId && storyId), retry:false,
+  });
+  async function withdrawProp(text: string, stop: NonNullable<ReturnType<typeof bookPropStop>>, focused?: number | null) {
+    if (!storyId || !accountId || !working) throw new Error("请先回到当前分镜工作稿，再撤销道具沿用。");
+    const epoch = storySpineStore.getState().storyScopeEpoch;
+    const current = () => {
+      const now = storySpineStore.getState();
+      return now.storyScopeEpoch === epoch && now.activeStoryId === storyId && now.accountId === accountId &&
+        selectedBookVersion(accountId, storyId) === versionId && selectedReading(accountId, storyId) === reading;
+    };
+    if (!current()) return false;
+    const tray = chatImageRefsStore.getState();
+    const refs = tray.storyId === storyId ? tray.refs : [];
+    const imageId = stop.imageId ?? (refs.length ? (refs.length === 1 ? refs[0].imageId : undefined) : focused);
+    if (!imageId) throw new Error("请选中一张改图候选，或在原话里写出它的图片编号，例如 #42。");
+    const result = await utils.client.storyAgent.stopBookPropReference.mutate({ storyId, imageId, instruction: text });
+    if (current()) recordBookProductionTurn(storyId, text,
+      `已撤销图片 #${imageId} 的${result.subject ?? "道具"}沿用。下次准备同镜图片时生效，已采用的图片和画风保留。`);
+    await utils.storyAgent.bookModuleVisualBasis.invalidate({ storyId });
+    return current();
+  }
+  function preparePlacement(target: {shot:string; picture:string; inferredSlot?:{chapterId:number; moduleId:string}}, imageId:number) {
     if (!enabled || !accountId || !storyId) throw new Error("请先打开这篇分镜稿。");
     if (reading && !working) throw new Error("请先打开已采用的分镜，再为它选图。");
-    const before=storySpineStore.getState();
-    const catalog=await utils.client.chapters.shotPictures.query(scope);
-    const shotIndex=catalog.findIndex((_,i)=>matchesBookOrdinal(target.shot,i+1));
-    const shot=catalog[shotIndex];
-    const slots=shot?.plan?.filter(p=>matchesBookOrdinal(target.picture,p.number));
-    if (!shot || slots?.length!==1) throw new Error("当前分镜里找不到唯一的第"+target.shot+"镜第"+target.picture+"张画面。");
-    const now=storySpineStore.getState();
-    if (now.accountId!==accountId || now.activeStoryId!==storyId || now.storyScopeEpoch!==before.storyScopeEpoch ||
-      selectedBookVersion(accountId,storyId)!==versionId || selectedReading(accountId,storyId)!==reading) throw new Error("稿件已切换，请重新选择。");
-    const slot=slots[0];
-    const {version}=await utils.client.chapters.editShotPlacement.mutate({...scope,chapterId:shot.chapterId,
-      moduleId:shot.moduleId,expectedVersion:shot.revision,action:{kind:"assign",shotNo:shotIndex+1,number:slot.number,
-        pictureModuleId:slot.moduleId,imageId,versionId:versionId||undefined}});
-    window.dispatchEvent(new CustomEvent(pictureChosenEvent,{detail:{...scope,chapterId:shot.chapterId,version}}));
-    await utils.chapters.shotPictures.invalidate(scope);
-    return "图片 #"+imageId+" 已放入"+label(shotIndex+1)+"「"+shot.title+"」的第 "+slot.number+" 张。";
+    const epoch = storySpineStore.getState().storyScopeEpoch;
+    function locate(): BookPicturePlacement {
+      const now = storySpineStore.getState();
+      if (now.accountId !== accountId || now.activeStoryId !== storyId || now.storyScopeEpoch !== epoch ||
+        selectedBookVersion(accountId,scope.storyId) !== versionId || selectedReading(accountId,storyId) !== reading)
+        throw new Error("稿件已切换，请重新选择。");
+      let result: BookPicturePlacement | string | undefined;
+      const detail: BookShotPictureTarget = {...scope, shot:target.shot, picture:target.picture, action:"放入图片", edition:{version:versionId,reading},
+        placement: value => { result = value; }};
+      if (!window.dispatchEvent(new CustomEvent(prepareBookShotPictureEvent,{detail,cancelable:true}))) {
+        if (!result || typeof result === "string") throw new Error(result ?? "请重新打开要放入图片的图位。");
+        return result;
+      }
+      // Outside the storyboard editor, retain the displayed catalog's revision for the original full-film command.
+      if (workingChapterId) throw new Error("请重新打开要放入图片的图位。");
+      const index = shots.findIndex((_,i)=>matchesBookOrdinal(target.shot,i+1));
+      const shot = shots[index];
+      const slots = shot?.plan?.filter(p=>matchesBookOrdinal(target.picture,p.number));
+      if (!shot || slots?.length !== 1) throw new Error("请打开对应分镜并重新选择图位。");
+      return {chapterId:shot.chapterId, shotId:shot.moduleId, title:shot.title, shotNo:index+1, pictureModuleId:slots[0].moduleId,
+        number:slots[0].number, revision:shot.revision};
+    }
+    const start = locate();
+    if (target.inferredSlot && (target.inferredSlot.chapterId !== start.chapterId || target.inferredSlot.moduleId !== start.pictureModuleId))
+      throw new Error("图片的原图位与当前稿件不同，请明确指定要放入的镜头和图位。");
+    return async () => {
+      const before = locate();
+      const sameTarget = (row: BookPicturePlacement) =>
+        row.chapterId === start.chapterId &&
+        row.shotId === start.shotId &&
+        row.pictureModuleId === start.pictureModuleId &&
+        row.workingChapterId === start.workingChapterId &&
+        row.sourceKey === start.sourceKey;
+      if (!sameTarget(before) || before.revision !== start.revision) throw new Error("稿件或图位已变化，请重新选择。");
+      await prepareMountedBook(storyId,accountId);
+      const current = locate();
+      const flushed = before.pendingDraft && !current.pendingDraft && current.revision === before.revision + 1;
+      if (!sameTarget(current) || (!flushed && current.revision !== start.revision)) throw new Error("稿件或图位已变化，请重新选择。");
+      const { chapterId, shotId, revision, shotNo, number, pictureModuleId, workingChapterId } = current;
+      const { version } = await utils.client.chapters.editShotPlacement.mutate({
+        ...scope, chapterId, moduleId: shotId, expectedVersion: revision,
+        action: { kind: "assign", shotNo, number, pictureModuleId, workingChapterId, imageId, versionId: versionId || undefined },
+      });
+      window.dispatchEvent(new CustomEvent(pictureChosenEvent,{detail:{...scope,chapterId,version}}));
+      await utils.chapters.shotPictures.invalidate(scope);
+      return "图片 #"+imageId+" 已放入"+label(shotNo)+"「"+start.title+"」的第 "+number+" 张。";
+    };
   }
   const key =
     "book-picture:" +
@@ -122,7 +179,8 @@ export function useBookPictureChat(
     const focus = useBookPictureFocus.getState().at;
     const focusedCue = focus?.storyId === storyId && focus.epoch === spine.storyScopeEpoch &&
       (focus.versionId ?? "") === versionId && (focus.reading ?? "") === reading ? focus : undefined;
-    const detail: BookShotPictureTarget = { ...scope, ...request, action, focusedCue };
+    const detail: BookShotPictureTarget = { ...scope, ...request, action, focusedCue,
+      edition:{version:selectedBookVersion(accountId,storyId),reading:selectedReading(accountId,storyId)} };
     const event = new CustomEvent(prepareBookShotPictureEvent, { detail, cancelable: true });
     if (!window.dispatchEvent(event)) return "opened";
     if (options.menu || !request.shot && request.extraPictures === undefined && !("basis" in request)) return false;
@@ -193,12 +251,15 @@ export function useBookPictureChat(
   }
   return {
     scope,
+    working,
     shots,
+    inlineShots: workingChapterId ? (working ? editionPictures.data ?? [] : []) : shots,
     history: invitation.history,
     invited: invitation.messageId,
     atMessage,
     prepare,
-    assign,
+    preparePlacement,
+    withdrawProp,
     answer,
   };
 }

@@ -7,6 +7,7 @@ import { compositionSources, compositionArticleContext, illustrationContext, ill
 import { gatherBookMaterials, useBookImageCompositionSession } from './bookImageCompositionSession';
 import { toast } from 'sonner';
 import { BookVideoStartButton } from "@/features/bookVideo/BookVideoStartButton";
+import { selectedPictureBlock, useBookCutSelection } from "../bookVideo/bookCutSelection";
 import { useBookVideoSession } from '@/features/bookVideo/bookVideoSession';
 import { mergeBookText } from "./mergeBookText";
 import { INSERT_WAREHOUSE_BOOK, type WarehouseBookInsert } from "./warehouseBookInsert";
@@ -106,6 +107,7 @@ function ConnectedChapterTextModules(props: ChapterTextModulesProps) {
 
 function ChapterTextEditor({ storyboard=false, manuscriptKind=storyboard?'storyboard':'text', table=false, showScenes, shotTarget, onShotFocused, reviewMedia, precedingShots, footerActions, importedChapterIds, prepareMedia, writingStyle, onFormattedChange, imageInsert, value, onChange, disabled, selection, formatScope, contextSource, onContextChange, comparison , utils }: ChapterTextModulesProps & { utils?: ReturnType<typeof trpc.useUtils> }) {
   const _ui = useDesktopUiText();
+  const cutSelection = useBookCutSelection();
   const sentenceReview = useBookSentenceReview(contextSource);
   const changes = useMemo(() => comparison ? textChanges(comparison.body, value) : [], [comparison?.body, value]);
   // An imported heading can be visually open even if its previously saved
@@ -289,25 +291,34 @@ function ChapterTextEditor({ storyboard=false, manuscriptKind=storyboard?'storyb
       await mediaLatest.current.prepareMedia?.();
       if (sameScope()) produceShot(mediaLatest.current.blocks.findIndex(b=>b.id===(planned ? field.id : ownerId)),kind,selectedImage);
     };
-    function collect(field:"image"|"video"|"music"|"narration"|"sfx"|"subtitle"|"duration",question:string) {
+    function collect(field:"image"|"video"|"music"|"narration"|"sfx"|"subtitle"|"duration",question:string, maximumSeconds = 10) {
       const label=field==="duration" ? "已确认视频时长" : field==="sfx" || field==="subtitle" ? shotOutputLabels[field].name : productionLabels[field];
       const hint=field!=="sfx" && field!=="subtitle" && !reading && !reviewMedia ? productionTurnHint(spine.messages,shotNo,field) : "";
       const useAnswer=async(text:string) => {
-        const seconds=field==="duration" ? answeredSeconds(text) : undefined;
-        if (field==="duration" && !seconds) { ask("请告诉我本镜总长，填 1–10 之间的整秒数。",useAnswer); return ""; }
+        const seconds=field==="duration" ? answeredSeconds(text,maximumSeconds) : undefined;
+        const minimumSeconds = maximumSeconds > 10 ? 2 : 1;
+        if (field==="duration" && (!seconds || seconds < minimumSeconds)) {
+          ask(`请告诉我本镜总长，填 ${minimumSeconds}–${maximumSeconds} 之间的整秒数。`,useAnswer);
+          return "";
+        }
         if (text.length>2000) { ask("单项最多 2000 字，请缩短这条要求。",useAnswer); return ""; }
         await appendCue(label,seconds ? seconds+"秒" : text);
         return "";
       };
-      if (hint && (field!=="duration" || answeredSeconds(hint))) { void useAnswer(hint).catch(err=>toast.error(err.message)); return; }
+      if (hint && (field!=="duration" || answeredSeconds(hint,maximumSeconds))) { void useAnswer(hint).catch(err=>toast.error(err.message)); return; }
       ask(question,useAnswer);
     }
     if(kind==="video") {
       const prompt=readMotionDraft(rows,ownerId).values.map(s=>s.trim()).filter(Boolean).join("\n\n");
       if (!prompt) {collect("video","这段视频里，主体或镜头要怎样动？也可以说「固定机位」。");return;}
       const seconds=shotSeconds(rows,ownerId);
-      if (seconds===undefined) { collect("duration","这段视频总共几秒？当前可制作 1–10 秒。");return; }
       const chosen = selectedImage ?? (bookImageUrl(rows[index].text) ? rows[index].id : undefined);
+      if (seconds===undefined) {
+        const slots = bookPictureSlots(rows, ownerId);
+        const maximum = !chosen && slots.length >= 2 ? 16 : 10;
+        collect("duration",`这段视频总共几秒？当前最多可制作 ${maximum} 秒。`, maximum);
+        return;
+      }
       if (!chosen && spine.accountId && (!fromSavedVersion || shotTarget?.currentEditionPictures)) {
         const chapterId = Number(contextSource.chapterId);
         const matchesShot = (shot: (typeof frameCatalog)[number]) => shot.chapterId === chapterId && shot.moduleId === ownerId;
@@ -319,8 +330,9 @@ function ChapterTextEditor({ storyboard=false, manuscriptKind=storyboard?'storyb
             if (!stillCurrent()) return;
             shot = catalog.find(matchesShot);
           }
-          const frames = shotVideoCandidateFrames(rows, ownerId, shot, table);
-          if (frames && frames.length <= 2) {
+          const frames = shotVideoCandidateFrames(rows, ownerId, shot, table, seconds);
+          if (frames) {
+            if (frames.length > 5) { toast.info("本次最多支持五张连续图，请在对话里选择要制作的图位。"); return; }
             const missing = frames.find(frame => !frame.displayed);
             if (missing) {
               const question = missing.url ? `第 ${missing.number} 张尚未关联到本镜仓库，请核对这张图。`
@@ -334,8 +346,8 @@ function ChapterTextEditor({ storyboard=false, manuscriptKind=storyboard?'storyb
               ask(question,choose);
               return;
             }
-            const limit = frames.length === 2 ? 16 : 10;
-            const min = frames.length;
+            const limit = frames.length >= 2 ? 16 : 10;
+            const min = frames.length > 2 ? frames.length-1 : frames.length;
             if (!Number.isInteger(seconds) || seconds < min || seconds > limit) {
               toast.info(`请在书稿把本镜时长设为 ${min}–${limit} 整秒。`);
               return;
@@ -349,8 +361,24 @@ function ChapterTextEditor({ storyboard=false, manuscriptKind=storyboard?'storyb
             useBookImageCompositionSession.getState().setSession(null);
             if (second) {
               useBookMediaSession.getState().setSession(null);
-              recordBookProductionTurn(storyId, action, `${title}用 #${first.id} 开场，切到 #${second.id}。请核对两段动作和报价。`,
-                () => `book-selected-video:${first.id}:${second.id}:${target}:${crypto.randomUUID()}`);
+              const ids = frames.map(frame=>frame.displayed!.id);
+              if (utils && frames.length>2 && frames.some(frame=>frame.isCandidate)) {
+                const assets=await utils.creationAgent.getProjectAssets.fetch({storyId});
+                if (!stillCurrent()) return;
+                for (const [index,frame] of frames.entries()) {
+                  if (!frame.isCandidate) continue;
+                  const revisions=new Set([ids[index]]);
+                  for (const asset of [...assets].sort((a,b)=>a.id-b.id)) {
+                    if (asset.generationType==="inpaint" && asset.parentImageId && revisions.has(asset.parentImageId) &&
+                        asset.availability!=="missing" && asset.status!=="rejected") revisions.add(asset.id);
+                  }
+                  ids[index]=Math.max(...revisions);
+                }
+              }
+              const description = ids.length === 2 ? `用 #${first.id} 开场，切到 #${second.id}。请核对两段动作和报价。` :
+                "按书稿顺序使用 "+frames.map((frame,i)=>"#"+ids[i]+(frame.isCandidate ? "（候选）" : "")).join(" → ")+"。请核对每段动作和报价。";
+              recordBookProductionTurn(storyId, action, title+description,
+                () => `book-selected-video:${ids.join(":")}:${target}:${crypto.randomUUID()}`);
             } else {
               useBookMediaSession.getState().setSession({key:"candidate-video:"+first.id, accountId:spine.accountId,
                 epoch:spine.storyScopeEpoch, storyId, chapterId, moduleId:frames[0].moduleId, shotNo,
@@ -1052,8 +1080,15 @@ function ChapterTextEditor({ storyboard=false, manuscriptKind=storyboard?'storyb
       {field}
     </div></BookDialogueText>;
   }
-  const content = <section ref={textRange.root} aria-label={_ui("书正文")}
-    onPointerDownCapture={textRange.onPointerDownCapture} onCopy={textRange.onCopy} onCut={textRange.onCut} onPaste={textRange.onPaste}
+  function rememberCutSource(target: EventTarget) {
+    if (!cutSelection || !storyboard || table || comparison || !contextSource || !(target instanceof Element)) return;
+    const blockId = target.closest<HTMLElement>("[data-book-block]")?.dataset.bookBlock;
+    if (!blockId) return;
+    const shot = shotRelations.find(row => row.sourceModuleIds.includes(contextSource.chapterId + ":" + blockId));
+    if (shot) cutSelection.current = {sourceId:shot.id, pictureBlockId:selectedPictureBlock(target) ?? shot.images.find(img=>img.moduleId===blockId)?.moduleId};
+  }
+  const content = <section ref={textRange.root} aria-label={_ui("书正文")} onFocusCapture={e=>rememberCutSource(e.target)}
+    onPointerDownCapture={e=>{rememberCutSource(e.target); textRange.onPointerDownCapture(e);}} onCopy={textRange.onCopy} onCut={textRange.onCut} onPaste={textRange.onPaste}
     onKeyDown={event => {
     if (event.key === 'Escape') textRange.clear();
     if (disabled || event.target instanceof HTMLTextAreaElement || !(event.metaKey || event.ctrlKey) || event.altKey) return;
@@ -1073,6 +1108,7 @@ function ChapterTextEditor({ storyboard=false, manuscriptKind=storyboard?'storyb
         </article>
       </div>
     </div> : table ? <BookStoryboardTable blocks={blocks} chapterId={Number(contextSource?.chapterId)} preceding={precedingShots} disabled={disabled} onFocusBlock={selected}
+      soundStoryId={contextSource?.storyId}
       onEditImage={contextSource && prepareMedia ? editPictureInChat : undefined}
       onAddField={(shotId,label,text) => {
         const index = blocks.findIndex(block => block.id === shotId && block.format === "shot");

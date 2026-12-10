@@ -2,6 +2,10 @@ import { expect, it } from "vitest";
 import { castBasis, characterSuggestions, parseBookCharacterMerge, pictureCastNames, readChapterCast } from "./bookCharacters";
 
 const person = (name:string) => ({name,role:"",oneLiner:""});
+it("keeps a conditional staging instruction out of the cast list", () => {
+  expect(characterSuggestions("人物入画时站在墙脚地面。", [])).toEqual([]);
+  expect(characterSuggestions("小林站在墙脚地面。", [person("小林")])).toEqual([person("小林")]);
+});
 const rows = (lines: [string,string,string|null][]) => lines.map(([id,text,parentId]) =>
   ({id,text,parentId,format:parentId ? "text" : "shot"}));
 it("recognizes an explicit merge and reads either name as the same person", () => {

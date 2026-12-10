@@ -472,6 +472,7 @@ export type StartShotVideoJobInput = {
   reviewedOpening?: { key: string; fingerprint: string; sourceImage: string; timelineCue: VideoTimelineCue | null };
   renderMode?: ShotVideoRenderMode;
   bookTarget?: { chapterId: number; moduleId: string; candidateClip?: true };
+  bookStoryLook?: string;
   storyId: number;
   shotNo: number;
   stableShotId?: string | null;
@@ -647,7 +648,7 @@ export async function startShotVideoJob(
     }
   }
   const deterministicPrompt = input.directorPromptApproved
-    ? sanitizeApprovedVideoPrompt(input.prompt)
+    ? sanitizeApprovedVideoPrompt([input.prompt,isOwnedBookImage && input.bookStoryLook].filter(Boolean).join("\n"))
     : promptWithVideoReferences({
         prompt: input.prompt,
         previousReference,
@@ -889,9 +890,9 @@ export async function startShotVideoJob(
         status: unknownSubmission ? "unfollowable" : "failed",
         errorMessage,
         taskId: submitted.taskId ?? null,
-        ...(submitted.providerError
-          ? { parameterSnapshot: { ...parameterSnapshotRecord(take.parameterSnapshot), providerError: submitted.providerError } }
-          : {}),
+        parameterSnapshot: { ...parameterSnapshotRecord(take.parameterSnapshot),
+          ...(submitted.providerError && { providerError: submitted.providerError }),
+          ...(!unknownSubmission && { generationState: "submit_rejected" }) },
       });
       return { status: "error", error: errorMessage, take: failed ?? take };
     }
@@ -1159,9 +1160,8 @@ export async function refreshVideoTakeStatus(
   const updated = await updateVideoTake(take.id, userId, {
     status: statusForRefresh(refreshed.status),
     errorMessage: explainVideoProviderError(refreshed.message),
-    ...(providerError
-      ? { parameterSnapshot: { ...parameterSnapshotRecord(take.parameterSnapshot), providerError } }
-      : {}),
+    parameterSnapshot: { ...parameterSnapshotRecord(take.parameterSnapshot), ...(providerError ? { providerError } : {}),
+      generationState: refreshed.status === "failed" && "providerConfirmed" in refreshed && refreshed.providerConfirmed ? "task_failed" : "query_error" },
   });
   return { status: "ok", take: updated ?? take };
 }

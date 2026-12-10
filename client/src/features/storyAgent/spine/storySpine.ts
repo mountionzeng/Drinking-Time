@@ -84,6 +84,8 @@ type StorySpineData = {
    */
   playheadMs: number;
   pausedPreviewFrame: import("@shared/chatFrameReference").PausedFrameSnapshot | null;
+  /** 投影播放头无法映射到故事时间线时的说明；有值时聊天里显示"无法对应"。 */
+  pausedFrameUnavailable: string | null;
   hydratedFor: number | null;
   accountId: number | null;
   sessionId: string;
@@ -163,6 +165,7 @@ type StorySpineActions = {
   setActiveSelection: StorySpineSetter<SelectionState | null>;
   setPlayheadMs: StorySpineSetter<number>;
   setPausedPreviewFrame: StorySpineSetter<import("@shared/chatFrameReference").PausedFrameSnapshot | null>;
+  setPausedFrameUnavailable: StorySpineSetter<string | null>;
   setHydratedFor: StorySpineSetter<number | null>;
   setLastSnapshotHash: StorySpineSetter<string>;
   setLastArchiveSaveHash: StorySpineSetter<string>;
@@ -224,6 +227,7 @@ function initialData(): StorySpineData {
     activeSelection: null,
     playheadMs: 0,
     pausedPreviewFrame: null,
+    pausedFrameUnavailable: null,
     hydratedFor: null,
     accountId: null,
     sessionId: sessionId(),
@@ -317,6 +321,7 @@ export const useStorySpine = create<StorySpineState>()(set => {
     setActiveSelection: setField("activeSelection"),
     setPlayheadMs: setField("playheadMs"),
     setPausedPreviewFrame: setField("pausedPreviewFrame"),
+    setPausedFrameUnavailable: setField("pausedFrameUnavailable"),
     setHydratedFor: setField("hydratedFor"),
     setLastSnapshotHash: setField("lastSnapshotHash"),
     setLastArchiveSaveHash: setField("lastArchiveSaveHash"),

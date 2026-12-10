@@ -1,5 +1,5 @@
 import { recordGenerationResolved, recordGenerationSubmitted } from "../repositories/activityJourney";
-import { IMAGE_ORDER_RECEIPT_MISSING, isImageReceiptRecoveryNotice } from "../../shared/imageOrderAdmission";
+import { IMAGE_ORDER_RECEIPT_MISSING, IMAGE_RECEIPT_NOT_FOUND, isImageReceiptRecoveryNotice } from "../../shared/imageOrderAdmission";
 import { imageFailureDescription } from "../../shared/imageFailureDescription";
 import { isLegnextReceipt, resumeLegnextImage } from "./legnextImage";
 import { bookMjLatency } from "./bookMjLatency";
@@ -16,6 +16,8 @@ import { moduleImageTasks, mutateModuleImageTasks, type ModuleImageOwner } from 
 import { resolveBookModuleSource } from "./bookModuleSource";
 import type { ImageGenerationTaskRow } from "../../drizzle/schema";
 import { getImageTaskStore } from "../repositories/imageGenerationTasks";
+import { storeCandidateBatch } from "../repositories/bookCandidateBatch";
+import { clearBookDelivery } from "./legnextBookDelivery";
 import { completeTask, importLegacyModuleTask, markAccepted, markRejected, markRequestSent, markSubmissionUnknown, pollImageTask, registerImageTask, STALE_UNKNOWN_RELEASE } from "./imageGenerationTaskService";
 import { defaultImageTaskDeps, imageTaskAsyncSubmitEnabled } from "./imageGenerationTaskWorker";
 import { bookMjReceiptLookup, resume302MidjourneyTask, resume302GptImageTask, type ImageGenCandidate } from "./imageGen";
@@ -24,6 +26,11 @@ type Scope = ModuleImageOwner & BookModuleImageTarget;
 const matches = (task: BookModuleImageTask, scope: BookModuleImageTarget) => task.chapterId === scope.chapterId && task.moduleId === scope.moduleId;
 type ModuleAttempt = { requestId: string; previousTaskId?: string };
 type RunScope = Scope & { creation?: BookModuleImageTask["creation"]; previousTaskId?: string; requestId: string; expectedText: string; provider: "midjourney" | "gpt-image"; secondOf?: string; billingOperationId?: string | null };
+
+const fastFollowMs = 10 * 60_000;
+function followDeadline(receipt: string, acceptedAt: number) {
+  return acceptedAt + (isLegnextReceipt(receipt) ? 24 * 60 * 60_000 : fastFollowMs);
+}
 
 export function bookImageReferenceIds(task: Pick<BookModuleImageTask, "mjRecipe" | "creation">) {
   const recipe = task.mjRecipe;
@@ -37,14 +44,34 @@ function moduleRequestId(scope: Scope, attempt: ModuleAttempt) {
   return [hash.slice(0, 8), hash.slice(8, 12), "5" + hash.slice(13, 16), "a" + hash.slice(17, 20), hash.slice(20, 32)].join("-");
 }
 
-export async function readModuleImageTask(scope: Scope, attempt?: ModuleAttempt): Promise<BookModuleImageTaskView | null> {
+export async function readModuleImageTask(scope: Scope, attempt?: ModuleAttempt, verifyRetryTarget = false): Promise<BookModuleImageTaskView | null> {
   const story = await getStoryById(scope.storyId, scope.userId);
   if (!story) throw new Error("故事不存在或无权访问");
   const requestId = attempt && moduleRequestId(scope, attempt);
   const tasks = imageTaskAsyncSubmitEnabled() ? await readTableModuleTasks(scope, story.body)
     : moduleImageTasks(story.body).filter(t => matches(t, scope));
   const task = tasks.filter(t => requestId ? t.requestId === requestId : !isSecondMjOrder(t)).at(-1);
-  if (!task) return null;
+  if (!task) {
+    // An upload can fail before recording a receipt. A known receipt for a different slot
+    // must never be interpreted as one of those legacy upload failures.
+    if (verifyRetryTarget && attempt) {
+      const mismatch = "原单与当前图位不一致，请重新打开对应的失败记录。";
+      const legacy = moduleImageTasks(story.body);
+      if (legacy.some(t => (t.requestId === attempt.requestId || t.id === attempt.previousTaskId) && !matches(t, scope))) {
+        throw new Error(mismatch);
+      }
+      if (imageTaskAsyncSubmitEnabled()) {
+        const store = await getImageTaskStore();
+        const receipts = await Promise.all([
+          store.getByRequest(scope.userId, attempt.requestId),
+          attempt.previousTaskId ? store.get(attempt.previousTaskId) : null,
+        ]);
+        if (receipts.some(r => r && r.userId === scope.userId && (r.scope !== "book_module" ||
+          r.storyId !== scope.storyId || r.chapterId !== scope.chapterId || r.moduleId !== scope.moduleId))) throw new Error(mismatch);
+      }
+    }
+    return null;
+  }
   const chapter = await getChapter(scope.chapterId, scope.userId);
   const inserted = chapter?.storyId === scope.storyId && task.candidates.some(c => chapter.blocks.body.includes(bookImageText(c.imageUrl)));
   let sourceChanged = true;
@@ -79,20 +106,31 @@ async function accept(scope: Scope, id: string, providerTaskId: string, recipe?:
     if (task.status !== "succeeded") task.status = "accepted";
   });
 }
-async function finish(scope: Scope, id: string, candidates: ImageGenCandidate[], meta?: { prompt?: string; promptCompilationId?: number | null }) {
+async function finish(scope: Scope, id: string, candidates: ImageGenCandidate[], meta?: { prompt?: string; promptCompilationId?: number | null }, partial = false) {
+  const story = await getStoryById(scope.storyId,scope.userId);
+  const prior = moduleImageTasks(story?.body).find(task=>task.id === id && matches(task,scope));
+  candidates = candidates.filter(c => c.candidateIndex === undefined || !prior?.candidates.some(saved => saved.candidateIndex === c.candidateIndex));
+  if (partial && !candidates.length && prior) return prior.candidates.map(c => ({id:c.imageId, imageUrl:c.imageUrl}));
+  const grades = prior?.mjRecipe?.grades ?? prior?.creation?.rendering?.grades;
+  if (candidates.length && grades?.length && prior?.status !== "succeeded") {
+    const {applyBookGrades} = await import("./bookInheritedGrades");
+    candidates = await applyBookGrades(scope,id,grades,candidates);
+  }
   const stored = await mutateModuleImageTasks(scope, async (tasks, store) => {
     const task = tasks.find(t => t.id === id && matches(t, scope));
     if (!task) throw new Error("任务记录不存在");
-    const inserted = task.status !== "succeeded";
+    const inserted = partial ? task.status === "accepted" : task.status !== "succeeded";
     if (inserted) {
-      if (!candidates.length || candidates.length > 4) throw new Error("图片候选数量无效");
-      task.candidates = await store(candidates.map(c => ({ ...c, ...meta })));
-      task.status = "succeeded";
-      delete task.error;
+      task.candidates = await storeCandidateBatch(task.candidates, candidates, missing =>
+        store(missing.map(c => ({ imageUrl:c.imageUrl, imageKey:c.imageKey, ...meta }))));
+      if (!partial) {
+        task.status = "succeeded";
+        delete task.error;
+      }
     }
     return { inserted, candidates: task.candidates.map(c => ({ id: c.imageId, imageUrl: c.imageUrl })) };
   });
-  if (stored.inserted) {
+  if (stored.inserted && !partial) {
     const usableIds = stored.candidates.filter(candidate => candidate.id > 0 && candidate.imageUrl.trim()).map(candidate => candidate.id);
     await recordGenerationResolved(scope.userId, "image", id, "succeeded", usableIds);
   }
@@ -102,7 +140,8 @@ export type ModuleImageHooks = {
   /** Table mode only: return immediately after the provider accepts; the worker fetches the result. */
   asyncSubmit?: boolean;
   /** Called immediately before the provider request (prompt fully prepared). */
-  onPrepared?: (meta: { prompt: string; promptCompilationId?: number | null; promptBillings: PromptBillingEntry[] }) => Promise<void>;
+  onPrepared?: (meta: { prompt: string; promptCompilationId?: number | null; promptBillings: PromptBillingEntry[];
+    rendering?: NonNullable<BookModuleImageTask["creation"]>["rendering"] }) => Promise<void>;
   /** The provider definitely rejected the request with no receipt. */
   onDefiniteFailure?: () => void;
   onMidjourneyTaskAccepted: (id: string) => Promise<void>;
@@ -150,12 +189,20 @@ export async function runModuleImageTask<T extends { status: string; error?: str
   const onAccepted = async (taskId: string, recipe?: BookMjRecipe) => {
     acceptedId = taskId;
     await accept(scope, id, taskId, recipe);
-    bookMjLatency.rememberFollow({ storyId: scope.storyId, userId: scope.userId, chapterId: scope.chapterId, moduleId: scope.moduleId, requestId: scope.requestId, receipt: taskId, acceptedAt: Date.now() });
-    if (returned && scope.provider === "midjourney") followAcceptedBookImage(scope, scope.requestId);
+    const acceptedAt = Date.now();
+    bookMjLatency.rememberFollow({ storyId: scope.storyId, userId: scope.userId, chapterId: scope.chapterId, moduleId: scope.moduleId, requestId: scope.requestId, receipt: taskId, acceptedAt, followUntil:followDeadline(taskId,acceptedAt) });
+    if (returned && scope.provider === "midjourney") followAcceptedBookImage(scope, scope.requestId, acceptedAt, followDeadline(taskId,acceptedAt));
   };
   try {
     await recordGenerationSubmitted(scope.userId, "image", id);
     const result = await generate({ onMidjourneyTaskAccepted: onAccepted, onBookMjAccepted: onAccepted, onProviderTaskAccepted: onAccepted,
+      onPrepared: async ({rendering}) => {
+        if (!rendering || !scope.creation) return;
+        await mutateModuleImageTasks(scope, tasks => {
+          const task = tasks.find(t => t.id === id);
+          if (task?.creation) task.creation.rendering = rendering;
+        });
+      },
       onDefiniteFailure: () => { definiteFailure = true; },
       storeCandidates: (candidates, meta) => { settlementStarted = true; return finish(scope, id, candidates, meta); } });
     if (result.status !== "ok") {
@@ -167,7 +214,10 @@ export async function runModuleImageTask<T extends { status: string; error?: str
         task.error = result.error;
         return task.status;
       });
-      if (outcome === "accepted" && scope.provider === "midjourney") followAcceptedBookImage(scope, scope.requestId);
+      if (outcome === "accepted" && scope.provider === "midjourney") {
+        const at = Date.now();
+        followAcceptedBookImage(scope, scope.requestId, at, followDeadline(acceptedId ?? result.providerTaskId ?? "",at));
+      }
       if (outcome === "failed" || outcome === "unknown") {
         await recordGenerationResolved(scope.userId, "image", id, outcome === "failed" && definiteFailure ? "failed" : "unknown");
       }
@@ -189,7 +239,10 @@ export async function runModuleImageTask<T extends { status: string; error?: str
         task.error = "订单待核对。尚未收到供应商回执，拾光不会自动重买。";
       }
     }).catch(() => console.warn("[book-image] task state persistence unavailable"));
-    if (acceptedId && scope.provider === "midjourney") followAcceptedBookImage(scope, scope.requestId);
+    if (acceptedId && scope.provider === "midjourney") {
+      const at = Date.now();
+      followAcceptedBookImage(scope, scope.requestId, at, followDeadline(acceptedId,at));
+    }
     // No lease expiry or browser retry is allowed to turn it into another POST.
     return { status: "error" as const, error: error instanceof Error ? error.message : "任务状态保存失败",
       ...(acceptedId ? { providerTaskId: acceptedId } : {}), submissionUncertain: !acceptedId };
@@ -201,17 +254,19 @@ export async function runModuleImageTask<T extends { status: string; error?: str
 async function readExistingResult(scope: Scope, task: BookModuleImageTask, receipt: string) {
   // Never compile a new prompt, submit a new task, or change the saved provider.
   const result = isLegnextReceipt(receipt)
-    ? await resumeLegnextImage(receipt)
+    ? await resumeLegnextImage(receipt, "book-diffusion")
     : task.provider === "midjourney"
     ? await resume302MidjourneyTask(receipt, bookMjReceiptLookup)
     : await resume302GptImageTask(receipt, { gptImageModel: "gpt-image-2", gptTimeoutMs: 8_000, gptPollIntervalMs: 1_000 });
   if (result.status === "ok") {
     const stored = await finish(scope, task.id, result.candidates ?? (result.imageUrl ? [{ imageUrl: result.imageUrl, imageKey: result.imageKey }] : []));
+    await clearBookDelivery(receipt);
     if (task.provider === "midjourney") bookMjLatency.observed(receipt, result);
     if (task.billingOperationId) await finishPublishingCoverBilling(task.billingOperationId, "succeeded");
     return response({ ...task, status: "succeeded", candidates: stored.map(c => ({ imageId: c.id, imageUrl: c.imageUrl })) });
   }
   // Transient fetch errors must never clear the previously accepted receipt.
+  if (result.partialCandidates?.length) await finish(scope, task.id, result.partialCandidates, undefined, true);
   if (result.providerConfirmedFailure) {
     const changed = await mutateModuleImageTasks(scope, tasks => {
       const current = tasks.find(t => t.id === task.id && matches(t, scope));
@@ -268,7 +323,7 @@ async function recoverSaved(scope: Scope, task: BookModuleImageTask) {
 
 // The legacy store has no task worker. Follow fast MJ receipts while this
 // process is running, including when the browser dialog has been closed.
-function followAcceptedBookImage(scope: Scope, requestId: string, followUntil = Date.now() + 10 * 60_000) {
+function followAcceptedBookImage(scope: Scope, requestId: string, acceptedAt: number, followUntil: number) {
   async function poll() {
     try {
       const task = await readModuleImageTask(scope, {requestId});
@@ -285,8 +340,13 @@ function followAcceptedBookImage(scope: Scope, requestId: string, followUntil = 
         if (task.providerTaskId) bookMjLatency.dropFollow(task.providerTaskId);
         return;
       }
+      if (result.error === IMAGE_RECEIPT_NOT_FOUND && Date.now() - acceptedAt >= fastFollowMs) {
+        if (task.providerTaskId) bookMjLatency.dropFollow(task.providerTaskId);
+        return;
+      }
     } catch { /* The persisted receipt can be checked on the next tick or on reopen. */ }
-    if (Date.now() < followUntil) setTimeout(poll, 10_000).unref();
+    const now = Date.now();
+    if (now < followUntil) setTimeout(poll, now - acceptedAt < fastFollowMs ? 10_000 : 2 * 60_000).unref();
   }
   setTimeout(poll, 6_000).unref();
 }
@@ -298,7 +358,7 @@ export async function resumePersistedBookImageFollows() {
     const key = `${follow.userId}:${follow.storyId}:${follow.chapterId}:${follow.moduleId}:${follow.requestId}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    followAcceptedBookImage(follow, follow.requestId, follow.followUntil);
+    followAcceptedBookImage(follow, follow.requestId, follow.acceptedAt, Math.max(follow.followUntil,followDeadline(follow.receipt,follow.acceptedAt)));
   }
   try {
     const { ensureMemoryLoaded, memoryState } = await import("../repositories/runtime");
@@ -311,17 +371,23 @@ export async function resumePersistedBookImageFollows() {
         if (seen.has(key)) continue;
         seen.add(key);
         const acceptedAt = task.acceptedAt ?? task.createdAt;
-        if (!acceptedAt || acceptedAt + 10 * 60_000 <= Date.now()) continue;
+        if (!acceptedAt) continue;
+        const until = followDeadline(task.providerTaskId,acceptedAt);
+        // Even after a long shutdown, check a saved Legnext receipt once for recoverable pixels.
+        if (until <= Date.now()) {
+          if (isLegnextReceipt(task.providerTaskId)) followAcceptedBookImage({userId:story.userId,storyId:story.id,chapterId:task.chapterId,moduleId:task.moduleId},task.requestId,acceptedAt,until);
+          continue;
+        }
         bookMjLatency.rememberFollow({
           userId: story.userId, storyId: story.id, chapterId: task.chapterId, moduleId: task.moduleId,
           requestId: task.requestId, receipt: task.providerTaskId, acceptedAt,
-          followUntil: acceptedAt + 10 * 60_000,
+          followUntil: until,
         });
         const existing = bookMjLatency.activeFollows().find(f => f.receipt === task.providerTaskId);
         if (!existing) continue;
         followAcceptedBookImage(
           { userId: story.userId, storyId: story.id, chapterId: task.chapterId, moduleId: task.moduleId },
-          task.requestId, existing.followUntil,
+          task.requestId, acceptedAt, existing.followUntil,
         );
       }
     }
@@ -438,7 +504,8 @@ export async function runModuleImageTaskAsync<T extends { status: string; error?
     const result = await generate({
       asyncSubmit: true,
       onPrepared: async meta => {
-        await markRequestSent(deps.store, id, new Date(), { prompt: meta.prompt, promptCompilationId: meta.promptCompilationId ?? null, promptBillings: meta.promptBillings });
+        await markRequestSent(deps.store, id, new Date(), { prompt: meta.prompt, promptCompilationId: meta.promptCompilationId ?? null, promptBillings: meta.promptBillings,
+          ...(meta.rendering && scope.creation && {resultPayload:{creation:{...scope.creation,rendering:meta.rendering}}}) });
         requestSent = true;
       },
       onDefiniteFailure: () => { definite = true; },

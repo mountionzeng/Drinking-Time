@@ -1,4 +1,5 @@
 import type { Mutation, QueryClient } from "@tanstack/react-query";
+import { archivedReceiptAction, compositionReceiptAction, type ImageReceiptAction } from "@shared/imageReceiptAction";
 import type { ImageRetryOffer, warehouseImageAttempts } from "../../../../server/services/reviewedImageRetry";
 
 export type WarehouseRenderJob = {
@@ -24,9 +25,23 @@ export type WarehouseRenderJob = {
   previewRetry?: Awaited<ReturnType<typeof warehouseImageAttempts>>[number]["previewRetry"];
   archivedPreviewRetry?: Awaited<ReturnType<typeof warehouseImageAttempts>>[number]["archivedPreviewRetry"];
   archivedPreviewReceipt?: boolean;
+  archivedSource?: {rootId:string;version:number;shotNo:number};
+  receiptAction?: ImageReceiptAction;
   failureCount?: number;
   error?: string;
 };
+
+// Older browser receipts predate server-projected actions. Interpret only their recorded origin.
+export function warehouseReceiptAction(job: WarehouseRenderJob): ImageReceiptAction | undefined {
+  if (job.kind !== "image" || job.state === "ready") return;
+  if (job.receiptAction && (job.state === "failed" || job.receiptAction.kind.startsWith("check-"))) return job.receiptAction;
+  const status = job.state === "rendering" ? "accepted" : job.state;
+  if (job.archivedPreviewRetry || job.archivedPreviewReceipt) {
+    const id = job.requestId ?? job.archivedPreviewRetry?.failedId;
+    if (id) return archivedReceiptAction(status,id,job.archivedPreviewRetry);
+  }
+  if (job.compositionId) return compositionReceiptAction({id:job.compositionId,status});
+}
 
 /** Replace the entire local attempt chain with its latest persisted receipt. */
 export function mergeImageAttempts(jobs: readonly WarehouseRenderJob[], attempts: Awaited<ReturnType<typeof warehouseImageAttempts>>) {
@@ -41,7 +56,7 @@ export function mergeImageAttempts(jobs: readonly WarehouseRenderJob[], attempts
     merged.push({ id: attempt.requestId, requestId: attempt.requestId, startedAt: attempt.startedAt, storyId: attempt.storyId,
       shotId: attempt.shotId, kind: "image", state, error: attempt.error, retry: attempt.offer,
       previewRetry: attempt.previewRetry, archivedPreviewRetry:attempt.archivedPreviewRetry, archivedPreviewReceipt:attempt.archivedPreviewReceipt,
-      failureCount: attempt.failureCount });
+      archivedSource:attempt.archivedSource, receiptAction:attempt.receiptAction, failureCount: attempt.failureCount });
   }
   return merged.sort((a, b) => b.startedAt - a.startedAt);
 }

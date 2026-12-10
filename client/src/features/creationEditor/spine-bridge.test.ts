@@ -297,7 +297,7 @@ describe("creation editor spine boundary", () => {
     );
 
     expect(editingPage).toContain('<BookVideoWorkspace');
-    expect(editingPage).toContain('active={workspace === "editing"}');
+    expect(editingPage).toContain('active={workspace === "editing" && activeStoryId !== null}');
     expect(source('client/src/features/bookVideo/BookVideoWorkspace.tsx')).toContain('data-story-panel="editing-nle"');
     expect(editingPage).toContain("<EditingNleWorkspace");
     expect(editingPage).toContain("openStoryboardVideoEditor");

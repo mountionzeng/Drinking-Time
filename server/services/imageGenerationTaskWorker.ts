@@ -29,7 +29,7 @@ export async function defaultImageTaskDeps(): Promise<ImageTaskDeps> {
     resume: async task => {
       const id = task.providerTaskId!;
       if (isLegnextReceipt(id) || task.provider === "midjourney") {
-        const result = isLegnextReceipt(id) ? await resumeLegnextImage(id)
+        const result = isLegnextReceipt(id) ? await resumeLegnextImage(id, task.scope === "book_module" ? "book-diffusion" : undefined)
           : await resume302MidjourneyTask(id, task.scope === "book_module"
             ? bookMjReceiptLookup : { mjTimeoutMs: 8_000, mjPollIntervalMs: 1_000 });
         if (task.scope === "book_module") bookMjLatency.observed(id, result);

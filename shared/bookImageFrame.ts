@@ -1,3 +1,5 @@
+import { creativeInstructionClauses } from "./creativeInstructions";
+
 export const bookImageRatios = ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"] as const;
 export type BookImageRatio = typeof bookImageRatios[number];
 export const squareBookImage: BookImageRatio = "1:1";
@@ -22,5 +24,6 @@ export function bookImageRatioRequest(text: string) {
 }
 
 export function bookRoundRatio(adjustment?: string) {
-  return adjustment?.split(/[，,。；;\n]/u).map(bookImageRatioRequest).filter(Boolean).at(-1)?.ratio;
+  if (!adjustment) return;
+  return creativeInstructionClauses(adjustment, "round").map(bookImageRatioRequest).filter(Boolean).at(-1)?.ratio;
 }

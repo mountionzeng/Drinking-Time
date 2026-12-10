@@ -5,12 +5,15 @@ import { resolveBookModuleSource } from "./bookModuleSource";
 import { bookModuleVisualBasis } from "./bookModuleVisualBasis";
 
 function originalReferences(task: BookModuleImageTask | null): BookRetryReferences | undefined {
-  if (task?.creation?.references) return task.creation.references;
+  if (task?.creation?.references) return {...task.creation.references,
+    ...(task.creation.rendering?.supportSketch && {gptSupportSketch:true as const})};
   const recipe = task?.mjRecipe;
   if (!recipe) return;
   return {
     characterImageId: recipe.characterImageId,
+    ...(recipe.supportSketch && {gptSupportSketch:true as const}),
     sourceImageId: recipe.sourceImageId,
+    sceneDetailImageId: recipe.sceneDetailImageId,
     sceneReferenceImageIds:
       recipe.sceneReferenceImageIds ??
       (recipe.sceneReferenceImageId ? [recipe.sceneReferenceImageId] : undefined),
@@ -32,13 +35,18 @@ export async function bookPictureRetryBasis(input: {
   const [source, basis, original, latest] = await Promise.all([
     resolveBookModuleSource(scope),
     bookModuleVisualBasis(scope),
-    readModuleImageTask(scope, attempt),
+    readModuleImageTask(scope, attempt, true),
     readModuleImageTask(scope),
   ]);
   if (source.image) throw new Error("这个图位的文字已换成图片，请回书稿查看。");
+  if (original?.shotModuleId && original.shotModuleId !== source.shotModuleId)
+    throw new Error("原单图位所属镜头已变化，请回书稿核对。");
   const pending = (status?: string) => Boolean(status && status !== "failed" && status !== "succeeded");
   const references = originalReferences(original);
   return {
+    originalTaskId: original?.id,
+    originalDescription: original?.creation?.description,
+    sourceChapter: source.sourceChapter,
     expectedText: source.source,
     description: basis?.shotPicture || original?.creation?.description || source.source,
     adjustment: original?.creation?.adjustment ?? original?.mjRecipe?.adjustment,

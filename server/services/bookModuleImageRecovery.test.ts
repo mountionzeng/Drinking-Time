@@ -25,6 +25,38 @@ async function pending() {
     return { status: "error", error: "仍在生成", providerTaskId: "mj-turbo:paid-task" };
   });
 }
+it("keeps early candidates selectable, then finishes the same receipt after a restart past ten minutes", async () => {
+  vi.useFakeTimers();
+  const receipt="legnext:12345678-1234-1234-1234-123456789abc";
+  const candidates=[0,1,2,3].map(i=>({candidateIndex:i,imageUrl:"/api/images/book-"+i+".png"}));
+  const resume=vi.spyOn(await import("./legnextImage"),"resumeLegnextImage");
+  try {
+    await runModuleImageTask(scope,async hooks=>{
+      await hooks.onProviderTaskAccepted(receipt);
+      return {status:"error",providerTaskId:receipt};
+    });
+    resume.mockResolvedValue({status:"error",partialCandidates:[candidates[1],candidates[3]]});
+    await recoverModuleImageTask(scope);
+    await recoverModuleImageTask(scope);
+    const partial=await readModuleImageTask(scope);
+    expect(partial).toMatchObject({status:"accepted",candidates:[{candidateIndex:1},{candidateIndex:3}]});
+    expect(await getStoryGeneratedImages(scope.storyId,122)).toHaveLength(2);
+    const next=vi.fn();
+    await runModuleImageTask({...scope,requestId:randomUUID()},next);
+    expect(next).not.toHaveBeenCalled();
+    vi.clearAllTimers();
+    vi.setSystemTime(Date.now()+45*60_000);
+    resume.mockResolvedValue({status:"ok",candidates});
+    await resumePersistedBookImageFollows();
+    await vi.advanceTimersByTimeAsync(6500);
+    const done=await readModuleImageTask(scope);
+    expect(done?.status).toBe("succeeded");
+    expect(done?.candidates.map(c=>c.candidateIndex)).toEqual([0,1,2,3]);
+    expect(done?.candidates[1]).toEqual(partial?.candidates[0]);
+    expect(done?.candidates[3]).toEqual(partial?.candidates[1]);
+    expect(await getStoryGeneratedImages(scope.storyId,122)).toHaveLength(4);
+  } finally {vi.clearAllTimers();vi.useRealTimers();}
+});
 it("persists the receipt before polling and refuses a new request after reopening", async () => {
   await pending();
   expect(await readModuleImageTask(scope)).toMatchObject({ status: "accepted", providerTaskId: "mj-turbo:paid-task" });

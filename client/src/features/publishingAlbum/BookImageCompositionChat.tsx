@@ -6,12 +6,13 @@ import { useUiText } from '@/features/uiLanguage/UiLanguage';
 import { BOOK_SCENE_MAX_CNY, compositionReferences, compositionQuote, isLocalImageEdit, useCompositionPreviousImage, type CompositionProvider } from '@shared/bookImageComposition';
 import type { BookModuleImageTask } from '@shared/bookModuleImageTask';
 import { formatComputeQuote } from '@shared/computeMoney';
-import { imageFailureDescription } from '@shared/imageFailureDescription';
+import { compositionFailureMessage } from '@shared/imageFailureDescription';
 import { useBookImageCompositionSession, type BookImageCompositionSession } from './bookImageCompositionSession';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { BookImageCompositionCard, compositionModelDetails, compositionStatus, compositionTargetLabel } from './BookImageCompositionCard';
 import { BookImageNextStep } from "./BookImageNextStep";
-import { BookCompositionRetry } from "./BookCompositionRetry";
+import { ImageReceiptButton } from "./ImageReceiptButton";
+import { compositionReceiptAction } from "@shared/imageReceiptAction";
 import { recordBookProductionTurn } from "./bookProductionChat";
 
 export type BookImageCompositionHandle = { submit(text: string): boolean };
@@ -34,7 +35,6 @@ export function BookImageCompositionChat({ session, handle, version=1, onContinu
   const [error, setError] = useState('');
   const [placement, setPlacement] = useState('');
   const [opened,setOpened]=useState(Boolean(session.openParameters));
-  const [retryId,setRetryId]=useState<string|null>(null);
   const resumed=useRef(false);
   const lock = useRef(false), live = useRef(true), inserted = useRef(new Set<string>());
   const previousUrl = useRef<string | undefined>(undefined);
@@ -56,8 +56,9 @@ export function BookImageCompositionChat({ session, handle, version=1, onContinu
   useEffect(()=>{onTaskChange?.(task,proposing);},[task,proposing,onTaskChange]);
   useEffect(()=>{if(task)void utils.bookMedia.compositionHistory.invalidate({storyId:session.storyId});},[task?.id,task?.status]);
   const waiting = Boolean(task && !['succeeded', 'failed'].includes(task.status));
-  const canConfirm = !waiting && (proposing || task?.status === 'failed');
-  const taskError = imageFailureDescription(task?.error) ?? task?.error;
+  const canConfirm = !waiting && proposing;
+  const receipt = !proposing && task ? compositionReceiptAction(task) : undefined;
+  const taskError = compositionFailureMessage(task?.error);
   const references = compositionReferences(session.sources);
   const instructions = [...(task?.composition?.instructions ?? []), instruction.trim()].filter(Boolean);
   const provider = (proposing && selectedProvider) || task?.provider || 'gpt-image';
@@ -73,6 +74,10 @@ export function BookImageCompositionChat({ session, handle, version=1, onContinu
   useEffect(() => {
     if (!task || task.status !== 'succeeded' || !imageUrl || inserted.current.has(task.id)) return;
     inserted.current.add(task.id);
+    if (task.composition?.retrySourceId) {
+      setPlacement('重绘结果已存入素材仓库。');
+      return;
+    }
     if (JSON.stringify(task.composition?.sources) !== JSON.stringify(session.sources)) {
       setPlacement('原素材已变化；这一版保留在仓库，可以继续说明新要求');
       return;
@@ -105,7 +110,7 @@ export function BookImageCompositionChat({ session, handle, version=1, onContinu
       }
       running = true;
       try {
-        const result = await refresh.mutateAsync(target);
+        const result = await refresh.mutateAsync({...target,taskId:task.id});
         if (!cancelled && current()) { setTask(result); setError(''); }
       } catch { if (!cancelled && current()) setError('暂未取得进度，任务已保存，正在继续查询'); }
       finally { running = false; }
@@ -156,15 +161,14 @@ export function BookImageCompositionChat({ session, handle, version=1, onContinu
   return <motion.section initial={{ opacity: 0, y: reduced ? 0 : 6 }} animate={{ opacity: 1, y: 0 }} aria-label={ui('图像方案')}>
     <BookImageCompositionCard version={version} shotNumbers={shotNumbers} illustration={session.illustration} status={compositionStatus(task,proposing)} createdAt={proposing?session.createdAt:task?.createdAt} instruction={instruction || task?.composition?.instructions.at(-1) || ''}
       summary={error || (!proposing && taskError) || placement || summary} onOpen={()=>setOpened(true)} disabled={busy || waiting}
-      onRetry={!proposing && task?.status==='failed' ? ()=>setRetryId(task.id) : undefined}
+      receipt={receipt && <ImageReceiptButton storyId={session.storyId} action={receipt} label="换模型重新渲染"/>}
       onContinue={()=>{setOpened(false);onContinue?.();}}/>
-    {retryId && <BookCompositionRetry key={retryId} storyId={session.storyId} id={retryId} onClose={()=>setRetryId(null)}/>}
     {task?.status==="succeeded" && imageUrl && !proposing && <BookImageNextStep storyId={session.storyId} images={task.candidates} />}
     <Dialog open={opened} onOpenChange={setOpened}><DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl space-y-2">
       <DialogHeader><DialogTitle>{compositionTargetLabel(shotNumbers,ui,session.illustration)} · {ui('图像 V{0} · 方案与参数',[version])}</DialogTitle><DialogDescription>{summary}</DialogDescription></DialogHeader>
     <div className="flex items-center justify-between gap-2">
       <div className="min-w-0 space-y-1.5">
-        {!waiting && <label className="flex flex-wrap items-center gap-2 text-xs">
+        {!waiting && !(receipt?.kind === "retry-composition") && <label className="flex flex-wrap items-center gap-2 text-xs">
           {ui('图像模型')}
           <select value={provider} disabled={busy || query.isFetching || query.isLoading}
             onChange={event => {
@@ -177,7 +181,7 @@ export function BookImageCompositionChat({ session, handle, version=1, onContinu
             <option value="midjourney">Midjourney V7</option>
           </select>
         </label>}
-        <p className="text-xs text-muted-foreground">{compositionModelDetails(provider, ui)}</p>
+        <p className="text-xs text-muted-foreground">{compositionModelDetails(provider, ui, !proposing && Boolean(task?.composition?.retrySourceId))}</p>
       </div>
       <button type="button" aria-label={ui('收起图像方案')} className="shrink-0 rounded border px-2 py-1 text-xs text-muted-foreground hover:bg-muted focus-visible:ring-2" onClick={() => useBookImageCompositionSession.getState().setSession(null)}>{ui('暂时收起')}</button>
     </div>
@@ -185,19 +189,20 @@ export function BookImageCompositionChat({ session, handle, version=1, onContinu
     <p className="text-xs text-muted-foreground">{summary}</p>
     <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">{ui('已带入的想法')}</summary><div className="mt-1 max-h-36 overflow-y-auto whitespace-pre-wrap">{prose.map(s => s.text).join('\n\n') || ui('按参考图整合画面')}{task?.composition?.instructions.map((s,i) => <p key={i} className="mt-1">{s}</p>)}</div></details>
     {instruction && <p className="whitespace-pre-wrap text-xs">{instruction}</p>}
-    {(busy || waiting || query.isLoading) && <p role="status" className="flex items-center gap-1.5 text-xs"><Loader2 size={12} className={reduced ? '' : 'animate-spin'}/>{ui(busy ? '正在提交这份方案…' : task?.status === 'unknown' || task?.status === 'preparing' ? '任务已记录，正在核对提交结果；不会重复生成' : query.isLoading ? '正在读取方案…' : '正在生成，完成后会放入文章')}</p>}
+    {(busy || waiting || query.isLoading) && <p role="status" className="flex items-center gap-1.5 text-xs"><Loader2 size={12} className={reduced ? '' : 'animate-spin'}/>{ui(busy ? '正在提交这份方案…' : task?.status === 'unknown' || task?.status === 'preparing' ? '任务已记录，正在核对提交结果；不会重复生成' : query.isLoading ? '正在读取方案…' : task?.composition?.retrySourceId ? '正在生成，完成后存入素材仓库' : '正在生成，完成后会放入文章')}</p>}
     {task && imageUrl && <div className={task.candidates.length > 1 ? 'grid grid-cols-2 gap-2' : ''}>
       {task.candidates.map(candidate => <a key={candidate.imageId} href={candidate.imageUrl} target="_blank" rel="noreferrer">
         <img src={candidate.imageUrl} alt={ui('候选图 #{0}', [candidate.imageId])} className="max-h-64 w-full rounded object-contain" />
       </a>)}
     </div>}
     {placement && <p className="text-xs text-muted-foreground">{ui(placement)}</p>}
+    {receipt?.kind === "retry-composition" && <ImageReceiptButton storyId={session.storyId} action={receipt} label="换模型重新渲染"/>}
     {(error || query.error || (!proposing && task?.status === 'failed')) && <p role="alert" className="text-xs text-destructive">{error || query.error?.message || ui(taskError || '生成未完成')}</p>}
     {canConfirm && <button type="button" disabled={busy || query.isFetching || query.isLoading || Boolean(query.error)} onClick={() => void run()}
       className="rounded-md border border-[var(--nayin-accent)] px-2.5 py-1.5 text-xs text-[var(--nayin-accent)] hover:bg-muted disabled:opacity-40">{ui(proposing ? '确认生成 · {0}' : '重新生成 · {0}', [formatComputeQuote(quote + (prepareScene ? BOOK_SCENE_MAX_CNY : 0))])}</button>}
     {canConfirm && prepareScene && <p className="text-xs text-muted-foreground">{ui('图片 {0}，画面提炼按用量结算，最多 {1}。',[formatComputeQuote(quote),formatComputeQuote(BOOK_SCENE_MAX_CNY)])}</p>}
     {!waiting && !busy && <p className="text-[11px] text-muted-foreground">{ui(proposing ? '按本轮报价结算。在下方对话框可以继续调整方案。' : '在下方说说还想怎么改；下一轮会继续使用这些素材。')}</p>}
-    {waiting && !busy && <button type="button" className="text-xs text-muted-foreground underline" disabled={refresh.isPending} onClick={async () => { try { const result = await refresh.mutateAsync(target); if (current()) setTask(result); } catch(e) { if(current()) setError(e instanceof Error ? e.message : '暂未取得进度'); } }}>{ui('查看进度')}</button>}
+    {waiting && task && !busy && <button type="button" className="text-xs text-muted-foreground underline" disabled={refresh.isPending} onClick={async () => { try { const result = await refresh.mutateAsync({...target,taskId:task.id}); if (current()) setTask(result); } catch(e) { if(current()) setError(e instanceof Error ? e.message : '暂未取得进度'); } }}>{ui('查看进度')}</button>}
     </DialogContent></Dialog>
   </motion.section>;
 }

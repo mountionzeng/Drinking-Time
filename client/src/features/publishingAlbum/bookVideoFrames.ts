@@ -13,7 +13,22 @@ export function displayedBookFrame(shot: PictureShot | undefined, partIds: reado
   return { displayed, url: placedUrl ?? candidate?.url, isCandidate: Boolean(!placedUrl && candidate) };
 }
 
-export function shotVideoCandidateFrames(rows: WritingBlock[], shotId: string, shot: PictureShot | undefined, table = false) {
+/** The clicked revision replaces just its own slot for this quote. */
+export function videoFramesFromBookPicture(shot: PictureShot, moduleId: string, imageId: number) {
+  const slots = [...(shot.plan ?? [])].sort((a,b)=>a.number-b.number);
+  if (slots.length < 2) return;
+  if (slots.length > 5) throw Error("本镜超过五张图，请选择本次要制作的图位。");
+  const ids = slots.map(slot => {
+    if (slot.moduleId === moduleId) return imageId;
+    const {displayed} = displayedBookFrame(shot, [slot.moduleId,...(slot.partIds ?? [])],slot.url);
+    if (!displayed) throw Error(`本镜第 ${slot.number} 张还缺可用图片，请先为这个图位选图。`);
+    return displayed.id;
+  });
+  if (new Set(ids).size !== ids.length) throw Error("多个图位指向同一张图，请核对本镜的画面顺序。");
+  return ids;
+}
+
+export function shotVideoCandidateFrames(rows: WritingBlock[], shotId: string, shot: PictureShot | undefined, table = false, durationSec = 0) {
   if (!shot || shot.moduleId !== shotId) return;
   const slots = bookPictureSlots(rows, shotId);
   const frames = slots.map(slot => {
@@ -21,5 +36,10 @@ export function shotVideoCandidateFrames(rows: WritingBlock[], shotId: string, s
     const placedUrl = saved ? saved.url : slot.placed && bookImageUrl(slot.placed.text);
     return {number: slot.number, moduleId: slot.moduleId, ...displayedBookFrame(shot, [...slot.partIds], placedUrl)};
   }).sort((a,b) => a.number - b.number);
+  if (frames.length > 2) return frames;
+  if (durationSec > 10) {
+    const placed = frames.filter(frame => frame.url && !frame.isCandidate);
+    if (placed.length === 2) return placed;
+  }
   return frames.some(frame => frame.isCandidate) ? frames : undefined;
 }

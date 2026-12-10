@@ -1444,6 +1444,23 @@ describe("editImage", () => {
     expect(form.get("image")).toBeNull();
   });
 
+  it("labels downloaded image references with the format of their actual bytes", async () => {
+    const jpeg = await sharp(await makeSolidPng(20,30,40)).jpeg().toBuffer();
+    const webp = await sharp(await makeSolidPng(40,50,60)).webp().toBuffer();
+    const fetcher = vi.fn(async (url:string, _init?:RequestInit) => {
+      if (url.startsWith("https://files.example.test/")) {
+        const data=url.endsWith("/1") ? jpeg : webp;
+        return new Response(new Uint8Array(data),{headers:{"content-type":"application/octet-stream"}});
+      }
+      return Response.json({task_id:"fixture-accepted"});
+    });
+    await editImage("https://files.example.test/1","A box in a courtyard",{provider:"gpt-image",gptImageModel:"gpt-image-2",
+      referenceContextImageUrls:["https://files.example.test/2"],gptSubmitOnly:true,fetcher});
+    const order=fetcher.mock.calls.find(([url])=>url.includes("/v1/images/edits"))!;
+    const images=(order[1]!.body as FormData).getAll("image[]") as File[];
+    expect(images.map(file=>[file.type,file.name])).toEqual([["image/jpeg","source.jpg"],["image/webp","source.webp"]]);
+  });
+
   it("带遮罩时不追加参考图，遮罩必须和唯一底图对齐", async () => {
     const b64 = Buffer.from("masked-image").toString("base64");
     const fetcher = makeFetcher([

@@ -1,7 +1,7 @@
 import { wholeBookSoundText, narrationSegments, type WholeBookSound } from "../../shared/bookSound";
 import { manuscriptRows } from "../repositories/bookWorkflow";
 import { writingModuleTexts } from "../../shared/bookWritingStyle";
-import { readBookShotChapter } from "../../shared/bookShotDocument";
+import { readBookShotChapter, shotDirections } from "../../shared/bookShotDocument";
 import sharp from "sharp";
 import { createHash } from "node:crypto";
 import { getChapter, listChapters } from "../repositories/chapters";
@@ -10,7 +10,9 @@ import { readBookImage } from "../../shared/bookImageBlock";
 import { readBookAudio } from "../../shared/bookAudioBlock";
 import { getStoryImageAssets, materializeImageInput } from "./imageAssets";
 import { invokeVisionJson } from "./visionChannel";
-export type BookModuleTarget = { chapterId: number; moduleId: string; moduleIds?: string[]; wholeBook?: WholeBookSound; shotSpeech?: boolean };
+import { resolveShotSound, type ShotSoundKind, type ShotSoundSettings } from "../../shared/bookShotSound";
+export type BookModuleTarget = { chapterId: number; moduleId: string; moduleIds?: string[]; wholeBook?: WholeBookSound; shotSpeech?: boolean;
+  shotSound?: { kind: ShotSoundKind; edits: ShotSoundSettings; digest: string; previousAssetId?: number } };
 export async function resolveBookModuleSource(
   input: BookModuleTarget & { storyId: number; userId: number }
 ) {
@@ -18,6 +20,18 @@ export async function resolveBookModuleSource(
   const chapter = story && (await getChapter(input.chapterId, input.userId));
   if (!chapter || chapter.storyId !== input.storyId)
     throw new Error("模块不存在或无权访问");
+  if (input.shotSound) {
+    const {kind, edits, digest} = input.shotSound;
+    const shot = readBookShotChapter(chapter).shots.find(row => row.moduleId === input.moduleId);
+    if (!shot || chapter.blocks.manuscriptKind !== "storyboard" || chapter.blocks.manuscriptArchived)
+      throw new Error("本镜已变更，请重新选择分镜。");
+    const sound = resolveShotSound(shot, kind, edits);
+    const fingerprint = createHash("sha256").update(JSON.stringify([shot.id, shot.notes, shot.dialogueText, sound, edits])).digest("hex");
+    if (digest && digest !== fingerprint) throw new Error("分镜的声音参数或时间已更新，请重新查看报价。");
+    const directions = shotDirections(shot.notes);
+    return {source: sound.content, image: null, fingerprint, sound, shotModuleId: shot.moduleId,
+      musicContext: {emotion: directions.emotion.join("\n"), action: directions.motion.join("\n") || directions.picture.join("\n")}};
+  }
   if (input.wholeBook) {
     const rows = manuscriptRows(await listChapters(input.storyId, input.userId, "all"), input.wholeBook.kind);
     if (!rows.some(row => row.id === input.chapterId)) throw new Error("当前稿件类型已变化，请重新打开添加声音");
@@ -72,6 +86,7 @@ export async function resolveBookModuleSource(
   }
   return {
     source,
+    sourceChapter: { title: chapter.title, archived: !!chapter.blocks.manuscriptArchived },
     shotModuleId: readBookShotChapter(chapter).nodes.get(input.moduleId)?.shot,
     image,
     fingerprint: createHash("sha256").update(source).digest("hex"),

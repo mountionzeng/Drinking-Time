@@ -21,17 +21,17 @@ export function compositionTargetLabel(shotNumbers: number[] | undefined, ui: Re
   return shotNumbers?.length ? ui('第 {0} 镜', [shotNumbers.map(n => String(n).padStart(2,'0')).join(' / ')]) : ui('书稿图像 · 未关联镜头');
 }
 
-export function compositionModelDetails(provider: CompositionProvider, ui: ReturnType<typeof useUiText>) {
+export function compositionModelDetails(provider: CompositionProvider, ui: ReturnType<typeof useUiText>, warehouseOnly = false) {
   return provider === 'midjourney'
-    ? `Midjourney V7 · 3:2 · ${ui('4 张候选，首张放入书稿')}`
+    ? `Midjourney V7 · 3:2 · ${ui(warehouseOnly ? '4 张候选，保存到素材仓库' : '4 张候选，首张放入书稿')}`
     : `${BOOK_COMPOSITION_MODEL} · 1536 × 1024 · ${ui('高质量 · 1 张')}`;
 }
 
-export function BookImageCompositionCard({version,status,createdAt,instruction,summary,onOpen,onContinue,onRetry,disabled=false,shotNumbers,illustration}: {
+export function BookImageCompositionCard({version,status,createdAt,instruction,summary,onOpen,onContinue,onRetry,receipt,disabled=false,shotNumbers,illustration}: {
   version:number;status:string;createdAt?:number;instruction:string;summary:string;
   shotNumbers?:number[];
   illustration?:IllustrationContext;
-  onOpen():void;onContinue():void;onRetry?():void;disabled?:boolean;
+  onOpen():void;onContinue():void;onRetry?():void;receipt?:React.ReactNode;disabled?:boolean;
 }) {
   const ui=useUiText();
   const title=`${compositionTargetLabel(shotNumbers,ui,illustration)} · ${ui('图像 V{0} · {1}',[version,ui(status)])}`;
@@ -44,6 +44,7 @@ export function BookImageCompositionCard({version,status,createdAt,instruction,s
     <p className="mt-1 text-muted-foreground line-clamp-2">{ui(summary)}</p>
     <div className="mt-2 flex flex-wrap gap-2">
       {onRetry && <button type="button" className="rounded-md border border-primary px-2 py-1 text-xs text-primary" onClick={onRetry}>{ui('换模型重新渲染')}</button>}
+      {receipt}
       <button type="button" className="rounded-md border px-2 py-1 text-xs" onClick={onOpen}>{ui('打开方案与参数')}</button>
       <button type="button" className="rounded-md border px-2 py-1 text-xs disabled:opacity-40" disabled={disabled} onClick={onContinue}>{ui('继续讨论')}</button>
     </div>

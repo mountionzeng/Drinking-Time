@@ -23,6 +23,7 @@ import {
 } from "./runtime";
 import { capturePersonalMemoryEvent } from "./memoryEvents";
 import { resolvePromptCompilationIdForAsset } from "./assetLineage";
+import { imageChoiceSignals, manualImageChoice } from "./imageChoices";
 
 // ─── Generated Images（手机端） ─────────────────────────────────────────
 // 手机端聊天出图的图片记录查询。createGeneratedImage 统一定义在下方桌面端部分。
@@ -205,15 +206,20 @@ export async function createImageSignal(
   return row;
 }
 
-/**
- * Promote a story image and persist the explicit selection as one operation.
- * Image and video selections are independent layers.
- */
+function hasAdoptedImage(images: Pick<GeneratedImage, "id" | "isCurrent">[], signals: ImageSignal[]) {
+  const choices = imageChoiceSignals(signals);
+  return images.some(image => {
+    const choice = choices.get(image.id);
+    return choice ? manualImageChoice(choice) : image.isCurrent;
+  });
+}
+
 export async function promoteStoryImageToCurrent(data: {
   imageId: number;
   storyId: number;
   userId: number;
   expectedCurrentImageId?: number;
+  automaticPreview?: boolean;
   metadata?: InsertImageSignal["metadata"];
   /**
    * 明确采用上下文（U3）。**只能由 router 边界显式传入。**
@@ -255,8 +261,8 @@ export async function promoteStoryImageToCurrent(data: {
         return null;
     }
 
-    for (const candidate of memoryState.generatedImages) {
-      if (candidate.storyId !== data.storyId || !candidate.isCurrent) continue;
+    const group = memoryState.generatedImages.filter(candidate => {
+      if (candidate.storyId !== data.storyId) return false;
       const sameIdentity =
         image.shotIdentity != null &&
         candidate.shotIdentity === image.shotIdentity;
@@ -264,8 +270,11 @@ export async function promoteStoryImageToCurrent(data: {
         image.shotNo != null &&
         candidate.shotNo === image.shotNo &&
         (image.shotIdentity == null || candidate.shotIdentity == null);
-      if (sameIdentity || sameLegacyShot) candidate.isCurrent = false;
-    }
+      return sameIdentity || sameLegacyShot || image.id === candidate.id;
+    });
+    if (data.automaticPreview && hasAdoptedImage(group, memoryState.imageSignals.filter(s =>
+      s.storyId === data.storyId && s.userId === data.userId))) return null;
+    for (const candidate of group) candidate.isCurrent = false;
     image.isCurrent = true;
 
     const signal: ImageSignal = {
@@ -335,10 +344,17 @@ export async function promoteStoryImageToCurrent(data: {
           : eq(generatedImages.id, image.id);
 
     const lockedShotImages = await tx
-      .select({ id: generatedImages.id })
+      .select({ id: generatedImages.id, isCurrent: generatedImages.isCurrent })
       .from(generatedImages)
       .where(and(eq(generatedImages.storyId, data.storyId), shotGroup))
       .for("update");
+    if (data.automaticPreview && lockedShotImages.length) {
+      const signals = await tx.select().from(imageSignals).where(and(
+        eq(imageSignals.storyId, data.storyId), eq(imageSignals.userId, data.userId),
+        inArray(imageSignals.imageId, lockedShotImages.map(row => row.id))
+      )).for("update");
+      if (hasAdoptedImage(lockedShotImages, signals)) return null;
+    }
     if (
       data.expectedCurrentImageId != null &&
       !lockedShotImages.some(row => row.id === data.expectedCurrentImageId)

@@ -261,6 +261,12 @@ export function WarehouseVideoSequenceDialog({
               {ui("来源 Take {0} · 保留{1}秒。关键帧生成无法保证逐帧复现原运镜，需审看新候选再决定是否采用；原视频、声音和字幕保留。",
                 [reviewedPlan.sourceTakeId, reviewedPlan.sourceDurationSec])}
             </p>}
+            {reviewedPlan?.nonIntegerSegments && (
+              <p role="alert" className="text-xs text-amber-700">
+                {ui("这一段的关键帧间隔不是整数秒（{0} 秒/段）。部分视频接口只接受整数秒；若供应商取整，成片总长可能不等于原片 {1} 秒。确认费用前请先核对。",
+                  [reviewedPlan.segmentSeconds.toFixed(3), reviewedPlan.sourceDurationSec])}
+              </p>
+            )}
             {quote && (
               <p role="status" className="text-sm">
                 {en ? "Total" : "总计"}{" "}

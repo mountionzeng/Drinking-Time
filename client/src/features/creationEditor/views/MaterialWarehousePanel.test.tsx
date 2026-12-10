@@ -2,6 +2,7 @@ vi.mock('@/lib/trpc', () => ({ trpc: {
   useQueries: () => [],
   useUtils: () => ({}),
   bookMedia: { compositionHistory: { useQuery: () => ({data:[]}) } },
+  bookVideo: { renderPlacements: { useQuery: () => ({data:undefined}) }, confirmRender: { useMutation: () => ({}) } },
   creationAgent: { chatFrameReferences: { useMutation: () => ({ mutateAsync: vi.fn() }) } },
   storyAgent: { chatImageRevisions: { useQuery: () => ({ data: [] }) }, warehouseImageAttempts: { useQuery: () => ({ data: [] }) } },
   timelineMedia: { audioAssetLibrary: { useQuery: () => ({ data: [] }) } },

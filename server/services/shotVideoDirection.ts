@@ -29,6 +29,7 @@ import { compileVideoPromptEngineering } from "./videoPromptEngineering";
 import { getShotVideoProviderStatus } from "./videoGen";
 import { sanitizeVideoPrompt } from "./videoJobs";
 import { storyVideoContext } from "./videoShotContext";
+import { renderContextFromStory } from "../../shared/renderContextPack";
 import { renderTransitionVideoFrame } from "./videoEndpointFrames";
 import {
   transitionEndpointForShot,
@@ -375,6 +376,13 @@ export async function analyzeShotVideoDirection(
   const lockedStartFrame = lockedFrameAsset(startEndConfig?.firstFrameImageId);
   const lockedEndFrame = lockedFrameAsset(startEndConfig?.lastFrameImageId);
   const context = storyVideoContext(story.body, currentId, input.shotNo);
+  // 渲染前现取全片位置（本镜/前后镜由 storyVideoContext 提供）。
+  const { entry: renderEntry } = renderContextFromStory({
+    body: story.body,
+    stableShotId: currentId,
+    shotNo: input.shotNo,
+    medium: "video",
+  });
   const fallbackAnalysis = heuristicAnalysis({
     current: context.currentShot,
     previous: context.previousShot,
@@ -426,6 +434,7 @@ export async function analyzeShotVideoDirection(
       draftPrompt: input.draftPrompt,
       subtitle: input.subtitle,
       storyTitle: story.title,
+      position: renderEntry.position,
       ...context,
     });
   }

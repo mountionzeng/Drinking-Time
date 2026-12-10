@@ -671,7 +671,7 @@ export const timelineMediaRouter = router({
         storyId,
         operation: operationInput,
         subtitleCueId: cueId,
-        quoteToken: z.string().min(40).max(4096),
+        quoteToken: z.string().min(40).max(24_576),
       })
     )
     .mutation(({ ctx, input }) => {

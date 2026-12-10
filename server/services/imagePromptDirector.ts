@@ -6,6 +6,14 @@ import { resolveComputeCandidates } from "../_core/textComputeProvider";
 import { runInference } from "../_core/inferenceOrchestrator";
 import { promptShotCode } from "../../shared/shotIdentity";
 import { STORY_FRAME_VISUAL_DIRECTION } from "./storyVisualNarrative";
+import {
+  buildRenderContextPack,
+  renderContextPackText,
+  type RenderContextPackInput,
+  type RenderNeighborContext,
+  type RenderPosition,
+  type RenderShotContext,
+} from "../../shared/renderContextPack";
 
 export type ImageReferencePurpose =
   | "current-frame"
@@ -40,6 +48,12 @@ type DirectImagePromptInput = {
   shotNo?: number;
   cueCode?: string;
   storyTitle?: string;
+  /** 渲染依据：本镜其它媒介 + 前后镜头 + 全片位置；每次请求现取。 */
+  shotContext?: RenderShotContext;
+  previousShotContext?: RenderNeighborContext | null;
+  nextShotContext?: RenderNeighborContext | null;
+  position?: RenderPosition | null;
+  mediumDirections?: string[];
 };
 
 type CompletionResponse = {
@@ -175,6 +189,14 @@ function systemPrompt(): string {
 }
 
 function userContext(input: DirectImagePromptInput): string {
+  const renderContext = buildRenderContextPack({
+    shot: input.shotContext ?? {},
+    previousShot: input.previousShotContext,
+    nextShot: input.nextShotContext,
+    position: input.position,
+    mediumDirections: input.mediumDirections,
+    medium: "image",
+  } satisfies RenderContextPackInput);
   return JSON.stringify({
     storyTitle: input.storyTitle ?? "",
     shotNo:
@@ -184,6 +206,8 @@ function userContext(input: DirectImagePromptInput): string {
     referencePurpose: input.referencePurpose,
     narrativePrompt: input.narrativePrompt.slice(0, 1_500),
     existingPrompt: input.fallbackPrompt.slice(0, 1_500),
+    // 最终请求文本里必须能看到这一块，缺项就是没接通。
+    renderContext: renderContextPackText(renderContext),
   });
 }
 

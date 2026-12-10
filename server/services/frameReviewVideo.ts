@@ -68,8 +68,11 @@ export async function prepareFrameReviewVideo(input: Input, overrides: Partial<t
     fail("当前接口仅支持1:1画幅，不能改变原视频画幅", "This endpoint supports square video only; the source aspect ratio must be retained");
   const duration = take.durationSec;
   const seconds = duration / (frames.length - 1);
-  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 8)
-    fail("原视频为" + duration + "秒，当前接口每段仅支持1–8整数秒，无法原时长生成；不会自动缩短或变速", "The " + duration + "s source cannot be preserved by this endpoint's integer 1–8s segments; no silent retiming");
+  // 用户已批准放宽"整数秒"：允许非整数段，但必须在报价处明说供应商可能取整、
+  // 成片总长可能与原片不同；绝不悄悄变速或缩短。
+  const nonIntegerSegments = !Number.isInteger(seconds);
+  if (seconds < 1 || seconds > 8)
+    fail("原视频为" + duration + "秒，关键帧间隔必须在1–8秒之间；不会自动缩短或变速", "The " + duration + "s source needs 1–8s between keyframes; no silent retiming");
   if (frames.some((frame, index) => Math.abs(frame.sourceTimeSec - Math.min(index * seconds, duration - 1 / 30)) > 1 / 30 + 0.001))
     fail("关键帧未覆盖原片起止或间隔不匹配，不能悄悄改变动作节奏", "Keyframes must cover the source endpoints at matching intervals");
   const sourceShot = (Array.isArray(body.shots) ? body.shots : []).map(jsonRecord).find(s => (s.stableShotId ?? s.shotIdentity) === input.stableShotId);
@@ -77,5 +80,5 @@ export async function prepareFrameReviewVideo(input: Input, overrides: Partial<t
   const prompt = direction || "按关键帧顺序缓慢、连续地衔接画面，保留既有场景、色彩、物体和美术风格，不新增元素。";
   if (prompt.length > 700) fail("原视频要求超过接口700字限制，请在聊天中整理后再报价", "Review a shorter motion brief; the endpoint limit is 700 characters");
   return { storyId: input.storyId, stableShotId: input.stableShotId, shotNo: review.shotNo, review: input.review,
-    sourceTakeId, sourceDurationSec: duration, segmentSeconds: seconds, images: resolved, prompt };
+    sourceTakeId, sourceDurationSec: duration, segmentSeconds: seconds, nonIntegerSegments, images: resolved, prompt };
 }

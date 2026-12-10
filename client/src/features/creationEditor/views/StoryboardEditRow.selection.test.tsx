@@ -19,7 +19,7 @@ vi.mock("react", async () => {
     const host = h.active;
     memo(() => { host.effects.push(fn); }, deps);
   };
-  return { ...real, useMemo: memo, useCallback: (fn: any, deps: any[]) => memo(() => fn, deps),
+  return { ...real, useContext: (context: any) => context._currentValue, useMemo: memo, useCallback: (fn: any, deps: any[]) => memo(() => fn, deps),
     useRef: (value: any) => memo(() => ({ current: value }), []),
     useState: (initial: any) => {
       const host = h.active; const slot = memo(() => ({ value: typeof initial === "function" ? initial() : initial }), []);

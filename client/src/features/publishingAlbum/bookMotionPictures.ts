@@ -1,6 +1,6 @@
 import { chineseBookNumber } from "@shared/bookBlockNumbering";
 import { readBookImage } from "@shared/bookImageBlock";
-import { bookPictureSlots, resolveShotAction, shotActionHeading } from "@shared/bookShotActions";
+import { bookPictureCoverage, bookPictureSlots, resolveShotAction, shotActionHeading } from "@shared/bookShotActions";
 import { readShotField } from "@shared/bookShotFormat";
 import type { PicturePage } from "@shared/pictureSourcePages";
 import type { WritingBlock } from "./chapterBlockTree";
@@ -8,7 +8,7 @@ import { pictureCastDescription } from "@shared/bookCharacters";
 
 export type MotionPicture = {
   moduleId: string; shotId: string; number: number; description: string;
-  partIds: string[]; editId: string; url?: string; placementId?: string; pages: PicturePage[];
+  partIds: string[]; editId: string; beat?: string; url?: string; placementId?: string; pages: PicturePage[];
 };
 type Position = { picture: MotionPicture; offset: number; replace: number };
 
@@ -79,7 +79,8 @@ export function bookMotionPictures(rows: WritingBlock[]) {
         if (members.some(r => partIds.includes(r.id) && (r.columnGroup || anchoredHosts.has(r.id)))) { complete = false; continue; }
         const number = Number(cue.detail.match(/第\s*(\d+)\s*张/u)?.[1]) || pictures.length + 1;
         const placed = slots.find(slot => slot.moduleId === row.id)?.placed;
-        pictures.push({ moduleId: row.id, shotId, number, ...pictureCastDescription(source.parts,source.prompt), partIds, editId:source.parts[0].id,
+        const beat=bookPictureCoverage(slots,row.id)?.frames[0]?.text;
+        pictures.push({ moduleId: row.id, shotId, number, ...pictureCastDescription(source.parts,source.prompt), beat, partIds, editId:source.parts[0].id,
           url: placed ? readBookImage(placed.text)?.url : undefined, placementId: placed?.id });
         partIds.forEach(id => absorbed.add(id));
       } else complete = false;

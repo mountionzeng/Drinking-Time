@@ -66,3 +66,10 @@ export function useIsChatImageRef(imageId: number | null | undefined): boolean {
     imageId == null ? false : hasChatImageRef(state.refs, imageId)
   );
 }
+
+// Only a user's pick edits the text at the caret. Restoring a quote also updates
+// the basket, and must leave the next message alone.
+export const bookDraftImageEvent = "dt:book-draft-image";
+export function notifyBookDraftImage(storyId: number | null, image: ChatImageRef, selected: boolean) {
+  window.dispatchEvent(new CustomEvent(bookDraftImageEvent, {detail:{storyId,image,selected}}));
+}

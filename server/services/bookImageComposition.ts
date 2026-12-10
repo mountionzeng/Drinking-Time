@@ -1,4 +1,5 @@
 import { bookModuleEmotion } from "./creationEmotion";
+import { compositionReceiptAction } from "../../shared/imageReceiptAction";
 import { activeArtSystemRecipe } from '../../shared/artSystem';
 import { normalizeStoryArtDirection } from '../../shared/artDirection';
 import { readBookImage } from '../../shared/bookImageBlock';
@@ -56,9 +57,11 @@ export async function listBookImageCompositions(input: {storyId:number;userId:nu
     return [id,{kind,blocks:style.map((b,i)=>({...b,text:texts[i]??''}))}] as const;
   })));
   const images = tasks.some(t=>chapters.get(t.chapterId)?.kind!=='text') ? await getStoryGeneratedImages(input.storyId,input.userId) : [];
+  const latestByGroup = new Map(tasks.map(task => [task.chapterId + ":" + task.moduleId, task]));
   return tasks.map((task,index)=>{
     const chapter=chapters.get(task.chapterId);
     return {...task,version:index+1,manuscriptKind:chapter?.kind,
+      receiptAction:compositionReceiptAction(task, latestByGroup.get(task.chapterId + ":" + task.moduleId)),
       illustration:chapter?.kind==='text' ? illustrationContext(chapter.blocks,task.composition!.sources,task.candidates.map(c=>c.imageUrl)) : undefined,
       shotNumbers:chapter?.kind==='text'?[]:compositionShotNumbers(task,tasks,shots,images)};
   });
@@ -67,14 +70,34 @@ export async function readBookImageComposition(target: Target) {
   const { story } = await owned(target);
   return moduleImageTasks(story.body).filter(t => matches(t, target)).at(-1) ?? null;
 }
-async function sourcesFor(target: Target, expected: CompositionSource[], retryFromId?: string, provider: BookModuleImageTask['provider'] = 'gpt-image', adjustment = '', withoutImages?: boolean) {
+function retryReferenceMissing(tasks: BookModuleImageTask[], id: string, assets: Awaited<ReturnType<typeof getStoryImageAssets>>) {
+  const plan = compositionRetryPlan(tasks, id, 'gpt-image', '', false);
+  const references = compositionReferences(plan.sources, plan.previousImage);
+  return references.some(url => !assets.some(a => a.imageUrl === url && a.availability !== 'missing'));
+}
+export async function readCompositionRetryBasis(input: {storyId:number; userId:number; id:string}) {
+  const story = await getStoryById(input.storyId, input.userId);
+  if (!story) throw new Error('文章不存在或无权访问');
+  const all = moduleImageTasks(story.body).filter(t => t.composition);
+  const clicked = all.find(t => t.id === input.id);
+  if (!clicked) throw new Error('未找到原版插图方案。');
+  const tasks = all.filter(t => t.chapterId === clicked.chapterId && t.moduleId === clicked.moduleId);
+  const [chapter, assets] = await Promise.all([getChapter(clicked.chapterId, input.userId), getStoryImageAssets(input.storyId, input.userId)]);
+  if (!chapter || chapter.storyId !== input.storyId) throw new Error('文章不存在或无权访问');
+  return {tasks, version:all.indexOf(clicked)+1, chapterVersion:chapter.version, missingReference:retryReferenceMissing(tasks, input.id, assets)};
+}
+async function sourcesFor(target: Target, expected: CompositionSource[], retryFromId?: string, provider: BookModuleImageTask['provider'] = 'gpt-image', adjustment = '', withoutImages?: boolean, expectedChapterVersion?:number) {
   const { story, chapter } = await owned(target);
+  if (retryFromId && expectedChapterVersion !== undefined && chapter.version !== expectedChapterVersion)
+    throw new Error('稿件已变化，请重新打开失败记录核对报价。');
   const texts = writingModuleTexts(chapter.blocks.body, chapter.blocks.writingStyle);
   const blocks = (chapter.blocks.writingStyle ?? []).map((b, i) => ({ ...b, text: texts[i] ?? '' }));
-  const retry = retryFromId ? compositionRetryPlan(moduleImageTasks(story.body).filter(t => matches(t,target)), retryFromId, provider, adjustment, withoutImages) : undefined;
+  const assets = await getStoryImageAssets(target.storyId, target.userId);
+  const tasks = retryFromId ? moduleImageTasks(story.body).filter(t => matches(t,target)) : [];
+  const retry = retryFromId ? compositionRetryPlan(tasks, retryFromId, provider, adjustment, withoutImages,
+    retryReferenceMissing(tasks, retryFromId, assets)) : undefined;
   const sources = retry?.sources ?? compositionSources(blocks, target.moduleIds);
   if (hash(sources) !== hash(expected)) throw new Error('原模块已变化，请重新选择；已有结果保留在仓库');
-  const assets = await getStoryImageAssets(target.storyId, target.userId);
   if (!retry?.textOnly && compositionReferences(sources, retry?.previousImage).some(url => !assets.some(a => a.imageUrl === url && a.availability !== 'missing')))
     throw new Error('参考图尚未保存到仓库，请先保存文章');
   const body = jsonRecord(story.body);
@@ -112,11 +135,11 @@ async function settle(task: BookModuleImageTask) {
 }
 
 export async function generateBookImageComposition(input: Target & {
-  retryFromId?: string; mjGateway?: '302' | 'legnext'; withoutImages?: boolean;
+  retryFromId?: string; mjGateway?: '302' | 'legnext'; withoutImages?: boolean; expectedChapterVersion?:number;
   sources: CompositionSource[]; articleContext?: CompositionSource[]; sceneMaxCny?:number; instruction: string; previousTaskId: string | null; estimatedCny: number; provider?: BookModuleImageTask['provider'];
 }) {
   if (input.withoutImages && !input.retryFromId) throw new Error('请先选择原版插图。');
-  const { sources, assets, artDirection, context, body, retry } = await sourcesFor(input, input.sources, input.retryFromId, input.provider, input.instruction, input.withoutImages);
+  const { sources, assets, artDirection, context, body, retry } = await sourcesFor(input, input.sources, input.retryFromId, input.provider, input.instruction, input.withoutImages, input.expectedChapterVersion);
   const prior = await readBookImageComposition(input);
   if (prior && (pending(prior) || prior.id !== input.previousTaskId)) {
     if (retry) throw new Error('图像方案已有新回执，请重新核对。');
@@ -185,16 +208,18 @@ export async function generateBookImageComposition(input: Target & {
       const copy = await preparePreviewCoverCopy(scope, url);
       return (await openPreviewCoverCopy(copy, scope)).url;
     })) : [];
-    const styleOnly = articleContext.length > 0 && !previousImage && !request;
-    // These receipt URLs were just read back and compared to the owner's thumbnail.
-    const verifiedReferenceUrls = mjReferences.filter((_url,i)=>needsProviderImageCopy(references[i]));
-    const mjOptions = { aspectRatio: '3:2', inlinePoll: false, verifiedReferenceUrls, ...(styleOnly ? {styleRef:mjReferences[0]} :
-      {referenceImageUrl: mjReferences[0], referenceContextImageUrls: mjReferences.slice(1)}) };
     const manuscript = materials.filter(source => !readBookImage(source.text)).map(source => source.text).join('\n\n');
     const latestRequest = instructions.at(-1) ?? (/^(?:请|帮我)?(?:只改|只换|仅修改|严格保留|完全保留)/u.test(manuscript) ? manuscript : '');
     const strictEdit = references.length > 0 && isLocalImageEdit(latestRequest);
     const originals = retry?.textOnly ? [] : compositionReferences(sources);
-    const sourcePrompt = originals.length === 1 && !instructions.length
+    // For a paragraph illustration, the original supplies style. Only a completed revision base supplies composition.
+    const styleSourceUrl = articleContext.length > 0 && !strictEdit && sources.length === 1 ? originals[0] : undefined;
+    const styleRef = styleSourceUrl && mjReferences[references.indexOf(styleSourceUrl)];
+    const contentRefs = styleSourceUrl ? mjReferences.filter((_,i) => references[i] === previousImage) : mjReferences;
+    const verifiedReferenceUrls = mjReferences.filter((_url,i)=>needsProviderImageCopy(references[i]));
+    const mjOptions = {aspectRatio:'3:2', inlinePoll:false, verifiedReferenceUrls,
+      ...(styleRef && {styleRef}), ...(contentRefs.length > 0 && {referenceImageUrl:contentRefs[0], referenceContextImageUrls:contentRefs.slice(1)})};
+    const sourcePrompt = originals.length === 1 && (!instructions.length || styleSourceUrl)
       ? assets.find(asset => asset.imageUrl === originals[0])?.prompt : undefined;
     // Inherit the recorded style line, never the reference's scene or its old user brief.
     const referenceArtLanguage = sourcePrompt?.match(/^【(?:艺术谱系|参考图美术语言)】[ \t]*(?:\r?\n)?(?!【)([^\r\n【]+)/mu)?.[1]?.trim();
@@ -260,8 +285,9 @@ export async function generateBookImageComposition(input: Target & {
 }
 
 const refreshing = new Map<string, Promise<BookModuleImageTask | null>>();
-export async function refreshBookImageComposition(target: Target) {
-  const task = await readBookImageComposition(target);
+export async function refreshBookImageComposition(target: Target & { taskId?:string }) {
+  const task = target.taskId ? moduleImageTasks((await owned(target)).story.body).find(t => t.id === target.taskId && matches(t,target))
+    : await readBookImageComposition(target);
   if (!task) return null;
   if (!task.providerTaskId || task.status !== 'accepted') { await settle(task); return task; }
   const existing = refreshing.get(task.id);

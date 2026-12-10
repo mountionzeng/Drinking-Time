@@ -7,6 +7,7 @@ import {
   SUBMITTING_STALE_MS, type ImageTaskScope, type ImageTaskStatus, type UpstreamPollResult,
 } from "../../shared/imageGenerationTask";
 import type { BookModuleImageTask } from "../../shared/bookModuleImageTask";
+import { clearBookDelivery } from "./legnextBookDelivery";
 import { isImageReceiptRecoveryNotice } from "../../shared/imageOrderAdmission";
 import type { ImageTaskPatch, ImageTaskStore } from "../repositories/imageGenerationTasks";
 import type { ImageGenCandidate, ImageGenResult } from "./imageGen";
@@ -70,10 +71,11 @@ async function transition(store: ImageTaskStore, row: ImageGenerationTaskRow, to
 
 /** Call immediately before the provider POST. After this, failure without receipt = submission_unknown. */
 export async function markRequestSent(store: ImageTaskStore, id: string, now = new Date(),
-  meta: Pick<ImageTaskPatch, "prompt" | "promptCompilationId" | "promptBillings"> = {}) {
+  meta: Pick<ImageTaskPatch, "prompt" | "promptCompilationId" | "promptBillings" | "resultPayload"> = {}) {
   const row = await store.get(id);
   if (!row || row.status !== "submitting" || row.requestSentAt) throw new Error("出图任务不可提交（已提交过或状态已变化）");
-  const next = await transition(store, row, "submitting", { ...meta, requestSentAt: now }, now);
+  const next = await transition(store, row, "submitting", { ...meta,
+    ...(meta.resultPayload && {resultPayload:{...row.resultPayload,...meta.resultPayload}}), requestSentAt: now }, now);
   if (!next) throw new Error("出图任务已被其他请求占用");
   return next;
 }
@@ -154,6 +156,11 @@ export async function pollImageTask(deps: ImageTaskDeps, row: ImageGenerationTas
   const now = nowOf(deps);
   let result: ImageGenResult;
   try { result = await deps.resume(row); } catch { result = { status: "error", message: "暂时无法查询任务" }; }
+  if (row.scope === "book_module" && result.partialCandidates?.length && result.status !== "ok") {
+    const saved = await completeTask(deps, row.id, result.partialCandidates, true);
+    if (!saved || saved.status !== "accepted") return saved;
+    row = saved;
+  }
   const decision = decidePoll({ ...row, status: row.status as ImageTaskStatus }, toPollResult(result), now);
   const notice = isImageReceiptRecoveryNotice(result.message) ? result.message! : null;
   const recoveryError = row.scope === "book_module" && (notice || isImageReceiptRecoveryNotice(row.error))
@@ -186,13 +193,23 @@ export async function pollImageTask(deps: ImageTaskDeps, row: ImageGenerationTas
  * Store images and mark succeeded in ONE transaction; a second caller (worker, user
  * recovery, or the original request) gets the existing candidates and inserts nothing.
  */
-export async function completeTask(deps: ImageTaskDeps, id: string, candidates: ImageGenCandidate[]) {
+export async function completeTask(deps: ImageTaskDeps, id: string, candidates: ImageGenCandidate[], partial = false) {
   if (!candidates.length || candidates.length > 4) throw new Error("图片候选数量无效");
-  const done = await deps.store.succeedWithImages(id, candidates.map(c => ({ imageUrl: c.imageUrl, imageKey: c.imageKey ?? null })), nowOf(deps));
+  const current = await deps.store.get(id);
+  candidates = candidates.filter(c => c.candidateIndex === undefined || !current?.candidates.some(saved => saved.candidateIndex === c.candidateIndex));
+  if (partial && !candidates.length) return current;
+  const grades = current?.scope === "book_module" && ((current.resultPayload?.mjRecipe as BookModuleImageTask["mjRecipe"])?.grades ??
+    (current.resultPayload?.creation as BookModuleImageTask["creation"])?.rendering?.grades);
+  if (candidates.length && grades && grades.length && current?.storyId && current.status !== "succeeded") {
+    const {applyBookGrades} = await import("./bookInheritedGrades");
+    candidates = await applyBookGrades({userId:current.userId,storyId:current.storyId},id,grades,candidates);
+  }
+  const done = await deps.store.succeedWithImages(id, candidates, nowOf(deps), partial);
   if (!done) return null;
   // Only the writer that actually stored the images settles; a duplicate completion is a no-op
   // (a crash in between leaves settlement=null for reconciliation, never a double charge).
-  if (!done.inserted) return done.row;
+  if (!done.inserted || partial) return done.row;
+  if (done.row.scope === "book_module") await clearBookDelivery(done.row.providerTaskId);
   if (done.row.mediaKind === "image") {
     const available = done.row.candidates.filter(candidate => candidate.imageId > 0 && candidate.imageUrl.trim());
     await recordGenerationResolved(done.row.userId, "image", done.row.id, "succeeded", available.map(candidate => candidate.imageId));

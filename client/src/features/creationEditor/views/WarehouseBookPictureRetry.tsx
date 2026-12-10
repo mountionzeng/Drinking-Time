@@ -70,7 +70,17 @@ export function WarehouseBookPictureRetry({
     ...(selected.continuityImageIds ?? []),
     ...people,
   ].filter(Boolean);
-  const tooMany = gpt ? refs.length + Number(Boolean(style)) > MAX_CHAT_IMAGE_REFS : people.length > 1;
+  const referenceGroups = [
+    { label: "原图", ids: [selected.sourceImageId] },
+    { label: "画风", ids: [style] },
+    { label: "人物", ids: people },
+    { label: "场景", ids: selected.sceneReferenceImageIds ?? [] },
+    { label: "关联图片", ids: selected.relatedImageIds ?? [] },
+    { label: "连续性参考", ids: selected.continuityImageIds ?? [] },
+    { label: ({ continuity: "连续性参考", scene: "场景", style: "画风" })[selected.reference?.use ?? "continuity"], ids: [selected.reference?.imageId] },
+  ];
+  const referenceLabels = referenceGroups.flatMap(({ label, ids }) => ids.filter(Boolean).map(id => ui(label) + " #" + id));
+  const tooMany = gpt ? refs.length + Number(Boolean(style)) + Number(Boolean(selected.gptSupportSketch)) > MAX_CHAT_IMAGE_REFS : people.length > 1;
   const incompatible =
     (!!selected.sourceImageId && route !== "302") || (gpt && !!selected.reference) || tooMany;
   const blocked =
@@ -132,6 +142,8 @@ export function WarehouseBookPictureRetry({
           followReceipt: true,
           sourceImageId,
           sceneReferenceImageIds,
+          ...(selected.sceneDetailImageId && {sceneDetailImageId:selected.sceneDetailImageId}),
+          ...(gpt && selected.gptSupportSketch && {gptSupportSketch:true}),
           reference,
           relatedImageIds,
           continuityImageIds: selected.continuityImageIds,
@@ -196,6 +208,14 @@ export function WarehouseBookPictureRetry({
         {data && (
           <div className="space-y-3 text-sm">
             <p className="max-h-28 overflow-y-auto whitespace-pre-line">{data.description}</p>
+            <details>
+              <summary>{ui("查看图位与原单")}</summary>
+              {data.sourceChapter && <p>{ui(data.sourceChapter.archived ? "已归档章节" : "当前工作稿")} · {data.sourceChapter.title}</p>}
+              <p>{ui("故事")} #{storyId} · {ui("章节")} #{picture.chapterId} · {ui("图位")} {picture.moduleId}</p>
+              <p>{ui("原单")} · {data.originalTaskId ?? ui("未找到回执")}</p>
+              {data.originalDescription && data.originalDescription !== data.description &&
+                <p>{ui("原单画面")} · {data.originalDescription}</p>}
+            </details>
             {data.adjustment && <p>{data.adjustment}</p>}
             {data.blocked ? (
               <p role="status">
@@ -237,7 +257,8 @@ export function WarehouseBookPictureRetry({
                 )}
                 <p>
                   {ui("本轮参考图")} ·{" "}
-                  {[...new Set([...refs, style].filter(Boolean))].map(id => "#" + id).join("、") || ui("无")}
+                  {gpt && selected.gptSupportSketch && ui("双手承托构图参考 · ")}
+                  {[...new Set(referenceLabels)].join("、") || ui("无")}
                 </p>
                 {(refs.length > 0 || skipReferences) && (
                   <label className="flex gap-2">

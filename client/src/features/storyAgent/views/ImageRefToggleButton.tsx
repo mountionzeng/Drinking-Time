@@ -1,6 +1,7 @@
+import {insertFilmImage} from "../../publishingAlbum/bookFilmFocus";
 import { Check, Quote } from "lucide-react";
 import { toast } from "sonner";
-import { chatImageRefsStore, useIsChatImageRef } from "../chatImageRefsStore";
+import { chatImageRefsStore, notifyBookDraftImage, useIsChatImageRef } from "../chatImageRefsStore";
 import { useUiText } from "@/features/uiLanguage/UiLanguage";
 
 /**
@@ -30,10 +31,12 @@ export default function ImageRefToggleButton({
       type="button"
       onClick={event => {
         event.stopPropagation();
+        if(insertFilmImage(storyId,imageId,imageUrl)) return;
         const rejected = chatImageRefsStore
           .getState()
           .toggle(storyId, { imageId, imageUrl, label });
         if (rejected) toast.error(rejected);
+        else notifyBookDraftImage(storyId, {imageId,imageUrl,label}, !picked);
       }}
       className={`inline-flex h-6 ${showLabel ? "gap-1 whitespace-nowrap px-1.5 text-[10px]" : "w-6"} items-center justify-center rounded transition-colors ${
         picked

@@ -24,16 +24,49 @@ type RetryableVideo = {
   errorMessage: string | null; parameterSnapshot: unknown;
 };
 
-/** Only standalone single-image receipts can be replayed as a single clip. */
-export function reviewedVideoRetryProfile(take: RetryableVideo): BookMotionProfile | undefined {
+function isRetryableBookVideoFailure(take: RetryableVideo) {
+  if (take.status !== "failed" || take.provider !== "302" || take.aspectRatio !== "1:1" ||
+      !/^book:[1-9]\d*:[a-f0-9]{32}$/u.test(take.stableShotId)) return false;
   const snapshot = take.parameterSnapshot as Record<string, unknown> | null;
-  if (take.status !== "failed" || take.provider !== "302" || !take.sourceImageId ||
-      !/^book:[1-9]\d*:[a-f0-9]{32}$/u.test(take.stableShotId) || take.aspectRatio !== "1:1" ||
-      snapshot?.sequenceParentTakeId || snapshot?.bookCut ||
-      !/AuditSubmitIllegal|未通过.{0,16}审核|审核(?:未通过|不通过|失败)|content.?moderation|content.?policy|content.?filter|content.?sensitive/iu.test(take.errorMessage ?? "")) return;
+  const state = snapshot?.generationState;
+  if (snapshot?.assemblyFailed) return false;
+  if (state === "not_sent_after_rejection") return take.model === "viduq2-pro-fast" && Boolean(snapshot?.sequenceParentTakeId);
+  if (state && state !== "task_failed" && state !== "submit_rejected") return false;
+  const message = take.errorMessage ?? "";
+  if (take.model === "viduq2-pro-fast" && (state === "task_failed" || state === "submit_rejected" ||
+      /Vidu (?:视频生成失败|未提供具体失败原因)/iu.test(message))) return true;
+  return /AuditSubmitIllegal|未通过.{0,16}审核|审核(?:未通过|不通过|失败)|content.?moderation|content.?policy|content.?filter|content.?sensitive/iu.test(message);
+}
+
+export function reviewedSegmentModel(take: RetryableVideo): BookMotionProfile | undefined {
+  if (!isRetryableBookVideoFailure(take) || !take.sourceImageId) return;
   const seconds = take.durationSec ?? 0;
-  if (!Number.isInteger(seconds) || seconds < 2 || seconds > 10) return;
-  if (take.model === "viduq2-pro-fast") return seconds >= 4 ? "video.wan-fast" : "video.seedance-pro-fast";
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 10) return;
+  if (take.model === "viduq2-pro-fast") return "video.wan-fast";
+  if (seconds < 2) return;
   if (take.model === bookMotionModels["video.wan-fast"].model) return "video.seedance-pro-fast";
   if (take.model === bookMotionModels["video.seedance-pro-fast"].model && seconds >= 4) return "video.wan-fast";
+}
+
+/** A sequence child can only be retried together with its retained sibling. */
+export function reviewedVideoRetryProfile(take: RetryableVideo) {
+  const snapshot = take.parameterSnapshot as Record<string,unknown> | null;
+  if (snapshot?.sequenceParentTakeId || snapshot?.bookCut) return;
+  return reviewedSegmentModel(take);
+}
+
+export function reviewedBookSequenceFailure(take: RetryableVideo) {
+  const snapshot = take.parameterSnapshot as Record<string,unknown> | null;
+  const ids = snapshot?.selectedBookImageIds ?? snapshot?.imageIds;
+  if (snapshot?.sequenceParentTakeId) return !snapshot.sequenceRetryUnavailable && Boolean(reviewedSegmentModel(take));
+  const cut = snapshot?.bookCut as { fromSelection?: boolean; onlySegment?: number } | undefined;
+  return isRetryableBookVideoFailure(take) && Boolean(cut && !cut.onlySegment && !snapshot?.frameTransitions &&
+    (cut.fromSelection || snapshot?.selectedBookImageIds) && Array.isArray(ids) && ids.length === 2);
+}
+
+export function bookVideoRetryAction(take: RetryableVideo) {
+  const sequence = reviewedBookSequenceFailure(take);
+  if (!sequence && !reviewedVideoRetryProfile(take)) return;
+  if (take.model === "viduq2-pro-fast") return "改用万相";
+  return sequence ? "补渲染失败分段" : "换模型重新渲染";
 }

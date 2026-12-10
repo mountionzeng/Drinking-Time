@@ -5,12 +5,23 @@ import {
   comparisonPair,
   pictureOnlyQuestion,
   pictureFollowup,
+  confirmedStoryboardPlan,
   requestsWrittenStoryboard,
   requestsWholeStoryboardRewrite,
   trialChatAction,
   trialChoice,
 } from "./storyboardTrial";
 import type { ConversionDraft } from "./bookWorkflow";
+it("binds an explicit go-ahead to the immediately preceding editorial proposal", () => {
+  const plan = {role:"assistant", content:"我想把人物线提前到开场，把候车段拆成两镜。结尾改用两人的合影。"};
+  for (const confirmation of ["OK，你改吧", "按刚才说的改", "好，就按这个方案改。"])
+    expect(confirmedStoryboardPlan(confirmation, plan)).toBe(plan.content);
+  for (const other of ["好的", "你先告诉我怎么改？", "先不改", "你改一下这张图"])
+    expect(confirmedStoryboardPlan(other, plan)).toBeUndefined();
+  for (const previous of [undefined, {...plan,role:"user"}, {...plan,interfaceAction:true}, {...plan,id:"reading-plan:working:abc"},
+    {...plan,content:"第02镜改图报价，需要确认生成吗？"}, {...plan,content:"结尾改成雨天还是晴天？"}])
+    expect(confirmedStoryboardPlan("你改吧", previous)).toBeUndefined();
+});
 it("resolves ordinal shots and continuous ranges across a full reading", () => {
   expect(requestedShots("第03镜至第五镜，再调整第09镜", 10)).toEqual([
     3, 4, 5, 9,

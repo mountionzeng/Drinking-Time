@@ -413,6 +413,7 @@ describe("no implicit rerouting", () => {
       "services/viduSingleVideo.ts",
       "services/videoGen.ts",
       "services/imageGen.ts",
+      "services/bookInheritedGrades.ts",
       "services/render/adapters/localColorTransfer.ts",
     ]);
     const offenders: string[] = [];

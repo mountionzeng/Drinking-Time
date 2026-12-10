@@ -1,24 +1,29 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { FeedbackDialog } from "@/features/computeAccount/FeedbackDialog";
 import { useUiText } from "@/features/uiLanguage/UiLanguage";
 import { trpc } from "@/lib/trpc";
-import { reviewedVideoRetryProfile } from "@shared/bookMotionModels";
+import { bookVideoRetryAction } from "@shared/bookMotionModels";
 import { formatCny, fromYuan } from "@shared/computeMoney";
 
-type RetryTake = Parameters<typeof reviewedVideoRetryProfile>[0] & { id: number; storyId: number };
+type RetryTake = Parameters<typeof bookVideoRetryAction>[0] & { id: number; storyId: number };
 
-export function BookVideoRetryButton({ take, storyId }: { take: RetryTake; storyId: number }) {
+export function BookVideoRetryButton({ take, storyId, hasFeedback }: { take: RetryTake; storyId: number; hasFeedback?: boolean }) {
   const [open, setOpen] = useState(false);
+  const [reporting, setReporting] = useState(false);
   const ui = useUiText();
-  if (take.storyId !== storyId || !reviewedVideoRetryProfile(take)) return null;
-  return <span onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
-    <button type="button" className="rounded border border-primary/50 px-2 py-1 text-xs text-primary hover:bg-primary/10"
-      onClick={() => setOpen(true)}>{ui("换模型重新渲染")}</button>
-    {open && <RetryDialog key={storyId + ":" + take.id} storyId={storyId} takeId={take.id} onClose={() => setOpen(false)} />}
+  const action = bookVideoRetryAction(take);
+  if (take.storyId !== storyId || !action) return null;
+  return <span className="inline-flex flex-wrap items-center gap-2" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+    {action === "改用万相" && !hasFeedback && <button type="button" data-chat-result-action className="text-xs text-primary underline" onClick={() => setReporting(true)}>{ui("反馈问题")}</button>}
+    <button type="button" data-chat-result-action className="rounded border border-primary/50 px-2 py-1 text-xs text-primary hover:bg-primary/10"
+      onClick={() => setOpen(true)}>{ui(action)}</button>
+    {open && <RetryDialog key={storyId + ":" + take.id} title={ui(action)} storyId={storyId} takeId={take.id} onClose={() => setOpen(false)} />}
+    {reporting && <FeedbackDialog issue={{title:ui("{0}渲染失败", ["Vidu"]), content:ui("Vidu 视频生成失败。")}} onDismiss={() => setReporting(false)}/>}
   </span>;
 }
 
-function RetryDialog({ storyId, takeId, onClose }: { storyId: number; takeId: number; onClose(): void }) {
+function RetryDialog({ storyId, takeId, title, onClose }: { storyId: number; takeId: number; title: string; onClose(): void }) {
   const ui = useUiText();
   const target = { storyId, takeId };
   const quote = trpc.bookMedia.quoteVideoRetry.useQuery(target, { retry: false, refetchOnMount: "always",
@@ -28,6 +33,33 @@ function RetryDialog({ storyId, takeId, onClose }: { storyId: number; takeId: nu
   const locked = useRef(false);
   const terms = quote.data;
   const receipt = terms?.receipt ?? submit.data?.take;
+  const activeId = receipt && ["submitted", "processing", "unfollowable"].includes(receipt.status) ? receipt.id : null;
+  useEffect(() => {
+    if (!activeId) return;
+    let closed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll(id: number) {
+      try {
+        const result = await utils.client.creationAgent.refreshShotVideoStatus.mutate({ takeId: id });
+        if (closed) return;
+        if (result.status === "ok") {
+          const take = result.take;
+          utils.bookMedia.quoteVideoRetry.setData({ storyId, takeId }, old => old && ({
+            ...old, receipt: { id: take.id, status: take.status, error: take.errorMessage },
+          }));
+          if (take.status === "available" || take.status === "failed") {
+            void utils.storyAgent.storyVideoAssets.invalidate({ storyId });
+            void utils.storyAgent.storyMaterialState.invalidate({ storyId });
+            void utils.bookMedia.latestVideo.invalidate({ storyId });
+            return;
+          }
+        }
+      } catch { /* A lost status reply can be queried again using the same Take. */ }
+      if (!closed) timer = setTimeout(() => void poll(id), 5000);
+    }
+    void poll(activeId);
+    return () => { closed = true; clearTimeout(timer); };
+  }, [activeId, storyId, takeId, utils]);
   async function confirm() {
     if (!terms || quote.isFetching || quote.error || receipt || locked.current) return;
     locked.current = true;
@@ -47,13 +79,19 @@ function RetryDialog({ storyId, takeId, onClose }: { storyId: number; takeId: nu
   }
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent className="max-w-sm">
-      <DialogHeader><DialogTitle>{ui("换模型重新渲染")}</DialogTitle>
+      <DialogHeader><DialogTitle>{title}</DialogTitle>
         <DialogDescription>{ui("原任务 #{0}", [takeId])}</DialogDescription></DialogHeader>
       {terms && <div className="space-y-2 text-sm">
         <p className="font-medium">{ui("第 {0} 镜", [String(terms.shotNo).padStart(2, "0")])} · {terms.title}</p>
         <p>{terms.previousModel} → 302 · {terms.model}</p>
-        <p>{ui("首图 #{0} · {1} 秒 · 480p", [terms.imageId, terms.durationSec])}</p>
-        <details><summary className="cursor-pointer text-muted-foreground">{ui("查看原运镜要求")}</summary>
+        {"frames" in terms && terms.frames ? <div>
+          {terms.frames.map((frame,index) => <p key={frame.imageId}>{ui("第 {0} 段 · 首图 #{1} · {2} 秒 · {3}", [index+1,frame.imageId,frame.seconds,formatCny(fromYuan(frame.cost))])}</p>)}
+          <p>{ui("合成 {0} 秒整镜候选 · 480p 分段",[terms.durationSec])}</p>
+          {terms.directionChanged && <p>{ui("书稿运镜已更新，两段将按当前分镜生成。")}</p>}
+        </div> : <p>{ui("首图 #{0} · {1} 秒 · 480p", [terms.imageId, terms.durationSec])}</p>}
+        {"originalDurationSec" in terms && terms.originalDurationSec && <p>{ui("原片计划 {0} 秒，万相最短生成 4 秒。",[terms.originalDurationSec])}</p>}
+        {"segment" in terms && terms.segment && <p>{ui("仅补第 {0} 段，保留视频 #{1}。回片后合成 {2} 秒整镜候选。",[terms.segment.part,terms.segment.keptTakeId,terms.segment.wholeSeconds])}</p>}
+        <details><summary className="cursor-pointer text-muted-foreground">{ui("directionChanged" in terms && terms.directionChanged ? "查看当前运镜要求" : "查看原运镜要求")}</summary>
           <p className="mt-1 whitespace-pre-line break-words">{terms.prompt}</p></details>
         <p>{ui("预计费用 {0}，生成后保存为新候选。", [formatCny(fromYuan(terms.estimatedCny))])}</p>
       </div>}

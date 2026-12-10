@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { useRecordPictureOpen } from "@/features/storyAgent/useRecordPictureOpen";
 import { useUiText } from "@/features/uiLanguage/UiLanguage";
+import { ImageReceiptButton } from "@/features/publishingAlbum/ImageReceiptButton";
 
 /** Durable conversation gallery. Recovery can query receipts, never buy images. */
 export function ArtPreviewGallery({ storyId, includePlans = false, onReference, shotCode }: { storyId: number; includePlans?: boolean; shotCode?: (id: string) => string | undefined; onReference?: (id: number, shot: string) => void }) {
@@ -17,7 +18,7 @@ export function ArtPreviewGallery({ storyId, includePlans = false, onReference, 
   const batches = query.data ?? [];
   const batch = (version ? batches.find(b => b.version === version) : batches.at(-1)) ?? batches.at(-1);
   useEffect(() => {
-    const pending = batches.flatMap(b => b.shots).filter(s => s.status === "accepted")
+    const pending = batches.flatMap(b => b.shots).filter(s => !s.archive && s.status === "accepted")
       .sort((a, b) => (lastAttempt.current.get(a.requestId) ?? 0) - (lastAttempt.current.get(b.requestId) ?? 0));
     for (const shot of pending) {
       if (recovering.current.size >= 2) break;
@@ -50,12 +51,14 @@ export function ArtPreviewGallery({ storyId, includePlans = false, onReference, 
     </details>}
     {choose.error && <p role="alert">{choose.error.message}</p>}
     {batch.shots.map(shot => {
-      const label = shotCode?.(shot.stableShotId) ?? shot.label;
+      const label = shot.archive ? String(shot.shotNo).padStart(2,"0") : shotCode?.(shot.stableShotId) ?? shot.label;
+      const status = shot.archive?.status ?? shot.status;
       return <article key={shot.stableShotId} className="space-y-1.5">
       <h4 className="text-xs font-semibold">{ui("第 {0} 镜", [label])}</h4>
       {shot.previousChoice && <p className="text-xs">沿用 V{shot.previousChoice.version} 已采用的图片 #{shot.previousChoice.imageId} 的调整要求{shot.previousChoice.adjustments.length ? `：${shot.previousChoice.adjustments.join("；")}` : "。"}</p>}
       <p className="text-xs text-muted-foreground">{shot.adaptation}</p>
-      {shot.status === "failed" && shot.error && <p className="text-xs" role="status">{shot.error}</p>}
+      {status === "failed" && (shot.archive?.error || shot.error) && <p className="text-xs" role="status">{shot.archive?.error || shot.error}</p>}
+      {shot.archive?.action && <ImageReceiptButton storyId={storyId} action={shot.archive.action}/>}
       {shot.candidates.length ? <div className="grid grid-cols-2 gap-2">{shot.candidates.map((image, index) => {
         const thumbnail = <img src={image.imageUrl} alt={ui("第 {0} 镜 · 第 {1} 张", [label, index + 1])} loading="lazy" className="aspect-video w-full rounded-lg object-contain bg-muted" />;
         return <figure key={image.imageId}>
@@ -64,7 +67,7 @@ export function ArtPreviewGallery({ storyId, includePlans = false, onReference, 
           {includePlans && <button className="ml-2 underline" type="button" disabled={choose.isPending} onClick={() => choose.mutate({ storyId, version: batch.version, shotNo: shot.shotNo, ordinal: index + 1 }, { onSuccess: async () => {
             await Promise.all([utils.artSystems.previewRead.invalidate({storyId}), utils.storyAgent.storyMaterialState.invalidate({storyId}), utils.storyAgent.storyImages.invalidate({storyId})]);
           } })}>{ui("采用这张")}</button>}</figcaption>
-      </figure>; })}</div> : <p className="text-xs text-muted-foreground">{ui(shot.status === "planned" ? "等待本批算力确认" : shot.status === "failed" ? "本镜尚未生成成功，原记录保留" : "原任务正在生成或取回，无需再次提交")}</p>}
+      </figure>; })}</div> : <p className="text-xs text-muted-foreground">{ui(status === "planned" ? "等待本批算力确认" : status === "failed" ? "本镜尚未生成成功，原记录保留" : status === "succeeded" && shot.archive ? "重绘结果已存入素材仓库。" : "原任务正在生成或取回，无需再次提交")}</p>}
     </article>; })}
   </section>;
 }

@@ -109,6 +109,7 @@ it("rejects inaccessible references and uses source shots if the model returns u
   expect(plan.shots.map(shot => shot.stableShotId)).toEqual(["s1", "s2"]);
   expect(plan.shots.map(shot => shot.brief)).toEqual(["frame 1", "frame 2"]);
   expect((await readArtPreviews(input.storyId, 1)).map(batch => batch.id)).toEqual([plan.id]);
+  expect(await getStoryGeneratedImages(input.storyId, 1)).toHaveLength(1);
 });
 it("uses only audible current music metadata and current dialogue, and rejects stale purchases", async () => {
   const input = await fixture();

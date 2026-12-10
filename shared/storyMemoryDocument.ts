@@ -1,4 +1,5 @@
 import { stripAssistantReasoning } from "./assistantReplyText";
+import { creativeInstructionClauses } from "./creativeInstructions";
 import { archivedBookPages, compactSourcePassage, matchPagePassage, SOURCE_EXCERPT_LENGTH } from "./bookPageReading";
 import { readWarehouseFiles } from "./warehouseFiles";
 import { normalizeStoryVisualAssets, selectedCharacterPortrait } from "./visualAssets";
@@ -118,8 +119,9 @@ export function storyMemoryImageContext(bodyValue: unknown, saved: readonly unkn
     if (turn.role !== "user" || isNonCreativeUserTurn(turn.text)) return [];
     activeShot = mentionedShotNo(turn.text) ?? activeShot;
     const local = /全片|整部|默认|后续镜头/u.test(turn.text) ? undefined : activeShot;
-    return correction.test(turn.text) && (local == null || local === shot?.shotNo)
-      ? [excerpt(line(turn.text), 260)] : [];
+    if (!correction.test(turn.text) || (local != null && local !== shot?.shotNo)) return [];
+    const accepted = creativeInstructionClauses(turn.text, "correction").join("，");
+    return correction.test(accepted) ? [excerpt(accepted, 260)] : [];
   });
   const intent = fields(body.confirmedIntent);
   const currentShot = rows(body.shots).find(row => shot?.shotId

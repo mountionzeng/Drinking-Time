@@ -87,7 +87,7 @@ export function interruptedChatReply(error: unknown): string {
     return "当前账号没有执行这项操作的权限。可以核对账号和所选故事。";
   }
   if (code === "BAD_REQUEST") return "这次请求未通过校验。请核对消息里的镜头或素材引用，再补充修改要求。";
-  return "这次未收到完整回复，执行结果待核对。原话和引用保留在这里。请先查看当前剪辑或任务记录，避免重复提交。";
+  return "回复中断，执行结果待核对。已保留原话和引用，可从这条消息继续。";
 }
 
 export function insertTurnReply(messages: ChatMessage[], user: ChatMessage, reply: ChatMessage): ChatMessage[] {

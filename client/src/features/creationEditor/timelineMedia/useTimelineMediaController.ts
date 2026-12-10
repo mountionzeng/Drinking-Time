@@ -784,8 +784,20 @@ export function useTimelineMediaController(
             quote.context.shotNo === quote.context.endShotNo
               ? `SH${String(quote.context.shotNo).padStart(2, "0")}`
               : `SH${String(quote.context.shotNo).padStart(2, "0")}–SH${String(quote.context.endShotNo).padStart(2, "0")}`;
+          // 报价里同时显示渲染依据：台词、前后镜音乐衔接、全片位置。
+          const basisLines = [
+            quote.context.dialogue ? `台词与旁白：${quote.context.dialogue}` : "",
+            quote.context.previousShotMusic ? `前一镜音乐：${quote.context.previousShotMusic}` : "",
+            quote.context.nextShotMusic ? `后一镜音乐：${quote.context.nextShotMusic}` : "",
+            quote.context.filmPosition ? `全片位置：${quote.context.filmPosition}` : "",
+          ].filter(Boolean);
           const accepted = await inputArgs.reviewQuote(
-            `${shotRange} · ${startSec.toFixed(1)}–${endSec.toFixed(1)} 秒\n${kindLabel} · ${quote.provider} / ${quote.model}\n预计最高 ${formatComputeQuote(quote.estimatedCny)}`
+            [
+              `${shotRange} · ${startSec.toFixed(1)}–${endSec.toFixed(1)} 秒`,
+              `${kindLabel} · ${quote.provider} / ${quote.model}`,
+              ...(basisLines.length ? ["渲染依据：", ...basisLines] : []),
+              `预计最高 ${formatComputeQuote(quote.estimatedCny)}`,
+            ].join("\n")
           );
           if (!accepted || sessionKeyRef.current !== commandSessionKey) return false;
           const operationRef = operation();

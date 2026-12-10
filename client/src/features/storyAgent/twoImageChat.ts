@@ -10,7 +10,7 @@ import { isVideoImageEditRequest } from "./chatMediaAttachments";
 export type BookImageEditPair = {shotNo:number; chapterId:number; moduleIds:[string,string]; instructions:[string,string]};
 
 type ImageEditInput = { refs: ChatImageRef[]; instruction: string };
-type BookBackgroundEdit = ImageEditInput & { bookPicture?: {chapterId:number; moduleId:string}; portraitParentId?:number; editSelectedFrame?:boolean };
+type BookBackgroundEdit = ImageEditInput & { bookPicture?: {chapterId:number; moduleId:string; expectedVersion?:number}; portraitParentId?:number; editSelectedFrame?:boolean };
 export type BookCandidateOptions = { bookEdits: BookImageEditPair; singleOutput?: never } |
   { singleOutput: BookBackgroundEdit; bookEdits?: never };
 
@@ -38,7 +38,7 @@ export function requestsBookStyleMatch(words: string) {
 export function bookStyleEdit(base: ChatImageRef, words: string, bookPicture: NonNullable<BookBackgroundEdit["bookPicture"]>,
   basis: {editStyle:{brief?: string; name?: string; reference?: {imageId:number; imageUrl:string | null}}; exposure?:BookExposure;
     continuityPictures?: {imageId:number; imageUrl:string; sourceTitle:string; use:string}[]},
-  chosen: ChatImageRef[] = [], revising = false): BookBackgroundEdit | undefined {
+  chosen: ChatImageRef[] = [], revising = false, styleOnly = false): BookBackgroundEdit | undefined {
   const {reference:style, name, brief} = basis.editStyle;
   const reference = style?.imageUrl && style.imageId !== base.imageId
     ? {imageId:style.imageId, imageUrl:style.imageUrl, label:name || "画风参考"} : undefined;
@@ -53,8 +53,9 @@ export function bookStyleEdit(base: ChatImageRef, words: string, bookPicture: No
   }
   if (!brief && refs.length === 1) return;
   const directions = [words, `保留底图 #${base.imageId} 的构图、画幅、人物动作、道具位置和局部光源。`,
+    styleOnly && "以本次参考图共同的配色、明暗、线条和纸张质感为准。全片美术说明只补充参考图看不清的细节。",
     ...refs.slice(1).map((ref,index) => {
-      const role = ref.imageId === reference?.imageId ? "仅参考画风，按它的线条、色块和材质重画底图"
+      const role = styleOnly || ref.imageId === reference?.imageId ? "仅参考画风，按它的线条、色块和材质重画底图"
         : "仅参考" + (earlier.find(p=>p.imageId===ref.imageId)?.use ?? "画风和色调");
       return `图 ${index+2}（#${ref.imageId}）${role}，保留底图的场景。`;
     }),

@@ -1,10 +1,14 @@
 import { legnextReferenceImage } from "./legnextReferenceImage";
 import { withDeadline } from "./providerDeadline";
-import { downloadLegnextImage, isLegnextImageUrl } from "./legnextImageDownload";
+import { downloadLegnextImage, isLegnextImageUrl, LegnextImageGone } from "./legnextImageDownload";
+import { bookDelivery, savedBookDelivery, saveBookDelivery } from "./legnextBookDelivery";
 import { createHash } from "node:crypto";
+import { stat } from "node:fs/promises";
+import path from "node:path";
 import sharp from "sharp";
+import { IMAGE_RECEIPT_CANDIDATES_PENDING, IMAGE_RECEIPT_DOWNLOAD_PENDING, IMAGE_RECEIPT_LOOKUP_UNAVAILABLE, IMAGE_RECEIPT_NOT_FOUND } from "../../shared/imageOrderAdmission";
 import { assertComputeRequestAccess } from "./computeRequestAccess";
-import { storeImageBytes, type ImageGenResult } from "./imageGen";
+import { localImageDir, storeImageBytes, type ImageGenResult } from "./imageGen";
 import { hasMjReceiptField, providerErrorFromBody, shortProviderReason } from "./providerError";
 import {
   buildLegnextDiffusionRequest,
@@ -19,7 +23,7 @@ import {
   parseLegnextSubmit,
 } from "./render/adapters/legnextDiffusion";
 export { legnextPrompt } from "./render/adapters/legnextDiffusion";
-const pending = (id: string): ImageGenResult => ({ status: "error", errorCode: "timeout_pending", providerTaskId: id, message: "图片任务已受理，请稍后恢复同一任务，不会重复购买。" });
+const pending = (id: string, message = "图片任务已受理，请稍后恢复同一任务，不会重复购买。"): ImageGenResult => ({ status: "error", errorCode: "timeout_pending", providerTaskId: id, message });
 export const isLegnextReceipt = (id: string) => id.startsWith(PREFIX);
 
 async function downloadPng(url: URL) {
@@ -48,14 +52,52 @@ function upstreamTimeout(task: {error?:{message?:string;raw_message?:string};met
   if (reason) return `MJ 上游${reason}。${task.meta?.usage?.consume === 0 ? "供应商回执记录消耗 0 点。" : "供应商消耗待核对。"}`;
 }
 
-export async function resumeLegnextImage(id: string, editMode?: "retexture"): Promise<ImageGenResult> {
+async function localBookCandidate(key: string, index: number) {
+  const name = `legnext-${key}-${index}.png`;
+  try {
+    const file = path.join(localImageDir(), name);
+    const info = await stat(file);
+    if (!info.isFile() || !info.size || info.size > 25 * 1024 * 1024) return;
+    const image = sharp(file, { limitInputPixels: 64 * 1024 * 1024, failOn: "warning" });
+    if ((await image.metadata()).format !== "png") return;
+    // A header can survive an interrupted write. Decode before attaching it to a book.
+    await image.resize(1, 1, { fit: "fill" }).raw().toBuffer();
+    return { imageUrl: `/api/images/${name}`, imageKey: `generated/${name}`, candidateIndex: index };
+  } catch { return undefined; }
+}
+
+export async function resumeLegnextImage(id: string, mode?: "retexture" | "book-diffusion"): Promise<ImageGenResult> {
   const jobId = id.slice(PREFIX.length);
   if (!isLegnextReceipt(id) || !/^[a-f0-9-]{36}$/i.test(jobId)) return { status: "error", message: "图片任务标识无效" };
+  const editMode = mode === "retexture" ? mode : undefined;
+  const key = createHash("sha256").update(jobId).digest("hex");
   try {
-    const task = await withDeadline(fetch(`${BASE}/v1/job/${jobId}`, { redirect: "error", signal: AbortSignal.timeout(15_000) })
-      .then(response => response.ok ? response.json() : null), 15_000, "job lookup timed out");
-    if (!task) return pending(id);
-    const job = parseLegnextJob(task, editMode);
+    const lookup = await withDeadline(fetch(`${BASE}/v1/job/${jobId}`, { redirect: "error", signal: AbortSignal.timeout(15_000) })
+      .then(async response => ({ response, task: await response.json() })), 15_000, "job lookup timed out").catch(() => undefined);
+    const task = lookup?.task;
+    const missing = lookup?.response.status === 404 && task?.code === 404 && task.message === "Task not found";
+    const readable = lookup?.response.ok && task;
+    let job = parseLegnextJob(readable ? task : null, editMode);
+    let local: Awaited<ReturnType<typeof localBookCandidate>>[] = [];
+    if (mode === "book-diffusion" && job.kind !== "failed") {
+      const delivery = job.kind === "completed" && bookDelivery(job.imageUrls, Boolean(job.grid));
+      const saved = await savedBookDelivery(key);
+      if (delivery && JSON.stringify(delivery) !== JSON.stringify(saved)) {
+        // Even if the journal disk is unavailable, still try to retrieve the original pixels.
+        await saveBookDelivery(key, delivery).catch(() => undefined);
+      } else if (!delivery && saved) {
+        job = { kind:"completed", imageUrls:saved.urls, ...(saved.grid && {grid:true}) };
+      }
+      if (job.kind === "completed" || !readable) {
+        local = await Promise.all([0, 1, 2, 3].map(index => localBookCandidate(key, index)));
+        const candidates = local.filter(file => file !== undefined);
+        if (candidates.length === 4 || (missing && !saved && candidates.length)) {
+          return { status:"ok", ...candidates[0], candidates, providerTaskId:id };
+        }
+        if (!readable && !saved) return { ...pending(id, missing ? IMAGE_RECEIPT_NOT_FOUND : IMAGE_RECEIPT_LOOKUP_UNAVAILABLE), partialCandidates:candidates };
+      }
+    }
+    if (!readable && job.kind !== "completed") return pending(id, IMAGE_RECEIPT_LOOKUP_UNAVAILABLE);
     if (job.kind === "failed") {
       const providerError = job.providerError;
       const timeout = upstreamTimeout(task);
@@ -73,7 +115,7 @@ export async function resumeLegnextImage(id: string, editMode?: "retexture"): Pr
     }
     if (job.kind === "pending") return pending(id);
     const urls = job.imageUrls;
-    if (editMode === "retexture" ? urls.length < 1 || urls.length > 4 : urls.length !== 4 && !job.grid) return pending(id);
+    if (editMode === "retexture" ? urls.length < 1 || urls.length > 4 : urls.length !== 4 && !job.grid) return pending(id, IMAGE_RECEIPT_CANDIDATES_PENDING);
     // Validate the entire batch before downloading. Four independent candidates
     // can arrive together; waiting for each CDN transfer added four latencies.
     const imageUrls = urls.map(value => {
@@ -81,19 +123,40 @@ export async function resumeLegnextImage(id: string, editMode?: "retexture"): Pr
       if (!isLegnextImageUrl(url)) throw new Error("Unexpected image host");
       return url;
     });
-    const key = createHash("sha256").update(jobId).digest("hex");
-    const sources = job.grid ? await splitLegnextGrid(imageUrls[0]!) : imageUrls;
+    let sources: URL[] | Buffer[] = imageUrls;
+    if (job.grid) {
+      try { sources = await splitLegnextGrid(imageUrls[0]!); }
+      catch (error) {
+        const cached = local.filter(file => file !== undefined);
+        if (missing && error instanceof LegnextImageGone) {
+          return cached.length ? {status:"ok", ...cached[0], candidates:cached, providerTaskId:id} : pending(id,IMAGE_RECEIPT_NOT_FOUND);
+        }
+        return {...pending(id, IMAGE_RECEIPT_DOWNLOAD_PENDING), ...(cached.length && {partialCandidates:cached})};
+      }
+    }
     const outputs = await Promise.allSettled(sources.map(async (source, index) => {
+      const existing = local[index];
+      if (existing) return existing;
       const bytes = source instanceof URL ? await downloadPng(source) : source;
+      if (mode === "book-diffusion" && source instanceof URL) {
+        await sharp(bytes, {limitInputPixels:64 * 1024 * 1024, failOn:"warning"}).resize(1,1,{fit:"fill"}).raw().toBuffer();
+      }
       const saved = await storeImageBytes(bytes, "image/png", { storageKey: `generated/legnext-${key}-${index}.png` });
       if (!saved.imageUrl) throw new Error("Image not saved");
-      return { imageUrl: saved.imageUrl, imageKey: saved.imageKey };
+      return { imageUrl: saved.imageUrl, imageKey: saved.imageKey, ...(mode === "book-diffusion" && {candidateIndex:index}) };
     }));
     // Drain every transfer before releasing the task lease, including failures.
-    if (outputs.some(output => output.status === "rejected")) return pending(id);
     const candidates = outputs.flatMap(output => output.status === "fulfilled" ? [output.value] : []);
+    const failures = outputs.filter(output => output.status === "rejected");
+    if (failures.length) {
+      if (missing && failures.every(output=>output.reason instanceof LegnextImageGone)) {
+        return candidates.length ? {status:"ok", ...candidates[0], candidates, providerTaskId:id} : pending(id,IMAGE_RECEIPT_NOT_FOUND);
+      }
+      return { ...pending(id, IMAGE_RECEIPT_DOWNLOAD_PENDING),
+        ...(mode === "book-diffusion" && candidates.length > 0 && {partialCandidates:candidates}) };
+    }
     return { status: "ok", ...candidates[0], candidates, providerTaskId: id };
-  } catch { return pending(id); } // No raw errors containing capability URLs or credentials.
+  } catch { return pending(id, IMAGE_RECEIPT_LOOKUP_UNAVAILABLE); } // No raw errors containing capability URLs or credentials.
 }
 
 export const LEGNEXT_RETEXTURE_MAX_PROMPT_CHARS = 1000;
@@ -109,7 +172,7 @@ export function isPlainAsciiPrompt(text: string) {
 }
 
 /** `inlinePoll: false` returns right after the receipt is durable; the image task worker fetches the result. */
-export type LegnextOptions = { verifiedReferenceUrls?: readonly string[]; editMode?: "retexture"; inlinePoll?: boolean; aspectRatio?: string; referenceImageUrl?: string; referenceContextImageUrls?: string[]; characterRef?: string; styleRef?: string; additionalStyleRefs?: string[]; characterWeight?: number; imageWeight?: number; submitTimeoutMs?: number };
+export type LegnextOptions = { verifiedReferenceUrls?: readonly string[]; editMode?: "retexture"; inlinePoll?: boolean; aspectRatio?: string; referenceImageUrl?: string; referenceContextImageUrls?: string[]; characterRef?: string; styleRef?: string; additionalStyleRefs?: string[]; characterWeight?: number; styleWeight?: number; imageWeight?: number; submitTimeoutMs?: number };
 const DEFAULT_SUBMIT_TIMEOUT_MS = 45_000;
 
 async function prepareReferences(options: LegnextOptions, submitTimeoutMs: number) {
@@ -132,6 +195,7 @@ export async function prepareMjDiffusionPrompt(text: string, options: LegnextOpt
       aspectRatio: legnextAspectRatio(options.aspectRatio),
       referenceUrls: [...new Set(refs)].map(source => uploaded.get(source)!),
       imageWeight: options.imageWeight,
+      styleWeight: options.styleWeight,
       characterRefUrl: options.characterRef ? uploaded.get(options.characterRef) : undefined,
       characterWeight: options.characterWeight,
       styleRefUrl: options.styleRef ? uploaded.get(options.styleRef) : undefined,

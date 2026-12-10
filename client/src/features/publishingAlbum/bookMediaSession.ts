@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { chatImageRefsStore } from "@/features/storyAgent/chatImageRefsStore";
+import { chatImageRefsStore, notifyBookDraftImage } from "@/features/storyAgent/chatImageRefsStore";
 import type { ChatImageRef } from "@/features/storyAgent/chatImageRefs";
 
 export function focusBookPictureChat(storyId: number) {
@@ -17,6 +17,7 @@ export function referenceBookPictureForEdit(storyId: number, image: ChatImageRef
   basket.promote(image.imageId);
   useBookMediaSession.getState().setSession(null);
   focusBookPictureChat(storyId);
+  notifyBookDraftImage(storyId,image,true);
 }
 export type BookMediaSession = {
   key: string;

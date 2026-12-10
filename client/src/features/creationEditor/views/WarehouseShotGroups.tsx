@@ -129,6 +129,7 @@ export function WarehouseShotGroups({
   groupId,
   renderImage,
   onSelectVideo,
+  renderVideoAction,
   loading,
   error,
   leading,
@@ -143,6 +144,7 @@ export function WarehouseShotGroups({
     name: string
   ) => ReactNode;
   onSelectVideo: (id: number, sourceTimeSec?: number) => void;
+  renderVideoAction?: (id: number) => ReactNode;
   loading: boolean;
   error: unknown;
   leading?: ReactNode;
@@ -190,7 +192,7 @@ export function WarehouseShotGroups({
             >
               {item.kind === "image" ? renderImage(item, group, name) : item.kind === "asset" ? <WarehouseAssetCard item={item} name={name} storyId={storyId} /> : item.kind === "video" ? (
                 <WarehouseVideoThumbnail url={item.url} ready={item.ready} state={item.renderState} durationSec={item.durationSec} aspectRatio={item.aspectRatio}
-                  label={`${ui("编辑视频 / Edit video")} · ${name}`} onSelect={time => onSelectVideo(item.id, time)} />
+                  label={`${ui("编辑视频 / Edit video")} · ${name}`} onSelect={time => onSelectVideo(item.id, time)} onReferenceVideo={() => onSelectVideo(item.id)} />
               ) : (
                 <div className="flex h-[84px] flex-col items-center justify-center gap-1 bg-muted/30">
                   <Music2 className="size-5 text-muted-foreground" />
@@ -220,6 +222,7 @@ export function WarehouseShotGroups({
                   {name}
                 </p>
               ) : null}
+              {item.kind === "video" && renderVideoAction?.(item.id)}
             </article>
           );
         })}

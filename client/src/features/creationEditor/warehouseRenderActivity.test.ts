@@ -1,10 +1,20 @@
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import { mergeImageAttempts, renderJobFromMutation, renderJobResult, restoreRenderJobs, watchWarehouseRenders, type WarehouseRenderJob } from "./warehouseRenderActivity";
+import { mergeImageAttempts, renderJobFromMutation, renderJobResult, restoreRenderJobs, warehouseReceiptAction, watchWarehouseRenders, type WarehouseRenderJob } from "./warehouseRenderActivity";
 
 const job: WarehouseRenderJob = { id: "r1", storyId: 7, shotId: "shot-a", kind: "image", state: "rendering", startedAt: 1000 };
 
 describe("warehouse render receipts", () => {
+  it("reads legacy photo receipts by origin and discards a stale retry when its status becomes unknown", () => {
+    const offer={rootId:"root",failedId:"last",version:4,shotNo:3,brief:"茶桌",adjustments:[]};
+    expect(warehouseReceiptAction({...job,state:"failed",compositionId:"v1"})).toEqual({kind:"retry-composition",id:"v1"});
+    expect(warehouseReceiptAction({...job,state:"failed",archivedPreviewRetry:offer})).toEqual({kind:"retry-archived",offer});
+    expect(warehouseReceiptAction({...job,state:"unknown",archivedPreviewRetry:offer,receiptAction:{kind:"retry-archived",offer}}))
+      .toEqual({kind:"check-archived",requestId:"last"});
+    expect(warehouseReceiptAction({...job,state:"failed",compositionId:"v1",receiptAction:{kind:"check-composition",id:"v2"}}))
+      .toEqual({kind:"check-composition",id:"v2"});
+    expect(warehouseReceiptAction({...job,state:"failed"})).toBeUndefined();
+  });
   it("restores a confirmed failure after refresh and replaces the old card throughout a retry", () => {
     const offer = {storyId:7,stableShotId:"shot-a",planMessageId:"plan",imageId:12,copy:1,failedId:"old",nextId:"new",unitCny:1.43};
     const failed = {storyId:7,shotId:"shot-a",requestId:"old",requestIds:["old"],status:"failed" as const,

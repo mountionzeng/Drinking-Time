@@ -207,6 +207,8 @@ export default function DailyLetterWelcome({
   );
   const dialogRef = useRef<HTMLElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  /** The letter must not swallow a click on the app's top bar. */
+  const [topInset, setTopInset] = useState(0);
   const rereadActionIdRef = useRef<string | null>(null);
   const versionContextQuery =
     trpc.emotionAnalysis.dailyLetterVersionContext.useQuery(
@@ -380,6 +382,27 @@ export default function DailyLetterWelcome({
     setEditingMessage(false);
     onRequestClose?.();
   }, [onRequestClose, profileDate, publicLetter.date, userId]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const bar = document.querySelector<HTMLElement>(".app-topbar");
+    if (!bar) return;
+    const measure = () =>
+      setTopInset(Math.round(bar.getBoundingClientRect().height));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    // Closing on pointerdown lets the same click reach the bar's own button.
+    const onPointerDown = (event: Event) => {
+      if (event.target instanceof Node && bar.contains(event.target))
+        closeLetter();
+    };
+    bar.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      observer.disconnect();
+      bar.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [closeLetter, visible]);
 
   useEffect(() => {
     if (!visible) return;
@@ -733,10 +756,14 @@ export default function DailyLetterWelcome({
 
   return (
     <div
-      className={`${visualTheme === "shiguang" ? "daily-letter-backdrop" : ""} fixed inset-0 z-[100] overflow-y-auto bg-background/95 px-4 py-6`}
+      className={`${visualTheme === "shiguang" ? "daily-letter-backdrop" : ""} fixed inset-x-0 bottom-0 z-[100] overflow-y-auto bg-background/95 px-4 py-6`}
+      style={{ top: topInset }}
       role="dialog"
       aria-modal="true"
       aria-label={_ui("你的每日回信")}
+      onClick={event => {
+        if (event.target === event.currentTarget) closeLetter();
+      }}
     >
       <section
         ref={dialogRef}

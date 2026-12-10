@@ -9,7 +9,7 @@ type PictureRow = RouterOutputs["chapters"]["shotPictures"][number];
 type Shot = ReturnType<typeof readBookShotChapter>["shots"][number];
 
 export type BookWarehouseGroup = WarehouseShotGroup & {
-  live?: Pick<PictureRow, "chapterId" | "plan">;
+  live?: Pick<PictureRow, "chapterId" | "moduleId" | "plan">;
 };
 
 export function bookRenderSlot(group: BookWarehouseGroup, target?: {chapterId:number; moduleId:string}) {

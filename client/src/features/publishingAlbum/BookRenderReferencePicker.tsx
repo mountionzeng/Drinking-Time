@@ -5,24 +5,25 @@ import { bookReferenceIntent, type BookReferenceSource, type BookRenderReference
 
 type Scope = { storyId: number; chapterId: number; moduleId: string };
 type Role = BookRenderReference["use"];
-export function useBookRenderReference(scope: Scope, enabled: boolean, instruction: string, relatedShot?: number, filmImageId?: number | null) {
+export function useBookRenderReference(scope: Scope, enabled: boolean, instruction: string, relatedShot?: number, filmImageId?: number | null, prior?:BookRenderReference) {
   const hint = bookReferenceIntent(instruction);
   const [manual, setManual] = useState<string | null>(null);
   const [id, setId] = useState("");
   const [role, setRole] = useState<Role>();
-  const value = manual ?? String(hint?.source ?? relatedShot ?? "none");
+  const inherited = manual === null && !hint ? prior : undefined;
+  const value = manual ?? String(hint?.source ?? inherited?.source ?? relatedShot ?? "none");
   const source: BookReferenceSource | undefined = value === "above" || value === "previous" ? value :
     /^\d{1,4}$/.test(value) && Number(value) > 0 ? Number(value) : undefined;
-  const use = role ?? hint?.use ?? (manual === null && relatedShot && filmImageId ? "scene" : "continuity");
+  const use = role ?? hint?.use ?? inherited?.use ?? (manual === null && relatedShot && filmImageId ? "scene" : "continuity");
   const query = trpc.storyAgent.bookModuleReferenceImages.useQuery({ ...scope, source: source ?? "above" },
     { enabled: enabled && source !== undefined, retry: false, refetchOnMount: "always" });
   const choices = enabled && source !== undefined ? query.data ?? [] : [];
   const selected = choices.find(c => c.fingerprint === id) ??
-    (choices.length === 1 && choices[0].kind !== "candidate" ? choices[0] : undefined);
+    (inherited ? choices.find(c => c.imageId === inherited.imageId) : choices.length === 1 && choices[0].kind !== "candidate" ? choices[0] : undefined);
   const pending = enabled && source !== undefined && query.isFetching;
   const sameScene = source === relatedShot && relatedShot !== undefined;
   const requiresImage = /(?:参考图|参考照片|(?:镜头?|上方|上面)的?(?:底图|原图|图片|照片|图像|图))/u.test(instruction);
-  const automatic = manual === null && sameScene && (!hint || (hint.use === "continuity" && !requiresImage));
+  const automatic = !inherited && manual === null && sameScene && (!hint || (hint.use === "continuity" && !requiresImage));
   const reference: BookRenderReference | undefined = enabled && source !== undefined && selected &&
     (!automatic || Boolean(id || role)) ? {
       source, imageId: selected.imageId, fingerprint: selected.fingerprint, use, sendThumbnail: false,

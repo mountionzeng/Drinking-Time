@@ -1,9 +1,8 @@
 import { useEffect, useRef } from "react";
 import { useUiLanguage } from "@/features/uiLanguage/UiLanguage";
 
-export function isWarehouseConnectionError(error: {message?: string} | null | undefined) {
-  return /Failed to fetch|Load failed|NetworkError|network.*(?:failed|error)|ECONNREFUSED/i.test(error?.message ?? "");
-}
+import { isConnectionError } from "@/lib/isConnectionError";
+export { isConnectionError as isWarehouseConnectionError };
 
 /** Retry reads only while the warehouse is mounted; never resubmit media operations. */
 export function WarehouseConnectionStatus({error, retry}: {
@@ -13,7 +12,7 @@ export function WarehouseConnectionStatus({error, retry}: {
   const {language} = useUiLanguage();
   const latestRetry = useRef(retry);
   latestRetry.current = retry;
-  const disconnected = isWarehouseConnectionError(error);
+  const disconnected = isConnectionError(error);
   useEffect(() => {
     if (!disconnected) return;
     const timer = window.setInterval(() => latestRetry.current(), 10000);

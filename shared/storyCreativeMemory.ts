@@ -1,4 +1,5 @@
-import { bookRoundRatio, isBookImageRatio } from "./bookImageFrame";
+import { bookImageRatioRequest, bookRoundRatio, isBookImageRatio } from "./bookImageFrame";
+import { creativeInstructionClauses } from "./creativeInstructions";
 
 /**
  * 从本故事对话里抽出对后续创作有用的决定，并让下一镜默认继承，
@@ -117,14 +118,28 @@ function pushDecision(
 
 function decisionsFromUserText(
   text: string,
+  shotNo?: number,
+  scope: "history" | "round" = "history"
+): CreativeDecision[] {
+  const clauses = creativeInstructionClauses(text, scope);
+  return clauses.flatMap((clause, index) => {
+    // Preserve an immediately following pose as part of an explicit character description.
+    const pose = clauses[index + 1];
+    if (pose && text.includes(clause + "，" + pose) && /^(?:站在|坐在|身穿|穿着|手持|正在)/u.test(pose) &&
+        /(?:人物|主角|角色)(?:设定)?(?:改成|换成|定为|是)/u.test(clause))
+      clause += "，" + pose;
+    return decisionsFromClause(clause, shotNo);
+  });
+}
+
+function decisionsFromClause(
+  text: string,
   shotNo?: number
 ): CreativeDecision[] {
   const decisions: CreativeDecision[] = [];
-  const canvasRatio = bookRoundRatio(text);
-  const aspectSquare = canvasRatio === "1:1" || /(?:改|裁|调|设|用|做|恢复)[^。！？]{0,8}(?:正方形|方形)|1\s*[:：]\s*1\b/.test(text);
-  const aspectPortrait = canvasRatio === "9:16" || /9\s*[:：]\s*16\b/.test(text);
-  const aspectLandscape = canvasRatio === "16:9" || /16\s*[:：]\s*9\b/.test(text);
-  if (aspectSquare)
+  const subject = text.replace(/^(?:(?:第\s*\d+\s*镜(?:头)?|这(?:一)?镜|本镜|全片|全书|之后|后续|以后|接下来|从现在起|我希望|我想|请|把|将|只|这次)\s*)+/u, "");
+  const canvasRatio = bookImageRatioRequest(text)?.ratio ?? bookImageRatioRequest(subject)?.ratio;
+  if (canvasRatio === "1:1")
     pushDecision(decisions, {
       kind: "aspectRatio",
       value: "1:1",
@@ -132,7 +147,7 @@ function decisionsFromUserText(
       shotNo,
       sourceText: text,
     });
-  else if (aspectPortrait)
+  else if (canvasRatio === "9:16")
     pushDecision(decisions, {
       kind: "aspectRatio",
       value: "9:16",
@@ -140,7 +155,7 @@ function decisionsFromUserText(
       shotNo,
       sourceText: text,
     });
-  else if (aspectLandscape)
+  else if (canvasRatio === "16:9")
     pushDecision(decisions, {
       kind: "aspectRatio",
       value: "16:9",
@@ -169,7 +184,7 @@ function decisionsFromUserText(
   const time = text.match(
     /(?:时间(?:是|改成|改成了)?|希望时间是)?[「“"]?(清晨|黎明|早晨|早上|黄昏|傍晚|夜晚|夜里|正午|下午)[」”"]?/
   );
-  if (time?.[1] && (/时间|画面|构图|镜|希望|改成|改为|设定|沿用|保持/u.test(text) || text === time[1]))
+  if (time?.[1] && (/时间(?:是|为|改|定|用)|想要|希望|改成|改为|设定|沿用|保持|^要/u.test(text) || text === time[1]))
     pushDecision(decisions, {
       kind: "timeOfDay",
       value: time[1],
@@ -179,13 +194,13 @@ function decisionsFromUserText(
 
   const lightingChange = clauseAfter(
     text,
-    /(?:光线|灯光|照明)(?:改成|换成|调成|用)[：:\s]*([^。！？，,\n]{2,40})/
+    /(?:光线|灯光|照明)(?:改成|换成|调成|用|定为|确定为)[：:\s]*([^。！？，,\n]{1,40})/
   );
   const lightingPhrase = text.match(
-    /((?:沿用|保持|用)?[^。！？，,\n]{0,16}(?:暖金色|暖色|金色|冷色|冷调)?(?:光线|灯光))/
+    /((?:沿用|保持|采用|使用|用|改成|换成)[^。！？，,\n]{1,30}(?:光线|灯光))/
   )?.[1];
   const lighting =
-    lightingChange ||
+    lightingChange || text.match(/(?:光线|灯光|照明)(?:再|稍微)?((?:调亮|调暗|提亮|压暗)(?:一点|一些)?)/u)?.[1] ||
     (lightingPhrase && !/报价|算力/.test(lightingPhrase) ? lightingPhrase.trim() : "");
   if (lighting)
     pushDecision(decisions, {
@@ -195,7 +210,7 @@ function decisionsFromUserText(
       sourceText: text,
     });
 
-  const character = clauseAfter(text, /(?:人物|主角|角色)(?:设定)?(?:改成|换成|确定为|确认是|定为|是|不是[^。！？]{1,35}而是)[：:，,\s]*([^。！？\n]+)/);
+  const character = clauseAfter(subject, /^(?:人物|主角|角色)(?:设定)?(?:改成|换成|确定为|确认是|定为|是|不是[^。！？]{1,35}而是)[：:，,\s]*([^。！？\n]+)/);
   if (character)
     pushDecision(decisions, {
       kind: "character",
@@ -215,8 +230,8 @@ function decisionsFromUserText(
     }
   } else {
     const style = clauseAfter(
-      text,
-      /(?:画风参考|画风)(?:改成|换成|确定为|定为|用|是)[：:\s]*([^。！？，,\n]{2,40})/
+      subject,
+      /^(?:画风参考|画风|美术风格)(?:改成|换成|确定为|定为|用|是)[：:\s]*([^。！？，,\n]{2,40})/
     );
     if (style)
       pushDecision(decisions, {
@@ -229,24 +244,22 @@ function decisionsFromUserText(
   return decisions;
 }
 
-function artStyleFromBody(body: Record<string, unknown>): CreativeDecision[] {
-  const direction = fields(body.artDirection);
-  const locked = [fields(direction.recipe), ...rows(direction.recipeVersions)]
-    .filter(recipe => fields(recipe.system).confirmedAt)
-    .sort((a, b) => Number(b.version) - Number(a.version))[0];
-  const recipe = locked ?? fields(direction.recipe);
+function recipeDecisions(recipe: Record<string, unknown>): CreativeDecision[] {
+  const decisions: CreativeDecision[] = [];
   const system = fields(recipe.system);
+  const ratio = system.aspectRatio ?? recipe.aspectRatio;
+  if (isBookImageRatio(ratio))
+    pushDecision(decisions, { kind: "aspectRatio", value: ratio, sourceText: ratio });
   const name = textOf(system.name) || (Array.isArray(recipe.style) ? textOf(recipe.style[0]) : "");
   const intent = textOf(system.intent);
-  if (!name || (system.name && !system.confirmedAt && direction.phase !== "locked")) return [];
-  return [
-    {
+  if (name)
+    pushDecision(decisions, {
       kind: "artStyle",
       value: name,
       label: `画风 · ${name}`,
       sourceText: intent || name,
-    },
-  ];
+    });
+  return decisions;
 }
 
 export function extractCreativeDecisions(input: {
@@ -255,18 +268,16 @@ export function extractCreativeDecisions(input: {
 }): CreativeDecision[] {
   const body = fields(input.body);
   const decisions: CreativeDecision[] = [];
-  const artStyle = artStyleFromBody(body);
   const direction = fields(body.artDirection);
   const recipe = [fields(direction.recipe), ...rows(direction.recipeVersions)]
     .filter(recipe => fields(recipe.system).confirmedAt)
-    .sort((a, b) => Number(b.version) - Number(a.version))[0] ?? fields(direction.recipe);
+    .sort((a, b) => Number(b.version) - Number(a.version))[0] ?? (direction.phase === "locked" ? fields(direction.recipe) : {});
   const styleAt = Number(fields(recipe.system).confirmedAt ?? recipe.updatedAt ?? 0);
-  let addArtStyle = artStyle.length > 0;
-  if (addArtStyle && !styleAt) { decisions.push(...artStyle); addArtStyle = false; }
-  const recipeRatio = fields(recipe.system).aspectRatio ?? recipe.aspectRatio;
-  if (isBookImageRatio(recipeRatio))
-    pushDecision(decisions, { kind: "aspectRatio", value: recipeRatio, sourceText: recipeRatio });
+  const savedRecipe = recipeDecisions(recipe);
+  let pendingRecipe = savedRecipe.length > 0 && styleAt > 0;
+  if (!pendingRecipe) decisions.push(...savedRecipe);
   const characters = rows(body.characters).flatMap(character => {
+    if (character.bookArchived) return [];
     const name = textOf(character.name);
     const description = textOf(character.description || character.oneLiner);
     const role = textOf(character.role);
@@ -300,7 +311,7 @@ export function extractCreativeDecisions(input: {
     if (isNonCreativeUserTurn(text)) continue;
     const stamp = turn.timestamp ?? turn.createdAt;
     const at = typeof stamp === "number" ? stamp : Date.parse(String(stamp));
-    if (addArtStyle && at > styleAt) { decisions.push(...artStyle); addArtStyle = false; }
+    if (pendingRecipe && at > styleAt) { decisions.push(...savedRecipe); pendingRecipe = false; }
     if (pendingCast && at > confirmedCastAt) { addCharacters(); pendingCast = false; }
     if (mentioned) activeShot = mentioned;
     const shotNo = /(?:全片|整部|后续(?:镜头)?|所有镜头|默认)/u.test(text) ? undefined : mentioned ?? activeShot;
@@ -308,13 +319,13 @@ export function extractCreativeDecisions(input: {
       if (
         decision.kind === "artStyle" &&
         decision.value === "保留独立的全片画风参考" &&
-        (artStyle.length > 0 || decisions.some(item => item.kind === "artStyle"))
+        (savedRecipe.some(item => item.kind === "artStyle") || decisions.some(item => item.kind === "artStyle"))
       )
         continue;
       decisions.push(decision);
     }
   }
-  if (addArtStyle) decisions.push(...artStyle);
+  if (pendingRecipe) decisions.push(...savedRecipe);
   if (pendingCast) addCharacters();
   const ratio = fields(body.bookImageFrames).default;
   if (isBookImageRatio(ratio))
@@ -383,9 +394,10 @@ export function imageCreativeDecisions(
   shot?: ShotMemoryRef,
   instruction?: string
 ) {
-  const local = shot ? inheritedDecisionsForShot(decisions.filter(decision => sameShot(decision, shot)), shot) : [];
-  const round = instruction ? decisionsFromUserText(instruction, shot?.shotNo ?? undefined) : [];
-  return filmInheritedDecisions([...filmInheritedDecisions(decisions), ...local, ...round]);
+  const inherited = shot ? inheritedDecisionsForShot(decisions, shot) : filmInheritedDecisions(decisions);
+  const local = shot ? decisions.filter(decision => sameShot(decision, shot)) : [];
+  const round = instruction ? decisionsFromUserText(instruction, shot?.shotNo ?? undefined, "round") : [];
+  return filmInheritedDecisions([...inherited, ...local, ...round]);
 }
 
 /** Per-round canvas changes outrank the saved per-shot and film settings. */

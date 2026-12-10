@@ -57,7 +57,8 @@ import { useVisualObjectEditingSession } from "../useVisualObjectEditingSession"
 import { TimelineAudioPlayback } from "../TimelineAudioPlayback";
 import EditingStoryboardPanel from "./EditingStoryboardPanel";
 import { EditionStoryboardPanel, editionBoardTimeline } from "../../bookVideo/EditionStoryboardPanel";
-import type { EditionTimeline } from "../../bookVideo/editionTimeline";
+import { projectionFrameToStoryFrame, type EditionTimeline } from "../../bookVideo/editionTimeline";
+import { bookCutPosition, useBookCutSelection, type BookCutSelection } from "../../bookVideo/bookCutSelection";
 import {
   storyboardAudioTimelineTotalMs,
   type StoryboardAudioClip,
@@ -822,6 +823,7 @@ export function buildTimelineLanes(
 
 export default function EditingNleWorkspace({
   edition,
+  loadingBookPictures = false,
   presentation = "editing",
   suspended = false,
   videoEditorHandoffTarget = null,
@@ -832,6 +834,7 @@ export default function EditingNleWorkspace({
   onMusicRequestHandled,
 }: {
   edition?: EditionTimeline;
+  loadingBookPictures?: boolean;
   presentation?: "manuscript" | "editing";
   suspended?: boolean;
   videoEditorHandoffTarget?: VideoClipEditorTarget | null;
@@ -844,6 +847,8 @@ export default function EditingNleWorkspace({
 }) {
   const _ui = useDesktopUiText();
   const liveEditor = useCreationEditor();
+  const cutSelection = useBookCutSelection();
+  const appliedBookSelection = useRef<BookCutSelection | null>(null);
   const [editionShotNo, selectEditionShot] = useState<number | null>(null);
   const creationEditor = edition ? { ...liveEditor, ...edition, activeStoryId: null, materialState: null,
     selectedShotNo: editionShotNo, setSelectedShotNo: selectEditionShot, chatCutTimeline: null,
@@ -1224,6 +1229,7 @@ export default function EditingNleWorkspace({
     return () => window.removeEventListener("dt:chat-chip-seek", onChipSeek);
   }, [edition, timelineItems, shots, timings, playbackClock.seek, playbackClock.setPlaying]);
   const setPausedPreviewFrame = useStorySpine(state => state.setPausedPreviewFrame);
+  const setPausedFrameUnavailable = useStorySpine(state => state.setPausedFrameUnavailable);
   const pausedTimelineVersion = creationEditor.materialState?.timeline.version;
   const adoptPeerClip = useAdoptPeerClip();
   useEffect(() => {
@@ -1257,16 +1263,38 @@ export default function EditingNleWorkspace({
     playbackClock.seek, playbackClock.setPlaying, playbackClock.isPlaying, activeSelection, boardSelectedRange, timings, timelineVisualLayerState.hidden,
     timelineMedia.cues, timelineMedia.audioState, timelineMedia.selectAudioClip]);
   useEffect(() => {
-    setPausedPreviewFrame(!playbackClock.isPlaying && !videoEditorTarget && !imageEditorTarget && !timelineWritePending && activeStoryId && pausedTimelineVersion != null ? {
-      storyId: activeStoryId,
-      timelineVersion: pausedTimelineVersion,
-      timelineFrame: Math.max(0, Math.round(playbackClock.playheadMs * 30 / 1000)),
+    // 投影（分镜版/历史版本）本身没有故事绑定：用 liveEditor 的故事 id 与时间线版本，
+    // 并把投影播放头按 stableShotId 映射到故事时间线上的同一镜内偏移。
+    // 映射不到同一镜就不写——猜一个位置会把用户看不见的另一帧当成"这一帧"。
+    const pausedStoryId = edition ? liveEditor.activeStoryId : activeStoryId;
+    const pausedVersion = edition
+      ? liveEditor.materialState?.timeline.version ?? null
+      : pausedTimelineVersion;
+    const playedFrame = Math.max(0, Math.round(playbackClock.playheadMs * 30 / 1000));
+    const pausedFrameValue = edition
+      ? projectionFrameToStoryFrame({
+          projectionFrame: playedFrame,
+          projectionItems: edition.timelineItems,
+          storyItems: liveEditor.materialState?.timeline.items ?? [],
+        })
+      : playedFrame;
+    setPausedPreviewFrame(!playbackClock.isPlaying && !videoEditorTarget && !imageEditorTarget && !timelineWritePending && pausedStoryId && pausedVersion != null && pausedFrameValue != null ? {
+      storyId: pausedStoryId,
+      timelineVersion: pausedVersion,
+      timelineFrame: pausedFrameValue,
+      displaySeconds: playbackClock.playheadMs / 1000,
       hiddenVisualLayers: [...timelineVisualLayerState.hidden],
       width: chatCutTimeline?.width ?? 1024,
       height: chatCutTimeline?.height ?? 1024,
     } : null);
-    return () => setPausedPreviewFrame(null);
-  }, [setPausedPreviewFrame, activeStoryId, pausedTimelineVersion, videoEditorTarget, imageEditorTarget, timelineWritePending, playbackClock.isPlaying,
+    // 投影播放头映射不到同一镜时，明确说"无法对应"，不静默不显示、不猜帧。
+    setPausedFrameUnavailable(
+      edition && !playbackClock.isPlaying && pausedFrameValue == null
+        ? "这一帧无法对应到当前剪辑"
+        : null
+    );
+    return () => { setPausedPreviewFrame(null); setPausedFrameUnavailable(null); };
+  }, [setPausedPreviewFrame, setPausedFrameUnavailable, edition, liveEditor.activeStoryId, liveEditor.materialState, activeStoryId, pausedTimelineVersion, videoEditorTarget, imageEditorTarget, timelineWritePending, playbackClock.isPlaying,
     playbackClock.playheadMs, timelineVisualLayerState.hidden, chatCutTimeline?.width, chatCutTimeline?.height]);
   /** 时间尺上要画的位置锚点，按绝对帧排好。 */
   const timelineAnchors = useMemo(
@@ -1395,6 +1423,16 @@ export default function EditingNleWorkspace({
       setSelectedShotNo(selectedShot.shotNo);
     }
   }, [selectedShot, selectedShotNo, setSelectedShotNo]);
+  useEffect(() => {
+    const selection = cutSelection?.current;
+    if (suspended || presentation !== "editing" || videoEditorHandoffTarget || !selection || selection === appliedBookSelection.current) return;
+    if (selection.pictureBlockId && loadingBookPictures) return;
+    const target = bookCutPosition(selection, shots, timings);
+    if (!target) return;
+    appliedBookSelection.current = selection;
+    playbackClock.seek(target.ms);
+    setSelectedShotNo(target.shotNo);
+  }, [suspended, presentation, videoEditorHandoffTarget, cutSelection, loadingBookPictures, shots, timings, playbackClock.seek, setSelectedShotNo]);
 
   const selectShot = useCallback(
     (shotNo: number) => {

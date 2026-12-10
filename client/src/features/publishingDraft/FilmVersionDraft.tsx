@@ -17,7 +17,7 @@ import { writingModuleTexts } from "@shared/bookWritingStyle";
 import { readBookImage } from "@shared/bookImageBlock";
 import { readBookAudio } from "@shared/bookAudioBlock";
 
-import { openReading, selectedReading } from "./readingTrialSelection";
+import { openReading, selectedBookVersion, selectedReading } from "./readingTrialSelection";
 import { BookShotDocument, type BookShotEditTarget } from "../publishingAlbum/BookShotDocument";
 import type { MotionPicture } from "../publishingAlbum/bookMotionPictures";
 import { shotCueSourceKey } from "../publishingAlbum/savedShotCue";
@@ -129,14 +129,20 @@ export function FilmVersionDraft({ storyId, request, blocked, onDone, target = "
     void prepareQuote();
   }, [startOnOpen, query.data, blocked, preview]);
   async function generateQuoted(input: FilmQuote["input"]) {
+      const readingAtStart = selectedReading(origin.current.accountId, storyId);
       try {
         const next = await generate.mutateAsync(input);
         current(); setDraft(next);
-        if (next.status==="review" && (writingOnly || (trialBase && (selectedReading(origin.current.accountId,storyId)||"working")===trialBase))) openReading(origin.current.accountId,storyId,next.id);
       } finally {
         const latest = await query.refetch();
-        const status = latest.data?.state.conversions.find(row => row.id === input.id)?.status;
-        if (status && status !== "generating") pendingRequest.current = null;
+        const saved = latest.data?.state.conversions.find(row => row.id === input.id);
+        if (saved && saved.status !== "generating") pendingRequest.current = null;
+        if (saved?.status === "review" && saved.chapters && (writingOnly || trialBase) &&
+            !selectedBookVersion(origin.current.accountId, storyId) &&
+            selectedReading(origin.current.accountId, storyId) === readingAtStart) {
+          current();
+          openReading(origin.current.accountId,storyId,saved.id);
+        }
       }
   }
   function submitQuote() {
@@ -249,6 +255,8 @@ export function FilmVersionDraft({ storyId, request, blocked, onDone, target = "
         {ui(running ? "正在整理…" : preview?.chapters ? "按新想法重新生成" : target === "text" ? "生成文字" : "生成分镜")}</button>}
       {canReopen && !writingOnly && !trialBase && !readingId && <button type="button" className={button} onClick={()=>continueFilm()}>{ui("进入视频")}</button>}
       {preview?.status === "review" && preview.chapters && <>
+        {chatTurnId && (trialBase || writingOnly) && <button type="button" className={button} disabled={busy}
+          onClick={()=>openReading(origin.current.accountId,storyId,preview.id)}>{ui("在书稿中查看此版")}</button>}
         <button type="button" className={button} disabled={busy} onClick={() => editing ? void run(async () => { await saveEdits(); await query.refetch(); }) :
           setEditing({ id: preview.id, revision: preview.revision, values: preview.chapters!.map(c => writingModuleTexts(c.blocks.body, c.blocks.writingStyle)) })}>
           {ui(editing ? "保存预览修改" : "编辑文字")}</button>

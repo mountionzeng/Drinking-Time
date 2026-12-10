@@ -18,6 +18,7 @@ import { ManuscriptComparison } from "./ManuscriptComparison";
 import { VideoBookHistory } from "./VideoBookHistory";
 import { ShotManuscriptReader } from "./ShotManuscriptReader";
 import { BookShotDocument, type BookShotEditTarget } from "./BookShotDocument";
+import { BookStoryboardSequence } from "./BookStoryboardSequence";
 import { clearProductionQuestion, prepareBookShotPictureEvent, recordBookProductionTurn } from "./bookProductionChat";
 import { resolvePictureChat, type BookShotPictureTarget } from "./bookPictureChatCue";
 import { bookProductionChapters } from "@shared/bookShotFormat";
@@ -181,6 +182,7 @@ export function ChapterWorkspace({
   const currentKind = state.selectedKind ?? manuscriptKind ?? workflow.data?.preferredKind ?? "text";
   const snapshot = displayMode === "text" && versionId ? selectedVersion : undefined;
   const viewingSnapshot = displayMode === "text" && Boolean(versionId);
+  const sequencePages = snapshot?.chapters ?? (selectedTrial ? selectedTrial.chapters ?? [] : undefined);
   const currentSnapshot = snapshot && workflow.data?.state.current[snapshot.kind] === snapshot.id ? snapshot : undefined;
   const snapshotScope = JSON.stringify([props.accountId, props.storyId, versionId, reading]);
   const readingScope = useRef(snapshotScope);
@@ -644,14 +646,37 @@ export function ChapterWorkspace({
       const target = (event as CustomEvent<BookShotPictureTarget>).detail;
       if (!target || event.defaultPrevented || target.storyId !== props.storyId || target.accountId !== props.accountId) return;
       event.preventDefault();
-      clearProductionQuestion();
+      const reply = (message: string) => target.placement ? target.placement(message) : recordBookProductionTurn(props.storyId,target.action,message);
+      if (target.edition && (target.edition.version !== selectedVersionId || target.edition.reading !== reading)) {
+        reply("稿件已切换，请重新选择。");
+        return;
+      }
+      if (!target.placement) clearProductionQuestion();
       if (comparison || historyComparison || comparingReading || generatedOpen || busy || lock.current || newerVersion) {
-        recordBookProductionTurn(props.storyId,target.action,"请先完成当前保存或版本核对，再打开画面。");
+        reply("请先完成当前保存或版本核对，再打开画面。");
         return;
       }
       const chapters = snapshot ? snapshot.chapters : productionChapters.map(ch => ch.id===active?.id && writingDraft
         ? {...ch,blocks:{...ch.blocks,body:writingDraft.body,writingStyle:writingDraft.writingStyle}} : ch);
       const choice = resolvePictureChat(chapters,snapshotScope,target);
+      if (target.placement) {
+        if (!choice.moduleId || !choice.shotId || !choice.number || !choice.shotNo) {
+          reply(choice.reply ?? "未能定位到唯一图位，请重新选择。");
+          return;
+        }
+        const matches = snapshot ? savedPictureChapters?.filter(c =>
+          c.blocks.shotTextOrigin?.trialId === choice.originTrialId && c.blocks.writingStyle?.some(row => row.id === choice.moduleId)) :
+          productionChapters.filter(c => c.id === choice.chapterId);
+        if (matches?.length !== 1) { reply("稿件或图位已变化，请回到对应工作稿核对。"); return; }
+        const chapter = matches[0];
+        const local = !snapshot && chapter.id === active?.id ? writingDraft : null;
+        target.placement({ chapterId: chapter.id, shotId: choice.shotId, title:choice.title, pictureModuleId: choice.moduleId,
+          shotNo: choice.shotNo, number: choice.number, revision: local?.baseVersion ?? chapter.version, sourceKey:choice.sourceKey,
+          pendingDraft: !!local && (local.title !== chapter.title || local.body !== chapter.blocks.body ||
+            !sameWritingStyle(local.writingStyle,chapter.blocks.writingStyle) || !!local.changeNote?.trim()),
+          workingChapterId: snapshot ? undefined : active?.id });
+        return;
+      }
       if ("reply" in choice && choice.reply) {
         recordBookProductionTurn(props.storyId,target.action,choice.reply,choice.basis && choice.pick!==undefined
           ? id=>["book-draw",choice.basis,choice.pick,target.origin ?? id.slice("book-production:".length),crypto.randomUUID().slice(0,8)].join("|") : undefined);
@@ -817,6 +842,12 @@ export function ChapterWorkspace({
         {!viewingSnapshot && !selectedTrial && active && <span className="ml-2 text-xs tabular-nums text-muted-foreground">{_ui("章节草稿修订")} {active.version}</span>}
         {selectedTrial && <span className="ml-2 text-xs tabular-nums text-muted-foreground">{_ui("试稿修订")} {selectedTrial.revision}</span>}
         <BookCharacterInvite/>
+        {(viewingSnapshot ? snapshot?.kind === "storyboard" : selectedTrial || currentKind === "storyboard") &&
+          <BookStoryboardSequence storyId={props.storyId} accountId={props.accountId}
+            chapters={sequencePages ? bookProductionChapters(sequencePages.map((page, i) => ({ ...page, id: i + 1 }))) :
+              productionChapters.map(ch => ch.id === active?.id && writingDraft
+                ? { ...ch, blocks: { ...ch.blocks, body: writingDraft.body, writingStyle: writingDraft.writingStyle } } : ch)}
+            catalog={snapshot || selectedTrial ? undefined : pictureList.data}/>}
         {workflow.isError && <p role="alert">{_ui("稿件版本暂时无法读取。")}</p>}
         {viewingSnapshot && !snapshot && !workflow.isError && <p role="status">{_ui(workflow.isPending ? "正在读取所选版本…" : "这份稿件在当前故事中不可用，请选择其他版本。")}</p>}
         {(selectedTrial || snapshot) && <button type="button" className={button} onClick={() => setComparingReading(snapshot?.id ?? (selectedTrial ? selectedTrial.id : null))}>{_ui("打开对比")}</button>}

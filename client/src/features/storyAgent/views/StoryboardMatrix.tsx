@@ -1,9 +1,11 @@
 import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
 import { estimateStoryNarrationCostMinor } from "@shared/narrationCost";
+import { VideoShotSoundContext } from "@/features/bookVideo/shotSoundChat";
 import { formatComputeUnits } from "@shared/computeMoney";
 import { formatComputeQuote } from "@shared/computeMoney";
 import { GripVertical, Loader2, Volume2, Video } from "lucide-react";
 import {
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -27,7 +29,10 @@ export type StoryboardMatrixField =
   | "sound"
   | "transitionOut"
   | "promptDraft"
-  | "videoPrompt";
+  | "videoPrompt"
+  | "emotion"
+  | "beat"
+  | "shotType";
 
 export type StoryboardMatrixRow = {
   field: StoryboardMatrixField;
@@ -174,6 +179,7 @@ export function StoryboardVoiceCell({
 }) {
   const _ui = useDesktopUiText();
   const narrationValue = shot.dialogue?.trim() || "";
+  const prepareSound = useContext(VideoShotSoundContext);
   const soundValue = shot.sound ?? "";
   const [narrationText, setNarrationText] = useState(narrationValue);
   const [soundText, setSoundText] = useState(soundValue);
@@ -241,8 +247,16 @@ export function StoryboardVoiceCell({
       <div className="mt-1 flex min-h-8 flex-wrap items-center gap-1.5 border-t border-border/45 pt-1">
         <button
           type="button"
-          disabled={!onGenerate || !narrationText.trim() || generating}
-          onClick={() => void onGenerate?.(narrationText.trim())}
+          disabled={!prepareSound && (!onGenerate || !narrationText.trim() || generating)}
+          onClick={() =>
+            prepareSound
+              ? prepareSound(shot.shotNo, {
+                  narration: narrationText.trim(),
+                  sound: soundText.trim(),
+                })
+              : void onGenerate?.(narrationText.trim())
+          }
+          aria-label={prepareSound ? _ui("{0} 生成配乐和配音", [shotLabel]) : undefined}
           onPointerDown={event => event.stopPropagation()}
           className="inline-flex min-h-10 max-w-full flex-col items-center justify-center gap-0.5 rounded-sm border border-border bg-background px-1 py-1 text-[9px] font-semibold text-foreground transition hover:border-[var(--nayin-accent)]/45 hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--nayin-accent)]/35"
         >
@@ -252,9 +266,9 @@ export function StoryboardVoiceCell({
           ) : (
             <Volume2 className="h-3 w-3" />
           )}
-          {generating ? _ui("生成中…") : _ui("生成旁白")}
+          {prepareSound ? _ui("生成配乐和配音") : generating ? _ui("生成中…") : _ui("生成旁白")}
           </span>
-          {narrationText.trim() && (
+          {!prepareSound && narrationText.trim() && (
             <span className="whitespace-nowrap text-[8px] font-normal tabular-nums text-muted-foreground">
               {_ui("约")}{" "}
               {formatComputeUnits(
@@ -263,6 +277,18 @@ export function StoryboardVoiceCell({
             </span>
           )}
         </button>
+        {prepareSound && onGenerate && narrationText.trim() ? (
+          <button
+            type="button"
+            disabled={!editable || generating}
+            onClick={() => void onGenerate(narrationText.trim())}
+            onPointerDown={event => event.stopPropagation()}
+            className="whitespace-nowrap rounded-sm px-1 py-1 text-[9px] font-normal text-muted-foreground underline decoration-dotted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--nayin-accent)]/35"
+            aria-label={_ui("{0} 只生成旁白", [shotLabel])}
+          >
+            {_ui("只生成旁白")}
+          </button>
+        ) : null}
         {shot.voiceAudioUrl && !audioStale ? (
           <audio
             controls
@@ -398,7 +424,7 @@ export function StoryboardMatrixFieldCell({
   value?: string | null;
   row: StoryboardMatrixRow;
   shotLabel: string;
-  onEditSource?: () => void;
+  onEditSource?: (displayedText: string) => void;
   selected: boolean;
   dropTarget: boolean;
   editable: boolean;
@@ -475,7 +501,7 @@ export function StoryboardMatrixFieldCell({
         disabled={!editable}
         readOnly={Boolean(onEditSource)}
         onFocus={() => {
-          if (onEditSource) { onEditSource(); return; }
+          if (onEditSource) { onEditSource(draftValue); return; }
           setIsFocused(true);
           onFocus();
         }}

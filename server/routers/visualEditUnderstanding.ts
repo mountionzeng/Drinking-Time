@@ -2,6 +2,7 @@ import { eraseKeyframesInput, eraseKeyframeRegions } from "../services/eraseKeyf
 import { scanKeyframeRegions } from "../services/keyframeRegionScan";
 import { pictureRegionSchema } from "../../shared/chatPictureRegion";
 import { inspectChatPictureRegion } from "../services/chatPictureRegion";
+import { cleanChatPrint } from "../services/cleanChatPrint";
 import { inspectSourceFrame, frameReadingSummary } from "../services/sourceFrameReading";
 import { getStoryGeneratedImages } from "../repositories/images";
 import { TRPCError } from "@trpc/server";
@@ -10,6 +11,9 @@ import { protectedProcedure, router } from "../_core/trpc";
 import { quoteVisualEdit, inspectVisualEdit, manageVisualPreference, visualEditHistory } from "../services/visualEditUnderstanding";
 const owner = z.object({ storyId: z.number().int().positive(), stableShotId: z.string().min(1).max(96).optional() });
 export const visualEditUnderstandingRouter = router({
+  cleanPrint: protectedProcedure.input(z.object({
+    storyId:z.number().int().positive(), imageId:z.number().int().positive(), instruction:z.string().trim().min(1).max(500),
+  })).mutation(({ctx,input}) => cleanChatPrint({...input,userId:ctx.user.id})),
   eraseKeyframes: protectedProcedure.input(eraseKeyframesInput)
     .mutation(({ctx,input}) => eraseKeyframeRegions({...input, userId: ctx.user.id})),
   scanKeyframes: protectedProcedure.input(z.object({

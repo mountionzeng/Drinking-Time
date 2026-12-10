@@ -13,6 +13,7 @@ import {
   type CreationOwner,
 } from "../repositories/textSourceLineage";
 import { loadStoryPromptAggregate } from "./promptLineageStore";
+import { renderContextFromStory } from "../../shared/renderContextPack";
 import { listChapters } from "../repositories/chapters";
 import { updateStoryBodyIfRevision } from "../repositories/stories";
 import {
@@ -405,7 +406,15 @@ async function prepare(
   const draftId = creationRecord(linkedShot?.publishingVideo).draftShotId;
   const chapterId = typeof draftId === "string" ? /^book-shot-(\d+)-/.exec(draftId)?.[1] : undefined;
   const { previousShot, currentShot, nextShot } = storyVideoContext(body, s.shotId, Number(linkedShot?.shotNo));
+  // 同一份渲染前信息包，和图片/视频/音乐入口共用。
+  const { pack: renderPack } = renderContextFromStory({
+    body,
+    stableShotId: s.shotId,
+    shotNo: Number(linkedShot?.shotNo),
+    medium: "text",
+  });
   const context = JSON.stringify({
+    渲染前信息包: renderPack.text,
     作品情绪与声画试排建议: storyboardEmotionBrief(storyEmotion(body, { chapterId, shotId: s.shotId })),
     本镜和相邻镜的已存说明: { previousShot, currentShot, nextShot },
     作者对话原话与消息来源: draft.conversationIntent,

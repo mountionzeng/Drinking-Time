@@ -64,9 +64,10 @@ export function bookActionReceipt(storyId: number) {
 export function clearProductionQuestion(scope?: string) {
   if (scope === undefined || pending?.scope === scope) pending = undefined;
 }
-export function recordBookProductionTurn(storyId: number, action: string, prompt: string, replyId?: string | ((userId:string)=>string)) {
+export function recordBookProductionTurn(storyId: number, action: string, prompt: string, replyId?: string | ((userId:string)=>string), photoUrl?: string) {
   const user = message("user", action);
   const reply = message("assistant", prompt);
+  if (photoUrl) reply.photoUrl = photoUrl;
   if (replyId) reply.id = typeof replyId==="string" ? replyId : replyId(user.id);
   storySpineStore.getState().setMessages(rows => [...rows, user, reply]);
   record(storyId, user, reply);

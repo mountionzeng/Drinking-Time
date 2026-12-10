@@ -12,6 +12,8 @@ import { useUiText } from "@/features/uiLanguage/UiLanguage";
 import type { BookSourceCell, BookSourceFocus } from "./bookSourceField";
 import { prepareMountedBook } from "./bookPreparation";
 import { VideoEditionWorkspace } from "./VideoEditionWorkspace";
+import { BookCutSelectionContext, type BookCutSelection } from "./bookCutSelection";
+import { useBookVersionSelection, useReadingSelection, useVideoVersionSelection, useWorkingChapterId } from "../publishingDraft/readingTrialSelection";
 import { storySpineStore } from "@/features/storyAgent/spine/storySpine";
 import { toast } from "sonner";
 import { useCreationEditor } from "@/features/creationEditor/CreationEditorContext";
@@ -58,6 +60,11 @@ export function BookVideoWorkspaceProvider({
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const [viewingVideoSnapshot, setViewingVideoSnapshot] = useState(false);
   const [liveRequested, setLiveRequested] = useState(false);
+  const bookId = useBookVersionSelection(userId, storyId ?? 0);
+  const readingId = useReadingSelection(userId, storyId);
+  const videoId = useVideoVersionSelection(userId, storyId ?? 0);
+  const chapterId = useWorkingChapterId(storyId ?? 0);
+  const cutSelection = useMemo(() => ({ current: null as BookCutSelection | null }), [userId, storyId, bookId, readingId, chapterId, videoId]);
   const [sourceFocus, setSourceFocus] = useState<BookSourceFocus | null>(null);
   const editSource = useMemo(() => onEditSource && ((cell: BookSourceCell) => {
     void onEditSource(cell).then(focus => { if (focus) setSourceFocus(focus); });
@@ -65,11 +72,12 @@ export function BookVideoWorkspaceProvider({
   const [view, updateView] = useState<VideoView>(readStoryView(browserStoryViewStorage(), userId, storyId, "video") ?? "plan");
   const [reviewRequested, setReviewRequested] = useState(false);
   const setView = useCallback((next: VideoView, openCurrent = false) => {
+    if (openCurrent) cutSelection.current = null;
     setLiveRequested(openCurrent);
     setReviewRequested(false);
     updateView(next);
     saveStoryView(browserStoryViewStorage(), userId, storyId, "video", next);
-  }, [userId, storyId]);
+  }, [userId, storyId, cutSelection]);
   const openReview = useCallback(() => {
     setReviewRequested(true);
     updateView("plan");
@@ -112,7 +120,9 @@ export function BookVideoWorkspaceProvider({
     }),
     [host, view, setView, reviewRequested, openReview, showEditing, onDiscuss, editSource, sourceFocus, viewingVideoSnapshot, liveRequested]
   );
-  return <Context.Provider value={value}>{children}</Context.Provider>;
+  return <Context.Provider value={value}><BookCutSelectionContext.Provider value={cutSelection}>
+    {children}
+  </BookCutSelectionContext.Provider></Context.Provider>;
 }
 
 export function BookVideoWorkspace({

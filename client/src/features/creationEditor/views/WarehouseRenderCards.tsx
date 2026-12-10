@@ -5,12 +5,13 @@ import { WarehousePreviewRetry } from "./WarehousePreviewRetry";
 import { WarehouseArchivedPreviewRetry } from "./WarehouseArchivedPreviewRetry";
 import { WarehouseBookPictureRetry } from "./WarehouseBookPictureRetry";
 import { BookCompositionRetry } from "@/features/publishingAlbum/BookCompositionRetry";
+import { ImageReceiptButton } from "@/features/publishingAlbum/ImageReceiptButton";
 import { Check, CircleAlert, Image, Loader2, Music2, Video } from "lucide-react";
 import { useUiLanguage, useUiText } from "@/features/uiLanguage/UiLanguage";
-import type { WarehouseRenderJob } from "../warehouseRenderActivity";
+import { warehouseReceiptAction, type WarehouseRenderJob } from "../warehouseRenderActivity";
 import type { CreationEditorShot } from "../types";
 import { displayShotCode } from "@shared/shotIdentity";
-import { bookIllustrationFailure } from "@shared/imageFailureDescription";
+import { bookIllustrationFailure, compositionFailureMessage } from "@shared/imageFailureDescription";
 
 export function WarehouseReceiptStatus({ jobs }: { jobs: readonly WarehouseRenderJob[] }) {
   const { language } = useUiLanguage();
@@ -27,11 +28,12 @@ export function WarehouseReceiptStatus({ jobs }: { jobs: readonly WarehouseRende
   </p>;
 }
 
-export function WarehouseRenderCards({ jobs, shots, inline = false, onReference, label }: {
+export function WarehouseRenderCards({ jobs, shots, inline = false, onReference, label, videoRetryFor }: {
   jobs: readonly WarehouseRenderJob[];
   shots: readonly CreationEditorShot[];
   inline?: boolean;
   label?: string;
+  videoRetryFor?: (takeId: number) => React.ReactNode;
   onReference?: (id: number, stableShotId?: string) => void;
 }) {
   const ui = useUiText();
@@ -49,12 +51,16 @@ export function WarehouseRenderCards({ jobs, shots, inline = false, onReference,
       const Icon = job.kind === "image" ? Image : job.kind === "video" ? Video : Music2;
       const shot = shots.find(s => (s.stableShotId ?? s.shotIdentity) === job.shotId);
       const kind = ui(job.kind === "image" ? "图片" : job.kind === "video" ? "视频" : "声音");
-      const name = label ?? (job.archivedPreviewRetry ? `V${job.archivedPreviewRetry.version} · ${ui("第 {0} 镜",[String(job.archivedPreviewRetry.shotNo).padStart(2,"0")])}`
+      const archived = job.archivedSource ?? job.archivedPreviewRetry;
+      const name = label ?? (archived ? `V${archived.version} · ${ui("第 {0} 镜",[String(archived.shotNo).padStart(2,"0")])}`
         : job.compositionVersion ? ui("图像 V{0}",[job.compositionVersion]) : `${shot ? ui("第 {0} 镜", [displayShotCode(shot)]) : ui("新素材")} · ${kind}`);
       const failure = job.state === "failed" && job.compositionId ? bookIllustrationFailure(job.error) : undefined;
-      const errorText = failure ? ui(failure.message) : job.error;
+      const reason = job.compositionId ? compositionFailureMessage(job.error) : undefined;
+      const errorText = reason ? ui(reason) : job.error;
       const unsent = failure?.unsubmitted || (job.state === "failed" && job.bookPicture && /本次(?:没有|未)提交(?:图片任务|生成)/u.test(job.error ?? ""));
+      const action = warehouseReceiptAction(job);
       const retryable = job.previewRetry || job.archivedPreviewRetry || (job.kind === "image" && (job.compositionId || (job.bookPicture && job.requestId && !job.bookChatEdit)));
+      const videoOption = job.state === "failed" && job.kind === "video" && job.takeId ? videoRetryFor?.(job.takeId) : null;
       const status = ui(unsent ? "未提交 / Not submitted" : job.state === "rendering" ? "生成中 / Generating" : job.state === "unknown" ? "状态待确认 / Checking" : job.state === "failed" ? "生成失败 / Failed" : "已生成 / Ready");
       const id = job.assetId;
       const photo = <img src={job.url} alt={name} className="h-full w-full object-contain" />;
@@ -72,16 +78,18 @@ export function WarehouseRenderCards({ jobs, shots, inline = false, onReference,
         <p className="truncate px-1.5 text-[10px] leading-4" title={name}>{name}</p>
         <p role="status" className="px-1.5 pb-1 text-[10px] leading-4 text-muted-foreground">{status}</p>
         {job.state === "failed" && <div className="space-y-1 px-1.5 pb-1.5">
-          {!job.retry && !retryable && <p className="text-[10px] text-muted-foreground">{ui("原参数无法重试，可反馈此问题。")}</p>}
+          {!action && !job.retry && !retryable && !videoOption && <p className="text-[10px] text-muted-foreground">{ui("原参数无法重试，可反馈此问题。")}</p>}
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <button type="button" className="block text-[11px] text-primary underline underline-offset-2"
               onClick={() => report(name, job.failureCount ?? 1)}>{(job.failureCount ?? 0) > 1 ? ui("已失败 {0} 次 · 反馈问题", [job.failureCount]) : ui("反馈问题")}</button>
-            {job.retry ? <RetryImageButton offer={job.retry} /> : retryable && <button type="button"
+            {videoOption}
+            {action ? <ImageReceiptButton storyId={job.storyId} action={action}/> : job.retry ? <RetryImageButton offer={job.retry} /> : retryable && <button type="button"
               className="text-[11px] font-medium text-primary underline underline-offset-2"
               title={job.compositionId ? ui("换模型重新渲染") : undefined}
               onClick={() => setRetrying({ job, label: name })}>{ui("重新渲染")}</button>}
           </div>
         </div>}
+        {job.state !== "failed" && action && <ImageReceiptButton storyId={job.storyId} action={action}/>}
       </article>;
     })}
     {retrying?.job.archivedPreviewRetry && <WarehouseArchivedPreviewRetry storyId={retrying.job.storyId} offer={retrying.job.archivedPreviewRetry} onClose={()=>setRetrying(null)}/>}

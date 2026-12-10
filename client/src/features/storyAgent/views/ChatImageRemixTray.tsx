@@ -68,6 +68,7 @@ export default function ChatImageRemixTray({
                   onClick={() => remix.promoteRef(ref.imageId)}
                   className="block h-full w-full"
                   aria-pressed={index === 0}
+                  data-thumbnail-trigger={book || undefined}
                   aria-label={book ? _ui("编辑图片 #{0}", [ref.imageId]) : _ui("把 {0} 设为底图", [ref.label])}
                 >
                   <img
