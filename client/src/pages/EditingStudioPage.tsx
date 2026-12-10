@@ -30,6 +30,22 @@ import { browserStoryViewStorage, readStoryView, saveStoryView } from "./storyWo
 import { useImageRevisionChat } from "@/features/storyAgent/useImageRevisionChat";
 import { useColorTransferChat } from "@/features/storyAgent/useColorTransferChat";
 import { parseSoundChat } from "@shared/soundChat";
+import {
+  parseShotPaceEdit,
+  parseTimestampBridgeEdit,
+} from "@shared/timelineChatIntents";
+import {
+  clearPendingMusicRegenQuote,
+  clearPendingNarrationRegenQuote,
+  getPendingMusicRegenQuote,
+  getPendingNarrationRegenQuote,
+  handleMusicRegenChat,
+  isMusicRegenCancel,
+  isMusicRegenConfirm,
+  isNarrationRegenConfirm,
+  setPendingNarrationRegenQuote,
+} from "@/features/creationEditor/timelineMedia/musicRegenChatStore";
+import { awaitMediaTask } from "@/lib/mediaTaskPolling";
 import { runVisualProductionChat } from "@/features/storyAgent/visualProductionChatBridge";
 import { useArtPreviewChat } from "@/features/storyAgent/useArtPreviewChat";
 import { runSoundChat } from "@/features/creationEditor/timelineMedia/soundChatBridge";
@@ -474,12 +490,20 @@ function EditingStudioBody({
     // 外面（拿不到 loadStory），所以走 window 事件跨过这层边界。
     window.addEventListener("dt:open-daily-letter-story", openDailyLetterStory);
     window.addEventListener("dt:open-story", openDailyLetterStory);
+    const onRefreshStorySilent = (event: Event) => {
+      const targetId = (event as CustomEvent<{ storyId?: number }>).detail?.storyId;
+      if (typeof targetId === "number" && targetId > 0) {
+        void loadStory(targetId, { silent: true, expectedActiveStoryId: targetId }).catch(() => undefined);
+      }
+    };
+    window.addEventListener("dt:refresh-story-silent", onRefreshStorySilent);
     return () => {
       window.removeEventListener(
         "dt:open-daily-letter-story",
         openDailyLetterStory
       );
       window.removeEventListener("dt:open-story", openDailyLetterStory);
+      window.removeEventListener("dt:refresh-story-silent", onRefreshStorySilent);
     };
   }, [loadStory]);
 
@@ -797,6 +821,9 @@ export default function EditingStudioPage() {
   const utils = trpc.useUtils();
   const wordCut = trpc.warehouseVideoSequence.cutWordTiming.useMutation({ retry: false });
   const timelineEditMut = trpc.creationAgent.timelineEditCommand.useMutation();
+  const quoteSceneAudioMut = trpc.timelineMedia.quoteSceneAudio.useMutation();
+  const generateSceneAudioMut = trpc.timelineMedia.generateSceneAudio.useMutation();
+  const generateNarrationMut = trpc.timelineMedia.generateNarrationCandidate.useMutation();
   const runArtPreviewChat = useArtPreviewChat();
   const runImageRevisionChat = useImageRevisionChat();
   const runColorTransferChat = useColorTransferChat();
@@ -978,7 +1005,12 @@ export default function EditingStudioPage() {
         editor.storyShots.length || editor.cards.length || editor.messages.slice(0, -1).some(turn => turn.role === "user")))) return null;
       const surface = requestedWorkspace ?? (workspace === "publishing" || workspace === "images" ? "book" : "video");
       if (surface === "video") {
-        if (selectionContext?.sourceId && isFeedbackQuote(selectionContext)) {
+        if (
+          selectionContext?.sourceId &&
+          isFeedbackQuote(selectionContext) &&
+          !parseTimestampBridgeEdit(instruction) &&
+          !parseShotPaceEdit(instruction)
+        ) {
           return { handled: true as const, reply: focusFeedbackQuote(storyId, { sourceId: selectionContext.sourceId, selection: selectionContext.selection }) };
         }
         const messages = storySpineStore.getState().messages;
@@ -998,6 +1030,9 @@ export default function EditingStudioPage() {
         }
       }
       const sync = surface === "video" && parseDialogueVisualSync(instruction);
+      const isBridgeOrPaceEdit =
+        workspace === "editing" &&
+        Boolean(parseTimestampBridgeEdit(instruction) || parseShotPaceEdit(instruction));
       const editTimeline = async () => {
         const result = await timelineEditMut.mutateAsync({
           storyId,
@@ -1008,7 +1043,7 @@ export default function EditingStudioPage() {
           playheadMs: storySpineStore.getState().playheadMs,
         });
         if (!result.handled) return null;
-        if (!sync &&
+        if (!sync && !isBridgeOrPaceEdit &&
           shouldDeferStoryboardImageCommand({
             sourceType: selectionContext?.sourceType,
             appliedCount: result.appliedCount,
@@ -1016,6 +1051,19 @@ export default function EditingStudioPage() {
           })
         ) {
           return null;
+        }
+        if ("narrationQuote" in result && result.narrationQuote) {
+          setPendingNarrationRegenQuote({
+            storyId,
+            subtitleCueId: result.narrationQuote.subtitleCueId,
+            quoteToken: result.narrationQuote.quoteToken,
+            operationId: crypto.randomUUID(),
+            provider: result.narrationQuote.provider,
+            voice: result.narrationQuote.voice,
+            estimatedCny: result.narrationQuote.estimatedCny,
+            expiresAt: result.narrationQuote.expiresAt,
+            text: result.narrationQuote.text,
+          });
         }
         if (result.appliedCount > 0) {
           if ("undoSnapshot" in result && result.undoSnapshot) {
@@ -1025,6 +1073,11 @@ export default function EditingStudioPage() {
             utils.storyAgent.storyMaterialState.invalidate({ storyId }),
             utils.storyAgent.storyVideoAssets.invalidate({ storyId }),
           ]);
+          if ("storyUpdated" in result && result.storyUpdated) {
+            window.dispatchEvent(
+              new CustomEvent("dt:refresh-story-silent", { detail: { storyId } })
+            );
+          }
         }
         return {
           handled: true as const,
@@ -1032,7 +1085,72 @@ export default function EditingStudioPage() {
           transitionCandidate: result.proposal,
         };
       };
-      if (sync) return editTimeline();
+      // 待确认的音乐重做/旁白重录报价：确认才调用付费接口，取消直接清空不扣费
+      const pendingMusic = getPendingMusicRegenQuote(storyId);
+      const pendingNarration = getPendingNarrationRegenQuote(storyId);
+      if (pendingMusic && isMusicRegenConfirm(instruction)) {
+        const fetchTask = (id: string) =>
+          utils.timelineMedia.mediaTaskStatus.fetch({ mediaTaskId: id }, { staleTime: 0 });
+        const outcome = await handleMusicRegenChat({
+          storyId,
+          instruction,
+          scope: pendingMusic.scope,
+          shotNo: pendingMusic.shotNo,
+          targetFrame: 0,
+          musicClipsCount: 0,
+          confirm: true,
+          quoteSceneAudio: quoteSceneAudioMut.mutateAsync,
+          generateSceneAudio: async input => {
+            const first = await generateSceneAudioMut.mutateAsync(input);
+            return awaitMediaTask(first, fetchTask);
+          },
+        });
+        if (outcome.changed) {
+          await Promise.allSettled([
+            utils.storyAgent.storyMaterialState.invalidate({ storyId }),
+            utils.timelineMedia.audioAssetLibrary.invalidate({ storyId }),
+          ]);
+        }
+        return { handled: true as const, reply: outcome.reply };
+      }
+      if (pendingNarration && isNarrationRegenConfirm(instruction)) {
+        const fetchTask = (id: string) =>
+          utils.timelineMedia.mediaTaskStatus.fetch({ mediaTaskId: id }, { staleTime: 0 });
+        const first = await generateNarrationMut.mutateAsync({
+          storyId,
+          subtitleCueId: pendingNarration.subtitleCueId,
+          quoteToken: pendingNarration.quoteToken,
+          operation: {
+            editorSessionEpoch: `narration-chat-${storyId}`,
+            operationId: pendingNarration.operationId,
+          },
+        });
+        const settled = await awaitMediaTask(first, fetchTask);
+        if (settled.status === "candidate-ready") {
+          clearPendingNarrationRegenQuote(storyId);
+          await Promise.allSettled([
+            utils.storyAgent.storyMaterialState.invalidate({ storyId }),
+            utils.timelineMedia.narrationCandidates.invalidate({ storyId }),
+          ]);
+          return {
+            handled: true as const,
+            reply: `已按新词生成旁白候选（素材 #${settled.candidate.assetId}），可在旁白轨试听并采用。`,
+          };
+        }
+        return {
+          handled: true as const,
+          reply: `旁白重录未完成：${"message" in settled ? settled.message : "请稍后重试"}。`,
+        };
+      }
+      if ((pendingMusic || pendingNarration) && isMusicRegenCancel(instruction)) {
+        clearPendingMusicRegenQuote(storyId);
+        clearPendingNarrationRegenQuote(storyId);
+        return {
+          handled: true as const,
+          reply: "已取消待确认的声音生成方案，未扣费，原音轨未改动。",
+        };
+      }
+      if (sync || isBridgeOrPaceEdit) return editTimeline();
       const files = await runWarehouseFileChat(storyId, instruction);
       if (files) return files;
       if (surface === "video") {
@@ -1057,6 +1175,49 @@ export default function EditingStudioPage() {
         if (production) return production;
       }
       if (soundIntent) {
+        if (soundIntent.type === "regenerate-music" && workspace === "editing") {
+          const material =
+            utils.storyAgent.storyMaterialState.getData({ storyId }) ??
+            (await utils.storyAgent.storyMaterialState.fetch({ storyId }).catch(() => null));
+          const tracks =
+            (material?.timeline.extensions?.audioTracks as
+              | { tracks?: Array<{ kind?: string; clips?: Array<{ timelineStartFrame?: number; durationFrames?: number }> }> }
+              | undefined)?.tracks ?? [];
+          const musicClips = tracks.find(t => t.kind === "music")?.clips ?? [];
+          let coverageSummary: string | undefined;
+          if (musicClips.length > 0) {
+            const minStart = Math.min(...musicClips.map(c => c.timelineStartFrame ?? 0));
+            const maxEnd = Math.max(
+              ...musicClips.map(c => (c.timelineStartFrame ?? 0) + (c.durationFrames ?? 0))
+            );
+            coverageSummary = `${(minStart / 30).toFixed(0)}–${(maxEnd / 30).toFixed(0)}s`;
+          }
+          let targetFrame = 0;
+          if (soundIntent.scope === "shot" && soundIntent.shotNo != null && material) {
+            const shot = material.shots.find(s => s.shotNo === soundIntent.shotNo);
+            const tlItem = material.timeline.items.find(
+              i => i.stableShotId === shot?.stableShotId
+            );
+            targetFrame = tlItem?.timelineStartFrame ?? 0;
+          }
+          const outcome = await handleMusicRegenChat({
+            storyId,
+            instruction,
+            scope: soundIntent.scope,
+            shotNo: soundIntent.shotNo,
+            targetFrame,
+            musicClipsCount: musicClips.length,
+            musicCoverageSummary: coverageSummary,
+            quoteSceneAudio: quoteSceneAudioMut.mutateAsync,
+            generateSceneAudio: async input => {
+              const fetchTask = (id: string) =>
+                utils.timelineMedia.mediaTaskStatus.fetch({ mediaTaskId: id }, { staleTime: 0 });
+              const first = await generateSceneAudioMut.mutateAsync(input);
+              return awaitMediaTask(first, fetchTask);
+            },
+          });
+          return { handled: true as const, reply: outcome.reply };
+        }
         if (surface === "video") {
           if (selectionContext?.stableShotId && !/全片|整个视频|整部|全部音乐|whole (?:film|video)|entire (?:film|video)/i.test(instruction))
             return { handled: true as const, reply: `这条声音要求已记录在第 ${String(selectionContext.shotNo ?? "").padStart(2, "0")} 镜的对话里。当前声音编辑针对全片音轨，单镜音量尚未调整，全片声音也没有改动。` };
@@ -1097,7 +1258,7 @@ export default function EditingStudioPage() {
       if (acknowledgement) return { handled: true as const, reply: acknowledgement };
       return editTimeline();
     },
-    [workspace, activeStoryId, timelineEditMut, wordCut, utils, runArtPreviewChat, runImageRevisionChat, runFrameRegionReviewChat, runWarehouseFileChat, runVisualUnderstandingChat, runColorTransferChat]
+    [workspace, activeStoryId, timelineEditMut, wordCut, quoteSceneAudioMut, generateSceneAudioMut, generateNarrationMut, utils, runArtPreviewChat, runImageRevisionChat, runFrameRegionReviewChat, runWarehouseFileChat, runVisualUnderstandingChat, runColorTransferChat]
   );
 
   return (

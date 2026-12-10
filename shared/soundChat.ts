@@ -5,7 +5,10 @@ export type SoundChatCommand = {
   kind: AudioTrackKind;
   action: { type: "gain"; value: number; relative: boolean } | { type: "mute"; value: boolean } | { type: "fade"; edge: "in" | "out"; seconds: number };
 };
-export type SoundChatIntent = { type: "edit"; commands: SoundChatCommand[] } | { type: "unsupported"; reply: string };
+export type SoundChatIntent =
+  | { type: "edit"; commands: SoundChatCommand[] }
+  | { type: "regenerate-music"; scope: "story" | "shot"; shotNo?: number; intent: string }
+  | { type: "unsupported"; reply: string };
 const targets: Array<[AudioTrackKind, RegExp]> = [
   ["music", /背景音乐|背景配乐|配乐|音乐|\bbgm\b|\bmusic\b/i],
   ["narration", /旁白|有声书|朗读|\bnarration\b|\bvoiceover\b/i],
@@ -15,6 +18,20 @@ const targets: Array<[AudioTrackKind, RegExp]> = [
 ];
 export const SOUND_CHAT_HELP = "还未修改。现在可以直接说“背景音乐小一点”“旁白音量调到80%”“音乐淡出2秒”或“取消音乐静音”。换音乐、语速和字幕对齐需要对应的声音生成或对齐流程。";
 
+function parseChineseShotNo(raw: string): number | undefined {
+  if (/^\d+$/.test(raw)) return Number(raw);
+  const digits = "零一二三四五六七八九";
+  const normalized = raw.replace(/两/g, "二");
+  if (!normalized.includes("十")) {
+    const idx = digits.indexOf(normalized);
+    return idx > 0 ? idx : undefined;
+  }
+  const [l, r] = normalized.split("十");
+  const tens = l ? digits.indexOf(l) : 1;
+  const ones = r ? digits.indexOf(r) : 0;
+  return tens >= 0 && ones >= 0 ? tens * 10 + ones : undefined;
+}
+
 /** Deliberately bounded grammar: never execute a partial interpretation of a compound request. */
 export function parseSoundChat(text: string): SoundChatIntent | null {
   if (discussesNewWork(text)) return null;
@@ -22,6 +39,25 @@ export function parseSoundChat(text: string): SoundChatIntent | null {
   if (!targets.some(([, re]) => re.test(text)) && !/声音|音频|字幕|sound|audio/i.test(text)) return null;
   // Questions/discussion are left to normal conversation; explicit mixed or unsupported edits are not.
   if (/怎么|如何|能不能|可以吗|是否|\bhow\b|\bcan\b/i.test(text)) return null;
+  // 识别「背景音乐太单调，换一版更有层次的 / 配乐重新生成」等换配乐需求（不混入旁白/音量编辑）。
+  const trimmed = text.trim();
+  const hasMusicTarget = targets[0][1].test(trimmed);
+  const hasOtherTrackTarget = targets.slice(1).some(([, re]) => re.test(trimmed));
+  const asksMusicRedesign =
+    hasMusicTarget &&
+    !hasOtherTrackTarget &&
+    !/(?:音量|淡入|淡出|静音|小一点|大一点|太响|太小|不(?:要|用)(?:生成|换|重做))/.test(trimmed) &&
+    /(?:换一版|换一首|换个|换成|更换|重新生成|重做|重配|太单调|很单调|太单一|没层次|更有层次|加层次|更有起伏|换.{0,6}(?:背景音乐|配乐|音乐))/.test(trimmed);
+  if (asksMusicRedesign) {
+    const shotMatch = /第\s*([0-9一二两三四五六七八九十]+)\s*镜/.exec(trimmed);
+    const shotNo = shotMatch ? parseChineseShotNo(shotMatch[1]) : undefined;
+    return {
+      type: "regenerate-music",
+      scope: shotNo != null ? "shot" : "story",
+      ...(shotNo != null ? { shotNo } : {}),
+      intent: trimmed,
+    };
+  }
   // Mentioning a song in a story or a creative brief is common. Only claim an
   // unsupported edit when the user actually addresses the sound controls.
   const request = text.trim().replace(/^(?:请你?|麻烦|帮我|我想|我希望|我觉得|再|先|不要|别|把|将|让|给|这段|当前|这本书|整本书|全片|第\s*[\d一二三四五六七八九十]+镜|[，,\s])+/u, "");

@@ -1,6 +1,10 @@
 import type { SelectionContext } from "@shared/selectionContext";
 import { explicitReferenceShotNumber } from "@shared/chatFrameReference";
 import { parseDialogueVisualSync } from "@shared/dialogueVisualSync";
+import {
+  parseShotPaceEdit,
+  parseTimestampBridgeEdit,
+} from "@shared/timelineChatIntents";
 import { looksLikeVideoFeedback } from "@shared/localVideoFeedback";
 import { parseSoundChat } from "@shared/soundChat";
 import { formatStoryboardTimestamp, storyboardTimingWinnerAt, type StoryboardTimingRow } from "./storyboardTiming";
@@ -115,6 +119,9 @@ export function locateTimelineFeedback(text: string, snapshot: FeedbackClock, pr
     (!playbackFeedback.test(text) && !((spans.length || pointAt.test(text) || tracks.length) && scopedDirection.test(text))) ||
     /生成|渲染|关键帧|首帧|尾帧|仓库|重做|抽帧|改图|上传|付费|字幕|全片|整轨|整个视频|撤销|如果|比如|怎么|如何|能不能/u.test(text) ||
     looksLikeVideoFeedback(text) || parseDialogueVisualSync(text) ||
+    parseTimestampBridgeEdit(text) ||
+    (parseShotPaceEdit(text)?.shotNo != null && !spans.length) ||
+    parseSoundChat(text)?.type === "regenerate-music" ||
     /[“「"][^”」"]+[”」"]/.test(text) && /提前|上屏|慢了/u.test(text) && tracks.includes("visual") ||
     parseSoundChat(text)?.type === "edit" && !snapshot.playing && !snapshot.range && !pointAt.test(text) && !spans.length
   )) return null;
