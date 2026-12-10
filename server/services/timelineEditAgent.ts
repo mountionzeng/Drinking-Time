@@ -1,5 +1,9 @@
 import { parseDialogueVisualSync } from "../../shared/dialogueVisualSync";
 import { syncVisualToDialogue } from "./dialogueVisualSync";
+import {
+  applyShotPaceEdit,
+  applyTimestampBridgeEdit,
+} from "./timelineBridgeEdit";
 import { formatComputeQuote } from "../../shared/computeMoney";
 /**
  * 剪辑指令代理：把「把第三镜挪到最前面」「删掉第 5 镜」「第一镜改成 2 秒」
@@ -115,6 +119,16 @@ export type TimelineEditResult =
       reply: string;
       appliedCount: number;
       undoSnapshot?: StoryTimelineItem[];
+      storyUpdated?: boolean;
+      narrationQuote?: {
+        subtitleCueId: string;
+        quoteToken: string;
+        provider: string;
+        voice: string;
+        estimatedCny: number;
+        expiresAt: number;
+        text: string;
+      };
       proposal?: undefined;
     }
   | {
@@ -1543,6 +1557,28 @@ export async function runTimelineEditCommand(params: {
     timelineVersion: material.timeline.version,
   });
   if (shotTransformResult) return shotTransformResult;
+
+  const timestampBridgeResult = await applyTimestampBridgeEdit({
+    storyId: params.storyId,
+    userId: params.userId,
+    storyBody: story.body,
+    instruction,
+    material,
+    items,
+    shotsByIdentity: byIdentity,
+  });
+  if (timestampBridgeResult) return timestampBridgeResult;
+
+  const shotPaceResult = await applyShotPaceEdit({
+    storyId: params.storyId,
+    userId: params.userId,
+    instruction,
+    selectionContext: params.selectionContext,
+    material,
+    items,
+    shotsByIdentity: byIdentity,
+  });
+  if (shotPaceResult) return shotPaceResult;
 
   const describe = (item: StoryTimelineItem, index: number): string => {
     const shot = byIdentity.get(item.stableShotId);

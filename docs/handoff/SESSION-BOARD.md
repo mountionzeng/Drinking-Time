@@ -1,5 +1,7 @@
 # 会话看板 · 谁正在动什么
 
+2026-12-10 会话（`feat/mancheng-dialog-edits-new` 基于 `origin/main` / `drinking-time-chat-edit` 工作树）已完成《满城》三项聊天框语义修改对齐 main（A 93秒空档修复+承接字幕/台词+TTS免费报价；B 第8镜自然语言节奏放慢/变速/拉长；C 背景音乐单调换层次方案+报价+确认生成），原分支 `feat/mancheng-dialog-edits` 保留备份；待主线审查合入，不推送、不部署。
+
 > **动代码之前先读这里，动之前先登记，收工之后立刻销号。**
 > 这份文件是多个 AI 会话之间唯一的实时协调点。功能账本
 > （`docs/features/feature-ledger.json`）记录「产品有什么能力」，这里记录
