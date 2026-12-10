@@ -28,6 +28,12 @@ export function parseDialogueVisualSync(text: string) {
     !/(出现|入画|出场|显示|对齐|同步)/u.test(text)
   )
     return null;
+  // 镜头速度/时长调节（如「第8镜画面放慢一点，和旁白对齐」）交给镜头节奏路由，不被物体入画对齐误拦截。
+  if (
+    /(?:放慢|变慢|减速|慢一点|加快|变快|加速|快一点|倍速|拉长|延长|缩短)/u.test(text) &&
+    !/(?:入画|出场|茶杯|图片\s*#)/u.test(text)
+  )
+    return null;
   if (
     !/(随着|随.{0,6}(台词|旁白)|跟|伴随|同时|对齐|同步|一[响说开]|说到|念到|时.{0,8}(出现|入画))/u.test(
       text,

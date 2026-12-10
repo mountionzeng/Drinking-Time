@@ -1,4 +1,15 @@
 import { ShotTextTrials } from "./ShotTextTrials";
+import {
+  parseShotPaceEdit,
+  parseTimestampBridgeEdit,
+} from "@shared/timelineChatIntents";
+import {
+  getPendingMusicRegenQuote,
+  getPendingNarrationRegenQuote,
+  isMusicRegenCancel,
+  isMusicRegenConfirm,
+  isNarrationRegenConfirm,
+} from "@/features/creationEditor/timelineMedia/musicRegenChatStore";
 import { shotTextTrialIntent } from "@shared/shotTextTrial";
 import { useTimelineFeedbackLocation } from "../useTimelineFeedbackLocation";
 import { focusFeedbackQuote, isFeedbackQuote, locateTimelineFeedback } from "../timelineFeedbackLocation";
@@ -2759,7 +2770,15 @@ export default function StoryAgentChat({
       resizeAndFocusInput();
       return;
     }
-    if (workspaceContext && text && parseSoundChat(text) && !isReplying && !voice.isBusy && !isImportingMedia && !pendingMedia.length) {
+    if (workspaceContext && text && (
+      parseSoundChat(text) ||
+      parseTimestampBridgeEdit(text) ||
+      parseShotPaceEdit(text) ||
+      (activeStoryId && (
+        (getPendingMusicRegenQuote(activeStoryId) && (isMusicRegenConfirm(text) || isMusicRegenCancel(text))) ||
+        (getPendingNarrationRegenQuote(activeStoryId) && (isNarrationRegenConfirm(text) || isMusicRegenCancel(text)))
+      ))
+    ) && !isReplying && !voice.isBusy && !isImportingMedia && !pendingMedia.length) {
       setInput("");
       await sendMessage(text, undefined, undefined, { workspaceContext });
       resizeAndFocusInput();
