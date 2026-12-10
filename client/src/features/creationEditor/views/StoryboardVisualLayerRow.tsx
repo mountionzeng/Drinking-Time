@@ -249,6 +249,8 @@ export type StoryboardBoardTimeline = {
   }) => Promise<{ applied: boolean; reason?: string }>;
   /** 正在保存时阻止新拖拽；方向键微调由队列合并，不会丢输入。 */
   writePending?: boolean;
+  /** Read-only editions (manuscript projection / frozen cut) set this so menus can jump to the editable current cut instead of showing a wall of disabled items. */
+  onOpenInCurrentCut?: () => void;
 };
 
 export type StoryboardVisualLayerTrackGeometry = {

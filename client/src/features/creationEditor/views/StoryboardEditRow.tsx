@@ -258,6 +258,7 @@ function StoryboardEditContextMenu({
   magneticJoin,
   pendingAction,
   writePending,
+  onOpenInCurrentCut,
   onPick,
   onClose,
 }: {
@@ -275,6 +276,7 @@ function StoryboardEditContextMenu({
   magneticJoin: StoryboardMagneticJoin | null;
   pendingAction: StoryboardEditAction | null;
   writePending: boolean;
+  onOpenInCurrentCut?: () => void;
   onPick: (action: StoryboardEditAction) => void;
   onClose: () => void;
 }) {
@@ -298,6 +300,20 @@ function StoryboardEditContextMenu({
       <div className="border-b border-border/60 px-3 pb-1 text-[9px] text-muted-foreground">
         {menu.shot.shotLabel} · {formatStoryboardTimestamp(menu.atMs)}
       </div>
+      {onOpenInCurrentCut ? (
+        <button
+          type="button"
+          role="menuitem"
+          data-testid="storyboard-edit-menu-open-current-cut"
+          onClick={() => {
+            onOpenInCurrentCut();
+            onClose();
+          }}
+          className="flex w-full items-center px-3 py-1 text-left text-[11px] text-foreground hover:bg-muted"
+        >
+          {_ui("在当前剪辑中编辑这一处")}
+        </button>
+      ) : null}
       {items.map(item => (
         <button
           key={item.action}
@@ -355,12 +371,14 @@ function StoryboardVisualObjectMenu({
   menu,
   commandAvailable,
   pending,
+  onOpenInCurrentCut,
   onPick,
   onClose,
 }: {
   menu: VisualObjectMenuState;
   commandAvailable: (command: VisualObjectCommand) => boolean;
   pending: boolean;
+  onOpenInCurrentCut?: () => void;
   onPick: (command: VisualObjectCommand) => void;
   onClose: () => void;
 }) {
@@ -411,6 +429,21 @@ function StoryboardVisualObjectMenu({
           items[next]?.focus({ preventScroll: true });
         }}
       >
+        {onOpenInCurrentCut ? (
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            data-testid="storyboard-object-menu-open-current-cut"
+            className="flex w-full items-center rounded-sm px-2 py-1.5 text-left text-xs hover:bg-muted"
+            onClick={() => {
+              onOpenInCurrentCut();
+              onClose();
+            }}
+          >
+            {_ui("在当前剪辑中编辑这一处")}
+          </button>
+        ) : null}
         {capabilities.map(capability => {
           const unavailableReason =
             capability.command === "move"
@@ -3846,6 +3879,7 @@ export function StoryboardEditRow({
           magneticJoin={menu.magneticJoin}
           pendingAction={pendingAction}
           writePending={timeline.writePending === true}
+          onOpenInCurrentCut={timeline.onOpenInCurrentCut}
           onPick={action =>
             runAction(action, menu.shot, menu.atMs, menu.magneticJoin)
           }
@@ -3856,6 +3890,9 @@ export function StoryboardEditRow({
         <StoryboardVisualObjectMenu
           key={visualObjectRefKey(objectMenu.object)}
           menu={objectMenu}
+          onOpenInCurrentCut={
+            timeline.onVisualObjectCommand ? undefined : timeline.onOpenInCurrentCut
+          }
           commandAvailable={command =>
             Boolean(
               timeline.onVisualObjectCommand &&
