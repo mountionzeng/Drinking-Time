@@ -146,6 +146,23 @@ export function usePausedFrameChat(input: {
     if (!pausedDraftIsCurrent(d, input.storyId)) return null;
     return frame;
   };
+  /** Enter with an empty box pins the playhead frame as a referenced card. */
+  const pinLive = () => {
+    if (!input.enabled || pinned || !live || live.storyId !== input.storyId) return false;
+    const d: Draft = { ...freezePausedFrame(), manual: true };
+    if (!d.snapshot) return false;
+    if (submitting.current) submitting.current.suppressed = true;
+    draft.current = d;
+    setPinned(d);
+    setPreview(null);
+    setExpanded(true);
+    input.focusComposer?.();
+    setNotice(en ? "This frame is attached. Tell me what to change." : "已引用这一帧，直接说想怎么改。");
+    void extract(d, "引用这一帧 / Reference this frame")
+      .then(frame => { if (draft.current === d) setPreview(frame); })
+      .catch(error => { if (draft.current === d) setNotice(error instanceof Error ? error.message : "Frame unavailable"); });
+    return true;
+  };
   const record = (
     d: Draft,
     text: string,
@@ -444,5 +461,5 @@ export function usePausedFrameChat(input: {
       {notice && <p>{notice}</p>}
     </div>
   ) : null;
-  return { begin, change, handle, panel, placeholder, contextLabel, hasManualFrame: Boolean(pinned?.manual && !pinned.suppressed) };
+  return { begin, change, handle, pinLive, panel, placeholder, contextLabel, hasManualFrame: Boolean(pinned?.manual && !pinned.suppressed) };
 }

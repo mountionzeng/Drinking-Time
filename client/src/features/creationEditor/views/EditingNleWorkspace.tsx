@@ -2711,7 +2711,7 @@ export default function EditingNleWorkspace({
         >
           {edition ? <EditionStoryboardPanel edition={edition} selectedShotNo={selectedShotNo}
             boardTimeline={editionBoardTimeline(boardTimeline, timelineMedia, edition.storyId)}
-            onSelectShot={setSelectedShotNo} /> : <EditingStoryboardPanel
+            onSelectShot={setSelectedShotNo} onSelectImageForChat={selectImageForChat} /> : <EditingStoryboardPanel
             presentation={presentation}
             boardTimeline={boardTimeline}
             onRelink={relinkFiles}

@@ -1,3 +1,4 @@
+import type { ImageClipEditorTarget } from "../creationEditor/imageClipEditorModel";
 import type { EditionTimeline } from "./editionTimeline";
 import { currentStoryboardImages } from "../storyAgent/views/StoryboardPanel";
 import { StoryboardReviewBoard } from "../storyAgent/views/StoryboardReviewBoard";
@@ -86,11 +87,13 @@ export function EditionStoryboardPanel({
   boardTimeline,
   selectedShotNo,
   onSelectShot,
+  onSelectImageForChat,
 }: {
   edition: EditionTimeline;
   boardTimeline: StoryboardBoardTimeline;
   selectedShotNo: number | null;
   onSelectShot: (no: number | null) => void;
+  onSelectImageForChat?: (target: ImageClipEditorTarget) => void;
 }) {
   const ui = useUiText();
   const images =
@@ -127,6 +130,7 @@ export function EditionStoryboardPanel({
           isGeneratingScript={false}
           selectedShotNo={selectedShotNo}
           onSelectShot={onSelectShot}
+          onSelectImageForChat={onSelectImageForChat}
           className="h-full min-h-[280px] overflow-auto"
         />
       ) : (

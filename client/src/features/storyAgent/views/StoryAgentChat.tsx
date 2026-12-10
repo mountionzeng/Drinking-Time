@@ -3275,6 +3275,9 @@ export default function StoryAgentChat({
   const handleKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
+      // Empty box + a paused playhead frame: Enter attaches the frame as a card.
+      // With text, Enter still sends.
+      if (!input.trim() && !pendingMedia.length && pausedFrameChat.pinLive()) return;
       handleSubmit();
     }
   };
@@ -4644,7 +4647,7 @@ export default function StoryAgentChat({
             images={inlineImages} placeholder={_ui(inputPlaceholder)}
             disabled={isImportingMedia || Boolean(voicePreview) || (soundDirector.active && !soundDirector.session?.question && !parseSoundChat(input))}
             onChange={text => { feedbackClock.change(text); pausedFrameChat.change(text); setInput(text); }}
-            onSubmit={() => void handleSubmit()} onError={message => toast.info(message)}
+            onSubmit={() => { if (!input.trim() && !pendingMedia.length && pausedFrameChat.pinLive()) return; void handleSubmit(); }} onError={message => toast.info(message)}
           /> : <textarea
             ref={inputRef}
             rows={3}
