@@ -66,6 +66,12 @@ export function editionBoardTimeline(
     selectedRange: null,
     onSelectRange: disabled,
     writePending: true,
+    onOpenInCurrentCut: () =>
+      window.dispatchEvent(
+        new CustomEvent("dt:creation-flow-focus", {
+          detail: { storyId, target: "editing" },
+        })
+      ),
     canSplitAt: () => false,
     canExtractAt: () => false,
     onSplitAt: disabledAsync,
