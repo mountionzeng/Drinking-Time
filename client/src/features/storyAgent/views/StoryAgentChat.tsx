@@ -594,6 +594,17 @@ export default function StoryAgentChat({
   }
   const referenceImageHandler = useRef(referenceChatImage);
   referenceImageHandler.current = referenceChatImage;
+  // A timeline image selection should insert its chip into this composer, the
+  // same way clicking a candidate image in the conversation does.
+  useEffect(() => {
+    const listener = (event: Event) => {
+      const detail = (event as CustomEvent<{ storyId?: number; imageId?: number; label?: string }>).detail;
+      if (!detail?.imageId || detail.storyId !== activeStoryId) return;
+      void referenceImageHandler.current(detail.imageId, undefined, detail.label);
+    };
+    window.addEventListener("dt:chat-insert-image", listener);
+    return () => window.removeEventListener("dt:chat-insert-image", listener);
+  }, [activeStoryId]);
   const referenceCandidate = (image: { imageId: number; stableShotId: string; storyId?: number }) => {
     if (image.storyId == null || image.storyId === activeStoryId) referenceChatImage(image.imageId, image.stableShotId);
   };

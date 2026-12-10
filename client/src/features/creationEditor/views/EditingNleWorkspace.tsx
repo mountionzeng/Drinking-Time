@@ -1576,6 +1576,13 @@ export default function EditingNleWorkspace({
     ) => {
       if (!options.preservePlayhead) setSelectedShotNo(target.shotNo);
       playbackClock.setPlaying(false);
+      // Selecting an image on the timeline should surface it in the chat composer
+      // (same chip as clicking a candidate image in the conversation).
+      window.dispatchEvent(
+        new CustomEvent("dt:chat-insert-image", {
+          detail: { storyId: activeStoryId, imageId: target.imageId, label: target.label, clipId: target.clipId },
+        })
+      );
       const extractedTimelineFrame = Boolean(target.clipId);
       setActiveSelection({
         sourceType: "storyboard-image",
