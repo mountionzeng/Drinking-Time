@@ -563,7 +563,9 @@ export default function StoryAgentChat({
   const libraryQuery = trpc.useUtils().storyAgent.storyMaterialState;
   const pendingImageClick = useRef(0);
   async function referenceChatImage(imageId: number, stableShotId?: string | null, note?: string) {
-    if (!activeStoryId || workspaceContext !== "video" || creationEditor?.materialState?.storyId !== activeStoryId ||
+    // The read-only 分镜版 board reports workspaceContext "book" while the video editor is open.
+    const inVideoEditor = workspaceContext === "video" || videoWorkspace?.view === "editing";
+    if (!activeStoryId || !inVideoEditor || creationEditor?.materialState?.storyId !== activeStoryId ||
         storySpineStore.getState().activeStoryId !== activeStoryId) return;
     const click = ++pendingImageClick.current;
     let image = inlineImagesRef.current.find(item => item.imageId === imageId);
@@ -4653,7 +4655,7 @@ export default function StoryAgentChat({
           {feedbackPreview && <p role="status" data-testid="timeline-feedback-location" className="text-[11px] text-muted-foreground">
             {feedbackPreview.error ?? feedbackPreview.label}
           </p>}
-          {workspaceContext === "video" ? <InlineChatComposer
+          {workspaceContext === "video" || videoWorkspace?.view === "editing" ? <InlineChatComposer
             key={`${accountId}:${activeStoryId}`} ref={inlineInputRef} value={[input, voicePreview].filter(Boolean).join(" ")}
             images={inlineImages} placeholder={_ui(inputPlaceholder)}
             disabled={isImportingMedia || Boolean(voicePreview) || (soundDirector.active && !soundDirector.session?.question && !parseSoundChat(input))}

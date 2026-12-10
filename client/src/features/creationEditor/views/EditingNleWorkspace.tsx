@@ -1580,7 +1580,7 @@ export default function EditingNleWorkspace({
       // (same chip as clicking a candidate image in the conversation).
       window.dispatchEvent(
         new CustomEvent("dt:chat-insert-image", {
-          detail: { storyId: activeStoryId, imageId: target.imageId, label: target.label, clipId: target.clipId },
+          detail: { storyId: activeStoryId ?? edition?.storyId ?? null, imageId: target.imageId, label: target.label, clipId: target.clipId },
         })
       );
       const extractedTimelineFrame = Boolean(target.clipId);

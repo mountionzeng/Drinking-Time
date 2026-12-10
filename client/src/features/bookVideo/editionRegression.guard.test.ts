@@ -34,4 +34,13 @@ describe("video editor regression guards", () => {
     expect(row).toContain("storyboard-object-menu-open-current-cut");
     expect(row).toContain("onOpenInCurrentCut={timeline.onOpenInCurrentCut}");
   });
+
+  it("selecting a storyboard image inserts its chip in read-only editions too", () => {
+    const chat = src("storyAgent/views/StoryAgentChat.tsx");
+    // chat must treat the video editor as video context even when workspaceContext is "book"
+    expect(chat).toContain('workspaceContext === "video" || videoWorkspace?.view === "editing" ? <InlineChatComposer');
+    expect(chat).toContain('const inVideoEditor = workspaceContext === "video" || videoWorkspace?.view === "editing"');
+    // editions have no activeStoryId, so the insert event must fall back to the edition's story
+    expect(src("creationEditor/views/EditingNleWorkspace.tsx")).toContain("storyId: activeStoryId ?? edition?.storyId ?? null");
+  });
 });
