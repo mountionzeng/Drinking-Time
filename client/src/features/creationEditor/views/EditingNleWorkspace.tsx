@@ -1196,6 +1196,33 @@ export default function EditingNleWorkspace({
     if (edition || playbackClock.isPlaying) return;
     setSpinePlayheadMs(Math.max(0, Math.round(playbackClock.playheadMs)));
   }, [edition, setSpinePlayheadMs, playbackClock.isPlaying, playbackClock.playheadMs]);
+  // A chat image chip jumps the playhead to where that image sits on the timeline:
+  // an independent image clip first, otherwise the shot that uses it.
+  useEffect(() => {
+    if (edition) return;
+    const onChipSeek = (event: Event) => {
+      const imageId = (event as CustomEvent<{ imageId?: number }>).detail?.imageId;
+      if (!imageId) return;
+      let atMs: number | null = null;
+      for (const row of buildTimelineLayout(timelineItems)) {
+        const clip = (row.item.imageClips ?? []).find(item => item.imageId === imageId);
+        if (clip) {
+          atMs = (timelineImageClipStartFrame(clip, row.startFrame) * 1000) / STORY_TIMELINE_FPS;
+          break;
+        }
+      }
+      if (atMs == null) {
+        const shot = shots.find(item => item.imageId === imageId);
+        const timing = shot && timings.find(row => row.stableShotId === creationTimelineShotId(shot));
+        if (timing) atMs = timing.startMs;
+      }
+      if (atMs == null) return;
+      playbackClock.setPlaying(false);
+      playbackClock.seek(atMs);
+    };
+    window.addEventListener("dt:chat-chip-seek", onChipSeek);
+    return () => window.removeEventListener("dt:chat-chip-seek", onChipSeek);
+  }, [edition, timelineItems, shots, timings, playbackClock.seek, playbackClock.setPlaying]);
   const setPausedPreviewFrame = useStorySpine(state => state.setPausedPreviewFrame);
   const pausedTimelineVersion = creationEditor.materialState?.timeline.version;
   const adoptPeerClip = useAdoptPeerClip();
@@ -1621,6 +1648,31 @@ export default function EditingNleWorkspace({
       selectImageForChat(target, options);
     },
     [selectImageForChat]
+  );
+
+  const selectTimelineImageClipForChat = useCallback(
+    (input: { clipId: string; ownerStableShotId: string }) => {
+      const owner = shots.find(
+        shot => creationTimelineShotId(shot) === input.ownerStableShotId
+      );
+      const clip = owner?.timelineItem?.imageClips?.find(
+        item => item.id === input.clipId
+      );
+      if (!owner || !clip) return;
+      selectImageForChat(
+        imageClipEditorTargetForTimelineImage({
+          shot: owner,
+          stableShotId: input.ownerStableShotId,
+          imageId: clip.imageId,
+          imageUrl: clip.imageUrl,
+          label: `${shotLabel(owner)} · 时间线图片`,
+          clipTransform: clip.transform,
+          clipId: clip.id,
+        }),
+        { preservePlayhead: true }
+      );
+    },
+    [shots, selectImageForChat]
   );
 
   const buildCurrentFrameEditorTarget = useCallback(
@@ -2212,6 +2264,7 @@ export default function EditingNleWorkspace({
       onPasteVisualObject: pasteVisualObject,
       isVisualObjectCommandAvailable,
       onVisualObjectCommand: executeVisualObjectCommand,
+      onSelectImageClipForChat: selectTimelineImageClipForChat,
       onDeleteSelectedVisualObjects: deleteSelectedVisualObjects,
       onPlaceExternalVisual: placeExternalVisual,
       writePending: timelineWritePending,
@@ -2530,6 +2583,7 @@ export default function EditingNleWorkspace({
       activeStoryId,
       editingStorySessionKey,
       executeVisualObjectCommand,
+      selectTimelineImageClipForChat,
       deleteSelectedVisualObjects,
       isEditingStorySessionCurrent,
       isVisualObjectCommandAvailable,

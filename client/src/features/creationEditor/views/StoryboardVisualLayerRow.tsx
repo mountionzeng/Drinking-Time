@@ -251,6 +251,8 @@ export type StoryboardBoardTimeline = {
   writePending?: boolean;
   /** Read-only editions (manuscript projection / frozen cut) set this so menus can jump to the editable current cut instead of showing a wall of disabled items. */
   onOpenInCurrentCut?: () => void;
+  /** Clicking an image clip on the timeline surfaces it in the chat composer, like clicking a storyboard thumbnail. */
+  onSelectImageClipForChat?: (input: { clipId: string; ownerStableShotId: string }) => void;
 };
 
 export type StoryboardVisualLayerTrackGeometry = {
@@ -1719,6 +1721,7 @@ export function StoryboardVisualLayerRow({
                   );
                   timeline.onTogglePlay(false);
                   timeline.onSeek(frame.atMs);
+                  if (clip) timeline.onSelectImageClipForChat?.({ clipId: clip.id, ownerStableShotId: shot.stableShotId });
                   startPairing({
                     id: frame.id,
                     imageId: frame.imageId,
