@@ -3870,6 +3870,8 @@
         "scripts/cut-word-timing.py",
         "client/src/features/storyAgent/commandConversation.ts",
         "shared/dialogueVisualSync.ts",
+        "shared/timelineChatIntents.ts",
+        "server/services/timelineBridgeEdit.ts",
         "server/services/timelineEditAgent.ts",
         "server/services/dialogueVisualSync.ts",
         "scripts/dialogue-cup-onset.py",
@@ -3913,6 +3915,9 @@
         "client/src/features/creationEditor/useTimelinePlaybackClock.test.ts",
         "client/src/features/creationEditor/timelineMedia/TimelineAudioEngine.test.tsx",
         "server/services/videoWordTiming.test.ts",
+        "shared/timelineChatIntents.test.ts",
+        "server/services/manchengChatEdits.test.ts",
+        "client/src/features/storyAgent/timelineFeedbackLocation.mancheng.test.ts",
         "server/services/dialogueVisualSync.test.ts",
         "server/services/dialogueVisualSync.integration.test.ts",
         "shared/timelineSubtitleModel.test.ts",
@@ -4014,6 +4019,16 @@
         "2026-11-06三版66字同稿中文短试听已受管入库为资产10/11/12，合计0.06算力；用户已选定豆包女声温柔小雅与男声温暖阿虎；MiniMax候选未选用。豆包通用接口不披露底层模型版本，使用明确unversioned服务标识。Qwen3文档版本实际404/Model not exist，未重试，应用0扣费。"
       ],
       "history": [
+        {
+          "date": "2026-12-10",
+          "kind": "feature",
+          "summary": "补齐聊天框自然语言剪辑路由：A) shared/timelineChatIntents + server/services/timelineBridgeEdit 支持按秒数定位画面空档（《满城》89–98s 延长镜10至540帧/18s，镜11保持98s不动），同步更新字幕 cue-22 与镜10台词并附旁白重录免费报价（不调付费TTS）；B) 解除 parseDialogueVisualSync 与 locateTimelineFeedback 对整镜节奏指令的误拦截，支持免选视频按镜号调整 playbackRate（有视频）或 durationFrames/durationMs（无视频如镜8：9s→12s，镜9顺延至2250帧零重叠）。3000 浏览器聊天框实测通过，剪辑修订 106→108，右键菜单与当前帧引用无回归。",
+          "evidence": [
+            "shared/timelineChatIntents.test.ts",
+            "server/services/manchengChatEdits.test.ts",
+            "client/src/features/storyAgent/timelineFeedbackLocation.mancheng.test.ts"
+          ]
+        },
         {
           "date": "2026-11-30",
           "kind": "fix",
@@ -5077,6 +5092,8 @@
         "shared/timelineLayout.ts",
         "shared/timelineVisualLayers.ts",
         "shared/timelineVisualPriority.ts",
+        "shared/timelineChatIntents.ts",
+        "server/services/timelineBridgeEdit.ts",
         "server/services/timelineEditAgent.ts",
         "server/services/editingTransitionWorkflow.ts",
         "server/services/storyMaterials.ts",
@@ -8722,7 +8739,8 @@
         "server/routers.downstreamRegeneration.test.ts",
         "server/services/bookShotSound.test.ts",
         "client/src/features/bookVideo/shotSoundChat.test.ts",
-        "client/src/features/bookVideo/editionTimeline.test.ts"
+        "client/src/features/bookVideo/editionTimeline.test.ts",
+        "client/src/features/creationEditor/timelineMedia/musicRegenChat.test.ts"
       ],
       "invariants": [
         "所有自动问题和方案行必须引用当前 Story、镜头、字幕、人物、正式 Timeline 或用户回答证据；不得为填满轨道而创造人物、台词、事件或声音。",
@@ -13761,6 +13779,16 @@
       ],
       "history": [
         {
+          "date": "2026-12-10",
+          "kind": "feature",
+          "summary": "补齐聊天框自然语言剪辑路由：A) shared/timelineChatIntents + server/services/timelineBridgeEdit 支持按秒数定位画面空档（《满城》89–98s 延长镜10至540帧/18s，镜11保持98s不动），同步更新字幕 cue-22 与镜10台词并附旁白重录免费报价（不调付费TTS）；B) 解除 parseDialogueVisualSync 与 locateTimelineFeedback 对整镜节奏指令的误拦截，支持免选视频按镜号调整 playbackRate（有视频）或 durationFrames/durationMs（无视频如镜8：9s→12s，镜9顺延至2250帧零重叠）。3000 浏览器聊天框实测通过，剪辑修订 106→108，右键菜单与当前帧引用无回归。",
+          "evidence": [
+            "shared/timelineChatIntents.test.ts",
+            "server/services/manchengChatEdits.test.ts",
+            "client/src/features/storyAgent/timelineFeedbackLocation.mancheng.test.ts"
+          ]
+        },
+        {
           "date": "2026-11-30",
           "kind": "fix",
           "summary": "书页任务表保存 302 查询和取图的可恢复状态，保持原回执、现有调度和入仓去重。仅按供应商确认的终态结束原单。"
@@ -15699,6 +15727,7 @@
         "server/services/timelineSoundChat.ts",
         "client/src/pages/EditingStudioPage.tsx",
         "client/src/features/creationEditor/timelineMedia/soundChatBridge.ts",
+        "client/src/features/creationEditor/timelineMedia/musicRegenChatStore.ts",
         "client/src/features/creationEditor/timelineMedia/useTimelineMediaController.ts",
         "client/src/features/storyAgent/desktopChatQueue.ts",
         "shared/bookShotSound.ts",
@@ -15712,7 +15741,8 @@
         "client/src/features/storyAgent/desktopChatQueue.test.ts",
         "docs/qa/2026-11-09-sound-chat-video-flow.md",
         "server/services/bookShotSound.test.ts",
-        "client/src/features/bookVideo/shotSoundChat.test.ts"
+        "client/src/features/bookVideo/shotSoundChat.test.ts",
+        "client/src/features/creationEditor/timelineMedia/musicRegenChat.test.ts"
       ],
       "invariants": [
         "声音窄命令复用所有权/会话/CAS/持久幂等与撤销，不接受完整时间轴覆盖。",
@@ -15743,6 +15773,15 @@
           "date": "2026-12-08",
           "kind": "feature",
           "summary": "书内声音订单接入视频版工作稿，按钮显示「生成配乐和配音」并保留原来的手动旁白；报价卡逐轨列出镜内秒数、音色与金额。修掉音乐 brief 混入时间词、失败单无法重新报价、挂轨回执把只进书稿说成进剪辑。类型检查、26 项定向测试和 3000 报价→授权→真实生成→挂轨实测通过；第 05 镜配乐与配音均已放入书稿和当前剪辑。"
+        },
+        {
+          "date": "2026-12-10",
+          "kind": "feature",
+          "summary": "parseSoundChat 新增 regenerate-music 意图（如「背景音乐太单调，换一版更有层次的」），不再死胡同返回 help 提示；EditingStudioPage 接入 timelineMedia.quoteSceneAudio（全片/单镜）与 musicRegenChatStore，返回现有音乐轨诊断、分层配乐方案、渲染依据与实时算力报价，等用户回复「确认生成音乐」后再调 generateSceneAudio，确认前零付费零改库。3000 浏览器实测《满城》返回 302-elevenlabs/music_v1 预计 4.52 算力（¥2.26），timeline version 不变，付费调用 0 次。",
+          "evidence": [
+            "shared/timelineChatIntents.test.ts",
+            "client/src/features/creationEditor/timelineMedia/musicRegenChat.test.ts"
+          ]
         }
       ]
     },

@@ -95,8 +95,8 @@ export function parseShotFieldEdits(text: string): ShotFieldEdit[] {
   if (!shot) return [];
   const shotNo = numOf(shot[1]);
   if (!shotNo) return [];
-  // 明确要改图/生成视频的不算字段修改。
-  if (/改图|精修|生成视频|渲染视频|图片\s*#|素材|仓库/u.test(value)) return [];
+  // 明确要改图/生成视频/时间线速度与拉长的不算纯字段修改。
+  if (/改图|精修|生成视频|渲染视频|图片\s*#|素材|仓库|放慢|变慢|减速|加快|变快|加速|倍速|拉长|延长|缩短/u.test(value)) return [];
 
   const pieces = value
     .replace(SHOT, "")

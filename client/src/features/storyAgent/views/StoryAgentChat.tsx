@@ -1,6 +1,17 @@
 import { ShotTextTrials } from "./ShotTextTrials";
 import { chatPrintCleanupRequest } from "@shared/printCleanup";
 import { parseShotFieldEdits } from "@shared/shotFieldEdit";
+import {
+  parseShotPaceEdit,
+  parseTimestampBridgeEdit,
+} from "@shared/timelineChatIntents";
+import {
+  getPendingMusicRegenQuote,
+  getPendingNarrationRegenQuote,
+  isMusicRegenCancel,
+  isMusicRegenConfirm,
+  isNarrationRegenConfirm,
+} from "@/features/creationEditor/timelineMedia/musicRegenChatStore";
 import { storyboardSequenceRequest, storyboardSequenceShotNumber } from "@shared/bookStoryboardSequence";
 import { bookPropStop } from "@shared/bookPropStop";
 import { readVisibleStoryboardSequence } from "../../publishingAlbum/BookStoryboardSequence";
@@ -3281,7 +3292,15 @@ export default function StoryAgentChat({
       resizeAndFocusInput();
       return;
     }
-    if (workspaceContext && text && parseSoundChat(text) && !isReplying && !voice.isBusy && !isImportingMedia && !pendingMedia.length) {
+    if (workspaceContext && text && (
+      parseSoundChat(text) ||
+      parseTimestampBridgeEdit(text) ||
+      parseShotPaceEdit(text) ||
+      (activeStoryId && (
+        (getPendingMusicRegenQuote(activeStoryId) && (isMusicRegenConfirm(text) || isMusicRegenCancel(text))) ||
+        (getPendingNarrationRegenQuote(activeStoryId) && (isNarrationRegenConfirm(text) || isMusicRegenCancel(text)))
+      ))
+    ) && !isReplying && !voice.isBusy && !isImportingMedia && !pendingMedia.length) {
       setInput("");
       await sendMessage(text, undefined, undefined, { workspaceContext });
       resizeAndFocusInput();
