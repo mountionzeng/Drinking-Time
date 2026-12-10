@@ -4,7 +4,7 @@ import { trpc } from "@/lib/trpc";
 import { useUiText } from "@/features/uiLanguage/UiLanguage";
 import type { BookRenderReference } from "@shared/bookRenderReference";
 
-type Input = {storyId:number; chapterId:number; moduleId:string; description:string; relatedImageIds?:number[]; reference?:BookRenderReference; useShotSource?:boolean};
+type Input = {storyId:number; chapterId:number; moduleId:string; description:string; adjustment?:string; relatedImageIds?:number[]; reference?:BookRenderReference; useShotSource?:boolean};
 
 function PromptText({ input, basisHash }: {input:Input; basisHash?:string}) {
   const ui = useUiText();

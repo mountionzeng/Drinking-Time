@@ -15,7 +15,7 @@ export function frameRegionRuntime(env: NodeJS.ProcessEnv = process.env) {
   };
 }
 
-const inspectionSchema = z.array(z.object({ target: z.enum(["forest", "plane", "cloud", "city"]), imageId: z.number(),
+const inspectionSchema = z.array(z.object({ target: z.enum(["forest", "plane", "cloud", "city", "wall", "person", "lamp", "sky", "custom"]), imageId: z.number(),
   maskPath: z.string(), objectPath: z.string().optional(), protectedPath: z.string(), overlayPath: z.string(), selectedPixels: z.number() }));
 // Bound local CPU load; never interpolate instructions into shell commands.
 let queue: Promise<unknown> = Promise.resolve();
@@ -71,13 +71,14 @@ export async function locateLocalObjects(bytes: Uint8Array, prompts: string[], s
     return z.array(z.array(regionBoxSchema).max(3)).length(prompts.length).parse(raw);
   }).finally(() => { objectJobs--; });
 }
-export async function inspectLocalFrameRegions(frames: { imageId: number; bytes: Uint8Array }[], tasks: (Pick<FrameRegionTask, "target" | "threshold" | "area" | "forestTone"> & { imageId?: number; allowedImageIds?: number[]; greenEdit?: boolean })[]) {
+export async function inspectLocalFrameRegions(frames: { imageId: number; bytes: Uint8Array }[], tasks: (Pick<FrameRegionTask, "target" | "threshold" | "area" | "forestTone" | "customPrompt"> & { imageId?: number; allowedImageIds?: number[]; greenEdit?: boolean })[]) {
   return workspace(async folder => {
     const inputs = await Promise.all(frames.filter(frame => tasks.some(task => task.imageId ? task.imageId === frame.imageId : !task.allowedImageIds || task.allowedImageIds.includes(frame.imageId))).map(async frame => {
       const file = path.join(folder, `${frame.imageId}.png`); await writeFile(file, frame.bytes);
       return { imageId: frame.imageId, path: file };
     }));
-    const result = inspectionSchema.parse(await invoke({ operation: "inspect", cloudModelPath: frameRegionRuntime().cloudModelPath, cachePath: path.resolve(".webdev/cache/frame-regions"), modelPath: frameRegionRuntime().modelPath, output: folder, frames: inputs, tasks }));
+    const result = inspectionSchema.parse(await invoke({ operation: "inspect", cloudModelPath: frameRegionRuntime().cloudModelPath, cachePath: path.resolve(".webdev/cache/frame-regions"), modelPath: frameRegionRuntime().modelPath, output: folder, frames: inputs,
+      tasks: tasks.map(task => ({ ...task, ...(task.target === "custom" && task.customPrompt ? { prompt: task.customPrompt } : {}) })) }));
     return Promise.all(result.map(async item => ({ ...item, mask: await readFile(item.maskPath), objects: item.objectPath ? await readFile(item.objectPath) : undefined, protection: await readFile(item.protectedPath), overlay: await readFile(item.overlayPath) })));
   });
 }

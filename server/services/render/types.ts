@@ -49,10 +49,13 @@ export type StartEndVideoRenderInput = {
 
 /** 本地调色：两张图的原始字节（参考图在前），本机计算，不走网络。 */
 export type LocalColorTransferRenderInput = {
+  restoreDetails?: import("../restoreImageDetails").DetailRegions;
+  photoRetouch?: import("../../../shared/bookPhotoRetouch").PhotoRetouch;
+  inkReferences?: Uint8Array[];
   referencePalettes?: import("../bookPaletteContinuity").BookPalette[];
   referenceBytes: Uint8Array;
   targetBytes: Uint8Array;
-  matchTone?: boolean | "continuity";
+  matchTone?: boolean | "continuity" | "ink";
 };
 
 export type LocalColorTransferResult =

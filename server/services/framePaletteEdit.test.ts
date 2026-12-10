@@ -29,7 +29,7 @@ beforeEach(async()=>{
   m.read.mockResolvedValue({model:"gemini-3-pro-preview",result:{choices:[{message:{content:JSON.stringify(reading)}}]}});
   m.generate.mockImplementation(async (_image,_prompt,ready)=>{await ready("https://file.302.ai/test.png");return {status:"error",providerResultUrl:"https://file.302.ai/test.png",errorCode:"timeout_pending"};});
   m.meter.mockImplementation(async input=>({kind:"completed",value:await input.run(),settlement:{outcome:"settled"}}));
-  const story=await createStory({userId:123,title:"forest",body:{shots:[{shotNo:3,stableShotId:"forest-shot"}]}});
+  const story=await createStory({userId:123,title:"forest",body:{shots:[{shotNo:3,stableShotId:"forest-shot",subject:"森林与纸飞机",dialogue:"守军一直拒降。",sound:"风声压低",emotion:"紧张",beat:"转折"}]}});
   const source=await createGeneratedImage({userId:123,storyId:story.id,shotIdentity:"forest-shot",shotNo:"SH03",imageUrl:await (async()=>{const pixels=Buffer.alloc(64*64*3);for(let y=0;y<64;y++)for(let x=0;x<64;x++){const color=x>=12&&x<52&&y>=12&&y<52?[80,150,220]:[230,190,120];color.forEach((v,c)=>pixels[(y*64+x)*3+c]=v);}return `data:image/png;base64,${(await sharp(pixels,{raw:{width:64,height:64,channels:3}}).png().toBuffer()).toString("base64")}`;})(),prompt:"base",isCurrent:true});
   const reference=await createGeneratedImage({userId:123,storyId:story.id,imageUrl:await picture("pink"),prompt:"colors",isCurrent:false});
   input={userId:123,storyId:story.id,targetImageId:source.id,referenceImageId:reference.id,instruction:"只参考这张图的颜色改森林，其他不变",language:"zh"};
@@ -55,6 +55,24 @@ it("reads once, locally grades one unadopted candidate, and replays without anot
   expect(images.filter(image=>image.id!==input.targetImageId).every(image=>!image.isCurrent)).toBe(true);
   expect((await getStoryById(input.storyId,input.userId))?.body).toMatchObject({storyboardImageTasks:[expect.objectContaining({meta:expect.objectContaining({provider:"local-palette",paletteReferenceImageId:input.referenceImageId,referenceOnly:true,paletteReading:reading,localPalette:expect.objectContaining({outsideChangedPixels:0})})})]});
 });
+it("改图报价也要给出渲染依据，和其他入口同一份信息包",async()=>{
+  const q=await quoteFramePaletteEdit(input);
+  expect(Array.isArray(q.renderContext)).toBe(true);
+  expect(q.renderContext.join("\n")).toContain("台词与旁白：守军一直拒降。");
+  expect(q.renderContext.join("\n")).toContain("声音与配乐方向：风声压低");
+  expect(m.read).not.toHaveBeenCalled();
+});
+
+it("改图提示词必须带上渲染前信息包（同镜台词/声音/情绪/前后镜）",async()=>{
+  const q=await quoteFramePaletteEdit(input);
+  await renderFramePaletteEdit({...input,requestId:randomUUID(),costConfirmation:{accepted:true as const,estimatedCny:q.estimatedCny,fingerprint:q.fingerprint}});
+  const messages=m.read.mock.calls[0][0].messages;
+  const text=JSON.stringify(messages);
+  expect(text).toContain("【渲染前信息包】");
+  expect(text).toContain("守军一直拒降。");
+  expect(text).toContain("风声压低");
+});
+
 it("rejects stale reference/requirements before reading or purchasing",async()=>{
   const q=await quoteFramePaletteEdit(input);
   await expect(renderFramePaletteEdit({...input,instruction:"改成别的颜色",requestId:randomUUID(),costConfirmation:{accepted:true,estimatedCny:q.estimatedCny,fingerprint:q.fingerprint}})).rejects.toThrow(/报价/);

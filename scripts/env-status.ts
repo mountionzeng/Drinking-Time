@@ -287,7 +287,7 @@ export function buildReport(input: ReportInput): string {
     if (worktreeError) {
       lines.push("服务归属无法确认，不能判断当前开发环境是否健康。");
     } else if (projectPids.size === 0) {
-      lines.push("当前没有任何 dev server 在运行。");
+      lines.push("当前仓库已登记的工作树均未检测到开发服务。");
     } else if (projectPids.size === 1) {
       const only = [...projectPids.values()][0];
       lines.push(

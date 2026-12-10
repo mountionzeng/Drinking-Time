@@ -8,7 +8,7 @@ vi.mock('@/lib/trpc',()=>({trpc:{useUtils:()=>({bookMedia:{compositionHistory:{i
 vi.mock('./bookModuleActions',()=>({useBookModuleActions:{getState:()=>({session:{storyId:h.editorStory,resumeImageComposition:h.resume}})}}));
 import {BookImageCompositionHistory} from './BookImageCompositionHistory';
 import {BookImageCompositionCard} from './BookImageCompositionCard';
-import {BookCompositionRetry} from './BookCompositionRetry';
+import {ImageReceiptButton} from './ImageReceiptButton';
 function nodes(n:any):any[]{return !n||typeof n!=='object'?[]:Array.isArray(n)?n.flatMap(nodes):[n,...nodes(n.props?.children)];}
 const focus=vi.fn();
 function draw(onEditCandidate?:(image:{imageId:number;imageUrl:string})=>boolean,manuscriptKind?:'text'|'storyboard'){h.i=0;return nodes(BookImageCompositionHistory({storyId:1,session:null,handle:{current:null},onContinue:focus,onEditCandidate,manuscriptKind}));}
@@ -56,12 +56,12 @@ it('separates text and storyboard records while keeping original version numbers
  expect(cards('text').map(n=>n.props.version)).toEqual([1]);expect(cards('storyboard').map(n=>n.props.version)).toEqual([2]);
  expect(BookImageCompositionCard(cards('text')[0].props).props['aria-label']).toContain('正文插图 · 取材第 1、2 段');
 });
-it('opens model selection for the clicked failed version directly without advancing its chain',()=>{
- h.records[0].status='failed';h.records[1].status='unknown';
- const cards=draw().filter(n=>n.type===BookImageCompositionCard);
- expect(cards[1].props.onRetry).toBeUndefined();
- nodes(BookImageCompositionCard(cards[0].props)).find(n=>n.type==='button'&&n.props.children==='换模型重新渲染').props.onClick();
- expect(draw().find(n=>n.type===BookCompositionRetry).props).toMatchObject({id:'task1',storyId:1});
+it('opens the clicked failed version and changes both cards to receipt checks while its group has an unknown order',()=>{
+ h.records[0].status='failed';
+ const actions=()=>draw().filter(n=>n.type===BookImageCompositionCard).map(n=>nodes(BookImageCompositionCard(n.props)).find(el=>el.type===ImageReceiptButton)?.props.action);
+ expect(actions()).toEqual([{kind:'retry-composition',id:'task1'},undefined]);
+ h.records[1].status='unknown';
+ expect(actions()).toEqual([{kind:'check-composition',id:'task2'},{kind:'check-composition',id:'task2'}]);
  expect(h.resume).not.toHaveBeenCalled();
 });
 it('marks unlinked book image history explicitly instead of guessing a shot',()=>{

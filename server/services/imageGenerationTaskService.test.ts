@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createMemoryImageTaskStore } from "../repositories/imageGenerationTasks";
 import {
   completeTask, importLegacyModuleTask, expireSubmittingTask, markAccepted, markRejected, markRequestSent, markSubmissionUnknown, pickTaskForModule,
-  registerImageTask, settleTask, sweepImageTasks, type ImageTaskDeps,
+  registerImageTask, settleTask, sweepImageTasks, pollImageTask, type ImageTaskDeps,
 } from "./imageGenerationTaskService";
 import {
   canTransition, decideExpiry, decidePoll, dedupeAcceptedPrefix, legacyBookModuleTaskToRow, mayResubmit,
@@ -25,6 +25,25 @@ const base = { userId: 7, requestId: "req-1", scope: "book_module" as const, pro
 const ok: ImageGenResult = { status: "ok", imageUrl: "/api/images/a.png", candidates: [{ imageUrl: "/api/images/a.png" }, { imageUrl: "/api/images/b.png" }] };
 
 describe("pure rules", () => {
+  it("publishes accepted book candidates and only settles after the rest arrive",async()=>{
+    const candidates=[0,1,2,3].map(i=>({candidateIndex:i,imageUrl:"/image/"+i}));
+    const {store,deps,settle,storeCandidates}=setup(n=>n<3
+      ? {status:"error",partialCandidates:[candidates[1],candidates[3]]} : {status:"ok",candidates});
+    const {row}=await registerImageTask(store,base);
+    await markAccepted(store,row.id,"legnext:test",T0);
+    await pollImageTask(deps,(await store.get(row.id))!);
+    const partial=await store.get(row.id);
+    expect(partial?.status).toBe("accepted");
+    expect((await store.listBookResults(base.userId,base.storyId))[0].candidates).toEqual(partial?.candidates);
+    await pollImageTask(deps,partial!);
+    expect(settle).not.toHaveBeenCalled();
+    await pollImageTask(deps,(await store.get(row.id))!);
+    const done=await store.get(row.id);
+    expect(done?.candidates.map(c=>c.imageUrl)).toEqual(candidates.map(c=>c.imageUrl));
+    expect(done?.candidates[3]).toEqual(partial?.candidates[1]);
+    expect(storeCandidates.mock.calls.map(([,images])=>images.map(c=>c.imageUrl))).toEqual([["/image/1","/image/3"],["/image/0","/image/2"]]);
+    expect(settle).toHaveBeenCalledTimes(1);
+  });
   it("reads only successful book results for the owning user and story", async () => {
     const { store } = setup();
     const { row } = await registerImageTask(store, base);

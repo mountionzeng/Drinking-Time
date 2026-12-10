@@ -16,6 +16,18 @@ const chapter = {
   blocks: { body: blockBody(rows), writingStyle: writingStyleOf(rows) },
 };
 const request = { storyId: 8, accountId: 9, action: "文字生成图片" };
+it("keeps a unique legacy cue and refuses ambiguous, missing and reordered targets", () => {
+  const target={...request,shot:"1",picture:"2"};
+  const withText=(body:string)=>({...chapter,blocks:{...chapter.blocks,body}});
+  const duplicate=withText(chapter.blocks.body.replace("第 1 张","第 2 张"));
+  expect(resolvePictureChat([duplicate],"work",target).reply).toContain("同号图位");
+  const legacy=withText(chapter.blocks.body.replace("画面｜第 1 张","画面"));
+  expect(resolvePictureChat([legacy],"work",{...target,picture:"1"})).toMatchObject({moduleId:one.id,shotId:owner.id});
+  expect(resolvePictureChat([{id:12,blocks:{body:chapter.blocks.body}}],"work",target).moduleId).toBeUndefined();
+  const first=resolvePictureChat([chapter],"work",request);
+  const moved={...chapter,blocks:{body:blockBody([owner,two,one]),writingStyle:writingStyleOf([owner,two,one])}};
+  expect(resolvePictureChat([moved],"work",{...target,basis:first.basis}).moduleId).toBeUndefined();
+});
 it("previews additions for the selected cue and keeps their count across a follow-up choice", () => {
   const words = "原文保留，这段一张图交代不清，帮我再补两张图。";
   expect(pictureChatRequest(words)).toMatchObject({extraPictures:2});

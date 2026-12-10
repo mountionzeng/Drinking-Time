@@ -22,11 +22,13 @@ vi.mock("./artPreview", () => ({ readPreviewResults: () => [] }));
 vi.mock("./ownedImageBytes", () => ({ readOwnedImageBytes: mocks.read }));
 vi.mock("./publicReferenceHost", () => ({ hostPublicReferenceBytes: mocks.host }));
 vi.mock("./previewCoverCopy", () => ({
+  prepareBookSupportSketchUrl: async () => "https://files.example.com/pose.jpg",
   preparePreviewCoverCopy: mocks.prepare, openPreviewCoverCopy: mocks.open,
 }));
 import { bookModuleRenderStyle, bookModuleVisualBasis } from "./bookModuleVisualBasis";
 import { castBasis, pictureCastKey } from "../../shared/bookCharacters";
 import { bookMjOptions } from "./bookMjRender";
+import * as relations from "./bookPictureRelations";
 import { compileImagePrompt } from "./renderGate";
 import { storyMemoryImageContext } from "../../shared/storyMemoryDocument";
 
@@ -72,6 +74,75 @@ function stub(imageUrl = styleUrl) {
 }
 
 beforeEach(() => { vi.resetAllMocks(); stub(); });
+
+it("previews the selected reference uses in submission order for the indoor group", async () => {
+  stub(publicUrl);
+  const picture = "室内，桌左的登记员摊开名册，桌右的修复师托着青瓷碗，后方的馆员扶住门。";
+  mocks.chapter.mockResolvedValue({id:10, storyId:1, blocks:{body:"修复室\n画面｜第 1 张："+picture,
+    writingStyle:[{id:"shot",parentId:null,format:"shot"},{id:"m",parentId:"shot",format:"text"}]}});
+  const refs = [{imageId:41,use:"馆员的蓝布衣领",autoUse:"outfit" as const},
+    {imageId:42,use:"青瓷碗的釉色",autoUse:"object" as const}].map(ref=>({...ref,kind:"content" as const,
+    imageUrl:"https://files.example.com/"+ref.imageId+".jpg",sourceTitle:"上一镜",needsCopy:false}));
+  const matches = vi.spyOn(relations,"matchBookFrameReferences").mockReturnValue({
+    matches:refs,cast:[],differentOutfits:new Set(),frameNegatives:[],direction:"",
+  });
+  try {
+    for (const ids of [[42,41],[41],[]]) {
+      const preview = await bookModuleVisualBasis(scope,{description:picture,relatedImageIds:ids});
+      const prompt = preview && "promptPreview" in preview ? preview.promptPreview : "";
+      expect(prompt).toContain(picture);
+      const style = await bookModuleRenderStyle(scope,{requestId:"indoor",naturalFrame:true,
+        basisHash:preview!.fingerprint,relatedImageIds:ids});
+      const uses = ids.map(id=>refs.find(ref=>ref.imageId===id)!.use);
+      expect(style?.matchUses).toEqual(uses);
+      expect([...prompt.matchAll(/匹配的内容参考：([^。]+)。/gu)].map(match=>match[1])).toEqual(uses);
+    }
+  } finally { matches.mockRestore(); }
+});
+
+it("sends automatic wall and costume matches as appearance samples for a handoff", async () => {
+  stub(publicUrl);
+  const frame = "墙下护理员伸出双手，托住送下来的药箱。";
+  const lines = ["接应", "画面描述｜第 1 张：" + frame, "台词：志愿者用吊带，从墙头送下来两只药箱。", "视频：箱底碰到掌心时停住。"];
+  mocks.chapter.mockResolvedValue({id:10,storyId:1,blocks:{body:lines.join("\n"),writingStyle:
+    ["shot","m","speech","video"].map((id,i)=>({id,parentId:i ? "shot" : null,format:i ? "text" : "shot",collapsed:false}))}});
+  const refs = (["scene","outfit"] as const).map((autoUse,i)=>({
+    kind:"content" as const, autoUse, imageId:41+i, imageUrl:"/api/images/"+i+".png",
+    sourceTitle:"参考", use:i ? "护理员的衣服" : "砖石外观", needsCopy:true,
+  }));
+  const matched = vi.spyOn(relations,"matchBookFrameReferences").mockReturnValue({
+    matches:refs, cast:[], differentOutfits:new Set(), frameNegatives:[], direction:"",
+  });
+  try {
+    mocks.open.mockImplementation((_receipt,req)=>({source:"",url:"https://files.example.com/"+req.imageId+".jpg"}));
+    const basis=await bookModuleVisualBasis(scope);
+    expect(basis?.composition?.receiving?.cargo).toBe("药箱");
+    const style=await bookModuleRenderStyle(scope,{requestId:"transfer",naturalFrame:true,basisHash:basis!.fingerprint,relatedImageIds:[41,42]});
+    expect(mocks.prepare.mock.calls.map(([request])=>request.appearance).filter(Boolean)).toEqual(["masonry","clothing"]);
+    const options=bookMjOptions(style,"1:1",false);
+    const withoutMaterials = await bookModuleRenderStyle(scope, {requestId:"base", naturalFrame:true, basisHash:basis!.fingerprint});
+    const baseline = bookMjOptions(withoutMaterials,"1:1",false);
+    expect(baseline.referenceImageUrl).toBe("https://files.example.com/pose.jpg");
+    expect(options).toEqual({...baseline,
+      referenceContextImageUrls:["https://files.example.com/41.jpg","https://files.example.com/42.jpg"], imageWeight:0.25});
+    expect(style?.receiving?.cargo).toBe("药箱");
+    const gpt = await bookModuleRenderStyle(scope,{requestId:"gpt",gpt:true,gptSupportSketch:true,naturalFrame:true,basisHash:basis!.fingerprint,relatedImageIds:[41,42]});
+    expect(gpt?.related.map(p=>p.url.split(",")[0])).toEqual(["data:image/jpeg;base64","https://files.example.com/41.jpg","https://files.example.com/42.jpg"]);
+    expect(gpt?.supportSketch).toEqual(style?.supportSketch);
+    const {bookSupportSketchSvg} = await import("../../shared/bookSupportSketch");
+    const pixels=await sharp(Buffer.from(bookSupportSketchSvg(gpt!.supportSketch!))).jpeg({quality:88}).toBuffer();
+    expect(gpt?.related[0].url).toBe("data:image/jpeg;base64,"+pixels.toString("base64"));
+    const cosmetic = await bookModuleRenderStyle(scope,{requestId:"tone",naturalFrame:true,basisHash:basis!.fingerprint,adjustment:"只把画面调暗一点"});
+    expect(cosmetic?.receiving?.support?.handCount).toBe(2);
+    const newAction = await bookModuleRenderStyle(scope,{requestId:"new-action",naturalFrame:true,basisHash:basis!.fingerprint,adjustment:"画面调暗一点，再加一个人"});
+    expect(newAction?.receiving).toBeUndefined();
+    expect(newAction?.continuityText ?? "").not.toContain("送出者在本幅画外");
+    mocks.prepare.mockResolvedValue(undefined);
+    const noCrop = await bookModuleRenderStyle(scope,{requestId:"no-crop",naturalFrame:true,basisHash:basis!.fingerprint,relatedImageIds:[41,42]});
+    expect(bookMjOptions(noCrop,"1:1",false)).toEqual(baseline);
+    expect(noCrop?.matchUses).toEqual(refs.map(ref=>ref.use));
+  } finally { matched.mockRestore(); }
+});
 
 it("prepares a selected private scene as an owned thumbnail for MJ", async () => {
   stub(publicUrl);

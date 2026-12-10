@@ -274,6 +274,47 @@ it('explains an unavailable provider lookup and keeps the original recovery acti
  expect(tree.some(node=>node.type==='button' && String(node.props.children).startsWith('生成图片（'))).toBe(false);
  expect(m.image).not.toHaveBeenCalled();
 });
+it("lets the author use a partial candidate while the same paid order is being retrieved",async()=>{
+ const props={source:{id:"slot",kind:"image" as const,shotOwner:"shot",heading:"第 2 张",text:"纸船"},storyId:1,chapterId:2,prepare:vi.fn(),onClose:vi.fn(),onInsert:vi.fn()};
+ m.task={id:"accepted",status:"accepted",providerTaskId:"legnext:receipt",inserted:true,candidates:[
+   {imageId:77,imageUrl:"/api/images/b.png",candidateIndex:1},{imageId:79,imageUrl:"/api/images/d.png",candidateIndex:3}]};
+ const tree=nodes(BookModuleConvert(props));
+ expect(tree.some(n=>n.props?.role==="status" && String(n.props.children).includes("2/4"))).toBe(true);
+ expect(tree.some(n=>n.type==="img" && n.props.alt==="候选 4 · #79")).toBe(true);
+ expect(tree.some(n=>n.type==="button" && String(n.props.children).startsWith("生成图片（"))).toBe(false);
+ tree.find(n=>n.type==="button" && n.props["aria-label"]==="插入这张图片 · #79").props.onClick();
+ await settle();
+ expect(props.onInsert).toHaveBeenCalledWith("![图片](/api/images/d.png)");
+ expect(m.image).not.toHaveBeenCalled();
+});
+it('reopens a days-old receipt with the recovery action and without restarting its progress clock', () => {
+ const props=imgProps();
+ m.task={id:'old-task',status:'accepted',providerTaskId:'old',createdAt:Date.now()-4*24*60*60*1000,candidates:[]};
+ m.recover.mockResolvedValue({status:'error',pending:true});
+ const tree=nodes(BookModuleConvert(props));
+ expect(tree.some(node=>node.props?.role==='status' && String(node.props.children).includes('再次查询原任务'))).toBe(true);
+ expect(tree.some(node=>node.type==='button' && node.props.children==='恢复上次生成')).toBe(true);
+ expect(m.image).not.toHaveBeenCalled();
+});
+it("lets the author edit the next round's shot references while a previous order is pending", () => {
+  const source = {id:"picture",kind:"image" as const,shotOwner:"shot",heading:"第 2 张",text:"雨后的院子。"};
+  m.basis = {fingerprint:"basis",aspectRatio:"1:1",shotNumbers:[1],styleImageId:17,styleImageUrl:"/ink.png"};
+  m.task = {id:"previous",status:"accepted",providerTaskId:"receipt",inserted:false,candidates:[]};
+  const render = () => { m.index=m.ref=0; return nodes(BookModuleConvert({source,storyId:3,chapterId:2,prepare:vi.fn(),onClose:vi.fn(),onInsert:vi.fn()})); };
+  const tree=render();
+  const picker=tree.find(n=>n.type===BookRoundImageReference);
+  expect(picker.props.disabled).toBe(false);
+  const remove=tree.find(n=>n.props["aria-label"]==="移除参考图 · 画风参考 #17");
+  expect(remove.props.disabled).toBe(false);
+  remove.props.onClick();
+  picker.props.onSelect({imageId:23,imageUrl:"/rain.png",label:"仓库图片"});
+  const changed=render();
+  expect(changed.some(n=>n.props["aria-label"]==="移除参考图 · 仓库图片 #23")).toBe(true);
+  expect(changed.some(n=>n.props["aria-label"]==="移除参考图 · 画风参考 #17")).toBe(false);
+  expect(changed.some(n=>n.type==="button" && n.props.children==="恢复上次生成")).toBe(true);
+  expect(changed.some(n=>n.type==="button" && /^生成.*算力/u.test(String(n.props.children)))).toBe(false);
+  expect(m.image).not.toHaveBeenCalled();
+});
 it.each(['loading','failed'])('blocks new purchases when the durable task lookup is %s',state=>{
  m.taskLoading=state==='loading';m.taskError=state==='failed'?new Error('offline'):null;
  const tree=nodes(BookModuleConvert({source:{id:'x',text:'纸船',kind:'image'},storyId:1,chapterId:2,prepare:vi.fn(),onInsert:vi.fn(),onClose:vi.fn()}));
@@ -307,13 +348,16 @@ it('automatically inserts ready music and refreshes its library',async()=>{
  expect(insert).toHaveBeenCalledWith(expect.stringContaining('/api/story-audio-asset/1/7'));expect(m.invalidate).toHaveBeenCalledWith({storyId:1});
 });
 it('previews and quotes every selected narration module without starting generation',async()=>{
- m.price.mockResolvedValue({quoteToken:'signed',estimatedCny:.04});
+ m.price.mockResolvedValue({quoteToken:'signed',estimatedCny:.04,renderContext:['台词与旁白：第一句','声音与配乐方向：风声压低']});
  const source={id:'a',text:'第一句',kind:'narration' as const,parts:[{id:'a',text:'第一句'},{id:'b',text:'第二句'}]};
  const tree=nodes(BookModuleConvert({source,storyId:1,chapterId:2,prepare:vi.fn(),onInsert:vi.fn(),onClose:vi.fn()}));
  expect(tree.find(n=>n.props?.['aria-label']==='朗读原文').props.children).toBe('第一句\n\n第二句');
  tree.find(n=>n.type==='button'&&n.props.children==='查看朗读费用').props.onClick();await settle();
  expect(m.price).toHaveBeenCalledWith({storyId:1,chapterId:2,moduleId:'a',moduleIds:['a','b'],voiceGender:'female'});
  expect(m.music).not.toHaveBeenCalled();
+ m.index=m.ref=0;const quoted=nodes(BookModuleConvert({source,storyId:1,chapterId:2,prepare:vi.fn(),onInsert:vi.fn(),onClose:vi.fn()}));
+ expect(quoted.some(n=>n.props?.['aria-label']==='渲染依据')).toBe(true);
+ expect(JSON.stringify(quoted)).toContain('声音与配乐方向：风声压低');
 });
 it('defaults to the approved female voice, clears a quote on voice change, and requotes the male voice',async()=>{
  const props={source:{id:'a',text:'原文',kind:'narration' as const},storyId:1,chapterId:2,prepare:vi.fn(),onInsert:vi.fn(),onClose:vi.fn()};
@@ -595,6 +639,22 @@ it('turns a 504/HTML gateway reply into a readable message and keeps following t
  expect(m.refetch).toHaveBeenCalled();
 });
 
+it.each([false, true])('opens a signed-in picture slot with the latest thumbnails and keeps adoption manual (source changed: %s)', (sourceChanged) => {
+  const before = storySpineStore.getState();
+  storySpineStore.setState({ activeStoryId: 1, accountId: 4 });
+  try {
+    const props = imgProps();
+    const source = { ...props.source, shotOwner: 'shot', pictureModuleId: 'frame', heading: '第 2 张' };
+    const candidates = [41, 42, 43, 44].map(imageId => ({ imageId, imageUrl: '/api/images/' + imageId + '.png' }));
+    m.task = { id: 'round', status: 'succeeded', sourceChanged, inserted: false, candidates };
+    const tree = nodes(BookModuleConvert({ ...props, source }));
+    expect(tree.filter(n => n.type === 'img').map(n => n.props.src)).toEqual(candidates.map(c => c.imageUrl));
+    expect(tree.some(n => n.type === 'button' && n.props['aria-label']?.includes('#44'))).toBe(!sourceChanged);
+    expect(props.onInsert).not.toHaveBeenCalled();
+    expect(m.image).not.toHaveBeenCalled();
+  } finally { storySpineStore.setState(before); }
+});
+
 it('shows all completed candidates on reopening and waits for an explicit insertion',()=>{
  const props=imgProps();const candidates=Array.from({length:4},(_,i)=>({imageUrl:'/api/images/'+i+'.png'}));
  m.task={id:'old',status:'succeeded',sourceChanged:false,inserted:false,candidates};
@@ -638,10 +698,89 @@ it('preselects the current style thumbnail, respects opting out, and sends it on
  expect(props.onInsert).not.toHaveBeenCalled();
 });
 
+it.each([false,true])('sends the adopted picture for style alongside the inherited scene unless manually removed (%s)', async removeStyle => {
+  const source = {id:"frame", kind:"image" as const, shotOwner:"shot", heading:"第 4 张",text:"她抬起头。",prompt:"她抬起头。"};
+  m.basis = {fingerprint:"basis", aspectRatio:"1:1", shotNumbers:[1], styleImageId:19, needsCopy:true, legnextAvailable:true,
+    characterPictures:[{name:"来客",source:"identity",imageId:21,imageUrl:"/person.png"}],
+    frameParameters:{sourceImageId:50},priorOrder:{provider:"midjourney",gateway:"legnext",sameShot:true,hasReceipt:true, imageId:50,
+      relatedImageIds:[],continuityImageIds:[],omitFilmStyleImage:true,scenes:[{imageId:25,imageUrl:"/scene",label:"原单场景"}],
+      grades:[{algorithm:"book-palette-continuity-v1",refs:[9,12,15]}]},
+    adoptedStyleImageId:50, adoptedExamples:[{imageId:50,palette:"#725126"}], relatedPictures:[],
+    continuityPictures:[{imageId:24,imageUrl:"/older",sourceTitle:"此前插图"},{imageId:50,imageUrl:"/adopted",sourceTitle:"本镜已采用画面",use:"笔触、材质和色调"}]};
+  m.image.mockResolvedValueOnce({status:"error",pending:true});
+  const render=()=>{m.index=m.ref=0;return nodes(BookModuleConvert({source,storyId:3,chapterId:2,prepare:vi.fn(),onClose:vi.fn(),onInsert:vi.fn()}));};
+  const remove=render().find(n=>n.type==="button" && n.props["aria-label"]?.startsWith("移除参考图") && n.props["aria-label"].includes("#50"));
+  expect(remove).toBeDefined();
+  if(removeStyle) remove.props.onClick();
+  render().find(n=>n.type==="button" && String(n.props.children).startsWith("生成 4 张")).props.onClick();
+  await settle();
+  const [order]=m.image.mock.calls[0];
+  expect(order).toMatchObject({autoSelect:false,imageProvider:"midjourney",moduleTarget:{mjGateways:"legnext-only",sceneReferenceImageIds:[25],omitFilmStyleImage:true}});
+  expect(order.moduleTarget.continuityImageIds ?? []).toEqual(removeStyle ? [] : [50]);
+  for(const key of ["characterImageId","relatedImageIds","copyImageId"])
+    expect(order.moduleTarget).not.toHaveProperty(key);
+});
+
+it.each(["midjourney", "gpt-image"])("adds the chat prop to a previous order alongside its scene, costume and style (%s)", async provider => {
+  const source = { id: "frame", kind: "image" as const, shotOwner: "shot", heading: "第 2 张", text: "馆员托住画轴。", prompt: "馆员托住画轴。" };
+  const ref = (id: number, autoUse: string) => ({ imageId: id, imageUrl: "/ref" + id, sourceTitle: "道具库", kind: "content", use: "外观", autoUse });
+  m.basis = {
+    fingerprint: "basis", aspectRatio: "1:1", shotNumbers: [1], inheritedWallDetailId: 25,
+    shotPropImageId: 8, matchedReferenceIds: [8,7], relatedPictures: [ref(8,"object"),ref(7,"outfit")],
+    adoptedStyleImageId: 50, continuityPictures: [{imageId:50,imageUrl:"/style",sourceTitle:"已采用图",use:"画风"}],
+    composition: {visible:["画轴","吊带"],relations:[],evidence:[],receiving:{cargo:"画轴",instrument:"吊带",support:{focus:"load",singleReceiver:true,handCount:2}}},
+    priorOrder: {provider, sameShot:true, hasReceipt:true, relatedImageIds:[7], continuityImageIds:[50],
+      omitFilmStyleImage:true, scenes:[{imageId:25,imageUrl:"/scene",label:"场景"}]},
+  };
+  m.image.mockResolvedValueOnce({status:"error",pending:true});
+  const tree = nodes(BookModuleConvert({source,storyId:3,chapterId:2,prepare:vi.fn(),onClose:vi.fn(),onInsert:vi.fn()}));
+  expect(tree.some(n => String(n.props?.["aria-label"]).includes("自动物件") && n.props["aria-label"].endsWith("#8"))).toBe(true);
+  tree.find(n => n.type === "button" && /^生成 [14] 张/u.test(String(n.props.children))).props.onClick();
+  await settle();
+  const [order] = m.image.mock.calls[0];
+  expect(order).toMatchObject({imageProvider:provider,autoSelect:false,moduleTarget:{relatedImageIds:[7,8],sceneReferenceImageIds:[25],continuityImageIds:[50]}});
+  expect(order.moduleTarget.gptSupportSketch).toBeUndefined();
+});
+
+it("lets a failed picture use the same V7 order on 302 from the book", async () => {
+  const source = {id:"frame",kind:"image" as const,shotOwner:"shot",heading:"第 3 张",text:"箱子下落。",prompt:"箱子下落。"};
+  const scene={imageId:25,imageUrl:"/scene",label:"原单场景"};
+  m.basis={fingerprint:"basis",aspectRatio:"1:1",inheritedWallDetailId:25,shotNumbers:[1],legnextAvailable:true,mj302Available:true,
+    priorOrder:{provider:"midjourney",gateway:"legnext",sameShot:true,hasReceipt:true,scenes:[scene],relatedImageIds:[],continuityImageIds:[]}};
+  m.task={id:"declined",status:"failed",candidates:[],error:"HTTP 402"};
+  const render=()=>{m.index=m.ref=0;return nodes(BookModuleConvert({source,storyId:3,chapterId:2,prepare:vi.fn(),onClose:vi.fn(),onInsert:vi.fn()}));};
+  render().find(n=>n.type==="select" && n.props["aria-label"]==="图片生成方式").props.onChange({target:{value:"302"}});
+  expect(m.image).not.toHaveBeenCalled();
+  m.image.mockResolvedValueOnce({status:"error",pending:true});
+  render().find(n=>n.type==="button" && String(n.props.children).startsWith("生成 4 张")).props.onClick();
+  await settle();
+  expect(m.image).toHaveBeenCalledTimes(1);
+  expect(m.image.mock.calls[0][0]).toMatchObject({imageProvider:"midjourney",autoSelect:false,
+    costConfirmation:{estimatedCny:0.68},moduleTarget:{mjGateways:"302-only",sceneReferenceImageIds:[25],sceneDetailImageId:25}});
+});
+
+it.each([false,true])('only crops a carried-over backdrop while keeping a freshly selected scene whole (%s)', async reselect => {
+  const source = {id:"frame",kind:"image" as const,shotOwner:"shot",heading:"第 2 张",text:"墙边接箱。",prompt:"墙边接箱。"};
+  const scene = {imageId:25,imageUrl:"/scene",label:"原单场景"};
+  m.basis = {fingerprint:"basis",aspectRatio:"1:1",inheritedWallDetailId:25,shotNumbers:[1],legnextAvailable:true,
+    priorOrder:{provider:"midjourney",sameShot:true,hasReceipt:true,scenes:[scene],relatedImageIds:[],continuityImageIds:[]}};
+  const render = () => {m.index=m.ref=0;return nodes(BookModuleConvert({source,storyId:3,chapterId:2,prepare:vi.fn(),onClose:vi.fn(),onInsert:vi.fn()}));};
+  expect(render().some(n=>n.type==="figcaption" && String(n.props.children).includes("优先取墙面局部"))).toBe(true);
+  if(reselect) {
+    render().find(n=>n.type===BookRoundImageReference).props.onRemove(25);
+    render().find(n=>n.type===BookRoundImageReference).props.onSelect(scene);
+  }
+  m.image.mockResolvedValueOnce({status:"error",pending:true});
+  render().find(n=>n.type==="button" && String(n.props.children).startsWith("生成 4 张")).props.onClick();
+  await settle();
+  expect(m.image.mock.calls[0][0].moduleTarget.sceneDetailImageId).toBe(reselect ? undefined : 25);
+  expect(m.image.mock.calls[0][0].moduleTarget.sceneReferenceImageIds).toEqual([25]);
+});
+
 it('removes selected warehouse, character and film style images from the same shot reference panel and order', async () => {
   const source = {id:"frame",kind:"image" as const,shotOwner:"shot",heading:"第 1 张",text:"城外。",prompt:"城外。"};
   m.basis = {fingerprint:"basis",aspectRatio:"1:1",shotNumbers:[3],styleImageId:19,styleImageUrl:"/style.png",needsCopy:true,
-    legnextAvailable:true,characterPictures:[{name:"林老师",source:"identity",imageId:21,imageUrl:"/person.png"}]};
+    legnextAvailable:true,characterPictures:[{name:"黄甫俊",source:"identity",imageId:21,imageUrl:"/person.png"}]};
   const props = {source,storyId:3,chapterId:2,prepare:vi.fn(),onClose:vi.fn(),onInsert:vi.fn()};
   const render = () => { m.index=m.ref=0; return nodes(BookModuleConvert(props)); };
   const remove = (tree: ReturnType<typeof render>, id: number) => tree.find(n => n.type === "button" &&
@@ -666,16 +805,18 @@ it('removes selected warehouse, character and film style images from the same sh
     expect(target).not.toHaveProperty(key);
 });
 
-it.each(["automatic","manual scene","omit outfit"])("submits the visible scene and clothing once with %s selection",async(mode)=>{
+it.each(["automatic","manual scene","omit outfit","adopted palette"])("submits the visible scene and clothing once with %s selection",async(mode)=>{
   const source={id:"frame",kind:"image" as const,shotOwner:"shot",heading:"第 2 张",text:"墙下的人。",prompt:"墙下的人。"};
   const picture=(id:number,autoUse:"outfit"|"scene")=>({imageId:id,imageUrl:"/ref"+id,kind:"content",sourceTitle:"前镜",use:"外观",autoUse});
   const outfit=picture(7,"outfit"),scene=picture(8,"scene");
   m.basis={fingerprint:"matched",aspectRatio:"1:1",shotNumbers:[7],relatedPictures:[outfit,scene],matchedReferenceIds:[8,7],continuityPictures:[outfit,scene]};
+  if (mode==="adopted palette") m.basis.adoptedExamples=[{imageId:8,palette:"#123456"}];
   const props={source,storyId:1,chapterId:2,prepare:vi.fn(),onInsert:vi.fn(),onClose:vi.fn()};
   const render=()=>{m.index=m.ref=0;return nodes(BookModuleConvert(props));};
   const remove=(id:number)=>render().find(n=>n.type==="button" && n.props["aria-label"]?.startsWith("移除参考图") && n.props["aria-label"].endsWith("#"+id));
   expect(remove(7).props["aria-label"]).toContain("自动服饰");
-  expect(remove(8).props["aria-label"]).toContain("自动场景");
+  if (mode==="adopted palette") expect(remove(8).props["aria-label"]).toContain("前镜");
+  else expect(remove(8).props["aria-label"]).toContain("自动场景");
   if(mode==="omit outfit") {remove(7).props.onClick();expect(remove(7)).toBeUndefined();}
   if(mode==="manual scene") {
     render().find(n=>n.type===BookRoundImageReference).props.onSelect({imageId:20,imageUrl:"/replacement",label:"本轮场景"});
@@ -687,7 +828,8 @@ it.each(["automatic","manual scene","omit outfit"])("submits the visible scene a
   await settle();
   const order=m.image.mock.calls[0][0].moduleTarget;
   expect(order.relatedImageIds).toEqual(mode==="automatic" ? [8,7] : mode==="omit outfit" ? [8] : [7]);
-  expect(order.continuityImageIds).toBeUndefined();
+  if (mode==="adopted palette") expect(order.continuityImageIds).toEqual([8]);
+  else expect(order.continuityImageIds).toBeUndefined();
   if(mode==="manual scene") expect(order.sceneReferenceImageIds).toEqual([20]);
 });
 

@@ -126,7 +126,7 @@ export function compositionQuote(sources: CompositionSource[], instructions: str
 }
 
 /** Keep the references and instructions of the clicked receipt, including its revision base. */
-export function compositionRetryPlan(tasks: readonly BookModuleImageTask[], id: string, provider: CompositionProvider, adjustment = '', withoutImages?: boolean) {
+export function compositionRetryPlan(tasks: readonly BookModuleImageTask[], id: string, provider: CompositionProvider, adjustment = '', withoutImages?: boolean, missingReference = false) {
   const clicked = tasks.find(t => t.id === id);
   if (!clicked?.composition || clicked.status !== 'failed') throw new Error('这条记录没有可重绘的失败插图。');
   const chain = tasks.filter(t => t.chapterId === clicked.chapterId && t.moduleId === clicked.moduleId && t.composition);
@@ -140,7 +140,7 @@ export function compositionRetryPlan(tasks: readonly BookModuleImageTask[], id: 
   const savedBase = useCompositionPreviousImage(parent, original.composition.articleContext ?? [], original.composition.instructions.at(-1) ?? '', !!original.composition.sceneMaxCny)
     ? parent?.candidates[0]?.imageUrl : undefined;
   const textOnly = withoutImages ?? Boolean(clicked.composition.textOnlyRetry);
-  const canUseTextOnly = (isReviewFailure(clicked.error) || !!clicked.composition.textOnlyRetry) && !isLocalImageEdit(last) &&
+  const canUseTextOnly = (missingReference || isReviewFailure(clicked.error) || !!clicked.composition.textOnlyRetry) && !isLocalImageEdit(last) &&
     illustrationParagraphs([...sources,...articleContext]).length > 0 && compositionReferences(sources,savedBase).length > 0;
   if (textOnly && !canUseTextOnly) throw new Error('本轮要求需要参考图，请保留参考图或调整要求。');
   const previousImage = textOnly ? undefined : savedBase;

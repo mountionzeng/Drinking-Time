@@ -110,10 +110,10 @@ const emptyBlocks = (body: string): StoredChapterBlocks => ({
 import { syncLinkedShots } from "../services/bookShotSync";
 
 export const chaptersRouter = router({
-  shotPictures: protectedProcedure.input(storyInput.extend({ accountId: z.number().int().positive() })).query(({ctx, input}) => {
+  shotPictures: protectedProcedure.input(storyInput.extend({ accountId: z.number().int().positive(), workingChapterId:z.number().int().positive().optional() })).query(({ctx, input}) => {
     requireEnabled();
     if (ctx.user.id !== input.accountId) throw new TRPCError({code: "FORBIDDEN"});
-    return bookShotPictures({ storyId: input.storyId, userId: ctx.user.id });
+    return bookShotPictures({ storyId: input.storyId, userId: ctx.user.id }, input.workingChapterId);
   }),
   editShotPlacement: protectedProcedure.input(storyInput.merge(chapterInput).extend({
     accountId:z.number().int().positive(),moduleId:z.string().min(1).max(100),expectedVersion:z.number().int().positive(),
@@ -123,7 +123,8 @@ export const chaptersRouter = router({
       z.object({kind:z.literal("append"),imageId:z.number().int().positive()}),
       z.object({kind:z.literal("replace"),blockId:z.string().min(1).max(100),imageId:z.number().int().positive()}),
       z.object({kind:z.literal("assign"),keepFraming:z.literal(true).optional(),shotNo:z.number().int().positive(),number:z.number().int().positive(),
-        pictureModuleId:z.string().min(1).max(100),imageId:z.number().int().positive(),versionId:z.string().min(1).max(100).optional()}),
+        pictureModuleId:z.string().min(1).max(100),imageId:z.number().int().positive(),versionId:z.string().min(1).max(100).optional(),
+        workingChapterId:z.number().int().positive().optional()}),
     ]),
   })).mutation(({ctx,input})=>{
     requireEnabled();

@@ -31,6 +31,10 @@ it("switch on: submit returns pending + task id at once, registers in the table,
   expect(result).toMatchObject({ pending: true, providerTaskId: "mj-turbo:t1" });
   const row = await (await getImageTaskStore()).get(result.imageTaskId);
   expect(row).toMatchObject({ status: "accepted", prompt: "纸船" });
+  const other = { ...scope, moduleId: "other-picture" };
+  await expect(readModuleImageTask(other, { requestId: scope.requestId }, true)).rejects.toThrow("原单与当前图位不一致");
+  await expect(readModuleImageTask(other, { requestId: randomUUID(), previousTaskId:row!.id }, true)).rejects.toThrow("原单与当前图位不一致");
+  expect(await readModuleImageTask(other, { requestId: randomUUID() }, true)).toBeNull();
   expect((await getStoryById(scope.storyId, 122))?.body).toEqual({ shots: [], text: "原内容" });
   const again = vi.fn();
   await runModuleImageTask({ ...scope, requestId: randomUUID() }, again);

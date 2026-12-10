@@ -9,6 +9,7 @@ import { canonicalizeShotNo } from "../../shared/imageAsset";
 import { explicitReferenceShotNumber, referenceFrameOffsets, type ChatFrameReference } from "../../shared/chatFrameReference";
 import type { ShotMaterialState, StoryMaterialState } from "../../shared/storyMaterial";
 import { buildTimelineLayout } from "../../shared/timelineLayout";
+import { normalizeSubtitleState, resolveSubtitleCuesAtFrame } from "../../shared/timelineSubtitleModel";
 import { createGeneratedImage, getStoryGeneratedImages } from "../repositories/images";
 import { getStoryMaterialState } from "./storyMaterials";
 import { renderTransitionVideoFrame } from "./videoEndpointFrames";
@@ -91,6 +92,36 @@ export function planWarehouseVideoFrame(state: StoryMaterialState, source: Wareh
   } };
 }
 
+function buildFrameReferenceCaption(params: {
+  shotNo: number;
+  timelineFrame?: number;
+  shotTimeSec: number;
+  sourceTimeSec: number;
+  warehouse?: boolean;
+  subtitleText?: string;
+  frameIndex: number;
+  totalFrames: number;
+}): string {
+  const shot = `第 ${String(params.shotNo).padStart(2, "0")} 镜`;
+  const sub = params.subtitleText?.replace(/\s+/g, " ").trim();
+  const shortSub = sub ? (sub.length > 24 ? `${sub.slice(0, 24)}…` : sub) : "";
+  if (params.warehouse) {
+    return shortSub ? `${shot} · 源 ${params.sourceTimeSec.toFixed(2)}s「${shortSub}」` : `${shot} · 源 ${params.sourceTimeSec.toFixed(2)}s`;
+  }
+  const timeTag =
+    params.totalFrames > 1
+      ? `镜内 ${params.shotTimeSec.toFixed(2)}s`
+      : params.timelineFrame != null
+        ? `${(params.timelineFrame / 30).toFixed(2)}s`
+        : `镜内 ${params.shotTimeSec.toFixed(2)}s`;
+  if (shortSub) return `${shot} · ${timeTag}「${shortSub}」`;
+  if (params.totalFrames === 3) {
+    const beat = ["前段", "中段", "后段"][params.frameIndex] ?? `帧${params.frameIndex + 1}`;
+    return `${shot} · ${timeTag}（${beat}）`;
+  }
+  return `${shot} · ${timeTag}`;
+}
+
 /** Warehouse-only source inspection. Never calls timeline placement or a generation provider. */
 export async function extractChatFrameReferences(input: Input, overrides: Partial<Dependencies> = {}) {
   const deps = { ...dependencies, ...overrides };
@@ -101,9 +132,10 @@ export async function extractChatFrameReferences(input: Input, overrides: Partia
   const sourceFrame = !input.pausedFrame || input.pausedFrame.imageMode === "source";
   const displayedSource = Boolean(input.warehouseFrame || input.pausedFrame?.displayedVideo);
   const plan = input.warehouseFrame ? [planWarehouseVideoFrame(state, input.warehouseFrame)] : paused ? [paused] : planChatReferenceFrames(state, input);
+  const subtitleState = normalizeSubtitleState(state.timeline.extensions?.subtitleTracks);
   const frames: ChatFrameReference[] = [];
   const failures: string[] = [];
-  for (const { shot, descriptor, offset } of plan) {
+  for (const [frameIndex, { shot, descriptor, offset }] of plan.entries()) {
     try {
       const digest = createHash("sha256").update(JSON.stringify([input.userId, input.storyId, shot.stableShotId, descriptor.kind === "video" ? [descriptor.takeId, descriptor.rangeId, descriptor.atSec.toFixed(3)] : [descriptor.imageId], paused && !sourceFrame ? [input.pausedFrame, paused.transform, "paused-preview-v1"] : displayedSource ? "warehouse-source-v1" : "source-native-v2"])).digest("hex").slice(0, 32);
       const key = `generated/frame-references/source-ref-${digest}.png`;
@@ -141,7 +173,20 @@ export async function extractChatFrameReferences(input: Input, overrides: Partia
       let image: SavedFrame;
       try { image = await pending; }
       finally { if (saving.get(key) === pending) saving.delete(key); }
-      frames.push({ storyId: input.storyId, stableShotId: shot.stableShotId, shotNo: shot.shotNo, imageId: image.id, imageUrl: image.imageUrl, ...(descriptor.kind === "video" ? {takeId: descriptor.takeId} : {}), sourceTimeSec: descriptor.kind === "video" ? descriptor.atSec : 0, timelineFrame: descriptor.timelineFrame, shotTimeSec: offset / 30, ...(input.warehouseFrame ? { origin: "warehouse-video" as const } : { timelineVersion: state.timeline.version }), ...(input.pausedFrame ? { origin: "paused-preview" as const } : {}), ...(sourceFrame ? { sourceFrame: true, imageSize: image.imageSize } : {}) });
+      const activeSubtitle = descriptor.timelineFrame != null
+        ? resolveSubtitleCuesAtFrame(subtitleState, descriptor.timelineFrame).map(cue => cue.text.trim()).filter(Boolean).join(" / ")
+        : "";
+      const caption = buildFrameReferenceCaption({
+        shotNo: shot.shotNo,
+        timelineFrame: descriptor.timelineFrame,
+        shotTimeSec: offset / 30,
+        sourceTimeSec: descriptor.kind === "video" ? descriptor.atSec : 0,
+        warehouse: Boolean(input.warehouseFrame),
+        subtitleText: activeSubtitle || undefined,
+        frameIndex,
+        totalFrames: plan.length,
+      });
+      frames.push({ storyId: input.storyId, stableShotId: shot.stableShotId, shotNo: shot.shotNo, imageId: image.id, imageUrl: image.imageUrl, ...(descriptor.kind === "video" ? {takeId: descriptor.takeId} : {}), sourceTimeSec: descriptor.kind === "video" ? descriptor.atSec : 0, timelineFrame: descriptor.timelineFrame, shotTimeSec: offset / 30, caption, ...(input.warehouseFrame ? { origin: "warehouse-video" as const } : { timelineVersion: state.timeline.version }), ...(input.pausedFrame ? { origin: "paused-preview" as const } : {}), ...(sourceFrame ? { sourceFrame: true, imageSize: image.imageSize } : {}) });
     } catch (error) { failures.push(error instanceof Error ? error.message : "抽帧失败 / Frame capture failed"); }
   }
   if (input.pausedFrame) {

@@ -16,6 +16,7 @@ import { sceneAllowanceSchema, sceneRenderTotal, type SceneAllowance } from "../
 import { bookSceneStaging } from "../services/shotSceneReading";
 import { bindBookFrame, bookFrameSource, frameActionGuidance, frameSetting } from "../../shared/bookFrameBlocking";
 import { reviewBookFrameCandidates } from "../services/bookFrameCandidateReview";
+import { suspendedBookSubjects, upperVacancyInBookImage } from "../../shared/bookModuleImageTask";
 import { SCENE_ANALYSIS_FALLBACK_NOTICE } from "../../shared/imageFailureDescription";
 import { recoverChatImageRemix, readChatImageRemixQuote } from "../services/chatImageRemixRecovery";
 import { hasInlineChatImages, inlineChatInstruction } from "../../shared/inlineChatImages";
@@ -43,9 +44,12 @@ import { quoteChatLlmSteps } from "../services/chatLlmQuote";
 import { gradeVideoLuminance } from "../services/videoLuminanceGrade";
 import { gradeVideoRegion } from "../services/videoRegionalGrade";
 import { COLOR_TRANSFER_MAX_TARGETS } from "@shared/colorTransferIntent";
+import { detailRegions } from "../services/restoreImageDetails";
+import { photoRetouchSchema } from "../../shared/bookPhotoRetouch";
+import { assertBookPhotoSlot } from "../services/bookPhotoSlot";
 import { detachGeneratedImageFromShot } from "../repositories/images";
 import { artPreviewGenerationInput } from "../services/artPreview";
-import { pendingStoryboardImageTasks, recoverStoryboardImageTask, runStoryboardImageTask, type StoryboardImageRender } from "../services/storyboardImageTask";
+import { pendingStoryboardImageTasks, recoverStoryboardImageTask, runStoryboardImageTask, stopBookPropReference, type StoryboardImageRender } from "../services/storyboardImageTask";
 import { SourceFrameReadError } from "../services/sourceFrameReading";
 import { readImageDimensions } from '../services/imageEditDimensions';
 import { warehouseImageAttempts } from "../services/reviewedImageRetry";
@@ -484,6 +488,7 @@ export const storyAgentRouter = router({
             message: input.message,
             history: input.history ?? [],
             writingContext: { ...input.writingContext, fullDraft: true },
+            storyOwner: {storyId:story.id,userId:ctx.user.id},
             storyTitle: story.title,
             uiContext: input.uiContext,
             storyMemory,
@@ -1946,6 +1951,9 @@ export const storyAgentRouter = router({
       if (!row || row.status!=="ok") throw Error(row?.error ?? "没有生成明暗候选。");
       return {imageId:row.candidates[0].imageId,originalId:imageId,referenceId:reference.imageId};
     }),
+  stopBookPropReference: protectedProcedure
+    .input(z.object({ storyId: z.number().int().positive(), imageId: z.number().int().positive(), instruction: z.string().trim().min(1).max(240) }))
+    .mutation(({ ctx, input }) => stopBookPropReference({ ...input, userId: ctx.user.id })),
   setBookImageFrame: protectedProcedure
     .input(z.object({ storyId: z.number().int().positive(), ratio: z.enum(bookImageRatios),
       chapterId: z.number().int().positive().optional(), moduleId: z.string().min(1).max(240).optional(), shotNo: z.number().int().min(1).max(9999).optional() }))
@@ -1958,7 +1966,7 @@ export const storyAgentRouter = router({
     .query(({ ctx, input }) => bookModuleVisualBasis({ ...input, userId: ctx.user.id })),
   bookPicturePrompt: protectedProcedure.input(z.object({
     storyId:z.number().int().positive(), chapterId:z.number().int().positive(), moduleId:z.string().min(1).max(240),
-    description:z.string().trim().min(1).max(200000), relatedImageIds:z.array(z.number().int().positive()).max(3).optional(), reference:bookRenderReference.optional(), useShotSource:z.boolean().optional(),
+    description:z.string().trim().min(1).max(200000), adjustment:z.string().trim().max(800).optional(), relatedImageIds:z.array(z.number().int().positive()).max(3).optional(), reference:bookRenderReference.optional(), useShotSource:z.boolean().optional(),
   })).mutation(async ({ctx,input}) => {
     // Read-only preview. Keep the manuscript in the request body, including long descriptions.
     const basis = await bookModuleVisualBasis({...input,userId:ctx.user.id}, input);
@@ -1974,7 +1982,9 @@ export const storyAgentRouter = router({
       attempt: z.object({requestId:z.string().uuid(), previousTaskId:z.string().uuid().optional()}).optional() }))
     .query(async ({ ctx, input }) => {
       const task = await readModuleImageTask({ ...input, userId: ctx.user.id }, input.attempt);
-      return task ? { ...task, hasBlockingReview: Boolean(task.mjRecipe?.blockingPair) } : null;
+      if (!task) return null;
+      const reviewSuspended = suspendedBookSubjects(task.mjRecipe);
+      return { ...task, ...(reviewSuspended && { reviewSuspended }), hasBlockingReview: Boolean(task.mjRecipe?.blockingPair || reviewSuspended || task.mjRecipe?.receiving || upperVacancyInBookImage(task.mjRecipe)) };
     }),
   bookFrameCandidateReview: protectedProcedure
     .input(z.object({ storyId: z.number().int().positive(), chapterId: z.number().int().positive(),
@@ -2005,7 +2015,7 @@ export const storyAgentRouter = router({
     .input(
       z.object({
         warehouseTextureSourceId: z.number().int().positive().optional(),
-        bookChatPicture: z.object({chapterId:z.number().int().positive(),moduleId:z.string().min(1).max(240)}).optional(),
+        bookChatPicture: z.object({chapterId:z.number().int().positive(),moduleId:z.string().min(1).max(240),expectedVersion:z.number().int().positive().optional()}).optional(),
         bookChatImageIds: z.array(z.number().int().positive()).min(1).max(MAX_CHAT_IMAGE_REFS).optional(),
         bookBackgroundReplacement: z.literal(true).optional(),
         bookPortraitParentId: z.number().int().positive().optional(),
@@ -2015,7 +2025,7 @@ export const storyAgentRouter = router({
         imageEditPlanOutput: z.object({ planMessageId: z.string().min(1).max(500), imageId: z.number().int().positive(), copy: z.number().int().min(1).max(4) }).optional(),
         conversationShotId: z.string().min(1).max(96).optional(),
         previewBatchId: z.string().uuid().optional(),
-        moduleTarget: z.object({ chapterId: z.number().int().positive(), moduleId: z.string().min(1).max(240), expectedText: z.string().max(200_000), shotPicture: z.literal(true).optional(), naturalFrame: z.literal(true).optional(), requestId: z.string().uuid(), sceneAllowance: sceneAllowanceSchema.optional(), followReceipt: z.literal(true).optional(), mjGateways: z.enum(["legnext-only", "legnext-and-302", "302-only"]).optional(), useCharacterReference: z.boolean().optional(), gptCharacterImageIds: z.array(z.number().int().positive()).max(4).optional(), characterImageId: z.number().int().positive().optional(), sourceImageId: z.number().int().positive().optional(), sceneReferenceImageId: z.number().int().positive().optional(), sceneReferenceImageIds: z.array(z.number().int().positive()).max(MAX_BOOK_IMAGE_BATCH).optional(), omitFilmStyleImage: z.literal(true).optional(), reference: bookRenderReference.optional(), relatedImageIds: z.array(z.number().int().positive()).max(3).optional(), continuityImageIds: z.array(z.number().int().positive()).max(6).optional(), basisHash: z.string().length(64).optional(), adjustment: z.string().trim().max(800).optional(), frameDirection: z.string().trim().min(1).max(800).optional(), allowPublicHosting: z.literal(true).optional(), copyImageId: z.number().int().positive().optional(), previousTaskId: z.string().uuid().optional() }).optional(),
+        moduleTarget: z.object({ chapterId: z.number().int().positive(), moduleId: z.string().min(1).max(240), expectedText: z.string().max(200_000), shotPicture: z.literal(true).optional(), naturalFrame: z.literal(true).optional(), gptSupportSketch:z.literal(true).optional(), requestId: z.string().uuid(), sceneAllowance: sceneAllowanceSchema.optional(), followReceipt: z.literal(true).optional(), mjGateways: z.enum(["legnext-only", "legnext-and-302", "302-only"]).optional(), useCharacterReference: z.boolean().optional(), gptCharacterImageIds: z.array(z.number().int().positive()).max(4).optional(), characterImageId: z.number().int().positive().optional(), sourceImageId: z.number().int().positive().optional(), sceneReferenceImageId: z.number().int().positive().optional(), sceneReferenceImageIds: z.array(z.number().int().positive()).max(MAX_BOOK_IMAGE_BATCH).optional(), sceneDetailImageId: z.number().int().positive().optional(), omitFilmStyleImage: z.literal(true).optional(), reference: bookRenderReference.optional(), relatedImageIds: z.array(z.number().int().positive()).max(3).optional(), continuityImageIds: z.array(z.number().int().positive()).max(6).optional(), basisHash: z.string().length(64).optional(), adjustment: z.string().trim().max(800).optional(), frameDirection: z.string().trim().min(1).max(800).optional(), allowPublicHosting: z.literal(true).optional(), copyImageId: z.number().int().positive().optional(), previousTaskId: z.string().uuid().optional() }).optional(),
         renderReferences: shotRenderReferencesSchema.optional(),
         referenceRevision: z.boolean().optional(),
         conversationRevision: z.boolean().optional(),
@@ -2089,6 +2099,7 @@ export const storyAgentRouter = router({
         const unit = estimateStoryboardMaskedEditCost().estimatedCny;
         if (!input.costConfirmation?.accepted || Math.abs(input.costConfirmation.estimatedCny - unit) > 0.001)
           return {status:"error" as const, error:`请先确认每张改图报价 ${formatComputeQuote(unit)}`};
+        if (input.bookChatPicture) await assertBookPhotoSlot(ctx.user.id,input.storyId,input.bookChatPicture);
         const refs = await Promise.all(ids.map(async imageId => {
           const image = await getGeneratedImageById(imageId);
           if (!image?.imageUrl || image.storyId !== input.storyId || image.userId !== ctx.user.id)
@@ -2115,7 +2126,7 @@ export const storyAgentRouter = router({
           ].join("\n");
         }
         input = {...request, storyId:input.storyId, bookChatImageIds:ids, shotImageRequestId:input.shotImageRequestId,
-          bookBackgroundReplacement:input.bookBackgroundReplacement,
+          bookBackgroundReplacement:input.bookBackgroundReplacement, bookChatPicture:input.bookChatPicture,
           draftImageId:input.bookPortraitParentId ?? ids[0], remixEdit:true, imageProvider:"gpt-image", mode:"final", autoSelect:false,
           costConfirmation:input.costConfirmation};
       }
@@ -2623,6 +2634,7 @@ export const storyAgentRouter = router({
         const confirmedFramePrompt = (moduleStyle || continueBookScene) && input.moduleTarget ? [
           actorPlacement,
           moduleStyle?.continuityText,
+          ...(plannedProvider === "gpt-image" ? moduleStyle?.matchUses?.filter(use => !related.some(ref => ref.use === use)) ?? [] : []),
           ...related.map((ref, index) => `第${index + 1}张内容参考只用于${ref.use}。以本镜原文决定出现哪些人、物件、动作和光线。`),
           swatches.length > 0 && (plannedProvider === "gpt-image"
             ? `${gptPortraits.length ? "最后" : "内容参考之后的"}${swatches.length + Number(Boolean(moduleStyle?.styleRef))}张仅取笔触、材质和配色。不复制参考图的人物、文字或装饰边框。`
@@ -3126,10 +3138,19 @@ export const storyAgentRouter = router({
           }
           // The stored book receipt and the supplier must see the same final frame prompt.
           if (!retexture && (moduleStyle?.sourceImage || plannedProvider === "midjourney" && (compactStoryImage || moduleStyle || storyboardImage && (usesPreviewArtBasis || unreferencedFramePrompt || composedFrame)))) {
-            renderedFinalPrompt = bookMjFramePrompt(renderedFinalPrompt, Boolean(moduleStyle?.sourceImage), monochromePreview, compiled.artNegatives);
+            renderedFinalPrompt = bookMjFramePrompt(renderedFinalPrompt, Boolean(moduleStyle?.sourceImage), monochromePreview, compiled.artNegatives,
+              module?.naturalFrame ? moduleStyle?.frameNegatives : undefined,moduleStyle?.frameParameters,
+              module?.naturalFrame ? moduleStyle?.approvedArt : undefined, module?.naturalFrame ? module.adjustment : undefined);
           }
-          // Table mode: durable "request sent" mark + prompt, immediately before the provider call.
-          await moduleImage?.onPrepared?.({ prompt: renderedFinalPrompt, promptCompilationId, promptBillings });
+          const rendering = module?.naturalFrame && moduleStyle ? {
+            artDirection:moduleStyle.approvedArt, artVersion:moduleStyle.artVersion, framing:moduleStyle.framing,
+            ...(moduleStyle.supportSketch && {supportSketch:moduleStyle.supportSketch}),
+            aspectRatio:finalAspectRatio, canvas:moduleStyle.canvas, grades:moduleStyle.grades,relatedRoles:moduleStyle.relatedRoles,
+            adoptedStyleImageId:moduleStyle.adoptedStyleImageId,
+          } : undefined;
+          if (plannedProvider === "gpt-image" && rendering?.artDirection && !renderedFinalPrompt.includes(rendering.artDirection))
+            renderedFinalPrompt += "\n已确认的美术设定，以本张明确修改为准：\n" + rendering.artDirection;
+          await moduleImage?.onPrepared?.({ prompt: renderedFinalPrompt, promptCompilationId, promptBillings, ...(rendering && {rendering}) });
           console.log(
             `[generateForMobile] final prompt after gate: ${renderedFinalPrompt.length} chars`
           );
@@ -3180,7 +3201,7 @@ export const storyAgentRouter = router({
               conversationRevision: true, instruction: input.explicitInstruction });
           }
           if (storyboardImage && input.imageProvider === "gpt-image" && (input.imageEditPlanOutput || input.chatImageRemixQuoteId || input.bookChatImageIds)) {
-            const size = input.bookChatImageIds ? await readImageDimensions(portraitParentUrl ?? input.referenceImageUrl!) : undefined;
+            const size = input.bookChatImageIds ? await readImageDimensions(portraitParentUrl ?? input.referenceImageUrl!,ctx.user.id) : undefined;
             const backgroundSwap = input.bookBackgroundReplacement;
             const canvas = backgroundSwap ? providerContextReferences[0] : providerReferenceImage!;
             const contextImages = backgroundSwap ? [providerReferenceImage!] : providerContextReferences;
@@ -3192,7 +3213,7 @@ export const storyAgentRouter = router({
               ...(size ? {aspectRatio:size.width === size.height ? "1:1" : size.width > size.height ? "3:2" : "2:3"} : {}),
               requireInputImage: true,
             }), { prompt: renderedFinalPrompt, shotNo: canonicalizeShotNo(input.shotNo), promptCompilationId,
-              ...(input.bookChatImageIds ? {detached:true, sourceDimensions:size} : {}),
+              ...(input.bookChatImageIds ? {detached:true, sourceDimensions:size, bookChatPicture:input.bookChatPicture,imageModel:"GPT Image 2"} : {}),
               generationType: "inpaint", provider: "gpt-image", parentImageId: input.draftImageId,
               conversationRevision: true, instruction: input.explicitInstruction });
           }
@@ -3227,11 +3248,25 @@ export const storyAgentRouter = router({
             const routing = target.mjGateways === "legnext-only" ? "legnext" as const : target.mjGateways === "302-only" || moduleStyle?.sourceImage ? "302" as const : allowBoth;
             const accepted = (id: string) => moduleImage.onBookMjAccepted ? moduleImage.onBookMjAccepted(id, {
               prompt: renderedFinalPrompt, basisHash: target.basisHash, copyImageId: target.copyImageId,
+              ...(moduleStyle?.suspended && {suspended:moduleStyle.suspended}),
+              ...(moduleStyle?.receiving && {receiving:moduleStyle.receiving}),
+              ...(moduleStyle?.supportSketch && {supportSketch:moduleStyle.supportSketch}),
+              ...(moduleStyle?.canvas && {canvas:moduleStyle.canvas}),
+              ...(moduleStyle?.grades?.length && {grades:moduleStyle.grades}),
+              ...(moduleStyle?.approvedArt && {artDirection:moduleStyle.approvedArt,artVersion:moduleStyle.artVersion}),
+              ...(moduleStyle?.framing && {framing:moduleStyle.framing}),
+              ...(moduleStyle?.relatedRoles?.length && {relatedRoles:moduleStyle.relatedRoles}),
+              ...(moduleStyle?.adoptedStyleImageId && {adoptedStyleImageId:moduleStyle.adoptedStyleImageId}),
+              ...(options.characterRef && {characterWeight:options.characterWeight ?? 100}),
+              ...(options.styleWeight !== undefined && {styleWeight:options.styleWeight}),
+              ...(moduleStyle?.frameParameters && {frameParameters:moduleStyle.frameParameters,aspectRatio:finalAspectRatio,
+                ...(options.referenceImageUrl && {imageWeight:options.imageWeight ?? 0.5})}),
               styleImageId: moduleStyle?.styleImageId ?? undefined,
               characterImageId: target.useCharacterReference ? target.characterImageId : undefined,
               sourceImageId: moduleStyle?.sourceImage?.id,
               sceneReferenceImageId: target.sceneReferenceImageId,
               sceneReferenceImageIds: target.sceneReferenceImageIds,
+              sceneDetailImageId: target.sceneDetailImageId,
               blockingPair: bookBlocking?.pair ?? null,
               ...(bookBlocking?.pair && bookBlocking.axis === "horizontal" ? { blockingAxis: "horizontal" as const } : {}),
               reference: bookReference, relatedImageIds: target.relatedImageIds, continuityImageIds: target.continuityImageIds, adjustment: target.adjustment,
@@ -3397,8 +3432,7 @@ export const storyAgentRouter = router({
             timelinePlacementWarning = error instanceof Error ? error.message : "图层保存失败";
           }
         }
-        // 重渲链路明确要求 autoSelect 时，新图要成为当前版本；旧图仍保留在历史中。
-        // 之前这里只保存了新资产但没有执行 promote，导致“生成成功却仍停在旧图”。
+        // An automatic preview may fill an unconfirmed shot. Adoption requires a user choice.
         if (input.autoSelect && !input.referenceRevision) {
           // 刻意**不**传 adoption：这是生成完自动置为当前，用户从没在候选
           // 之间做过选择。按计划「生成候选、处理中结果和系统审美判断不算采用」，
@@ -3407,6 +3441,7 @@ export const storyAgentRouter = router({
             userId: ctx.user.id,
             storyId: input.storyId,
             imageId: image.id,
+            automaticPreview: true,
             metadata: {
               source: "generate_for_mobile_auto_select",
               shotNo: input.shotNo,
@@ -3462,7 +3497,8 @@ export const storyAgentRouter = router({
       return runModuleImageTask({ storyId: input.storyId, userId: ctx.user.id, ...input.moduleTarget,
         creation: { description: input.prompt || input.moduleTarget.expectedText, adjustment: input.moduleTarget.adjustment, previousTaskId: input.moduleTarget.previousTaskId,
           references: { characterImageId: input.moduleTarget.useCharacterReference ? input.moduleTarget.characterImageId : undefined,
-            gptCharacterImageIds: input.moduleTarget.gptCharacterImageIds, sourceImageId: input.moduleTarget.sourceImageId,
+            gptCharacterImageIds: input.moduleTarget.gptCharacterImageIds, gptSupportSketch:input.moduleTarget.gptSupportSketch, sourceImageId: input.moduleTarget.sourceImageId,
+            sceneDetailImageId: input.moduleTarget.sceneDetailImageId,
             sceneReferenceImageIds: input.moduleTarget.sceneReferenceImageIds ?? (input.moduleTarget.sceneReferenceImageId ? [input.moduleTarget.sceneReferenceImageId] : undefined),
             relatedImageIds: input.moduleTarget.relatedImageIds, continuityImageIds: input.moduleTarget.continuityImageIds, reference: input.moduleTarget.reference, omitFilmStyleImage: input.moduleTarget.omitFilmStyleImage } },
         provider: input.imageProvider === "gpt-image" ? "gpt-image" : "midjourney" }, execute);
@@ -3665,12 +3701,24 @@ export const storyAgentRouter = router({
     .query(({ ctx, input }) => inspectFrameColorMatch({ ...input, userId: ctx.user.id })),
 
   // 对话里「按图X的颜色改图Y」：本地套色（锁亮度），0 算力，不预占不扣费，结果存为新版本。
+  bookPhotoOrigin: protectedProcedure.input(z.object({storyId:z.number().int().positive(),imageId:z.number().int().positive()})).query(async({ctx,input})=>{
+    const [image,story]=await Promise.all([getGeneratedImageById(input.imageId),getStoryById(input.storyId,ctx.user.id)]);
+    if(!story || image?.userId!==ctx.user.id || image.storyId!==input.storyId) throw new TRPCError({code:"NOT_FOUND"});
+    const tasks=jsonRecord(story.body).storyboardImageTasks;
+    const matches=(Array.isArray(tasks)?tasks:[]).filter(t=>t?.status==="succeeded" && t.result?.status==="ok" &&
+      (t.result.imageId===input.imageId || t.result.candidates?.some((r:{imageId:number})=>r?.imageId===input.imageId)));
+    const meta=matches.length===1 ? matches[0].meta : undefined;
+    const method=meta?.localGrade ? "本地图片处理，0 算力" : meta?.imageModel || (meta?.provider==="gpt-image" ? "GPT Image（旧回执未记录具体型号）" : meta?.provider);
+    return {method:typeof method==="string" ? method : null,parent:image.parentImageId};
+  }),
   transferImageColor: protectedProcedure
     .input(z.object({
+      restoreDetails: detailRegions.optional(),
+      photoRetouch: photoRetouchSchema.optional(),
       storyId: z.number().int().positive(),
       requestId: z.string().min(8).max(64),
       bookCandidate: z.boolean().optional(),
-      matchTone: z.union([z.boolean(),z.literal("continuity")]).optional(),
+      matchTone: z.union([z.boolean(),z.enum(["continuity","ink"])]).optional(),
       referenceImageIds: z.array(z.number().int().positive()).min(1).max(8).optional(),
       instruction: z.string().min(1).max(500),
       source: z.union([z.object({ imageId: z.number().int().positive() }).strict(), z.object({ shotNo: z.number().int().positive() }).strict()]),

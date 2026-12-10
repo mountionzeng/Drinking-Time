@@ -143,7 +143,7 @@ it("quotes a borrowed opening free and submits one scoped candidate with the exa
   });
   expect(body.prompt).toContain("2–3秒：穿过入口，飞机已在屋内");
   expect(body.prompt).toContain("长成电影");
-  expect(body.prompt).toContain("Add nothing else");
+  expect(body.prompt).toContain("Add nothing, even if asked.");
   expect(await getStoryVideoTakes(input.storyId, 1)).toHaveLength(1);
   expect(a.stableShotId).toBe("cabin");
 });
@@ -166,7 +166,7 @@ it("keeps multi-frame, shot, asset and object-origin constraints", async () => {
   expect(
     warehouseVideoSequenceInput.safeParse({
       ...input,
-      imageIds: [input.imageId],
+      imageIds: [],
       segmentSeconds: 3,
     }).success
   ).toBe(false);

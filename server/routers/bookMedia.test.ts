@@ -89,6 +89,13 @@ it("reads historical feedback only from the owner's story and exact saved user i
   mocks.images.mockResolvedValue([image,{...image,userId:9},{...image,prompt:"普通图片"}]);
   expect(await caller.feedbackHistory({storyId:1})).toEqual({storyId:1,accountId:7,messages:[{id:"book-image-history:8",role:"user",timestamp:1234,content}],results:[]});
   expect(mocks.images).toHaveBeenCalledWith(1,7);
+  mocks.images.mockResolvedValue([
+    {...image,id:6,storyId:1,prompt:"",imageUrl:"/img/6"},
+    {...image,storyId:1,imageUrl:"/img/8",parentImageId:6},
+    {...image,id:9,storyId:1,imageUrl:"/img/9",parentImageId:99},
+  ]);
+  const restored = await caller.feedbackHistory({storyId:1});
+  expect(restored.results.map(r=>r.images)).toEqual([[{imageId:8,imageUrl:"/img/8"}]]);
 });
 it("restores a failed frame receipt from the owned book even when there is no result image", async () => {
   mocks.story.mockResolvedValue({body:{bookModuleImageTasks:[{id:"t",requestId:"req",createdAt:1701,status:"failed",provider:"midjourney",

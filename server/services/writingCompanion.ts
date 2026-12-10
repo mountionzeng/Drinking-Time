@@ -18,6 +18,7 @@ import type { Message } from "../_core/llm";
 import { storyMemoryReferenceRule } from "../../shared/storyMemoryDocument";
 import { bookWritingRequest } from "../../shared/bookWritingConversation";
 import { bookWritingMessages, readBookDraftReply } from "./bookWritingConversation";
+import { adoptedWritingContext, readBookAdoptedExamples } from "./bookAdoptedExamples";
 import { invokeAgent } from "../_core/agentChannel";
 import { parseJsonLoose } from "../_core/llmJson";
 import { stripAssistantReasoning } from "../../shared/assistantReplyText";
@@ -342,6 +343,7 @@ export async function replyAsWritingCompanion(
     storyTitle?: string | null;
     uiContext?: StudioUiContext;
     storyMemory?: string;
+    storyOwner?: {storyId:number;userId:number};
   },
   invoke: WritingCompanionInvoke = (messages, maxTokens) =>
     invokeAgent(
@@ -359,6 +361,13 @@ export async function replyAsWritingCompanion(
     { role: "system", content: storyMemoryReferenceRule },
     { role: "user", content: input.storyMemory },
   ] : [];
+  if(input.storyOwner) {
+    const line=input.writingContext.module?.line;
+    const chapterId=line?.source==="chapter" ? Number(line.position.chapterId) : undefined;
+    const samples=await readBookAdoptedExamples({...input.storyOwner,...(chapterId && Number.isSafeInteger(chapterId) ?
+      {chapterId,moduleId:line!.position.blockId} : {})},[input.message,line?.excerpt,input.writingContext.draft.slice(-500)].filter(Boolean).join("\n"));
+    if(samples.length) memoryMessages.push({role:"user",content:adoptedWritingContext(samples)});
+  }
   const kind = input.writingContext.fullDraft && !input.writingContext.selection &&
     !input.writingContext.module?.selection && !input.writingContext.module?.bookPassage && bookWritingRequest(input.message);
   if (kind) {

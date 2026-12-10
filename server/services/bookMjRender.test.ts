@@ -5,6 +5,7 @@ import { resetCircuitBreaker } from "./imageGen";
 import { BookMjLatency, bookMjLatency } from "./bookMjLatency";
 import { bookMjOptions, submitBookMj } from "./bookMjRender";
 import { sourceImageFixture } from "../testFixtures/sourceImage";
+import { recordedBookFrameParameters, withBookFrameParameters } from "../../shared/bookFrameParameters";
 
 const options = {
   inlinePoll: false,
@@ -17,6 +18,23 @@ const options = {
 };
 const job = "11111111-1234-4321-aaaa-000000000000";
 const accepted = { code: 22, result: "302-job" };
+
+it("keeps the pose in the first content slot and preserves both kinds of confirmed reference", () => {
+  const style = {supportSketchUrl:"pose",styleRef:"ink",frameParameters:{imageWeight:0.6},
+    related:[{kind:"content",url:"wall"},{kind:"style",url:"palette"}]};
+  expect(bookMjOptions(style,"1:1",false)).toMatchObject({referenceImageUrl:"pose",
+    referenceContextImageUrls:["wall"],styleRef:"ink",additionalStyleRefs:["palette"],imageWeight:0.6});
+});
+
+it("keeps the same film, adopted style, identity and canvas after adding surface samples", () => {
+  const fixed = {styleRef:"film", characterRef:"portrait", related:[{kind:"style",url:"adopted"}]};
+  const scene = {kind:"content",url:"author-scene"};
+  const material = {kind:"material",url:"fabric-crop"};
+  const options = (related: typeof fixed.related) => bookMjOptions({...fixed,related}, "1:1", false);
+  const base = options(fixed.related);
+  expect(options([material,...fixed.related])).toEqual({...base,referenceImageUrl:"fabric-crop",imageWeight:0.25});
+  expect(options([material,scene,...fixed.related])).toEqual(options([scene,...fixed.related]));
+});
 const overloaded = { error: { message: "model is overloaded" } };
 const oldConfig = {
   api302Key: ENV.api302Key,
@@ -93,6 +111,18 @@ it.each([
   expect(second.prompt).toBe(first.text);
   expect(quoteRenderProfile("image.mj-302")?.computeUnits).toBe(1.36);
   expect(quoteRenderProfile("image.legnext-v7-fast")?.computeUnits).toBe(1.36);
+});
+it("passes every recorded native option once, including zero-valued reference weights, to both gateways", async () => {
+  const prior = "lamp --style raw --seed 0 --iw 0 --sw 0 --ow 0 --s 210 --c 18 --w 0 --stop 70 --tile";
+  const frameParameters = recordedBookFrameParameters(prior)!;
+  const input = bookMjOptions({frameParameters, styleRef:options.styleRef, characterRef:"https://assets.test/person",
+    related:[{kind:"content",url:options.referenceImageUrl}]}, "1:1", false);
+  const http = gatewayResponses([429,overloaded],[200,accepted]);
+  await submitBookMj(withBookFrameParameters(prior,frameParameters), input, onAccepted, true);
+  const [first,second]=http.mock.calls.map(([,init])=>JSON.parse(String(init.body)));
+  expect(first.text).toBe(second.prompt);
+  for(const flag of ["--ow 0","--sw 0","--iw 0","--raw","--stylize 210","--chaos 18","--seed 0","--weird 0","--stop 70","--tile"])
+    expect(first.text.split(flag)).toHaveLength(2);
 });
 it("recovers a valid receipt even on HTTP 429 from either gateway, without switching", async () => {
   for (const gateway of ["302", "legnext"] as const) {

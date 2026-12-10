@@ -120,6 +120,9 @@ describe("story narration candidate workflow", () => {
     const { storyId, cue } = await seed(882, "字".repeat(66));
     const quote = await quoteStoryNarration({ storyId, userId: 882, subtitleCueId: cue.id, now: () => NOW });
     expect(quote).toMatchObject({ estimatedCny: 0.02, provider: "doubao", voice: ENV.tts302Voice });
+    // 旁白报价也要给出渲染依据（和其它入口同一份信息包）；朗读文字本身不变。
+    expect(Array.isArray(quote.renderContext)).toBe(true);
+    expect(quote.renderContext.join("\n")).toContain("".concat("字".repeat(8)));
     const generateVoice = vi.fn(async () => ({ audioUrl: "https://file.302.ai/gpt/tts/a.mp3", provider: "doubao", voice: ENV.tts302Voice }));
     const materializeRemote = vi.fn(fakeProviderAsset(450));
     const request = { storyId, userId: 882, subtitleCueId: cue.id, operationId: "doubao-op-1", quoteToken: quote.quoteToken,

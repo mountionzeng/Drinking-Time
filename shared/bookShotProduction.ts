@@ -4,9 +4,25 @@ export const productionLabels = { image:"画面", video:"视频", music:"音乐"
 export type ProductionKind = keyof typeof productionLabels;
 export const productionKinds = Object.keys(productionLabels) as ProductionKind[];
 
+export function explicitBookVideoCut(prompt: string) {
+  return /第\s*(\d+|十[一二三四五六七八九]?|[一二两三四五六七八九])\s*秒[^。；\n]{0,90}(?:硬切|切到|切向|切入|切换)/u.exec(prompt);
+}
+
+/** Only a single, timed cut within this shot can place an otherwise untimed second picture. */
+export function secondBookPictureTime(prompt: string, duration: number | undefined) {
+  if (!duration || (prompt.match(/切/gu) ?? []).length !== 1 ||
+      /(?:不|别|不要|不用|无需)\s*(?:再|硬)?切|切(?:换)?(?:到|向|入|至)?\s*(?:上|下|前|后)一镜/u.test(prompt)) return;
+  const target = /切(?:换)?(?:到|向|入|至)?\s*第\s*([\d一二三四五六七八九十]+)\s*([镜张幅])/u.exec(prompt);
+  if (target && (target[2] === "镜" || !["二","2"].includes(target[1]))) return;
+  const mark = explicitBookVideoCut(prompt);
+  const at = mark && answeredSeconds(mark[1], duration);
+  return at && at < duration ? at : undefined;
+}
+
 // A timeline position or a subtitle interval does not specify a clip's length.
-const numeral = "(\\d+(?:\\.\\d+)?|十|[一二两三四五六七八九])";
+const numeral = "(\\d+(?:\\.\\d+)?|十[一二三四五六七八九]?|[一二两三四五六七八九])";
 function seconds(raw: string) {
+  if (raw.length === 2 && raw.startsWith("十")) return 10 + "零一二三四五六七八九".indexOf(raw[1]);
   return /^\d/u.test(raw) ? Number(raw) : raw === "两" ? 2 : "零一二三四五六七八九十".indexOf(raw);
 }
 export function readProductionSeconds(lines: readonly string[]) {
@@ -25,10 +41,10 @@ export function readProductionSeconds(lines: readonly string[]) {
   }
   return confirmed ?? (values.size === 1 ? [...values][0] : undefined);
 }
-export function answeredSeconds(text: string) {
+export function answeredSeconds(text: string, maximum = 10) {
   const match = text.trim().match(new RegExp("^(?:就|用|做|要|时长|视频|本镜|设为|设置为|大约|约|\\s)*"+numeral+"\\s*(?:秒钟?|s)?(?:就好|即可|吧|就行)?[。.!！\\s]*$","iu"));
   const value = match && seconds(match[1]);
-  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 10 ? value : undefined;
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= maximum ? value : undefined;
 }
 export function productionTurnHint(messages: readonly {role:string;content:string}[],shotNo:number,kind:ProductionKind|"duration") {
   // Only an author's explicitly attributed single-shot direction can fill a missing cue.

@@ -30,6 +30,7 @@ export function legnextDiffusionPrompt(input: {
   characterWeight?: number;
   styleRefUrl?: string;
   additionalStyleUrls?: string[];
+  styleWeight?: number;
 }): string {
   let prompt = legnextPrompt(input.text, input.aspectRatio);
   // Callers de-duplicate their source images before uploading; keep the order given.
@@ -38,6 +39,7 @@ export function legnextDiffusionPrompt(input: {
   if (input.characterRefUrl) prompt += ` --oref ${input.characterRefUrl} --ow ${input.characterWeight ?? 100}`;
   const styles = [...new Set([input.styleRefUrl, ...(input.additionalStyleUrls ?? [])].filter(Boolean))];
   if (styles.length) prompt += ` --sref ${styles.join(" ")}`;
+  if (styles.length && input.styleWeight !== undefined) prompt += ` --sw ${input.styleWeight}`;
   return prompt;
 }
 

@@ -9,6 +9,7 @@ import {
 } from "../db";
 import { retryArchivedPreview } from "./archivedPreviewRetry";
 import { warehouseImageAttempts } from "./reviewedImageRetry";
+import { readArtPreviews } from "./artPreview";
 import { recoverStoryboardImageTask } from "./storyboardImageTask";
 
 const m = vi.hoisted(() => ({
@@ -94,6 +95,9 @@ async function fixture() {
     },
   });
   const [row] = await warehouseImageAttempts(story.id, userId);
+  const [gallery] = await readArtPreviews(story.id,userId);
+  expect(gallery.shots[0].archive?.action).toEqual(row.receiptAction);
+  expect(row.receiptAction).toMatchObject({kind:"retry-archived",offer:{failedId}});
   expect(row.archivedPreviewRetry).toMatchObject({
     shotNo: 2,
     version: 4,
@@ -123,6 +127,8 @@ it("keeps an uncertain submission closed to new orders and retains its billing r
   await retryArchivedPreview(input);
   const [row] = await warehouseImageAttempts(f.storyId, f.userId);
   expect(row.status).toBe("unknown");
+  expect(row.receiptAction).toEqual({kind:"check-archived",requestId:row.requestId});
+  expect((await readArtPreviews(f.storyId,f.userId))[0].shots[0].archive?.action).toEqual(row.receiptAction);
   expect(row.archivedPreviewRetry).toBeUndefined();
   await expect(retryArchivedPreview(input)).rejects.toThrow("原任务状态已变化");
   expect(m.mj).toHaveBeenCalledTimes(1);
@@ -210,6 +216,9 @@ it.each(["302", "legnext", "gpt"] as const)(
       await recoverStoryboardImageTask(f.storyId, f.userId, a.requestId)
     ).toMatchObject({ status: "ok" });
     expect(read).toHaveBeenCalledTimes(1);
+    await recoverStoryboardImageTask(f.storyId, f.userId, a.requestId);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect((await readArtPreviews(f.storyId,f.userId))[0].shots[0].archive).toMatchObject({status:"succeeded",action:undefined});
     const saved = await getStoryGeneratedImages(f.storyId, f.userId);
     expect(saved).toHaveLength(candidates.length);
     expect(

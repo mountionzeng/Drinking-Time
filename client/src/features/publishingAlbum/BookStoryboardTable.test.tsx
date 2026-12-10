@@ -2,7 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { BookStoryboardTable, storyboardTableBlocks } from "./BookStoryboardTable";
-import { bookSourceCell } from "../bookVideo/bookSourceField";
+import { bookSourceCell, resolveBookSourceFocus } from "../bookVideo/bookSourceField";
 import type { BookWritingStyle } from "@shared/bookWritingStyle";
 
 beforeAll(() => {
@@ -59,5 +59,20 @@ describe("shared manuscript storyboard", () => {
     });
     expect(bookSourceCell(link, "transitionOut")).toBeUndefined();
     expect(bookSourceCell({ ...link, sourceModuleIds: ["23:shot-a"] }, "dialogue")).toBeUndefined();
+  });
+
+  it("follows the displayed picture within the linked chapter and shot, with a shot-level fallback for ambiguity", () => {
+    const chapter = { id: 2, blocks: { writingStyle: [format("shot", "shot", null),
+      format("roll", "text", "shot"), format("cup", "text", "shot")], body: "展柜\n画面｜第1张：画轴\n画面｜第2张：茶杯" } };
+    const cell = { chapterId: 2, shotId: "shot", field: "picture" as const, picture: { text: "茶杯", sourceModuleIds: ["2:roll", "2:cup"] } };
+    expect(resolveBookSourceFocus(chapter, cell)?.moduleId).toBe("cup");
+    expect(resolveBookSourceFocus({ ...chapter, id: 3 }, cell)).toBeUndefined();
+    expect(resolveBookSourceFocus(chapter, { ...cell, picture: { ...cell.picture, text: "画轴与茶杯" } })?.moduleId).toBe("shot");
+    expect(resolveBookSourceFocus(chapter, { ...cell, picture: { ...cell.picture, sourceModuleIds: ["2:roll"] } })?.moduleId).toBe("shot");
+    const removed = { ...chapter, blocks: { writingStyle: chapter.blocks.writingStyle.slice(0, 2), body: "展柜\n画面：画轴" } };
+    expect(resolveBookSourceFocus(removed, cell)?.moduleId).toBe("shot");
+    expect(resolveBookSourceFocus(removed, { ...cell, picture: { ...cell.picture, text: "画轴" } })?.moduleId).toBe("roll");
+    chapter.blocks.body = chapter.blocks.body.replace("画轴", "茶杯");
+    expect(resolveBookSourceFocus(chapter, cell)?.moduleId).toBe("shot");
   });
 });

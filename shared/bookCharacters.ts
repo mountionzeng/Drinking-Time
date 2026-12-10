@@ -121,7 +121,8 @@ export function pictureCastDescription(parts: {content: string}[], prompt: strin
 export function characterSuggestions(text: string, roster: readonly BookCharacter[], matchRoles = true, removed: readonly string[] = []): BookCharacter[] {
   const visual = stillVisualDescription(text).replace(/「[^」]*」|“[^”]*”|"[^"]*"|『[^』]*』/gu, "");
   const clauses = visual.split(/[。！？；，,;\n]/u)
-    .map(clause => clause.replace(/(?:从|由|以)(?:[^。！？；，,;\n]{1,35}?)(?:的视角|的视线|的眼睛)/gu, ""))
+    .map(clause => clause.replace(/(?:从|由|以)(?:[^。！？；，,;\n]{1,35}?)(?:的视角|的视线|的眼睛)/gu, "")
+      .replace(/^(?:人物|角色|接应者)(?:入画|出镜|出现)时/u, ""))
     .filter(clause => !/画外|镜头外|未出场|没有出现|不入画|不出场|旁白|想起|提到/u.test(clause));
   const present = (term: string) => {
     if (!term) return false;

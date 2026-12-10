@@ -49,6 +49,7 @@ import {
   directImagePrompt,
   type ImageReferencePurpose,
 } from "./imagePromptDirector";
+import { renderContextFromStory } from "../../shared/renderContextPack";
 import {
   PromptLineageValidationError,
   resolveGenerationPromptCompilation,
@@ -546,13 +547,24 @@ async function directPromptFromReference(input: {
   shotNo?: string | null;
   story?: { body: unknown } | null;
 }): Promise<string> {
+  const shotNo = numericShotNo(input.shotNo);
+  // 渲染前现取信息包：同镜其它媒介 + 前后镜头 + 全片位置。
+  const { entry } = renderContextFromStory({
+    body: input.story?.body,
+    shotNo,
+    medium: "image",
+  });
   const result = await withDeadline(directImagePrompt({
     imageInput: input.imageInput,
     fallbackPrompt: input.fallbackPrompt,
     narrativePrompt: input.narrativePrompt,
     referencePurpose: input.referencePurpose,
-    shotNo: numericShotNo(input.shotNo),
+    shotNo,
     storyTitle: storyTitleOf(input.story),
+    shotContext: entry.shotContext,
+    previousShotContext: entry.previousShotContext,
+    nextShotContext: entry.nextShotContext,
+    position: entry.position,
   }), 6_000, "image prompt direction timed out").catch(() => null);
   return result?.prompt ?? input.fallbackPrompt;
 }

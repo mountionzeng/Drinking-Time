@@ -14,6 +14,17 @@ const { createGeneratedImage, createImageSignal } = await import(
 const { markAccountImageOpened, trashMemoryStory, openedAccountImages } =
   await import("../repositories/memorySpace");
 const { findStoryPictures } = await import("./storyPictureRecall");
+it("recalls the actual photo in an older owned manuscript from its surrounding words",async()=>{
+  const owner=791,story=await createStory({userId:owner,title:"站台",body:{}});
+  const img=await createGeneratedImage({userId:owner,storyId:story.id,imageUrl:"/uploads/old-platform.jpg",isCurrent:false});
+  const chapter={title:"回程",blocks:{body:"雨棚下的家人合影\n![图片]("+img.imageUrl+")\n列车缓缓进站。"}};
+  await updateStory(story.id,owner,{body:{bookWorkflow:{schemaVersion:1,revision:1,current:{},conversions:[],
+    versions:[{number:4,chapters:[chapter]}]}}});
+  const words="第3镜那张雨棚下的合照找不着了";
+  expect(asksForStoryPictures(words)).toBe(true);
+  expect((await findStoryPictures(owner,story.id,words))[0]).toMatchObject({imageId:img.id,url:img.imageUrl,reason:"原稿已用"});
+  await expect(findStoryPictures(owner+1,story.id,words)).rejects.toThrow();
+});
 it("archives the owned scan once and reads the durable text on subsequent requests", async () => {
   const owner = 793;
   const story = await createStory({ userId: owner, title: "渡口", body: {} });

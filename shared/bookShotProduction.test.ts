@@ -10,6 +10,10 @@ it("puts duration on the video and treats a cut time, subtitle cue or depicted t
   expect(readProductionSeconds(["时长：5秒","视频时长：10秒"])).toBeUndefined();
   expect(readProductionSeconds(["视频｜10秒：推近","时长：5秒","已确认视频时长：8秒"])).toBe(8);
   expect(answeredSeconds("就用十秒吧")).toBe(10);
+  expect(readProductionSeconds(["视频｜十二秒：慢慢推近"])).toBe(12);
+  expect(answeredSeconds("就用十二秒吧", 16)).toBe(12);
+  expect(answeredSeconds("十二秒")).toBeUndefined();
+  expect(answeredSeconds("十七秒", 16)).toBeUndefined();
   for(const invalid of ["第10秒切","9.5秒","11秒","0秒"]) expect(answeredSeconds(invalid)).toBeUndefined();
 });
 it("inherits only an attributed user direction for the selected shot and medium",()=>{

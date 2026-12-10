@@ -4,10 +4,10 @@ import { useUiLanguage } from "@/features/uiLanguage/UiLanguage";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 
 /** Hover plays a contained source preview; selection freezes the displayed source time. */
-export function WarehouseVideoThumbnail({ url, ready, state, errorMessage, durationSec, aspectRatio, label, onSelect }: {
+export function WarehouseVideoThumbnail({ url, ready, state, errorMessage, durationSec, aspectRatio, label, onSelect, onReferenceVideo }: {
   url: string | null; ready: boolean; state?: "rendering" | "failed" | "unknown";
   errorMessage?: string | null;
-  durationSec?: number; aspectRatio?: string; label: string; onSelect: (sourceTimeSec: number) => void;
+  durationSec?: number; aspectRatio?: string; label: string; onSelect: (sourceTimeSec: number) => void; onReferenceVideo?: () => void;
 }) {
   const { language } = useUiLanguage();
   const en = language === "en";
@@ -68,7 +68,10 @@ export function WarehouseVideoThumbnail({ url, ready, state, errorMessage, durat
     <PopoverAnchor asChild><button type="button" disabled={!ready || !url} aria-label={state === "failed" && errorMessage ? `${label} · ${errorMessage}` : label}
       onPointerEnter={event => { if (event.pointerType === "mouse") keepOpen(); }} onPointerLeave={closeSoon}
       onFocus={keepOpen} onBlur={closeSoon}
-      onPointerDown={() => freeze(open && previewVideo ? previewVideo : thumb.current)} onClick={() => select(open && previewVideo ? previewVideo : thumb.current)}
+      onPointerDown={() => freeze(open && previewVideo ? previewVideo : thumb.current)} onClick={() => {
+        if (onReferenceVideo) { setOpen(false); onReferenceVideo(); }
+        else select(open && previewVideo ? previewVideo : thumb.current);
+      }}
       className="relative block h-[84px] w-full shrink-0 overflow-hidden rounded bg-muted/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
       {ready && url ? <video ref={thumb} src={url} muted playsInline preload="metadata" className="h-full w-full object-contain" aria-label={label}
         onLoadedMetadata={event => readMetadata(event.currentTarget)} onError={() => setError(true)} />

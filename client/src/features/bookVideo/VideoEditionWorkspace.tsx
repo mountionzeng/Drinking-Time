@@ -27,6 +27,9 @@ import EditingNleWorkspace from "../creationEditor/views/EditingNleWorkspace";
 import { manuscriptTimeline, savedEditionTimeline } from "./editionTimeline";
 import { prepareMountedBook } from "./bookPreparation";
 import { resolveVideoEdition } from "./videoEdition";
+import { shotSoundSelection } from "@shared/bookShotSound";
+import { ShotSoundOrder } from "./ShotSoundOrder";
+import { sendShotSoundChat, VideoShotSoundContext } from "./shotSoundChat";
 
 export function VideoEditionWorkspace({
   storyId,
@@ -286,8 +289,10 @@ export function VideoEditionWorkspace({
 
   const pages = readingDraft?.chapters ?? manuscript?.chapters;
   const fromWorking = edition === "manuscript" && !reading && !bookId;
+  const soundSurface = useRef<HTMLDivElement>(null);
+  const soundShots = useMemo(() => workingShots.map((shot, i) => shotSoundSelection(shot, i + 1)), [workingShots]);
   const pictures = trpc.chapters.shotPictures.useQuery(
-    { storyId, accountId },
+    { storyId, accountId, workingChapterId: working?.id },
     { enabled: fromWorking && hasBook && ready, refetchOnMount: "always", refetchOnWindowFocus: "always" }
   );
   const projection = useMemo(() => {
@@ -374,15 +379,22 @@ export function VideoEditionWorkspace({
           {ui("所选版本暂不可用，请重新选择。")}
         </p>
       ) : (
-        <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div ref={soundSurface} className="relative min-h-0 flex-1 overflow-hidden">
+          {fromWorking && working && <ShotSoundOrder listenerOnly table={soundSurface} storyId={storyId} chapterId={working.id} shots={soundShots} />}
+          <VideoShotSoundContext.Provider value={fromWorking ? (shotNo, draft) => {
+            if (!sendShotSoundChat({storyId, buttonShot: shotNo, text: shotNo === "all" ? "生成全片配乐和配音" : `生成第 ${String(shotNo).padStart(2, "0")} 镜的配乐和配音`, draft}))
+              setError("当前视图的分镜表没有接收这次请求。请切到分镜工作稿、等镜头列表出现后再点。");
+          } : null}>
           {current
             ? editor
             : projection && (
                 <EditingNleWorkspace
                   key={projection.key}
                   edition={projection}
+                  loadingBookPictures={fromWorking && pictures.isFetching}
                 />
               )}
+          </VideoShotSoundContext.Provider>
         </div>
       )}
     </>

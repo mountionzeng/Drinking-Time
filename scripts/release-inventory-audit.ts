@@ -14,8 +14,8 @@ const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd,
 export function auditReleaseInventory(repo: string, source: string, decisions: ReleaseDecisions = { primary: [], worktrees: [] }) {
   repo = realpathSync(repo); source = realpathSync(source);
   const primary = auditReleaseScope(repo, source, decisions.primary);
-  const trees = git(repo, "worktree", "list", "--porcelain", "-z").split("\0\0").filter(Boolean).map(record => {
-    const fields = record.split("\0");
+  const trees = git(repo, "worktree", "list", "--porcelain", "-z").split("\0\0").filter(Boolean)
+    .map(record => record.split("\0")).filter(fields => !fields.includes("bare")).map(fields => {
     return { path: fields.find(f => f.startsWith("worktree "))!.slice(9), head: fields.find(f => f.startsWith("HEAD "))?.slice(5) ?? "" };
   }).filter(tree => path.resolve(tree.path) !== repo && (!existsSync(tree.path) || realpathSync(tree.path) !== repo));
   const worktrees = trees.map(tree => {

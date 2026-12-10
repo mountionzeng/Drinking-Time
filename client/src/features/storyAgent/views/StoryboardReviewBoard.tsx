@@ -5070,7 +5070,9 @@ export function StoryboardReviewBoard({
                             )
                           : "还没有可渲染的镜头记录";
                         const source = embeddedEditorMode && (!editionSource || editionSource === "working") && sharedVideo?.editSource && bookSourceCell(shot.publishingVideo, row.field);
-                        const editSource = source ? () => sharedVideo?.editSource?.(source) : undefined;
+                        const editSource = source ? (text: string) => sharedVideo?.editSource?.(
+                          source.field === "picture" ? { ...source, picture: { text, sourceModuleIds: shot.publishingVideo?.sourceModuleIds ?? [] } } : source
+                        ) : undefined;
                         if (row.field === "dialogue") {
                           return (
                             <StoryboardVoiceCell

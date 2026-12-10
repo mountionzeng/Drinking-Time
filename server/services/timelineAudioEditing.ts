@@ -145,6 +145,7 @@ export async function runMediaCommand(
   },
   planner: (
     slices: {
+      items: NonNullable<Awaited<ReturnType<typeof loadOwnedStoryTimelineEnvelope>>>["items"];
       audio: TimelineAudioState;
       subtitle: TimelineSubtitleState;
       extensions: Record<string, unknown>;
@@ -262,6 +263,7 @@ export async function runMediaCommand(
       }
       const planned = await planner(
         {
+          items: envelope.items,
           audio: audioStateOf(envelope.extensions),
           subtitle: subtitleStateOf(envelope.extensions),
           extensions: envelope.extensions,

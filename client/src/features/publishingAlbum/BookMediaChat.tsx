@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { BookMediaModes } from "./BookMediaModes";
 import { BookImageNextStep } from "./BookImageNextStep";
 import { BookVideoRetryButton } from "./BookVideoRetryButton";
-import { reviewedVideoRetryProfile } from "@shared/bookMotionModels";
+import { bookVideoRetryAction } from "@shared/bookMotionModels";
 import { trpc } from "@/lib/trpc";
 import { storySpineStore } from "@/features/storyAgent/spine/storySpine";
 import { toast } from "sonner";
@@ -138,7 +138,7 @@ export function BookMediaChat({
     { enabled: Boolean(imageId), retry: false }
   );
   const failedVideo = mode === "video" && !takeId && !videoCutPreview && latestVideo.data?.status === "failed" &&
-    reviewedVideoRetryProfile(latestVideo.data) && (!instruction.trim() || latestVideo.data.prompt.includes(instruction.trim()))
+    bookVideoRetryAction(latestVideo.data) && (!instruction.trim() || latestVideo.data.prompt.includes(instruction.trim()))
     ? latestVideo.data : null;
   useEffect(() => {
     const take = latestVideo.data;
@@ -697,6 +697,7 @@ export function BookMediaChat({
                   });
                   if (reply.status !== "ok") {
                     if (videoCutPreview) token.current = crypto.randomUUID();
+                    else void latestVideo.refetch();
                     throw new Error(reply.error);
                   }
                   if (reply.take.videoUrl)

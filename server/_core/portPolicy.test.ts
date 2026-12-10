@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:net";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assertDevelopmentPort,
   assertDevelopmentServerCwd,
@@ -104,5 +104,20 @@ branch refs/heads/codex/port-fix
         worktreeList,
       })
     ).toThrow("Development server must use port 3000");
+  });
+
+  it("permits an explicitly configured worktree on port 3000 with an absolute store", () => {
+    const cwd = "/repo/.worktrees/codex/port-fix";
+    vi.stubEnv("DT_ISOLATED_PREVIEW", undefined);
+    vi.stubEnv("DT_ALLOW_WORKTREE_DEV", "1");
+    try {
+      vi.stubEnv("LOCAL_PERSIST_PATH", ".webdev/local-persist.json");
+      expect(() => validateDevelopmentServerStartup({ cwd, port: 3000, worktreeList })).toThrow("primary worktree");
+      vi.stubEnv("LOCAL_PERSIST_PATH", "/Users/example/Library/Application Support/Drinking Time/local-data/local-persist.json");
+      expect(() => validateDevelopmentServerStartup({ cwd, port: 3000, worktreeList })).not.toThrow();
+      expect(() => validateDevelopmentServerStartup({ cwd, port: 3001, worktreeList })).toThrow("port 3000");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

@@ -3195,7 +3195,7 @@ export const imageGenerationTasks = mysqlTable("image_generation_tasks", {
   model: varchar("model", { length: 64 }),
   providerTaskId: varchar("providerTaskId", { length: 191 }),
   status: varchar("status", { length: 24 }).notNull(),
-  candidates: json("candidates").$type<{ imageId: number; imageUrl: string }[]>().notNull(),
+  candidates: json("candidates").$type<{ imageId: number; imageUrl: string; candidateIndex?: number }[]>().notNull(),
   error: text("error"),
   billingOperationId: varchar("billingOperationId", { length: 128 }),
   /** Final prompt sent to the provider; copied onto warehouse rows by the worker. */

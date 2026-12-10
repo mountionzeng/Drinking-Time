@@ -92,10 +92,11 @@ export function FeedbackDialog({ issue, onDismiss }: { issue?: { title: string; 
       </DialogTrigger>}
       <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>{t("赚算力")}</DialogTitle>
+          <DialogTitle>{t(issue ? "反馈问题" : "赚算力")}</DialogTitle>
           <DialogDescription>
-            {t(
-              "说说哪里不好用，或分享你喜欢的地方。反馈被采用后，送你 5 算力。"
+            {t(issue
+              ? "可以先核对和补充下面的问题描述，再发布反馈。"
+              : "说说哪里不好用，或分享你喜欢的地方。反馈被采用后，送你 5 算力。"
             )}
           </DialogDescription>
         </DialogHeader>

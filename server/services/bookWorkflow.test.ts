@@ -6,6 +6,8 @@ import { randomUUID } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import type { ManuscriptContent } from "../../shared/bookWorkflow";
 import { castBasis, characterReviewBasis, pictureCastKey } from "../../shared/bookCharacters";
+import { importedReading, trialEditor } from "./storyboardTrial";
+import { confirmedStoryboardPlan } from "../../shared/storyboardTrial";
 const compute = vi.hoisted(() => vi.fn());
 const quote = vi.hoisted(() => vi.fn());
 vi.mock("./publishingVideoStoryboard", () => ({
@@ -65,6 +67,27 @@ const generated = {
 beforeEach(() => {
   compute.mockReset();
   compute.mockResolvedValue({ parsed: generated });
+});
+it("splits an approved shot into real siblings while keeping existing modules, pictures and subsequent shot references", () => {
+  const original = {...source,blocks:{...source.blocks,body:"候车\n![图片](/api/images/original.png)\n再会",
+    writingStyle:[{id:"s1",parentId:null,format:"shot" as const,collapsed:false},
+      {id:"image",parentId:"s1",format:"text" as const,collapsed:false},
+      {id:"s2",parentId:null,format:"shot" as const,collapsed:false}],blockIds:["a","b","c"]}};
+  const editor = trialEditor([original], "把候车拆成两镜，结尾改标题。", []);
+  const change = {changes:[{shot:2,index:2,text:"两个人"}],insertShots:[{afterShot:1,title:"走进站台",paragraphs:[{text:"画面：检票口关上。"}]}]};
+  const result = editor.apply(change);
+  const draft = result.chapters[0].blocks;
+  expect(draft.body).toBe("候车\n![图片](/api/images/original.png)\n走进站台\n画面：检票口关上。\n两个人");
+  expect(draft.writingStyle?.filter(r=>r.format==="shot").map(r=>r.id)).toEqual(["s1",expect.any(String),"s2"]);
+  expect(draft.writingStyle?.[3].parentId).toBe(draft.writingStyle?.[2].id);
+  expect(draft.blockIds.filter(id=>["a","b","c"].includes(id))).toEqual(["a","b","c"]);
+  expect(result.changedShots).toEqual([1,2,3]);
+  expect(()=>editor.apply({changes:[]})).toThrow();
+  expect(()=>trialEditor([original],"第1镜只改画面",[]).apply(change)).toThrow();
+  expect(()=>editor.apply({...change,insertShots:[{...change.insertShots[0],afterShot:10}]})).toThrow();
+  const plan = "结尾标题改成「两个人」。";
+  const confirm = trialEditor([original],plan,[{role:"assistant",content:plan},{role:"user",content:"OK，你改吧"}]);
+  expect(()=>confirm.apply({changes:[{shot:2,index:2,text:"再会"}]})).toThrow("正文与原稿相同");
 });
 it("asks for material before quoting an empty story with only a video command", async () => {
   const story = await createStory({ userId: actor.userId, title: "新故事", body: {} });
@@ -135,8 +158,12 @@ it("quotes and writes the same latest book photo once, keeping the archived sour
   await service.quoteFilmManuscript(input);
   const media=quote.mock.calls.at(-1)![0].context.source[0].media;
   expect(media).toEqual(["![图片](/uploads/my-photo.jpg)"]);
+  const paired=quote.mock.calls.at(-1)![0].context.本故事MEMORY来源摘录;
+  expect(paired).toContain("我们都在照片里。");
+  expect(paired).toContain('"图":'+revision.id);
   const written=await service.generateFilmManuscript({...input,id:randomUUID(),actor,quoteFingerprint:"photo"});
   expect(compute.mock.calls.at(-1)![0].context.source[0].media).toEqual(media);
+  expect(compute.mock.calls.at(-1)![0].context.本故事MEMORY来源摘录).toEqual(paired);
   expect(written.chapters?.[0].blocks.body).toContain(media[0]);
   expect((await chapters.getChapter(chapter.id,userId))?.blocks.body).toBe(originalBody);
 });
@@ -713,6 +740,8 @@ it.each([true, false])("quotes and generates the same author-selected grouping (
   const candidate = await service.generateFilmManuscript({ ...request, quoteFingerprint: "quoted" });
   expect(compute.mock.calls.at(-1)![0].systemPrompt).toBe(quoted);
   expect(quoted).toContain(showScenes ? "已要求分场" : "本版只按连续镜号写");
+  expect(quoted).toContain("第N张交代");
+  expect(quoted).toContain("镜间衔接标明上一镜或下一镜");
   expect(candidate.chapters![0].blocks.writingStyle!.some(row => row.format === "scene")).toBe(showScenes);
   expect(Boolean(candidate.chapters![0].blocks.storyboardScenes)).toBe(showScenes);
 });
@@ -801,6 +830,44 @@ it("organizes a new reading from the current storyboard without inference or rep
   expect((await service.organizeStoryboardReading(input)).id).toBe(draft.id);
   expect((await chapters.listChapters(owner.storyId,owner.userId,"storyboard"))[0]).toEqual(chapter);
   expect(compute).not.toHaveBeenCalled();
+});
+
+it("carries the approved chat proposal through a working manuscript quote, a review and a saved version", async () => {
+  const owner = await fixture();
+  const original = importedReading(source, { label: "底稿", sourceLabel: "作者", shots: [
+    { title: "站台", paragraphs: [{ text: "站台上落着雨。" }] },
+    { title: "再会", paragraphs: [{ text: "多年后的合影。" }] },
+  ] });
+  await chapters.insertChapter({ ...owner, content: original });
+  const proposal = { role: "assistant" as const, content: "把第1镜拆成两镜，先看站台，再看车窗。结尾标题改成「重逢」。" };
+  const approval = { role: "user" as const, content: "OK，你改吧" };
+  const request = confirmedStoryboardPlan(approval.content, proposal);
+  expect(request).toBe(proposal.content);
+  const input = { ...owner, id: randomUUID(), trialBase: { id: "working" },
+    request: request!, conversation: [proposal, approval] };
+  quote.mockReturnValue({ fingerprint: "platform-edit", estimatedCny: 0.02 });
+  const price = await service.quoteFilmManuscript(input);
+  expect(quote.mock.calls.at(-1)?.[0].context.request).toBe(proposal.content);
+  expect(compute).not.toHaveBeenCalled();
+  compute.mockResolvedValueOnce({ parsed: {
+    changes: [{ shot: 2, index: 2, text: "重逢" }],
+    insertShots: [{ afterShot: 1, title: "车窗", paragraphs: [{ text: "一滴水在车窗上滑落。" }] }],
+  } });
+  const submission = { ...input, quoteFingerprint: price.fingerprint };
+  const trial = await service.generateFilmManuscript(submission);
+  const review = (await service.getBookWorkflow(owner)).state.conversions.find(row => row.id === trial.id);
+  const revisedBody = "站台\n站台上落着雨。\n车窗\n一滴水在车窗上滑落。\n重逢\n多年后的合影。";
+  expect(review).toMatchObject({ status: "review", request: proposal.content, trial: { changedShots: [1, 2, 3] } });
+  expect(review?.chapters?.[0].blocks.body).toBe(revisedBody);
+  expect((await chapters.listChapters(owner.storyId, owner.userId, "storyboard"))[0].blocks.body).toBe(original.blocks.body);
+  expect((await service.generateFilmManuscript(submission)).id).toBe(trial.id);
+  expect(compute).toHaveBeenCalledOnce();
+  const saved = await service.adoptManuscriptConversion({ ...owner, id: trial.id, revision: trial.revision });
+  const history = (await service.getBookWorkflow(owner)).state;
+  expect(history.current.storyboard).toBe(saved.id);
+  expect(history.versions.find(version => version.id === saved.id)?.chapters[0].blocks.body).toBe(revisedBody);
+  expect(history.versions.some(version => version.chapters[0].blocks.body === original.blocks.body)).toBe(true);
+  expect((await chapters.listChapters(owner.storyId, owner.userId, "storyboard"))[0].blocks.body).toBe(revisedBody);
 });
 
 it("continues a named reading in chat, retaining both endings, original modules and chapter revisions",async()=>{

@@ -18,6 +18,19 @@ it("restores the paid result on its original card and keeps later requests open"
   }
 });
 
+it("keeps the result of an ordered four-picture edit on the card with the matching playback order", () => {
+  const shot="book:21:"+"a".repeat(32);
+  const message=(id:string,timestamp:number):ChatMessage=>({id,timestamp,role:"assistant",content:""});
+  const correct=message(`book-selected-video:1:3:2:4:${shot}:a`,1);
+  const other=message(`book-selected-video:1:2:3:4:${shot}:b`,2);
+  const receipt=message("warehouse-video-18-ready",4);
+  const results=selectedBookVideoResults([correct,other,receipt],[{
+    id:18,status:"available",videoUrl:"/video.mp4",stableShotId:shot,createdAt:new Date(3).toISOString(),
+    parameterSnapshot:{selectedBookImageIds:[1,3,2,4]},
+  }]);
+  expect([...results.keys()]).toEqual([correct.id]);
+});
+
 it("resumes the same shot and pictures after reopening, and rebuilds active directions from saved chat", () => {
   const shot="book:21:"+"a".repeat(32);
   const root="a0df7364-e6f9-4192-b1b3-c86a7bc9b4be";

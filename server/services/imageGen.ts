@@ -57,6 +57,7 @@ export type { ImageProvider };
 export interface ImageGenCandidate {
   imageUrl: string;
   imageKey?: string;
+  candidateIndex?: number;
 }
 
 export interface ImageGenResult {
@@ -65,6 +66,8 @@ export interface ImageGenResult {
   imageKey?: string;
   /** Ordered provider candidates when one task returns multiple images. */
   candidates?: ImageGenCandidate[];
+  /** Downloaded candidates from a paid book batch whose remaining slots are still being retrieved. */
+  partialCandidates?: ImageGenCandidate[];
   message?: string;
   /**
    * The provider connection ended before a paid-task receipt was received.
@@ -659,10 +662,12 @@ async function readImageInput(
   }
 
   const bytes = new Uint8Array(await response.arrayBuffer());
+  const format = await sharp(bytes).metadata().then(meta => meta.format).catch(() => undefined);
+  const mimeType = format === "jpeg" || format === "webp" || format === "gif" ? `image/${format}` : "image/png";
   return {
     bytes,
-    filename: "source.png",
-    mimeType: "image/png",
+    filename: `source.${imageExtensionFor(mimeType)}`,
+    mimeType,
   };
 }
 

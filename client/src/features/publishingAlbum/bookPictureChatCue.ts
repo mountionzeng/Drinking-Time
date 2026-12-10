@@ -16,6 +16,18 @@ type Chapter = {
   >;
 };
 type Request = { shot?: string; picture?: string; description?: string; extraPictures?: number };
+export type BookPicturePlacement = {
+  chapterId: number;
+  shotId: string;
+  title: string;
+  pictureModuleId: string;
+  shotNo: number;
+  number: number;
+  revision: number;
+  sourceKey?: string;
+  pendingDraft?: boolean;
+  workingChapterId?: number;
+};
 export type BookShotPictureTarget = Request & {
   storyId: number;
   accountId: number;
@@ -23,6 +35,8 @@ export type BookShotPictureTarget = Request & {
   basis?: string;
   origin?: string;
   focusedCue?: {chapterId: number; moduleId: string};
+  edition?: {version: string; reading: string};
+  placement?: (target: BookPicturePlacement | string) => void;
 };
 const number = "([0-9一二两三四五六七八九十百零]+)";
 const shotAndPicture = new RegExp(
@@ -224,6 +238,8 @@ export function resolvePictureChat(
   const pictures = pictureNumber
     ? slots.filter(p => matchesBookOrdinal(pictureNumber, p.number))
     : slots;
+  if (pictures.length > 1)
+    return { reply: "本镜有多个同号图位，请回到分镜稿按画面描述选择。" };
   if (pictureNumber && pictures.length !== 1)
     return {
       basis,
@@ -239,6 +255,8 @@ export function resolvePictureChat(
           : "请先补充分镜画面。"),
     };
   const moduleId = pictures[0]?.moduleId ?? shot.row.id;
+  if (!moduleId || shot.rows.filter(r => r.id === moduleId).length !== 1 || shot.rows.filter(r => r.id === shot.row.id).length !== 1)
+    return { reply: "镜头或图位缺少唯一标识，请回到分镜稿重新选择。" };
   const sourceKey = shotCueSourceKey(
     shot.rows,
     shot.rows.findIndex(row => row.id === moduleId),
@@ -249,6 +267,10 @@ export function resolvePictureChat(
   return {
     moduleId,
     sourceKey,
+    shotId: shot.row.id,
+    title: shot.row.text,
+    shotNo: shot.number,
+    number: pictures[0]?.number,
     chapterId: shot.chapterId,
     originTrialId: shot.originTrialId,
   };

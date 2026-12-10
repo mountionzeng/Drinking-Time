@@ -28,7 +28,7 @@ it("restores the clicked frame's original inputs while linking the next purchase
       : { id: "new", status: "succeeded" }
   );
   const basis = await bookPictureRetryBasis({ ...scope, attempt });
-  expect(reads.task.mock.calls).toEqual([[scope, attempt], [scope]]);
+  expect(reads.task.mock.calls).toEqual([[scope, attempt, true], [scope]]);
   expect(basis).toMatchObject({
     previousRoute: "legnext",
     previousTaskId: "new",
@@ -60,6 +60,11 @@ it("retains explicit inputs even when the provider never accepted the order", as
     hasOriginalReferences: true,
     references: { gptCharacterImageIds: [4, 5], sceneReferenceImageIds: [6] },
   });
+});
+it("requires the recorded shot even when the chapter and picture module still exist", async () => {
+  reads.source.mockResolvedValue({ source:"茶杯", shotModuleId:"moved-shot" });
+  reads.task.mockResolvedValue({ id:"receipt", status:"failed", shotModuleId:"original-shot" });
+  await expect(bookPictureRetryBasis({...scope,attempt})).rejects.toThrow("原单图位所属镜头已变化");
 });
 it("distinguishes an old upload failure with no reference list from an explicit empty list", async () => {
   reads.task.mockResolvedValue(null);

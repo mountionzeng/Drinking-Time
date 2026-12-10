@@ -1,6 +1,7 @@
 import { beginLiveManuscript } from "./liveManuscript";
 import { getChapter } from "../repositories/chapters";
 import { readStoryMemory } from "../repositories/storyMemoryDocument";
+import { adoptedWritingContext, readBookAdoptedExamples } from "./bookAdoptedExamples";
 import { storyEmotion } from "./creationEmotion";
 import { readyTextSource } from "../repositories/textSourceLineage";
 import { generatedBookText } from "../../shared/bookTextFormat";
@@ -11,6 +12,7 @@ import {
   getStoryById,
   listUserStorySummariesPage,
 } from "../repositories/stories";
+import { storyLevelRenderContextText } from "../../shared/renderContextPack";
 import { canonicalJsonStringify } from "../../shared/canonicalJson";
 import {
   readTextDraftHistory,
@@ -314,6 +316,9 @@ export async function generateTextDraft(
     if (chapter?.storyId !== owner.storyId) throw bad("章节不存在或不属于当前故事，请重新打开章节");
   }
   const creationEmotion = storyEmotion(body, { chapterId: request.emotionChapterId });
+  const examples=memoryCards ? "" : adoptedWritingContext(await readBookAdoptedExamples({
+    ...owner,chapterId:request.emotionChapterId ? Number(request.emotionChapterId) : undefined,
+  },request.instruction));
   const prompt = compileTextDraftPrompt(
     request,
     delta,
@@ -323,7 +328,9 @@ export async function generateTextDraft(
     memoryCards,
     snapshot,
     creationEmotion,
-    memoryCards ? undefined : await readStoryMemory(story, true, durable)
+    memoryCards ? undefined : [await readStoryMemory(story, true, durable),examples].filter(Boolean).join("\n\n"),
+    // 故事级草稿没有单一目标镜头：只带生效的情绪意图（有就带，没有就不产生噪音）。
+    storyLevelRenderContextText({ body, creationEmotion })
   );
   if (prompt.modelMessage.length > 160_000)
     throw bad("写作上下文过长，请缩短本次材料");

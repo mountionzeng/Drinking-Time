@@ -100,3 +100,13 @@ it("uses the current edit result for a relight, with an explicit image number ta
   expect(bookRelightReference("只调亮度", images, 2110)).toBeNull();
   expect(bookRelightReference("第 2 镜，" + instruction, images, 2110)).toBeNull();
 });
+
+it("organizes multiple inline frame icons with distinct per-icon natural instructions", () => {
+  const draft = compileInlineChatDraft(`${t(2109)} 背景暗一点 ${t(2110)} 人物柔和一点`, images);
+  expect(draft.edit).toBe(true);
+  expect(draft.plan?.individualDirections).toBe(true);
+  expect(draft.plan?.images.map(img => ({ id: img.imageId, role: img.role, purpose: img.purpose }))).toEqual([
+    { id: 2109, role: "target", purpose: "背景暗一点" },
+    { id: 2110, role: "target", purpose: "人物柔和一点" },
+  ]);
+});

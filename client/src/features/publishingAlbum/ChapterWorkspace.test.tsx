@@ -127,7 +127,8 @@ describe("chapter workspace", () => {
     const version: ManuscriptVersion = {id:"current",kind:"storyboard",number:2,chapters:[content],
       name:"新稿",summary:"",intent:{purpose:"",audience:"",platform:""},createdAt:1,author:actor,confirmedBy:actor,aiAssisted:false,fingerprint:"new"};
     const state = emptyBookWorkflow();
-    state.versions = [version, {...version,id:"older",number:1}];
+    const alternative = {...content, blocks:{...blocks, shotTextOrigin:{trialId:"trial",shotId:"shot",source:"older",shotNo:1}}};
+    state.versions = [version, {...version,id:"older",number:1,chapters:[content,alternative]}];
     state.current.storyboard = version.id;
     state.pictureCast = {[pictureCastKey(8,"pic")]:{basis:castBasis(description),names:["小禾"]}};
     const draft = {count:1, fingerprint:"new",dirty:false,version:null};
@@ -155,6 +156,7 @@ describe("chapter workspace", () => {
       expect(read()).not.toContain(url);
       savedView.chapters[1] = {...chapter,...content,id:8};
       savedView.versionId = "older";
+      expect(read()).toMatch(/分镜脉络[^<]*<span[^>]*>1 个镜头</);
       expect(read()).not.toContain('data-book-character="pic"');
       expect(read()).not.toContain(url);
     } finally { savedView.workflow = undefined; savedView.versionId = ""; savedView.chapters = []; savedView.pictures = []; }

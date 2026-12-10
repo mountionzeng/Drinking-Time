@@ -2,6 +2,9 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { ChatMessage } from "./types";
 import { bookPicturePlacementRequest, useBookPictureChat } from "./useBookPictureChat";
 import { prepareBookShotPictureEvent } from "../publishingAlbum/bookProductionChat";
+import { registerBookPreparation } from "../bookVideo/bookPreparation";
+import { bookPropStop } from "@shared/bookPropStop";
+import { chatImageRefsStore } from "./chatImageRefsStore";
 
 const state = vi.hoisted(() => ({
   accountId: 4,
@@ -11,6 +14,7 @@ const state = vi.hoisted(() => ({
   status: "adopted",
   adoptedId: "current",
   setMessages: vi.fn(),
+  stopProp: vi.fn(), invalidate: vi.fn(), assign:vi.fn(),
 }));
 vi.mock("./spine/storySpine", () => ({
   storySpineStore: { getState: () => state },
@@ -18,13 +22,17 @@ vi.mock("./spine/storySpine", () => ({
 vi.mock("../publishingDraft/readingTrialSelection", () => ({
   useBookVersionSelection: () => state.version,
   useReadingSelection: () => state.reading,
+  selectedBookVersion: () => state.version,
+  selectedReading: () => state.reading,
 }));
 vi.mock("../bookVideo/useVideoStartMessage", () => ({
   useVideoStartMessage: (id: string | null) => ({ messageId: id, history: [] }),
 }));
 vi.mock("@/lib/trpc", () => ({
   trpc: {
-    useUtils: () => ({}),
+    useUtils: () => ({client:{storyAgent:{stopBookPropReference:{mutate:state.stopProp}},chapters:{editShotPlacement:{mutate:state.assign}}},
+      chapters:{shotPictures:{invalidate:state.invalidate}},
+      storyAgent:{bookModuleVisualBasis:{invalidate:state.invalidate}}}),
     bookWorkflow: {get: {useQuery: () => ({data: {state: {
       current: {storyboard: "current"}, conversions: [{id: "trial", status: state.status, adoptedId: state.adoptedId}]
     }}})}},
@@ -60,6 +68,96 @@ beforeEach(() => {
   state.adoptedId = "current";
   state.activeStoryId = 7;
   state.setMessages.mockClear();
+  state.stopProp.mockReset().mockResolvedValue({imageId:42});
+  state.invalidate.mockClear();
+  state.assign.mockReset().mockResolvedValue({version:4});
+  chatImageRefsStore.getState().clear();
+});
+it("pins the visible slot before an asynchronous chat action and rejects a different edition, story or revision", async () => {
+  const events=new EventTarget();
+  const initial={chapterId:12,shotId:"shot",title:"展柜",pictureModuleId:"cup",shotNo:3,number:2,revision:3,workingChapterId:12};
+  let selected={...initial};
+  events.addEventListener(prepareBookShotPictureEvent, e=>{
+    e.preventDefault(); (e as CustomEvent).detail.placement(selected);
+  });
+  vi.stubGlobal("window",events);
+  try {
+    const prepare=()=>open().preparePlacement({shot:"03",picture:"2"},21);
+    const place=prepare();
+    selected={...initial,chapterId:13,pictureModuleId:"bowl"};
+    await expect(place()).rejects.toThrow("已变化");
+    selected={...initial,revision:4};
+    await expect(place()).rejects.toThrow("已变化");
+    selected=initial; state.activeStoryId=8;
+    await expect(place()).rejects.toThrow("切换");
+    state.activeStoryId=7; state.version="v1";
+    await expect(place()).rejects.toThrow("切换");
+    state.version="";
+    expect(()=>open().preparePlacement({shot:"3",picture:"2",inferredSlot:{chapterId:13,moduleId:"cup"}},21)).toThrow("原图位");
+    expect(state.assign).not.toHaveBeenCalled();
+    await prepare()();
+    expect(state.assign).toHaveBeenCalledWith({storyId:7,accountId:4,chapterId:12,moduleId:"shot",expectedVersion:3,
+      action:{kind:"assign",shotNo:3,number:2,pictureModuleId:"cup",workingChapterId:12,imageId:21,versionId:undefined}});
+  } finally {vi.unstubAllGlobals();}
+});
+it("accepts the editor's own draft save but rechecks the picture after saving", async () => {
+  const events = new EventTarget();
+  const draft = {chapterId:12, shotId:"shot", title:"展柜", pictureModuleId:"cup", shotNo:3,
+    number:2, revision:3, pendingDraft:true, sourceKey:"cup caption", workingChapterId:12};
+  let selected = {...draft};
+  let savedSource = draft.sourceKey;
+  events.addEventListener(prepareBookShotPictureEvent, event => {
+    event.preventDefault();
+    (event as CustomEvent).detail.placement(selected);
+  });
+  vi.stubGlobal("window", events);
+  const unregister = registerBookPreparation(7, 4, async () => {
+    selected = {...draft, pendingDraft:false, revision:4, sourceKey:savedSource};
+  });
+  try {
+    const prepare = () => open().preparePlacement({shot:"03", picture:"2"}, 21);
+    await prepare()();
+    expect(state.assign).toHaveBeenCalledWith(expect.objectContaining({expectedVersion:4}));
+    selected = {...draft};
+    savedSource = "a different caption";
+    await expect(prepare()()).rejects.toThrow("稿件或图位已变化");
+    expect(state.assign).toHaveBeenCalledTimes(1);
+  } finally {
+    unregister();
+    vi.unstubAllGlobals();
+  }
+});
+it("recognizes standalone prop withdrawal and keeps questions, styling, and mixed edits on their usual paths", () => {
+  for (const words of ["这张图的道具不再沿用。", "本镜其他图不再沿用这张图的道具", "撤销沿用"])
+    expect(bookPropStop(words)).toEqual({imageId:undefined,subject:undefined});
+  expect(bookPropStop("[[ref:image%3A42]] 的茶杯不用再沿用。")).toEqual({imageId:42,subject:"茶杯"});
+  for (const words of ["要是其他图不再沿用茶杯呢？", "其他图不再沿用画风", "不再沿用茶杯，然后重新生成",
+    "如果不要再沿用茶杯", "画轴还可以用吗", "#42 和 #43 的道具不再沿用"]) expect(bookPropStop(words)).toBeUndefined();
+});
+
+it("requires one selected candidate on the working manuscript and refreshes its generation basis", async () => {
+  const text = "本镜其他图不再沿用这张图的道具";
+  const stop = bookPropStop(text)!;
+  await expect(open().withdrawProp(text,stop)).rejects.toThrow("选中一张");
+  state.version = "snapshot";
+  await expect(open().withdrawProp(text,stop,42)).rejects.toThrow("工作稿");
+  state.version = "";
+  const select = (id:number) => chatImageRefsStore.getState().toggle(7,{imageId:id,imageUrl:"/test-"+id,label:"#"+id});
+  select(42); select(43);
+  await expect(open().withdrawProp(text,stop)).rejects.toThrow("选中一张");
+  expect(state.stopProp).not.toHaveBeenCalled();
+  select(43);
+  vi.stubGlobal("window",new EventTarget());
+  try {
+    await expect(open().withdrawProp(text,stop)).resolves.toBe(true);
+    expect(state.stopProp).toHaveBeenCalledWith({storyId:7,imageId:42,instruction:text});
+    expect(state.invalidate).toHaveBeenCalledWith({storyId:7});
+    expect(latest().content).toContain("已撤销图片 #42");
+    state.stopProp.mockImplementationOnce(async () => { state.activeStoryId=8; return {imageId:42}; });
+    state.setMessages.mockClear();
+    await expect(open().withdrawProp(text,stop)).resolves.toBe(false);
+    expect(state.setMessages).not.toHaveBeenCalled();
+  } finally { vi.unstubAllGlobals(); }
 });
 it("handles only replies to the current invitation, and advances within the same manuscript", () => {
   const chat = open();

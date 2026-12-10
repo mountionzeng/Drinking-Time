@@ -226,20 +226,22 @@ export async function createLocalMotionVideoTake(input: {
   aspectRatio?: string;
   decision: VideoRenderDecision;
   rerenderRequestId?: string;
+  colorReveal?: {id:number;imageUrl:string;fingerprint:string};
   pictureCut?: BookPictureCutPlan & { quoteFingerprint: string };
 }): Promise<
   | { status: "ok"; take: VideoTake }
   | { status: "error"; error: string; take?: VideoTake }
 > {
   const cut = input.pictureCut;
-  if (!cut && (input.decision.strategy !== "local-transform" || !input.decision.localMotion)) {
+  const color=input.colorReveal;
+  if (!cut && !color && (input.decision.strategy !== "local-transform" || !input.decision.localMotion)) {
     return { status: "error", error: "当前镜头不符合本地变换条件" };
   }
   const idempotencyKey = `local-motion:${hashParts(
     input.storyId,
     input.stableShotId,
     input.sourceImage.id,
-    input.prompt,
+    color?.fingerprint ?? input.prompt,
     input.durationSec,
     ...(input.aspectRatio ? [input.aspectRatio] : []),
     JSON.stringify(input.decision.localMotion),
@@ -255,7 +257,7 @@ export async function createLocalMotionVideoTake(input: {
     status: "processing",
     taskId: null,
     provider: "local-ffmpeg",
-    model: cut ? bookPictureCutModel : LOCAL_MOTION_MODEL,
+    model: color ? "ffmpeg-photo-color-v1" : cut ? bookPictureCutModel : LOCAL_MOTION_MODEL,
     prompt: input.prompt,
     subtitle: input.subtitle ?? null,
     durationSec: input.durationSec,
@@ -264,13 +266,14 @@ export async function createLocalMotionVideoTake(input: {
     videoUrl: null,
     errorMessage: null,
     parameterSnapshot: {
-      kind: cut ? "book-picture-cut-preview" : "local-camera-motion",
+      kind: color ? "photo-color-reveal" : cut ? "book-picture-cut-preview" : "local-camera-motion",
       version: 1,
       renderStrategy: input.decision.strategy,
       renderReason: input.decision.reason,
       localMotion: input.decision.localMotion,
       estimatedCny: 0,
       rerenderRequestId: input.rerenderRequestId,
+      ...(color && {colorFingerprint:color.fingerprint,sourceImageIds:[input.sourceImage.id,color.id]}),
       ...(cut ? { quoteFingerprint: cut.quoteFingerprint, atSec: cut.atSec, firstCamera: cut.firstCamera, sourceImageIds: [input.sourceImage.id, cut.secondImage.id] } : {}),
     },
     idempotencyKey,
@@ -290,7 +293,14 @@ export async function createLocalMotionVideoTake(input: {
   try {
     await fs.promises.mkdir(localVideoDir(), { recursive: true });
     prepared = await prepareImagePath(await materializeImageInput(input.sourceImage.imageUrl, input.userId));
-    if (cut) {
+    if (color) {
+      second = await prepareImagePath(await materializeImageInput(color.imageUrl,input.userId));
+      const progress = `min(1,max(0,(T-0.4)/${input.durationSec-0.8}))`;
+      const chroma = `128+(B-128)*${progress}`;
+      const filter = `[0:v]format=yuv444p[a];[1:v]format=yuv444p[b];[a][b]blend=c0_expr=A:c1_expr='${chroma}':c2_expr='${chroma}',format=yuv420p[out]`;
+      await runFfmpeg(["-y",...stillInput(prepared.imagePath,30),...stillInput(second.imagePath,30),"-filter_complex_threads","1",
+        "-filter_complex",filter,"-map","[out]",...localVideoOutput(temporaryOutput,input.durationSec*30)]);
+    } else if (cut) {
       second = await prepareImagePath(await materializeImageInput(cut.secondImage.imageUrl, input.userId));
       await runFfmpeg(buildBookPictureCutFfmpegArgs({ firstPath: prepared.imagePath, secondPath: second.imagePath,
         outputPath: temporaryOutput, durationSec: input.durationSec, aspectRatio: input.aspectRatio ?? "1:1", atSec: cut.atSec, firstCamera: cut.firstCamera }));

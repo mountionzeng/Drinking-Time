@@ -14,6 +14,8 @@ export type FrameReviewVideoPlan = {
   sourceTakeId: number;
   sourceDurationSec: number;
   segmentSeconds: number;
+  /** 段长非整数时必须在报价里提示供应商可能取整、成片总长可能与原片不同。 */
+  nonIntegerSegments: boolean;
   images: Array<{ id: number; imageUrl: string; label: string }>;
   prompt: string;
 };

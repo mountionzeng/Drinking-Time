@@ -10,7 +10,7 @@ export function moduleImageTasks(body: unknown): BookModuleImageTask[] {
   const value = jsonRecord(body)[BOOK_MODULE_IMAGE_TASKS_KEY];
   return Array.isArray(value) ? structuredClone(value) : [];
 }
-type ImageInput = Pick<InsertGeneratedImage, "imageUrl" | "imageKey" | "prompt" | "promptCompilationId" | "shotNo">;
+type ImageInput = Pick<InsertGeneratedImage, "imageUrl" | "imageKey" | "prompt" | "promptCompilationId" | "shotNo" | "generationType" | "parentImageId">;
 type StoreImages = (images: ImageInput[]) => Promise<BookModuleImageCandidate[]>;
 
 /** The task transition and candidate rows commit together. Story row locking also
@@ -40,7 +40,7 @@ export async function mutateStoryWithImages<T>(
     const {result, patch} = await update(jsonRecord(story.body), async images => {
       const candidates: BookModuleImageCandidate[] = [];
       for (const image of images) {
-        const [inserted] = await tx.insert(generatedImages).values({ ...image, ...owner, projectId: story.projectId, generationType: "initial", isCurrent: false });
+        const [inserted] = await tx.insert(generatedImages).values({ ...image, ...owner, projectId: story.projectId, generationType: image.generationType ?? "initial", isCurrent: false });
         candidates.push({ imageId: inserted.insertId, imageUrl: image.imageUrl });
       }
       return candidates;
@@ -61,8 +61,8 @@ export async function mutateStoryWithImages<T>(
         id: nextMemoryId("generatedImage"), ...owner, projectId: story.projectId,
         imageUrl: image.imageUrl, imageKey: image.imageKey ?? null,
         prompt: image.prompt ?? null, promptCompilationId: image.promptCompilationId ?? null,
-        generationType: "initial", isCurrent: false, createdAt: now(),
-        shotNo: image.shotNo ?? null, shotIdentity: null, parentImageId: null, maskKey: null,
+        generationType: image.generationType ?? "initial", isCurrent: false, createdAt: now(),
+        shotNo: image.shotNo ?? null, shotIdentity: null, parentImageId: image.parentImageId ?? null, maskKey: null,
       };
       staged.push(row);
       return { imageId: row.id, imageUrl: row.imageUrl };

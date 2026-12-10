@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import type { PictureRegion } from "@shared/chatPictureRegion";
 import type { ComposerImage } from "./imageGenerationDraft";
+import { previewRect } from "@/components/ui/thumbnail-preview";
 
 type Point = { x: number; y: number };
 type Source = { image: ComposerImage; thumb: HTMLImageElement };
@@ -10,6 +11,7 @@ type Props = {
   root: RefObject<HTMLDivElement | null>;
   images: ComposerImage[];
   en: boolean;
+  book?: boolean;
   onPick: (image: ComposerImage, region?: PictureRegion) => void;
 };
 type Rect = { left: number; top: number; width: number; height: number };
@@ -48,7 +50,7 @@ export function previewPlacement(anchor: Rect, ratio: number, viewportWidth: num
 }
 
 type Drag = { id: number; source: Source; rect: Rect; start: Point; fromThumb: boolean; moved: boolean };
-export function ChatImageRegionHover({ root, images, en, onPick }: Props) {
+export function ChatImageRegionHover({ root, images, en, book, onPick }: Props) {
   const [source, setSource] = useState<Source | null>(null);
   const [box, setBox] = useState<PictureRegion | null>(null);
   const drag = useRef<Drag | null>(null);
@@ -94,7 +96,7 @@ export function ChatImageRegionHover({ root, images, en, onPick }: Props) {
     const host = root.current;
     if (!host) return;
     const resolve = (target: EventTarget | null): Source | null => {
-      if (!(target instanceof Element) || target.closest('[contenteditable], [role="textbox"]')) return null;
+      if (!(target instanceof Element) || !book && target.closest('[contenteditable], [role="textbox"]')) return null;
       const chip = target.closest<HTMLElement>("[data-chat-image-id],[data-ref-key]");
       const thumb = target instanceof HTMLImageElement ? target : chip?.querySelector("img");
       if (!thumb?.naturalWidth) return null;
@@ -127,6 +129,11 @@ export function ChatImageRegionHover({ root, images, en, onPick }: Props) {
     };
     const down = (event: PointerEvent) => {
       thumbClick.current = null;
+      if(book) {
+        const next=resolve(event.target);
+        if(next && event.pointerType!=="mouse"){thumbClick.current=next.thumb;setSource(next);}
+        return;
+      }
       if (event.pointerType !== "mouse") return;
       const next = resolve(event.target);
       if (next && event.target === next.thumb) start(event, next, next.thumb, true);
@@ -140,6 +147,7 @@ export function ChatImageRegionHover({ root, images, en, onPick }: Props) {
         event.preventDefault(); event.stopPropagation(); return;
       }
       dismiss();
+      if(book) return;
       if (target instanceof HTMLImageElement && !target.closest('button,a,[role="button"]')) {
         const next = resolve(target); if (next) options.current.onPick(next.image);
       }
@@ -165,10 +173,11 @@ export function ChatImageRegionHover({ root, images, en, onPick }: Props) {
       window.removeEventListener("pointercancel", dismiss); window.removeEventListener("keydown", keydown, true);
       window.removeEventListener("resize", dismiss);
     };
-  }, [root]);
+  }, [root,book]);
   if (!source) return null;
   const editor = root.current?.querySelector('[data-testid="inline-chat-composer"]');
-  const position = previewPlacement(source.thumb.getBoundingClientRect(), source.thumb.naturalWidth / source.thumb.naturalHeight,
+  const position = book ? previewRect(source.thumb.getBoundingClientRect(),source.thumb.naturalWidth/source.thumb.naturalHeight,
+    window.innerWidth,window.innerHeight-38) : previewPlacement(source.thumb.getBoundingClientRect(), source.thumb.naturalWidth / source.thumb.naturalHeight,
     window.innerWidth, Math.min(window.innerHeight, editor?.getBoundingClientRect().top ?? window.innerHeight));
   if (!position) return null;
   const { width, height, left, top } = position;

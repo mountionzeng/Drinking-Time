@@ -47,6 +47,10 @@ export function bookIllustrationFailure(error: string | undefined) {
     return { message: error, unsubmitted: true };
 }
 
+export function compositionFailureMessage(error?: string) {
+  return bookIllustrationFailure(error)?.message ?? imageFailureDescription(error) ?? error;
+}
+
 /** Failures that happened before any paid image order was submitted. */
 export function isUnsubmittedImageFailure(error?: string | null) {
   return isAnalysisFailure(error) || isVisionAuthFailure(error) ||

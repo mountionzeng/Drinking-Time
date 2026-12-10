@@ -8,6 +8,7 @@ import type {
   VideoTakeRange,
   VideoTimelineSelection,
 } from "../../shared/videoAsset";
+import { reviewedBookSequenceFailure } from "../../shared/bookMotionModels";
 import {
   getStoryById,
   getStoryVideoTakeRanges,
@@ -23,6 +24,8 @@ function safeSnapshot(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   const safe: Record<string, unknown> = {};
+  if (typeof record.generationState === "string") safe.generationState = record.generationState;
+  if (record.assemblyFailed === true) safe.assemblyFailed = true;
   for (const key of [
     "provider",
     "model",
@@ -66,8 +69,9 @@ function safeSnapshot(value: unknown): Record<string, unknown> | null {
       const whole = !onlySegment || Boolean(change?.keepFromTakeId);
       const ids = change ? record.bookImageIds : record.imageIds;
       if (fromSelection === true && whole && !record.reusedFromTakeId && Array.isArray(ids) &&
-          ids.length === 2 && ids.every(id => Number.isSafeInteger(id) && id > 0)) {
+          ids.length >= 2 && ids.length <= 5 && ids.every(id => Number.isSafeInteger(id) && id > 0)) {
         safe.selectedBookImageIds = ids;
+        if(typeof record.bookPlanRoot==="string" && /^[a-f0-9-]{36}$/iu.test(record.bookPlanRoot)) safe.bookPlanRoot=record.bookPlanRoot;
         if (typeof cut==="number" && Number.isInteger(cut) && cut>0 && cut<=8) safe.bookCutSecond=cut;
         if (change?.turnId) safe.bookEditTurnId=change.turnId;
       }
@@ -120,9 +124,15 @@ function projectSelection(
 function projectTake(
   take: DbVideoTake,
   rangesByTake: ReadonlyMap<number, VideoTakeRange[]>,
-  selectedByShot: ReadonlyMap<string, VideoTimelineSelection>
+  selectedByShot: ReadonlyMap<string, VideoTimelineSelection>,
+  takesById: ReadonlyMap<number, DbVideoTake>,
 ): VideoTakeAsset {
   const selection = selectedByShot.get(take.stableShotId);
+  const snapshot = safeSnapshot(take.parameterSnapshot);
+  if (take.status === "failed" && typeof snapshot?.sequenceParentTakeId === "number") {
+    const parent = takesById.get(snapshot.sequenceParentTakeId);
+    if (!parent || !reviewedBookSequenceFailure(parent)) snapshot.sequenceRetryUnavailable = true;
+  }
   return {
     id: take.id,
     storyId: take.storyId,
@@ -142,7 +152,7 @@ function projectTake(
     videoKey: take.videoKey,
     videoUrl: take.videoUrl,
     errorMessage: take.errorMessage,
-    parameterSnapshot: safeSnapshot(take.parameterSnapshot),
+    parameterSnapshot: snapshot,
     extractionCapability: take.extractionCapability,
     createdAt: toIso(take.createdAt),
     updatedAt: toIso(take.updatedAt),
@@ -180,5 +190,6 @@ export async function getStoryVideoAssets(
       .map(selection => [selection.stableShotId, selection])
   );
 
-  return takes.map(take => projectTake(take, rangesByTake, selectedByShot));
+  const takesById = new Map(takes.map(take => [take.id, take]));
+  return takes.map(take => projectTake(take, rangesByTake, selectedByShot, takesById));
 }

@@ -15,6 +15,7 @@ export const chatFrameReferenceSchema = z.object({
   timelineFrame: z.number().int().nonnegative().optional(),
   sourceTimeSec: z.number().finite().nonnegative(),
   shotTimeSec: z.number().finite().nonnegative(),
+  caption: z.string().trim().min(1).max(200).optional(),
 });
 export type ChatFrameReference = z.infer<typeof chatFrameReferenceSchema>;
 
@@ -66,6 +67,8 @@ export function explicitReferenceShotNumber(text: string): number | null {
 
 export const pausedFrameSnapshotSchema = z.object({
   displayedVideo: warehouseVideoFrameSchema.pick({ takeId: true, sourceTimeSec: true }).optional(),
+  /** 用户眼前这一台的播放头秒数；投影视图里与故事时间线帧不同，只用于显示。 */
+  displaySeconds: z.number().nonnegative().optional(),
   storyId: z.number().int().positive(),
   timelineVersion: z.number().int().nonnegative(),
   timelineFrame: z.number().int().nonnegative(),

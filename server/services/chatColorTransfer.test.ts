@@ -70,10 +70,10 @@ it("does not add unsolicited luminance variants to a masked cloud edit", async (
 });
 
 describe("transferStoryImageColor (image.local-color-transfer)", () => {
-  it("uses every prior reference locally, keeps the original parent, and never regrades its own matching result",async()=>{
+  it.each(["continuity","ink"] as const)("uses every reference locally for %s, keeps the original parent, and never regrades its own result",async mode=>{
     const refs=[ids.source,ids.t1];
     const input={storyId,userId,requestId:"previous-shot-colours",instruction:"和前面几张同色",source:{imageId:refs[0]},
-      referenceImageIds:refs,targets:[{imageId:ids.loose}],bookCandidate:true,matchTone:"continuity" as const};
+      referenceImageIds:refs,targets:[{imageId:ids.loose}],bookCandidate:true,matchTone:mode};
     const first=await transferStoryImageColor(input);
     const item=first.results[0];
     expect(item.status).toBe("ok"); if(item.status!=="ok")throw Error("grade failed");
@@ -82,7 +82,7 @@ describe("transferStoryImageColor (image.local-color-transfer)", () => {
     expect(repeat.results[0]).toMatchObject({imageId:item.imageId,status:"ok"});
     expect((await getStoryGeneratedImages(storyId,userId)).find(im=>im.id===item.imageId)?.parentImageId).toBe(ids.loose);
     expect((await getStoryById(storyId,userId))?.body).toMatchObject({storyboardImageTasks:[
-      {meta:{localGrade:{referenceImageIds:refs,targetImageId:ids.loose,costCny:0}}}]});
+      {meta:{localGrade:{mode:mode==="ink"?"ink":"tone",referenceImageIds:refs,targetImageId:ids.loose,costCny:0}}}]});
     await expect(transferStoryImageColor({...input,referenceImageIds:[refs[0],999999]})).rejects.toThrow("当前故事");
     for (const spy of Object.values(spies)) expect(spy).not.toHaveBeenCalled();
   });

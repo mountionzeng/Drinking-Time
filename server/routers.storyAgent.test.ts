@@ -144,7 +144,10 @@ const imageGenMocks = vi.hoisted(() => ({
   toPublicImageUrl: vi.fn(async (url?: string) => url),
 }));
 
-vi.mock("./services/imageGen", () => imageGenMocks);
+vi.mock("./services/imageGen", () => ({
+  ...imageGenMocks,
+  localImageDir: () => process.env.LOCAL_IMAGE_DIR!,
+}));
 
 const imagePromptDirectorMocks = vi.hoisted(() => ({
   directImagePrompt: vi.fn(async (input: { fallbackPrompt: string }) => ({
@@ -621,6 +624,50 @@ describe("storyAgent tRPC router", () => {
     expect(provider.mock.lastCall?.[0]).toContain(direction);
     expect(provider.mock.lastCall?.[0]).toContain(source);
   });
+  it.each([false,true])("keeps the indoor group in the final request with the selected cross-shot references (portrait %s)", async withPortrait => {
+    const userId = withPortrait ? 54921 : 54922;
+    const caller = appRouter.createCaller(createAuthContext(userId)).storyAgent;
+    const {createStory,updateStory} = await import("./repositories/stories");
+    const {insertChapter} = await import("./repositories/chapters");
+    const {bookImageText} = await import("../shared/bookImageBlock");
+    const story = await createStory({userId,title:"修复室",body:{}});
+    const earlier = await createGeneratedImage({storyId:story.id,userId,imageUrl:"https://storage.example/square.jpg",isCurrent:false});
+    const portrait = "https://storage.example/registrar.jpg";
+    const picture = "室内，桌左的登记员摊开名册，桌右的修复师托着青瓷碗，后方的馆员扶住门。";
+    const exterior = "室外，信使在露天广场挥动黄旗。";
+    const lines = ["广场","画面："+exterior,bookImageText(earlier.imageUrl),"修复室","画面｜第 1 张："+picture];
+    const chapter = await insertChapter({storyId:story.id,userId,content:{title:"展览",layout:null,blocks:{
+      body:lines.join("\n"),writingStyle:["square","outside","first-image","room","group"].map((id,i)=>({
+        id,format:i===0 || i===3 ? "shot" as const : "text" as const,parentId:[null,"square","square",null,"room"][i],collapsed:false
+      })),blockIds:[],containsAiText:false,settings:null,coverKey:null,bodyTextureKey:null,images:{},illustrations:[]}}});
+    await updateStory(story.id,userId,{body:{artDirection:{references:[{id:"registrar",label:"登记员",role:"character",selected:true,imageUrl:portrait}]}}});
+    const scope = {storyId:story.id,chapterId:chapter.id,moduleId:"group"};
+    const basis = await caller.bookModuleVisualBasis(scope);
+    expect(basis?.continuityPictures).toEqual(expect.arrayContaining([expect.objectContaining({imageId:earlier.id})]));
+    const preview = await caller.bookPicturePrompt({...scope,description:picture,relatedImageIds:[]});
+    const submit = (amount:number) => caller.generateForMobile({storyId:story.id,mode:"final",imageProvider:"midjourney",prompt:picture,
+      costConfirmation:{accepted:true,estimatedCny:amount},moduleTarget:{...scope,expectedText:lines[4],
+        naturalFrame:true,shotPicture:true,followReceipt:true,requestId:crypto.randomUUID(),basisHash:basis!.fingerprint,
+        mjGateways:"legnext-only",continuityImageIds:[earlier.id],omitFilmStyleImage:true,useCharacterReference:withPortrait}});
+    legnextMocks.generateLegnextImage.mockClear();
+    const amount = estimateStoryboardImageCost(withPortrait).estimatedCny;
+    expect(await submit(amount+1)).toMatchObject({status:"error",error:expect.stringContaining("费用预估已变化")});
+    expect(legnextMocks.generateLegnextImage).not.toHaveBeenCalled();
+    legnextMocks.generateLegnextImage.mockResolvedValueOnce({status:"ok",imageUrl:"https://storage.example/room.png"});
+    const result = await submit(amount);
+    expect(result,JSON.stringify(result)).toMatchObject({status:"ok"});
+    expect(legnextMocks.generateLegnextImage).toHaveBeenCalledOnce();
+    const [sent,,options] = legnextMocks.generateLegnextImage.mock.calls[0];
+    expect(sent).toBe(preview.prompt);
+    expect(sent).toContain(picture);
+    expect(sent).not.toMatch(/信使|露天广场|黄旗/u);
+    expect(options.aspectRatio).toBe(preview.aspectRatio);
+    expect(options.additionalStyleRefs).toEqual([earlier.imageUrl]);
+    expect(options.characterRef).toBe(withPortrait ? portrait : undefined);
+    expect(options.referenceImageUrl).toBeUndefined();
+    expect(options.referenceContextImageUrls ?? []).toEqual([]);
+  });
+
   it("quotes an actual character anchor before submitting one Legnext book request with separate identity and style", async () => {
     const userId = 49972;
     const caller = appRouter.createCaller(createAuthContext(userId)).storyAgent;
@@ -838,18 +885,24 @@ describe("storyAgent tRPC router", () => {
     expect(next?.continuityPictures.map(p=>p.imageId)).toEqual([replacement.id,portrait.id,station.id]);
     expect(next?.fingerprint).not.toEqual(basis?.fingerprint);
   });
-  it("sends the matched wall and costume as content references and the adopted tone as a style reference", async () => {
+  it("keeps unavailable material crops in the description and the adopted tone in the style reference", async ({onTestFinished}) => {
     const userId=54990;
+    const copies=await import("./services/previewCoverCopy");
+    const sketchUrl="https://files.example.com/pose.jpg";
+    const sketch=vi.spyOn(copies,"prepareBookSupportSketchUrl").mockResolvedValue(sketchUrl);
+    onTestFinished(()=>sketch.mockRestore());
     const caller=appRouter.createCaller(createAuthContext(userId)).storyAgent;
     const {createStory,updateStory}=await import("./repositories/stories");
     const {insertChapter}=await import("./repositories/chapters");
     const {bookImageText}=await import("../shared/bookImageBlock");
     const story=await createStory({userId,title:"驿站",body:{}});
-    const picture=(name:string)=>createGeneratedImage({storyId:story.id,userId,imageUrl:"https://storage.example/"+name+".jpg",isCurrent:false});
+    const picture=(name:string)=>createGeneratedImage({storyId:story.id,userId,imageUrl:"https://storage.example/"+name+".jpg",isCurrent:false,
+      ...(name === "brick" && {prompt:"纸本插画 --s 27 --c 8"})});
     const [wall,flag,outfit,future,swatch]=await Promise.all(["brick","flag","uniform","later","paper"].map(picture));
-    const raw="画面：北城墙下接应的人伸出手。";
+    const raw="画面：北城墙下接应的人伸出双手，托住第一批送下来的木箱。";
     const pages=[["墙下","画面：北城墙下，驿卒静候。",bookImageText(wall.imageUrl)],
-      ["垛口","画面：城角的垛口，管事举起白布。",bookImageText(flag.imageUrl)],["接应",raw],
+      ["垛口","画面：城角的垛口，管事举起白布。",bookImageText(flag.imageUrl)],["接应",raw,"视频：箱底碰到手掌时停住。","台词：送件人用绳子，从城墙上送下来三只木箱。"],
+      ["下降","画面：绳子贴着砖面慢慢往下走。","台词：送件人用绳子，从城墙上送下来三只木箱。"],
       ["后来","画面：北城墙下，驿卒换上了新制服。",bookImageText(future.imageUrl)]];
     const chapter=await insertChapter({storyId:story.id,userId,content:{title:"驿站",layout:null,blocks:{
       body:pages.flat().join("\n"),writingStyle:pages.flatMap((lines,i)=>lines.map((_,j)=>({id:i+"-"+j,format:j?"text" as const:"shot" as const,parentId:j?i+"-0":null,collapsed:false}))),
@@ -859,6 +912,10 @@ describe("storyAgent tRPC router", () => {
     const scope={storyId:story.id,chapterId:chapter.id,moduleId:"2-1"};
     const basis=await caller.bookModuleVisualBasis(scope);
     expect(basis?.matchedReferenceIds).toEqual([wall.id,outfit.id]);
+    expect(basis?.adoptedStyleImageId).toBe(wall.id);
+    expect(basis).toMatchObject({aspectRatio:"1:1",canvasSourceImageId:flag.id,canvas:{width:16,height:16}});
+    const widePreview=await caller.bookPicturePrompt({...scope,description:raw+"画幅 3:2。"});
+    expect(widePreview.aspectRatio).toBe("3:2");
     legnextMocks.generateLegnextImage.mockResolvedValueOnce({status:"ok",imageUrl:"https://storage.example/new-figure.jpg"});
     const response=await caller.generateForMobile({storyId:story.id,prompt:raw,mode:"final",imageProvider:"midjourney",
       costConfirmation:{accepted:true,estimatedCny:estimateStoryboardImageCost().estimatedCny},
@@ -866,9 +923,49 @@ describe("storyAgent tRPC router", () => {
         basisHash:basis!.fingerprint,relatedImageIds:basis!.matchedReferenceIds,continuityImageIds:[flag.id]}});
     expect(response.status).toBe("ok");
     const [prompt,,options]=legnextMocks.generateLegnextImage.mock.calls.at(-1)!;
-    expect(options).toMatchObject({referenceImageUrl:wall.imageUrl,referenceContextImageUrls:[outfit.imageUrl],styleRef:swatch.imageUrl,additionalStyleRefs:[flag.imageUrl]});
+    expect(options).toMatchObject({styleRef:swatch.imageUrl,additionalStyleRefs:[flag.imageUrl]});
+    expect(options.referenceImageUrl).toBe(sketchUrl);
+    expect(sketch).toHaveBeenCalledTimes(1);
+    expect(options.referenceContextImageUrls).toBeUndefined();
+    expect(prompt).toContain("城墙的砖石");
+    expect(options.aspectRatio).toBe("1:1");
+    expect((await caller.bookModuleVisualBasis(scope))?.canvasSourceImageId).toBe(flag.id);
+    expect(prompt).toContain("箱底与手掌");
+    expect(prompt.match(/--stylize 27 --chaos 8/g)).toHaveLength(1);
+    expect(prompt).toContain("50 mm");
     expect(prompt).toContain("靛蓝短袄");
     expect(prompt).not.toContain("管事");
+    const insertScope={...scope,moduleId:"3-1"};
+    const insert=await caller.bookModuleVisualBasis(insertScope);
+    expect(insert?.frameParameters).toMatchObject({stylize:27,chaos:8,sourceImageId:wall.id});
+    legnextMocks.generateLegnextImage.mockResolvedValueOnce({status:"ok",imageUrl:"https://storage.example/new-crate.jpg"});
+    const insertResponse=await caller.generateForMobile({storyId:story.id,prompt:pages[3][1],mode:"final",imageProvider:"midjourney",
+      costConfirmation:{accepted:true,estimatedCny:estimateStoryboardImageCost().estimatedCny},
+      moduleTarget:{...insertScope,requestId:crypto.randomUUID(),expectedText:pages[3][1],shotPicture:true,naturalFrame:true,
+        basisHash:insert!.fingerprint,relatedImageIds:insert!.matchedReferenceIds,continuityImageIds:[flag.id]}});
+    expect(insertResponse.status).toBe("ok");
+    const [insertPrompt,,insertOptions]=legnextMocks.generateLegnextImage.mock.calls.at(-1)!;
+    expect(insertOptions).toMatchObject({imageWeight:0.25,aspectRatio:"1:1",referenceImageUrl:wall.imageUrl,additionalStyleRefs:[flag.imageUrl]});
+    expect(insertPrompt).toContain("wooden crate suspended midair");
+    expect(insertPrompt).toContain("--stylize 27 --chaos 8");
+
+    for (const scene of [flag,wall]) {
+      const current = await caller.bookModuleVisualBasis(insertScope);
+      const previous = await caller.bookModuleImageTask(insertScope);
+      legnextMocks.generateLegnextImage.mockResolvedValueOnce({status:"ok",imageUrl:"https://storage.example/another-frame.jpg"});
+      const result = await caller.generateForMobile({storyId:story.id,prompt:pages[3][1],mode:"final",imageProvider:"midjourney",
+        costConfirmation:{accepted:true,estimatedCny:estimateStoryboardImageCost().estimatedCny},
+        moduleTarget:{...insertScope,requestId:crypto.randomUUID(),previousTaskId:previous!.id,expectedText:pages[3][1],
+          shotPicture:true,naturalFrame:true,basisHash:current!.fingerprint,sceneReferenceImageIds:[scene.id],
+          continuityImageIds:[current!.adoptedStyleImageId!],omitFilmStyleImage:true}});
+      expect(result.status).toBe("ok");
+      const options=legnextMocks.generateLegnextImage.mock.calls.at(-1)![2];
+      expect(options).toMatchObject({referenceImageUrl:scene.imageUrl,additionalStyleRefs:[wall.imageUrl]});
+      expect(options.styleRef).toBeUndefined();
+      const saved=await caller.bookModuleImageTask(insertScope);
+      expect(saved!.creation?.rendering?.adoptedStyleImageId).toBe(wall.id);
+      expect(saved!.id).not.toBe(previous!.id);
+    }
   });
   it("persists module image results and replays through the recovery API without another generation", async () => {
     const { createStory } = await import("./repositories/stories");
@@ -1239,7 +1336,7 @@ describe("storyAgent tRPC router", () => {
       storyId: id, message: "这里口语一点", history, writingContext,
     });
     expect(result.reply).toContain("只调整这一段");
-    expect(writingMocks.reply).toHaveBeenCalledWith({ message: "这里口语一点", history, writingContext: { ...writingContext, fullDraft: true }, storyTitle: "当前文章", storyMemory: expect.stringContaining("# 当前文章 · 创作笔记") });
+    expect(writingMocks.reply).toHaveBeenCalledWith({ message: "这里口语一点", history, writingContext: { ...writingContext, fullDraft: true }, storyOwner:{storyId:id,userId:42},storyTitle: "当前文章", storyMemory: expect.stringContaining("# 当前文章 · 创作笔记") });
     expect(storyAgentMocks.replyFromStoryAgent).not.toHaveBeenCalled();
     writingMocks.reply.mockClear();
     await expect(appRouter.createCaller(createAuthContext(43)).storyAgent.chat({
@@ -2333,6 +2430,15 @@ describe("storyAgent tRPC router", () => {
     expect(
       images.find(image => image.id === candidate.imageId)?.isCurrent
     ).toBe(false);
+    await caller.storyAgent.recordSignal({storyId: story.id, imageId: candidate.imageId!, action: "swipe_right"});
+    const preview = await caller.storyAgent.generateForMobile({
+      storyId: story.id, shotNo: 1, prompt: "再试一个窗边的构图", autoSelect: true,
+    });
+    expect(preview.status).toBe("ok");
+    expect((await caller.storyAgent.storyImages({storyId:story.id})).map(i => i.id)).toEqual([candidate.imageId]);
+    expect((await getStoryGeneratedImages(story.id, userId)).find(i => i.id === preview.imageId)?.isCurrent).toBe(false);
+    await caller.storyAgent.recordSignal({storyId: story.id, imageId: preview.imageId!, action: "swipe_right"});
+    expect((await caller.storyAgent.storyImages({storyId:story.id})).map(i => i.id)).toEqual([preview.imageId]);
   });
 
   it("正式封面只作为故事风格参考，不冒充人物身份", async () => {

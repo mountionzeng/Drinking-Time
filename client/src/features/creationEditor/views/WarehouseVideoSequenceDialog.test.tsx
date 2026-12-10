@@ -170,7 +170,7 @@ it("reuses the same request ID after a lost submission response", async () => {
 it("keeps approved timing and review identity through quote and explicit payment confirmation", async () => {
   const review = { reviewId: "a7b27f0e-933e-4b6d-82d4-3b6d3def94c1", reviewRevision: 2, timelineVersion: 9 };
   const parameters = { ...props, reviewedPlan: { storyId: 7, stableShotId: "shot-3", shotNo: 3,
-    review, sourceTakeId: 10, sourceDurationSec: 4, segmentSeconds: 2, images: props.images, prompt: "Follow the source motion." } };
+    review, sourceTakeId: 10, sourceDurationSec: 4, segmentSeconds: 2, nonIntegerSegments: false, images: props.images, prompt: "Follow the source motion." } };
   let tree = render(parameters);
   expect(nodes(tree).find(n => n.type === "select").props.disabled).toBe(true);
   expect(JSON.stringify(tree)).toContain("无法保证逐帧复现原运镜");
@@ -183,6 +183,15 @@ it("keeps approved timing and review identity through quote and explicit payment
   await vi.waitFor(() => expect(h.submit).toHaveBeenCalledOnce());
   expect(h.submit.mock.calls[0][0]).toMatchObject({ review, segmentSeconds: 2 });
 });
+it("warns about provider rounding when the approved plan uses non-integer segments", async () => {
+  const review = { reviewId: "a7b27f0e-933e-4b6d-82d4-3b6d3def94c1", reviewRevision: 2, timelineVersion: 9 };
+  const tree = render({ ...props, reviewedPlan: { storyId: 7, stableShotId: "shot-3", shotNo: 3,
+    review, sourceTakeId: 10, sourceDurationSec: 11, segmentSeconds: 5.5, nonIntegerSegments: true, images: props.images, prompt: "Follow the source motion." } });
+  const text = JSON.stringify(tree);
+  expect(text).toContain("不是整数秒");
+  expect(text).toContain("5.500");
+});
+
 it.each(["accountId", "storyLoadEpoch"] as const)("discards a late quote after %s changes", async field => {
   let resolve!: (value: any) => void;
   h.quote.mockImplementation(() => new Promise(r => { resolve = r; }));

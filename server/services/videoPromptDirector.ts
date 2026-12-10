@@ -13,6 +13,14 @@ import type {
 import { promptShotCode } from "../../shared/shotIdentity";
 import { VIDEO_VISUAL_FIDELITY_CLAUSE_ZH, withVideoVisualFidelity } from "../../shared/videoMotionPolicy";
 import {
+  buildRenderContextPack,
+  renderContextPackText,
+  type RenderContextPackInput,
+  type RenderNeighborContext,
+  type RenderPosition,
+  type RenderShotContext,
+} from "../../shared/renderContextPack";
+import {
   compileVideoPromptEngineering,
   finalizeVideoPromptEngineering,
   type VideoPromptEngineering,
@@ -88,6 +96,9 @@ export type DirectVideoPromptInput = {
   currentShot?: VideoPromptShotContext;
   previousShot?: VideoPromptShotContext;
   nextShot?: VideoPromptShotContext;
+  /** 渲染依据：全片位置；本镜/前后镜内容取 currentShot/previousShot/nextShot。 */
+  position?: RenderPosition | null;
+  mediumDirections?: string[];
 };
 
 type CompletionResponse = {
@@ -294,7 +305,21 @@ function fallback(
   model = ENV.videoPrompt302Model
 ): VideoPromptDirectorResult {
   return {
-    prompt: engineering.finalPrompt,
+    prompt: [
+      engineering.finalPrompt,
+      renderContextPackText(
+        buildRenderContextPack({
+          shot: (input.currentShot ?? {}) as RenderShotContext,
+          previousShot: (input.previousShot ?? null) as RenderNeighborContext | null,
+          nextShot: (input.nextShot ?? null) as RenderNeighborContext | null,
+          position: input.position,
+          mediumDirections: input.mediumDirections,
+          medium: "video",
+        })
+      ),
+    ]
+      .filter(Boolean)
+      .join("\n"),
     source: "deterministic-fallback",
     model,
     analysis: null,
@@ -340,6 +365,14 @@ function userContext(
   input: DirectVideoPromptInput,
   engineering: VideoPromptEngineering
 ): string {
+  const renderContext = buildRenderContextPack({
+    shot: (input.currentShot ?? {}) as RenderShotContext,
+    previousShot: (input.previousShot ?? null) as RenderNeighborContext | null,
+    nextShot: (input.nextShot ?? null) as RenderNeighborContext | null,
+    position: input.position,
+    mediumDirections: input.mediumDirections,
+    medium: "video",
+  } satisfies RenderContextPackInput);
   return JSON.stringify({
     storyTitle: input.storyTitle ?? "",
     shotNo: promptShotCode(input),
@@ -349,6 +382,8 @@ function userContext(
     nextShot: input.nextShot ?? {},
     editorDraft: input.draftPrompt.slice(0, 1200),
     promptEngineering: engineering,
+    // 最终请求文本里必须能看到这一块，缺项就是没接通。
+    renderContext: renderContextPackText(renderContext),
   });
 }
 

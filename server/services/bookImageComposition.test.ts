@@ -1,12 +1,14 @@
 import { sourceImageFixture as sourceFixture } from "../testFixtures/sourceImage";
+import { museumArticleBlocks, museumIllustration } from "../../shared/testFixtures/bookIllustration";
 import { analyzeCreationEmotion } from "../../shared/creationEmotion";
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { BookModuleImageTask } from '../../shared/bookModuleImageTask';
 const fixture = vi.hoisted(()=>({ emotion: undefined as ReturnType<typeof emotionState> | undefined, tasks:[] as BookModuleImageTask[], images:[] as any[], owner:true, body:'![图片](/api/images/a.png)\n原图风格', tail:Promise.resolve() as Promise<unknown>, edit:vi.fn(), generate:vi.fn(), resume:vi.fn(), reserve:vi.fn(), settle:vi.fn() }));
 const direction = vi.hoisted(() => ({value:undefined as unknown}));
+const sourceState = vi.hoisted(() => ({version:1, available:true, writingStyle:[{id:'i'},{id:'t'}]}));
 vi.mock('../repositories/stories',()=>({getStoryById:async()=>fixture.owner?{body:{artDirection:direction.value,creationEmotion:fixture.emotion,bookModuleImageTasks:structuredClone(fixture.tasks)}}:null}));
 vi.mock('../repositories/images',()=>({getStoryGeneratedImages:async()=>fixture.images}));
-vi.mock('../repositories/chapters',()=>({getChapter:async()=>({storyId:1,blocks:{body:fixture.body,writingStyle:[{id:'i'},{id:'t'}]}})}));
+vi.mock('../repositories/chapters',()=>({getChapter:async()=>({storyId:1,version:sourceState.version,blocks:{body:fixture.body,writingStyle:sourceState.writingStyle}})}));
 vi.mock('../repositories/bookModuleImageTasks',()=>({
   moduleImageTasks:(body:any)=>structuredClone(body.bookModuleImageTasks),
   mutateModuleImageTasks:async (_owner:any, update:any)=>{
@@ -19,9 +21,9 @@ vi.mock('../repositories/bookModuleImageTasks',()=>({
   }
 }));
 vi.mock('./imageAssets',()=>({materializeImageInput:async(url:string)=>{
-  if (!['/api/images/a.png','/new.png'].includes(url)) throw Error('missing fixture');
+  if (!['/api/images/a.png','/new.png','https://example.test/completed.jpg'].includes(url)) throw Error('missing fixture');
   return sourceFixture(url);
-},getStoryImageAssets:async()=>[{id:7,imageUrl:'/api/images/a.png',availability:'available',
+},getStoryImageAssets:async()=>[{id:7,imageUrl:'/api/images/a.png',availability:sourceState.available?'available':'missing',
   prompt:'旧画面有一座铁塔。\n【艺术谱系】断续墨线与留白。\n【内容主权】旧画面故事。'}]}));
 vi.mock('./previewCoverCopy',()=>({
   preparePreviewCoverCopy:async(scope:{imageId:number;storyId:number},source:string)=>{
@@ -40,13 +42,17 @@ vi.mock('./imageGen',()=>({editImage:fixture.edit,generateImage:fixture.generate
   resume302MidjourneyTask:mj.resume,bookMjReceiptLookup:{mjTimeoutMs:8000}}));
 vi.mock('./mediaComputeBilling',()=>({mediaBillingEnabled:()=>true}));
 vi.mock('./publishingCoverBilling',()=>({reservePublishingCoverRender:fixture.reserve,publishingCoverOperationId:()=> 'billing-test',finishPublishingCoverBilling:fixture.settle}));
-import { generateBookImageComposition, refreshBookImageComposition, listBookImageCompositions } from './bookImageComposition';
+import { generateBookImageComposition, refreshBookImageComposition, listBookImageCompositions, readCompositionRetryBasis } from './bookImageComposition';
 import { compositionQuote, BOOK_SCENE_MAX_CNY } from '../../shared/bookImageComposition';
 import { InferenceError, type AttemptError } from '../_core/inferenceOrchestrator';
 const sources=[{id:'i',text:'![图片](/api/images/a.png)'},{id:'t',text:'原图风格'}];
 const target={userId:2,storyId:1,chapterId:3,moduleIds:['i','t']};
 const input=()=>({...target,sources,instruction:'整合两块',previousTaskId:null,estimatedCny:compositionQuote(sources,['整合两块'],false)});
 beforeEach(()=>{
+  sourceState.version=1; sourceState.available=true;
+  sourceState.writingStyle=[{id:'i'},{id:'t'}];
+  mj.submit.mockReset();
+  sceneCompiler.mockReset();
   direction.value=undefined;
   vi.clearAllMocks(); fixture.emotion=undefined; fixture.tasks=[]; fixture.images=[]; fixture.owner=true;fixture.body='![图片](/api/images/a.png)\n原图风格';fixture.tail=Promise.resolve();
   fixture.reserve.mockResolvedValue({billed:true,replayed:false});fixture.settle.mockResolvedValue({});
@@ -89,6 +95,31 @@ it('quotes and submits the new instruction without sending an explicitly omitted
     estimatedCny:compositionQuote(articleContext,[adjustment,'杯子放右侧'],false)});
   expect(again.composition?.instructions).toEqual([adjustment,'杯子放右侧']);
   expect(fixture.tasks[0].composition?.instructions).toEqual([]);
+});
+it('requires an explicit text-only quote for a lost reference and protects a changed manuscript before either client can pay',async()=>{
+  fixture.edit.mockResolvedValueOnce({status:'error',message:'transport failed'});
+  const failed=await generateBookImageComposition(input());
+  sourceState.available=false;
+  const scope={storyId:1,userId:2,id:failed.id};
+  const basis=await readCompositionRetryBasis(scope);
+  expect(basis).toMatchObject({chapterVersion:1,missingReference:true});
+  const adjustment='窗边多一些晨光';
+  const retry={...input(),retryFromId:failed.id,previousTaskId:failed.id,expectedChapterVersion:basis.chapterVersion,
+    instruction:adjustment,estimatedCny:compositionQuote([sources[1]],['整合两块',adjustment],false)};
+  fixture.reserve.mockClear();
+  await expect(generateBookImageComposition(retry)).rejects.toThrow('参考图');
+  sourceState.version++; fixture.body=fixture.body.replace('原图风格','作者已改文');
+  await expect(generateBookImageComposition({...retry,withoutImages:true})).rejects.toThrow('稿件已变化');
+  expect(fixture.reserve).not.toHaveBeenCalled();
+  const confirmed={...retry,expectedChapterVersion:(await readCompositionRetryBasis(scope)).chapterVersion,withoutImages:true};
+  fixture.generate.mockResolvedValueOnce({status:'ok',imageUrl:'/final.png'});
+  const results=await Promise.allSettled([generateBookImageComposition(confirmed),generateBookImageComposition(confirmed)]);
+  expect(results.filter(r=>r.status==='fulfilled')).toHaveLength(1);
+  expect(fixture.generate).toHaveBeenCalledOnce();expect(fixture.reserve).toHaveBeenCalledOnce();
+  expect(fixture.generate.mock.calls[0][0]).toContain(adjustment);
+  expect(fixture.tasks.at(-1)?.composition).toMatchObject({retrySourceId:failed.id,textOnlyRetry:true});
+  expect(fixture.images).toHaveLength(1);
+  expect(await refreshBookImageComposition({...target,taskId:failed.id})).toMatchObject({id:failed.id,status:'failed'});
 });
 it('claims once across concurrent confirmations and reopens the same accepted task',async()=>{
   const [a,b]=await Promise.all([generateBookImageComposition(input()),generateBookImageComposition(input())]);
@@ -256,6 +287,86 @@ it('passes the scene prepared from verified sibling prose to MJ and saves its bi
   expect(rendered).toMatch(/--no .*photorealism.*speech bubbles/);
   expect(mj.submit.mock.calls[0][1]).toMatchObject({styleRef:'https://example.test/reference.jpg'});
   expect(task.composition).toMatchObject({compiledPrompt:mj.submit.mock.calls[0][0],articleContext,scenePreparation:{chargeMinor:312}});
+});
+
+it('sends all five paragraphs of the selected section for a placement without a paragraph link', async () => {
+  const rows = museumArticleBlocks();
+  sourceState.writingStyle = rows.map(({text,pictureTextAnchor,...style}) => style);
+  fixture.body = rows.map(row => row.text).join('\n');
+  const selected = [{id:'i',text:museumIllustration.image}];
+  const context = rows.filter(row=>['catalogue','bowl','tray','brush','light'].includes(row.id)).map(({id,text})=>({id,text}));
+  const task = await generateBookImageComposition({...target,moduleIds:['i'],sources:selected,articleContext:context,
+    instruction:'',previousTaskId:null,estimatedCny:compositionQuote([...selected,...context],[],false)});
+  expect(task.composition?.articleContext).toEqual(context);
+  const [reference,prompt] = fixture.edit.mock.calls[0];
+  expect(reference).toBe('/api/images/a.png');
+  expect(prompt).toContain(context.map(row=>row.text).join('\n\n'));
+  expect(prompt).not.toContain(museumIllustration.otherParagraph);
+});
+
+it('keeps the selected paragraph and style image through feedback and a retry after the article changes', async () => {
+  const rows = museumArticleBlocks();
+  const {image, paragraph, otherParagraph, instruction} = museumIllustration;
+  sourceState.writingStyle = rows.map(({text, ...style}) => style);
+  fixture.body = rows.map(row => row.text).join('\n');
+  const selected = [{id:'i', text:image}], articleContext = [{id:'bowl', text:paragraph}];
+  const materials = [...selected, ...articleContext];
+  const request = {...target, moduleIds:['i'], sources:selected, articleContext, provider:'midjourney' as const,
+    instruction, previousTaskId:null, sceneMaxCny:BOOK_SCENE_MAX_CNY,
+    estimatedCny:compositionQuote(materials,[instruction],false,'midjourney')};
+  await expect(generateBookImageComposition({...request, articleContext:[{id:'outside',text:otherParagraph}]})).rejects.toThrow('正文已变化');
+  expect(fixture.reserve).not.toHaveBeenCalled();
+  const firstScene = 'The conservator holds a celadon bowl in soft morning light.';
+  sceneCompiler.mockResolvedValueOnce({text:firstScene,modelLabel:'fixture'});
+  mj.submit.mockResolvedValueOnce({status:'error',message:'failed'});
+  const failed = await generateBookImageComposition(request);
+  expect(failed.status).toBe('failed');
+  expect(mj.submit.mock.calls[0][0]).toContain(firstScene);
+  const nextInstruction = '碗口朝左';
+  fixture.body = fixture.body.replace(paragraph,'修复师已收起青瓷碗。');
+  const scene = 'The conservator holds a celadon bowl facing left in soft window light.';
+  sceneCompiler.mockResolvedValueOnce({text:scene,modelLabel:'fixture'});
+  mj.submit.mockImplementationOnce(async (_prompt,_opts,_accept,_route,record) => {
+    await record('legnext'); return {status:'ok',imageUrl:'/retried.png'};
+  });
+  const retry = await generateBookImageComposition({...request, retryFromId:failed.id, previousTaskId:failed.id,
+    instruction:nextInstruction, sceneMaxCny:BOOK_SCENE_MAX_CNY, estimatedCny:compositionQuote(materials,[instruction,nextInstruction],false,'midjourney')});
+  const firstPrompt = sceneCompiler.mock.calls[0][0][1].content, retryBrief = sceneCompiler.mock.calls[1][0][1].content;
+  for (const prompt of [firstPrompt,retryBrief]) {
+    expect(prompt).toContain(paragraph);
+    expect(prompt).toContain(instruction);
+    expect(prompt).toContain('断续墨线与留白');
+    expect(prompt).not.toMatch(/黄旗|盖章|已收起|铁塔/);
+  }
+  expect(retryBrief).toContain(nextInstruction);
+  expect(mj.submit.mock.calls[1][0]).toContain(scene);
+  expect(retry.composition).toMatchObject({sources:selected,articleContext,instructions:[instruction,nextInstruction],
+    retrySourceId:failed.id,compiledPrompt:mj.submit.mock.calls[1][0]});
+  for (const [,options] of mj.submit.mock.calls) {
+    expect(options.styleRef).toBe('https://example.test/reference.jpg');
+    expect(options.referenceImageUrl).toBeUndefined();
+  }
+});
+
+it.each([false,true])('keeps the completed illustration as the revision base (local edit %s)',async localEdit=>{
+  const selected = [sources[0]], articleContext = [sources[1]];
+  const completed = 'https://example.test/completed.jpg';
+  const request = {...target,moduleIds:['i'],sources:selected,articleContext,provider:'midjourney' as const,
+    instruction:'',previousTaskId:null,estimatedCny:compositionQuote(sources,[],false,'midjourney')};
+  mj.submit.mockResolvedValueOnce({status:'ok',imageUrl:completed});
+  const first = await generateBookImageComposition(request);
+  expect(first.status,first.error).toBe('succeeded');
+  const instruction = localEdit ? '只改杯口' : '窗边的光更柔和';
+  mj.submit.mockResolvedValueOnce({status:'ok',imageUrl:'https://example.test/revised.jpg'});
+  const revised = await generateBookImageComposition({...request,instruction,previousTaskId:first.id,articleContext:localEdit ? [] : articleContext,
+    estimatedCny:compositionQuote(localEdit ? selected : sources,[instruction],true,'midjourney')});
+  expect(revised.status,revised.error).toBe('succeeded');
+  expect(mj.submit).toHaveBeenCalledTimes(2);
+  const [prompt,options] = mj.submit.mock.calls[1];
+  expect(prompt).toContain(instruction);
+  expect(options.referenceImageUrl).toBe(completed);
+  expect(options.styleRef).toBe(localEdit ? undefined : 'https://example.test/reference.jpg');
+  expect(options.referenceContextImageUrls ?? []).toEqual(localEdit ? ['https://example.test/reference.jpg'] : []);
 });
 
 it('restores missing prose on a legacy single-image round and omits its unrelated previous result', async () => {

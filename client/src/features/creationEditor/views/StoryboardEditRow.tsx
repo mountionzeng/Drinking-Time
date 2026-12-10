@@ -1,4 +1,5 @@
 import { CollaborationVideoTrackRows } from "./CollaborationVideoTrackRows";
+import { VideoShotSoundContext } from "../../bookVideo/shotSoundChat";
 import type { CollaborationVideoTrack } from "@shared/collaborationVideoTrack";
 import { TimelinePositionContext, TimelinePositionView } from "../useTimelinePlaybackClock";
 import { isFrameNavigationKey, isFrameNavigationTarget } from "../frameNavigation";
@@ -6,6 +7,7 @@ import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage"
 import { GripVertical, Loader2, Magnet } from "lucide-react";
 import {
   Fragment,
+  useContext,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -2525,6 +2527,7 @@ export function StoryboardEditRow({
   onSelectVisualObject?: (object: VisualObjectRef | null) => void;
 }) {
   const _ui = useDesktopUiText();
+  const prepareSound = useContext(VideoShotSoundContext);
   // 生产看板显式传入和标尺、缩放控件同一个 viewport。回退只服务
   const peerDrag = useRef<Omit<import("@shared/collaborationVideoTrack").AdoptPeerClip, "layer"> | null>(null);
   const [copyingPeerClip, setCopyingPeerClip] = useState(false);
@@ -3727,7 +3730,8 @@ export function StoryboardEditRow({
           onDelete={timeline.audio.onDelete}
           onRequestAdd={() => undefined}
           addControl={
-            timeline.addMedia ? (
+            prepareSound ? <button type="button" className="rounded border px-1.5 py-1 text-xs"
+              onClick={() => prepareSound("all")}>{_ui("生成全片配乐和配音")}</button> : timeline.addMedia ? (
               <AddTimelineMediaMenu
                 {...timeline.addMedia}
                 triggerLabel={_ui("添加声音")}

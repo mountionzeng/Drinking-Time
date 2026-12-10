@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useUiLanguage } from "@/features/uiLanguage/UiLanguage";
 import { trpc } from "@/lib/trpc";
 import { storySpineStore } from "@/features/storyAgent/spine/storySpine";
+import { isImageReceiptRecoveryNotice } from "@shared/imageOrderAdmission";
 import { bookRenderChatId, updateBookRenderChat } from "../publishingAlbum/bookRenderChat";
 import {
   renderJobResult, restoreRenderJobs, watchWarehouseRenders,
@@ -95,7 +96,7 @@ export function useWarehouseRenderActivity(
         const images = [...(material?.warehouseImages ?? []), ...(material?.shots.flatMap(s => s.imageVersions) ?? [])];
         const updates = await Promise.allSettled(current.map(async job => {
           let next = job;
-          if (job.imageTaskId) {
+          if (job.imageTaskId && !(job.bookPicture && job.requestId && !job.bookChatEdit)) {
             const view = await utils.storyAgent.imageTaskStatus.fetch({ imageTaskId: job.imageTaskId });
             if (view.storyId === storyId) next = renderJobResult(job, view);
           }
@@ -104,7 +105,7 @@ export function useWarehouseRenderActivity(
             const task = history.find(t => t.id === job.compositionId);
             if (task) next = renderJobResult(job, task);
             if (!stopped && task?.status === "accepted" && task.composition && task.providerTaskId) {
-              const receipt = await utils.client.bookMedia.refreshComposition.mutate({storyId,chapterId:task.chapterId,moduleIds:task.composition.sources.map(s=>s.id)});
+              const receipt = await utils.client.bookMedia.refreshComposition.mutate({storyId,chapterId:task.chapterId,moduleIds:task.composition.sources.map(s=>s.id),taskId:task.id});
               if (receipt?.id === task.id) next = renderJobResult(job,receipt);
             }
             if (!stopped && next.state!==job.state && (next.state==='ready' || next.state==='failed')) {
@@ -134,7 +135,8 @@ export function useWarehouseRenderActivity(
               const scope = {storyId, accountId, epoch, requestId:job.requestId, startedAt:job.startedAt};
               const heading = job.bookPicture.receiptHeading;
               if (receipt.status === "preparing") updateBookRenderChat(scope, "preparing", "正在准备参考图，等待模型接单。", heading);
-              if (receipt.status === "accepted") updateBookRenderChat(scope, "accepted", "模型已接单，正在生成候选图。", heading);
+              if (receipt.status === "accepted") updateBookRenderChat(scope, "accepted", receipt.candidates?.length
+                ? `已取回 ${receipt.candidates.length}/4 张，可以先选图。其余候选按原单继续取回。` : isImageReceiptRecoveryNotice(receipt.error) ? receipt.error! : "模型已接单，正在生成候选图。", heading);
               if (receipt.status === "failed") updateBookRenderChat(scope, "failed", receipt.error || "图片生成失败。", heading);
               if (receipt.status === "unknown") updateBookRenderChat(scope, "unknown", receipt.error || "正在核对提交回执，请勿重复生成。", heading);
               if (receipt.status === "succeeded") updateBookRenderChat(scope, "succeeded", `${receipt.candidates.length} 张候选图已生成。`, heading);

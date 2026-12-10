@@ -8,7 +8,7 @@ import {
 import type { CreationEditorShot } from "../creationEditor/types";
 import { storySpineStore } from "./spine/storySpine";
 import { shotConversationSelection } from "./shotConversation";
-import type { ChatMessage } from "./types";
+import type { ChatMessage, SelectionQuote } from "./types";
 
 export function useLocalVideoFeedback(
   storyId: number | null,
@@ -75,6 +75,7 @@ export function useLocalVideoFeedback(
       if (result.takeId)
         await Promise.allSettled([
           utils.storyAgent.storyMaterialState.invalidate({ storyId }),
+          utils.storyAgent.storyVideoAssets.invalidate({ storyId }),
           utils.creationAgent.warehouseFiles.invalidate({ storyId }),
         ]);
     } catch {
@@ -92,23 +93,18 @@ export function useLocalVideoFeedback(
     takeId: number,
     instruction: string
   ) {
-    const state = sameScope(),
-      text = instruction.trim();
-    if (
-      !state ||
-      !storyId ||
-      !text ||
-      text.length > 4000 ||
-      !shot.videoTakes?.some(t => t.id === takeId && t.status === "available")
-    )
-      return false;
-    const id = crypto.randomUUID(),
-      at = Date.now();
-    const selectionQuote = {
+    if (!storyId || !shot.videoTakes?.some(t => t.id === takeId && t.status === "available")) return false;
+    return submitReference({
       ...shotConversationSelection(storyId, shot),
       sourceType: "animatic-video" as const,
       videoTakeId: takeId,
-    };
+    }, instruction);
+  }
+  function submitReference(selectionQuote: SelectionQuote, instruction: string) {
+    const state = sameScope(), text = instruction.trim();
+    if (!state || !storyId || selectionQuote.storyId !== storyId || !selectionQuote.stableShotId ||
+        !selectionQuote.videoTakeId || !text || text.length > 4000) return false;
+    const id = crypto.randomUUID(), at = Date.now();
     const note: ChatMessage = {
       id: localNotePrefix + id,
       role: "user",
@@ -159,6 +155,7 @@ export function useLocalVideoFeedback(
   }, [messages, errors, storyId, accountId]);
   return {
     submit,
+    submitReference,
     errors,
     retry: (id: string) =>
       setErrors(old => {

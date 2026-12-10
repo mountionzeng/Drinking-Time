@@ -1,3 +1,4 @@
+import { planShotFilm } from "./bookShotFilm";
 import { beforeEach, afterAll, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -28,7 +29,7 @@ const m = vi.hoisted(() => ({
   tailFrame: vi.fn(),
 }));
 vi.mock("../repositories/stories", () => ({ getStoryById: m.story }));
-vi.mock("../repositories/chapters", () => ({ getChapter: m.chapter }));
+vi.mock("../repositories/chapters", () => ({ getChapter: m.chapter,listChapters:vi.fn().mockResolvedValue([]) }));
 vi.mock("./bookShotPictures", () => ({ bookShotPictures:m.bookPictures }));
 vi.mock("./videoEndpointFrames", () => ({ renderTransitionVideoFrame:m.tailFrame }));
 vi.mock("./videoTimelineCues", async importOriginal=>({...await importOriginal<typeof import("./videoTimelineCues")>(),readVideoTimelineCues:m.cues}));
@@ -76,6 +77,7 @@ vi.mock("./render/submitRender", () => ({
   renderRefusalReason: () => null,
 }));
 vi.mock("./videoTransition302", () => ({ uploadFileToVidu: m.upload }));
+vi.mock("./videoGen",async original=>({...await original<typeof import("./videoGen")>(),getShotVideoProviderStatus:()=>({ready:true})}));
 vi.mock("./startEndShotVideoWorkflow", () => ({
   refreshStartEndShotVideoTake: m.refresh,
 }));
@@ -96,6 +98,8 @@ import {
   warehouseVideoSequenceInput,
 } from "../../shared/warehouseVideoSequence";
 import { estimateViduQ2TransitionCny } from "../../shared/videoRenderCost";
+import { quoteBookVideoRetry,submitBookVideoRetry } from "./bookVideoRetry";
+import { alternateRequestId, readSequenceRecovery } from "./warehouseSequenceRecovery";
 const run = promisify(execFile);
 const input = {
   storyId: 7,
@@ -114,6 +118,134 @@ const png = await sharp({
   .png()
   .toBuffer();
 
+it("prepares and sends two distinct framings from one illustrated shot, with one durable receipt",async()=>{
+  const url="/images/9.png";
+  m.assets.mockResolvedValue([{id:9,userId:2,storyId:7,imageUrl:url,availability:"available",status:"accepted"}]);
+  m.bookPictures.mockResolvedValue([{chapterId:21,moduleId:"portrait",revision:4,title:"回信",durationFrames:480,picture:"孩子举起信。老人接过信。",
+    plan:[{moduleId:"illustration",number:1,url}],placements:[{imageId:9,url}],choices:[]}]);
+  const scene=await planShotFilm({storyId:7,chapterId:21,shotNo:1,mode:"coverage",imageIds:[9],instruction:"第1镜做视频，先看孩子的脸部特写，再切接信的手"},2);
+  if(scene.mode!=="coverage") throw Error("expected coverage");
+  const base=await sharp({create:{width:64,height:64,channels:3,background:"navy"}}).png().toBuffer();
+  const mark=await sharp({create:{width:20,height:20,channels:3,background:"orange"}}).png().toBuffer();
+  const marked=await sharp(base).composite([{input:mark,left:0,top:0}]).png().toBuffer();
+  m.read.mockResolvedValue("data:image/png;base64,"+marked.toString("base64"));
+  const quote=await quoteWarehouseVideoSequence(scene.input,2);
+  expect(quote.durations).toEqual([8,8]);expect(quote.totalCny).toBe(0.64);
+  expect(quote.images[0].checksum).not.toBe(quote.images[1].checksum);
+  expect(m.submit).not.toHaveBeenCalled();
+  m.submit.mockImplementation(async()=>({status:"ok",taskId:"job-"+m.submit.mock.calls.length,submittedParameters:{}}));
+  const args={...scene.input,requestId,fingerprint:quote.fingerprint,confirmedCny:quote.totalCny};
+  const receipt=await submitWarehouseVideoSequence(args,2);
+  expect((await submitWarehouseVideoSequence(args,2)).id).toBe(receipt.id);
+  expect(m.submit).toHaveBeenCalledTimes(2);
+  const payloads=m.submit.mock.calls.map(c=>c[1].input);
+  expect(payloads[0].sourceImage).not.toEqual(payloads[1].sourceImage);
+  expect(payloads[0].prompt).toContain("孩子的脸");expect(payloads[1].prompt).toContain("接信的手");
+});
+
+it("recovers timed-out camera setups and submits a separately confirmed Wan order only once", async () => {
+  const url = "/images/9.png";
+  m.assets.mockResolvedValue([9, 3].map(id => ({
+    id, userId: 2, storyId: 7, imageUrl: "/images/" + id + ".png", availability: "available", status: "accepted",
+  })));
+  m.bookPictures.mockResolvedValue([{chapterId:21, moduleId:"portrait", revision:2, title:"回信", durationFrames:480,
+    picture:"孩子举起信。老人接过信。", plan:[{moduleId:"illustration", number:1, url}], placements:[{imageId:9, url}], choices:[]}]);
+  const scene = await planShotFilm({storyId:7, chapterId:21, shotNo:1, mode:"coverage", imageIds:[9], instruction:"同景特写"}, 2);
+  if (scene.mode !== "coverage") throw Error("expected coverage");
+  const coverageFrames = [
+    {imageId:9, seconds:8, cropPercent:100, description:"孩子举起信。"},
+    {imageId:9, seconds:8, cropPercent:70, description:"老人接过信。"},
+  ];
+  const original = {...scene.input, bookCut:{...scene.input.bookCut!, coverageFrames}};
+  const terms = await quoteWarehouseVideoSequence(original, 2);
+  const order = {...original, requestId, fingerprint:terms.fingerprint, confirmedCny:terms.totalCny};
+  m.submit.mockResolvedValue({status:"error", submissionState:"unknown", message:"The operation was aborted due to timeout"});
+  const parent = await submitWarehouseVideoSequence(order, 2);
+  const lookup = () => readSequenceRecovery(7, parent.id, 2);
+  const interrupted = await lookup();
+  expect(interrupted.coverageInput).toEqual(original);
+  expect(interrupted.segments.map(s => s.state)).toEqual(["unknown", "unsent"]);
+  expect(interrupted.canOfferWan).toBe(false);
+  await expect(readSequenceRecovery(8, parent.id, 2)).rejects.toThrow();
+  await expect(readSequenceRecovery(7, parent.id, 99)).rejects.toThrow();
+  const secondId = interrupted.segments[1].id;
+  await expect(submitWarehouseVideoSequence({...order, onlyUnsentTakeId:secondId, confirmedCny:0.01}, 2)).rejects.toThrow();
+  m.submit.mockRejectedValueOnce(Error("upstream connection lost"));
+  await submitWarehouseVideoSequence({...order, onlyUnsentTakeId:secondId, confirmedCny:0.32}, 2);
+  const missing = await lookup();
+  expect(missing.segments.map(s => s.state)).toEqual(["unknown", "unknown"]);
+  expect(missing.canOfferWan).toBe(true);
+  const fallback = {...original, motionProfile:"video.wan-fast" as const, bookCut:{...original.bookCut, fallbackFromTakeId:parent.id}};
+  const reserves = m.reserve.mock.calls.length;
+  const fallbackTerms = await quoteWarehouseVideoSequence(fallback, 2);
+  expect(fallbackTerms.segmentCosts).toEqual([0.34, 0.34]);
+  expect(fallbackTerms.totalCny).toBe(0.68);
+  const purchase = {...fallback, requestId:alternateRequestId(parent.id), fingerprint:fallbackTerms.fingerprint, confirmedCny:fallbackTerms.totalCny};
+  await expect(submitWarehouseVideoSequence({...purchase, requestId}, 2)).rejects.toThrow();
+  await expect(submitWarehouseVideoSequence({...purchase, confirmedCny:0.64}, 2)).rejects.toThrow();
+  for (const change of [{imageId:3}, {description:"改了动作。"}]) {
+    const frames = [{...coverageFrames[0], ...change}, coverageFrames[1]];
+    await expect(quoteWarehouseVideoSequence({...fallback, bookCut:{...fallback.bookCut, coverageFrames:frames}}, 2))
+      .rejects.toThrow("原单状态或分段已变化");
+  }
+  const newTiming = coverageFrames.map((frame, i) => ({...frame, seconds:i ? 9 : 7}));
+  await expect(quoteWarehouseVideoSequence({...fallback, segmentSeconds:7, bookCut:{...fallback.bookCut, coverageFrames:newTiming}}, 2))
+    .rejects.toThrow("原单状态或分段已变化");
+  await m.update(parent.id, 2, {errorMessage:"供应商拒绝输入。"});
+  expect((await lookup()).canOfferWan).toBe(false);
+  await m.update(parent.id, 2, {errorMessage:parent.errorMessage});
+  const changedChild = m.takes.find(t => t.id === secondId);
+  await m.update(secondId, 2, {status:"available", taskId:"late-receipt"});
+  await expect(submitWarehouseVideoSequence(purchase, 2)).rejects.toThrow("原单状态或分段已变化");
+  await m.update(secondId, 2, changedChild);
+  expect(m.reserve.mock.calls.length).toBe(reserves);
+  expect(m.submit).toHaveBeenCalledTimes(2);
+
+  m.submit.mockImplementation(async () => ({status:"ok", taskId:"wan-" + m.submit.mock.calls.length, submittedParameters:{}}));
+  const [a, b] = await Promise.all([submitWarehouseVideoSequence(purchase, 2), submitWarehouseVideoSequence(purchase, 2)]);
+  expect(a.id).toBe(b.id);
+  expect((await submitWarehouseVideoSequence(purchase, 2)).id).toBe(a.id);
+  expect(m.submit.mock.calls.slice(2).map(([profile, args]) => [profile, args.input]))
+    .toEqual(m.submit.mock.calls.slice(0, 2).map(([, args]) => ["video.wan-fast", args.input]));
+  expect(m.reserve.mock.calls.length).toBe(reserves + 2);
+  expect((await findWarehouseVideoSequence(7, alternateRequestId(parent.id), 2))?.id).toBe(a.id);
+});
+
+it("submits the revised scene images, seconds and descriptions only after the matching quote",async()=>{
+ const assets=[9,3,5].map(id=>({id,imageUrl:"/images/"+id+".png",userId:2,storyId:7,availability:"available",status:"accepted"}));
+ m.assets.mockResolvedValue(assets);
+ const samples=await Promise.all(["orange","navy","green"].map(background=>
+   sharp({create:{width:64,height:64,channels:3,background}}).png().toBuffer()));
+ m.read.mockImplementation(async (url:string)=>{
+   const sample=samples[assets.findIndex(asset=>asset.imageUrl===url)];
+   return "data:image/png;base64,"+sample.toString("base64");
+ });
+ m.bookPictures.mockResolvedValue([{chapterId:21,moduleId:"portrait",revision:2,title:"等一下",durationFrames:480,
+   picture:"两人并肩走",videoDirection:"在原处等",plan:[{number:1,moduleId:"illustration"}],placements:[{imageId:9,url:assets[0].imageUrl}],choices:[]}]);
+ const scene=await planShotFilm({storyId:7,chapterId:21,shotNo:1,mode:"coverage",imageIds:[9],instruction:"同景特写"},2);
+ if(scene.mode!=="coverage") throw Error("wrong mode");
+ const coverageFrames=[{imageId:3,seconds:5,cropPercent:100,description:"抬头。"},
+   {imageId:9,seconds:6,cropPercent:70,description:"接住信。"}, {imageId:5,seconds:5,cropPercent:100,description:"离开。"}];
+ const input={...scene.input,segmentSeconds:5,bookCut:{...scene.input.bookCut!,coverageFrames}};
+ const quote=await quoteWarehouseVideoSequence(input,2);
+ expect(quote.images.map(i=>i.id)).toEqual([3,9,5]);expect(quote.durations).toEqual([5,6,5]);
+ const args={...input,fingerprint:quote.fingerprint,requestId,confirmedCny:quote.totalCny};
+ const edited={...input.bookCut,coverageFrames:coverageFrames.map(f=>({...f,description:"新的动作。"}))};
+ await expect(submitWarehouseVideoSequence({...args,bookCut:edited},2)).rejects.toThrow("报价已变化");
+ expect(m.submit).not.toHaveBeenCalled();
+ m.submit.mockImplementation(async()=>({status:"ok",taskId:"motion-"+m.submit.mock.calls.length,submittedParameters:{}}));
+ const receipt=await submitWarehouseVideoSequence(args,2);
+ expect(receipt.prompt).toContain("接住信。");expect(receipt.stableShotId).toBe(scene.stableShotId);
+ expect(m.submit.mock.calls.map(c=>c[1].input.durationSec)).toEqual([5,6,5]);
+ expect(new Set(quote.images.map(image=>image.checksum)).size).toBe(3);
+ for(const [i,frame] of coverageFrames.entries()){
+   const {prompt,sourceImage}=m.submit.mock.calls[i][1].input;
+   expect(prompt.startsWith(frame.description)).toBe(true);
+   const sent=Buffer.from(sourceImage.split(",")[1],"base64");
+   expect(createHash("sha256").update(sent).digest("hex")).toBe(quote.images[i].checksum);
+ }
+ expect((await submitWarehouseVideoSequence(args,2)).id).toBe(receipt.id);expect(m.submit).toHaveBeenCalledTimes(3);
+});
 it("orders selected revisions by book position and quotes the written cut time", async () => {
   const firstUrl = "/api/images/9.png";
   const secondUrl = "/api/images/3.png";
@@ -164,15 +296,101 @@ it("orders selected revisions by book position and quotes the written cut time",
   expect(renderInputs[1].prompt).toContain("摄影机路径：沿担架的行进方向同向跟拍，跟进两步。人物动作：建议让画面中带动担架的主体沿原方向走完两步");
 });
 
+it("renders a twelve-second book cut using the two placed pictures and the authored third-second cut", async () => {
+  const stableShotId = mockSelectedBookShot();
+  const placed = [9, 3].map((id, index) => ({number:index + 1, moduleId:"slot" + index, adopted:true, url:`/images/${id}.png`}));
+  m.bookPictures.mockResolvedValue([{chapterId:21,moduleId:"shot",revision:4,title:"站台",
+    plan:[...placed,{number:3,moduleId:"third",adopted:false},{number:4,moduleId:"fourth",adopted:false}],
+    placements:placed.map((slot,i)=>({imageId:[9,3][i],url:slot.url})),choices:[]}]);
+  m.chapter.mockResolvedValue({storyId:7,version:4,blocks:{
+    body:"站台\n视频｜十二秒：第三秒车门打开，切到站台，跟着乘客走。",
+    writingStyle:[{id:"shot",parentId:null,format:"shot"},{id:"motion",parentId:"shot",format:"text"}],
+  }});
+  const plan = await planBookVideoSelection(7,[3,9],2,{stableShotId});
+  const quote = await quoteWarehouseVideoSequence(plan.input,2);
+  expect(quote.durations).toEqual([3,9]);
+  expect(quote.images.map(image=>image.id)).toEqual([9,3]);
+  expect(plan.beats[1].camera).toContain("跟着乘客走");
+  m.submit.mockResolvedValue({status:"ok",taskId:"receipt"});
+  const take = await submitWarehouseVideoSequence({...plan.input,requestId,fingerprint:quote.fingerprint,confirmedCny:quote.totalCny},2);
+  expect(m.submit.mock.calls.map(([,args])=>args.input.durationSec)).toEqual([3,9]);
+  const children=m.takes.filter(row=>row.parameterSnapshot.sequenceParentTakeId===take.id);
+  for (const child of children) {
+    const name = `segment-${child.durationSec}.mp4`;
+    await run("ffmpeg",["-y","-f","lavfi","-i",`testsrc2=size=64x64:rate=30:duration=${child.durationSec}`,"-c:v","libx264",path.join(root,name)]);
+    Object.assign(child,{status:"available",videoKey:name});
+  }
+  expect((await refreshWarehouseVideoSequence(take,2)).take).toMatchObject({status:"available",durationSec:12});
+  await expect(quoteWarehouseVideoSequence({...input,segmentSeconds:9},2)).rejects.toThrow("首尾帧");
+});
+
+it("renders a four-picture book sequence with a timed cut and shared physical endpoints", async () => {
+  const slots=[9,3,5,6].map((id,index)=>({number:index+1,moduleId:"image"+id,adopted:index<2,url:index<2 ? "/images/"+id+".png" : null}));
+  const ids=[9,5,3,6];
+  m.assets.mockResolvedValue(ids.map(id=>({id,imageUrl:"/images/"+id+".png",storyId:7,userId:2})));
+  m.bookPictures.mockResolvedValue([{chapterId:21,moduleId:"shot",revision:1,title:"站台",plan:slots,placements:[],
+    choices:slots.map(s=>({id:Number(s.moduleId.slice(5)),sourceModuleIds:[s.moduleId]}))}]);
+  const captions=["列车停稳，车门打开。","乘客踩在站台上。","乘客迈出车门。","乘客转身抬头看钟。"];
+  const body=["站台",...captions.map((s,i)=>"画面｜第 "+(i+1)+" 张："+s),"视频｜12秒：第三秒车门打开，切到站台，跟随乘客走。"];
+  m.chapter.mockResolvedValue({storyId:7,version:1,blocks:{body:body.join("\n"),writingStyle:["shot",...slots.map(s=>s.moduleId),"motion"].map(id=>({
+    id,parentId:id==="shot" ? null : "shot",format:id==="shot" ? "shot" : "text",
+  }))}});
+  const plan=await planBookVideoSelection(7,ids,2);
+  expect(plan.frames.map(frame=>frame.imageId)).toEqual(ids);
+  expect(plan.transitions?.map(t=>[t.from,t.to,t.start,t.end])).toEqual([[9,9,0,3],[5,3,3,8],[3,6,8,12]]);
+  const quote=await quoteWarehouseVideoSequence(plan.input,2);
+  expect(quote.durations).toEqual([3,5,4]);
+  expect(m.submit).not.toHaveBeenCalled();
+  m.submit.mockImplementation(async()=>({status:"ok",taskId:"task"+m.submit.mock.calls.length,submittedParameters:{}}));
+  const take=await submitWarehouseVideoSequence({...plan.input,requestId,fingerprint:quote.fingerprint,confirmedCny:quote.totalCny},2);
+  expect(take.status).toBe("processing");
+  const calls=m.submit.mock.calls;
+  expect(calls.map(([name])=>name)).toEqual(["video.vidu-q2-pro-fast","video.vidu-q2-turbo-start-end","video.vidu-q2-turbo-start-end"]);
+  expect(calls[1][1].spec.prompt).toContain("乘客迈出车门");
+  expect(calls[1][1].spec.prompt).toContain("乘客踩在站台上");
+  expect(calls[2][1].spec.prompt).toContain("抬头看钟");
+  expect(calls[2][1].spec.prompt).not.toContain("车门打开");
+  const children=m.takes.filter(t=>t.parameterSnapshot.sequenceParentTakeId===take.id);
+  expect(children.map(t=>[t.sourceImageId,t.parameterSnapshot.lastFrameImageId])).toEqual([[9,undefined],[5,3],[3,6]]);
+  for(const [i,child] of children.entries()){
+    const file="four-frame-"+child.id+".mp4";
+    await run("ffmpeg",["-y","-f","lavfi","-i","testsrc2=size="+(i ? "96x96" : "64x64")+":rate=30:duration="+child.durationSec,"-c:v","libx264",path.join(root,file)]);
+    Object.assign(child,{status:"available",videoKey:file});
+  }
+  expect((await refreshWarehouseVideoSequence(take,2)).take).toMatchObject({status:"available",durationSec:12});
+});
+
+it("submits the carrier and load trajectory only for its own segment and freezes it on the order", async()=>{
+  const ids=[9,3,5,6];
+  const pictures=["门帘先露出来，风吹动布边。","吊带沿楼面往下滑。","楼下接应的人伸出双手，托住一箱药品，吊带贴着楼面慢慢往下走。","吊带松了，工人抬头望向楼顶，等着下一批。"];
+  const slots=ids.map((id,i)=>({number:i+1,moduleId:"img"+id,url:"/images/"+id+".png",adopted:true}));
+  m.assets.mockResolvedValue(ids.map(id=>({id,imageUrl:"/images/"+id+".png",storyId:7,userId:2})));
+  m.bookPictures.mockResolvedValue([{chapterId:21,moduleId:"shot",revision:1,title:"楼下",plan:slots,placements:[],choices:[]}]);
+  const text=["楼下",...pictures.map((p,i)=>"画面｜第 "+(i+1)+" 张："+p),"视频｜12秒：第三秒门帘展开，切到楼下，跟着吊带下移。","台词｜第 4 秒开口","楼上的工人用吊带，从楼顶放下一箱药品。"];
+  m.chapter.mockResolvedValue({storyId:7,version:1,blocks:{body:text.join("\n"),writingStyle:["shot",...slots.map(s=>s.moduleId),"motion","voice","spoken"].map(id=>({
+    id,parentId:id==="shot" ? null : "shot",format:id==="shot" ? "shot" : "text",...(id==="spoken" && {videoRole:"dialogue"}),
+  }))}});
+  m.submit.mockResolvedValue({status:"ok",taskId:"receipt",submittedParameters:{}});
+  const plan=await planBookVideoSelection(7,ids,2);
+  const quote=await quoteWarehouseVideoSequence(plan.input,2);
+  const take=await submitWarehouseVideoSequence({...plan.input,requestId,fingerprint:quote.fingerprint,confirmedCny:quote.totalCny},2);
+  expect(take.parameterSnapshot).toMatchObject({frameTransitions:[expect.anything(),expect.objectContaining({
+    objectMotion:expect.objectContaining({moving:["吊带","药品"],reference:"楼面"})
+  }),expect.anything()]});
+  expect(m.submit.mock.calls[1][1].spec.prompt).toContain("同一批药品保持连接");
+  expect(m.submit.mock.calls[2][1].spec.prompt).toContain("已接住的物件留在下方");
+  expect(m.submit.mock.calls[2][1].spec.prompt).not.toContain("同一批药品保持连接");
+});
+
 function mockSelectedBookShot() {
-  const prompt = "先停在领队的侧脸。听见脚步，他转回头时切到第二张，保持步行远去的动作，脚步声接下一镜。";
-  const shot = {chapterId:21,moduleId:"shot",revision:4,title:"队伍走过长廊",placements:[],
+  const prompt = "先停在彭正谟的侧脸。身旁的脚步赶上来，他转回头时切到第二张，让人走远，脚步声接下一镜。";
+  const shot = {chapterId:21,moduleId:"shot",revision:4,title:"彭正谟带队逼近",placements:[],
     plan:[{number:1,moduleId:"first"},{number:2,moduleId:"second"}],
     choices:[{id:9,sourceModuleIds:["first"]},{id:3,sourceModuleIds:["second"]}]};
   m.bookPictures.mockResolvedValue([{...shot,chapterId:49},shot]);
   m.assets.mockResolvedValue([9,3].map(id=>({id,imageUrl:`/api/images/${id}.png`,storyId:7,userId:2})));
   m.chapter.mockResolvedValue({storyId:7,version:4,blocks:{
-    body:"队伍走过长廊\n运镜提示词｜8秒："+prompt,
+    body:"彭正谟带队逼近\n运镜提示词｜8秒："+prompt,
     writingStyle:[{id:"shot",parentId:null,format:"shot"},{id:"motion",parentId:"shot",format:"text"}],
   }});
   const target = "book:21:"+createHash("sha256").update("shot").digest("hex").slice(0,32);
@@ -189,9 +407,18 @@ it("keeps each picture's movement, the destination and the final hold with the c
     writingStyle:lines.map(([id,,format])=>({id,format,parentId:id==="shot" ? null : "shot"}))}});
   const plan = await planBookVideoSelection(7,[9,3],2,{stableShotId:target});
   expect(plan.beats[0].performance).toContain("转过墙角");
+  expect(plan.pictureTexts[0]).toContain("转过墙角");
+  expect(plan.pictureTexts[1]).toContain("抬着担架");
   expect(plan.beats[0].direction).not.toMatch(/再$/u);
   expect(plan.beats[1]).toMatchObject({camera:"镜头留在屋外",performance:expect.stringContaining("把担架抬进屋"),ending:"最后一截木柄过了门槛，再停两秒"});
   expect(m.submit).not.toHaveBeenCalled();
+  m.submit.mockImplementation(async()=>({status:"ok",taskId:"segment-"+m.submit.mock.calls.length,submittedParameters:{images:["data:image/png;base64,test"]}}));
+  const quote=await quoteWarehouseVideoSequence(plan.input,2);
+  await submitWarehouseVideoSequence({...plan.input,requestId:"68c7fa53-22bb-4316-8d54-44ca96215862",fingerprint:quote.fingerprint,confirmedCny:quote.totalCny},2);
+  const rendered=m.submit.mock.calls.map(call=>call[1].input.prompt as string);
+  expect(rendered[0]).toContain(plan.pictureTexts[0]);
+  expect(rendered[0]).not.toContain(plan.pictureTexts[1]);
+  expect(rendered[1]).toContain(plan.pictureTexts[1]);
 });
 
 it("uses the clicked shot's two unplaced candidates and splits the written action at its untimed cut", async () => {
@@ -202,8 +429,8 @@ it("uses the clicked shot's two unplaced candidates and splits the written actio
   expect(plan.proposedTiming).toBe(true);
   expect(plan.beats[0].camera).toContain("侧脸");
   expect(plan.beats[0].performance).toContain("转回头");
-  expect(plan.beats[0].direction).not.toContain("步行远去");
-  expect(plan.beats[1].performance).toContain("保持步行远去的动作");
+  expect(plan.beats[0].direction).not.toContain("走远");
+  expect(plan.beats[1].performance).toContain("让人走远");
   expect((await quoteWarehouseVideoSequence(plan.input,2)).durations).toEqual([4,4]);
 });
 
@@ -288,6 +515,92 @@ it.each([1,2] as const)("replaces book segment %s and keeps the other span from 
     const channel=onlySegment===index+1 ? 1 : index===0 ? 0 : 2;
     expect(Array.from(stdout).map(value=>value>180)).toEqual([0,1,2].map(value=>value===channel));
   }
+});
+
+it.each([0,1])("retries only rejected child %s and assembles both shots in their original order",async index=>{
+  const stableShotId=mockSelectedBookShot();
+  const plan=await planBookVideoSelection(7,[9,3],2,{stableShotId});
+  const quote=await quoteWarehouseVideoSequence(plan.input,2);
+  m.submit.mockResolvedValue({status:"ok",taskId:"provider-receipt"});
+  const parent=await submitWarehouseVideoSequence({...plan.input,requestId,fingerprint:quote.fingerprint,confirmedCny:quote.totalCny},2);
+  const children=m.takes.filter(t=>t.parameterSnapshot.sequenceParentTakeId===parent.id);
+  const [failed,kept]=[children[index],children[1-index]];
+  const filename="retained-"+index+".mp4", replacement="replacement-"+index+".mp4";
+  for(const [name,color,size] of [[filename,"red","96x96"],[replacement,"blue","64x64"]])
+    await run("ffmpeg",["-y","-f","lavfi","-i",`color=${color}:s=${size}:r=30:d=4.1`,"-c:v","libx264",path.join(root,name)]);
+  Object.assign(failed,{status:"failed",errorMessage:"AuditSubmitIllegal"});
+  Object.assign(kept,{status:"available",videoKey:filename,videoUrl:"/videos/"+filename,durationSec:4.1});
+  await refreshWarehouseVideoSequence(parent,2);
+  m.reserve.mockClear();m.submit.mockClear();
+  const target={storyId:7,takeId:parent.id};
+  const terms=await quoteBookVideoRetry(target,2);
+  expect(terms).toMatchObject({durationSec:4,estimatedCny:0.34,imageId:failed.sourceImageId,
+    segment:{keptTakeId:kept.id,part:index+1,wholeSeconds:8},receipt:null});
+  expect(await quoteBookVideoRetry({...target,takeId:failed.id},2)).toEqual(terms);
+  await expect(quoteBookVideoRetry(target,3)).rejects.toThrow();
+  await expect(quoteBookVideoRetry({...target,storyId:17},2)).rejects.toThrow();
+  const confirm={...target,fingerprint:terms.fingerprint,estimatedCny:terms.estimatedCny};
+  await expect(submitBookVideoRetry({...confirm,estimatedCny:0},2)).rejects.toThrow("报价");
+  expect(m.reserve).not.toHaveBeenCalled();expect(m.submit).not.toHaveBeenCalled();
+  const [first,again]=await Promise.all([submitBookVideoRetry(confirm,2),submitBookVideoRetry({...confirm,takeId:failed.id},2)]);
+  expect(first.id).toEqual(again.id); expect(m.reserve).toHaveBeenCalledTimes(1); expect(m.submit).toHaveBeenCalledTimes(1);
+  expect(m.submit.mock.calls[0]).toMatchObject(["video.wan-fast",{input:{durationSec:4,prompt:failed.prompt}}]);
+  const newChild=m.takes.find(t=>t.parameterSnapshot.sequenceParentTakeId===first.id);
+  Object.assign(newChild,{status:"available",videoKey:replacement});
+  const finished=(await refreshWarehouseVideoSequence(m.takes.find(t=>t.id===first.id),2)).take;
+  expect(finished).toMatchObject({status:"available",durationSec:8,parameterSnapshot:{imageIds:[9,3],sourceWidth:96,appliedToTimeline:false}});
+  for(const i of [0,1]){
+    const {stdout}=await run("ffmpeg",["-v","error","-ss",i ? "5" : "1","-i",path.join(root,finished.videoKey!),
+      "-frames:v","1","-vf","scale=1:1","-pix_fmt","rgb24","-f","rawvideo","pipe:1"],{encoding:"buffer"});
+    expect(stdout[i===index?2:0]).toBeGreaterThan(200);
+  }
+  expect(m.takes.find(t=>t.id===failed.id).status).toBe("failed");
+  expect(m.takes.find(t=>t.id===parent.id).status).toBe("failed");
+  expect((await quoteBookVideoRetry(target,2)).receipt?.id).toBe(first.id);
+});
+
+it.each(["completed with errors", "first submission rejected", "failed before a direction change"])("offers one confirmed Wan order for two missing segments when Vidu %s", async phase => {
+  const stableShotId = mockSelectedBookShot();
+  const { input } = await planBookVideoSelection(7, [9, 3], 2, { stableShotId });
+  const quote = await quoteWarehouseVideoSequence(input, 2);
+  m.submit.mockResolvedValue({ status: "ok", taskId: "vidu" });
+  if (phase === "first submission rejected") m.submit.mockResolvedValueOnce({status:"error", submissionState:"not_submitted", message:"Vidu 拒绝参数"});
+  const parent = await submitWarehouseVideoSequence({ ...input, requestId, fingerprint: quote.fingerprint, confirmedCny: quote.totalCny }, 2);
+  const children = m.takes.filter(take => take.parameterSnapshot.sequenceParentTakeId === parent.id);
+  if (phase !== "first submission rejected") {
+    for (const child of children) Object.assign(child, { status: "failed", errorMessage: "Vidu 视频生成失败" });
+  } else {
+    expect(parent.status).toBe("failed");
+    expect(m.submit).toHaveBeenCalledTimes(1);
+    expect(children[1].parameterSnapshot.submissionState).toBe("not_submitted");
+  }
+  await refreshWarehouseVideoSequence(parent, 2);
+  if (phase === "failed before a direction change") {
+    const chapter = await m.chapter();
+    const shots = await m.bookPictures();
+    m.bookPictures.mockResolvedValue(shots.map((shot: {chapterId:number}) => shot.chapterId === 21 ? {...shot,revision:5} : shot));
+    m.chapter.mockResolvedValue({...chapter,version:5,blocks:{...chapter.blocks,
+      body:chapter.blocks.body.replace("让人走远","相机向右横移")}});
+  }
+  m.submit.mockClear(); m.reserve.mockClear();
+  const target = { storyId: 7, takeId: parent.id };
+  const terms = await quoteBookVideoRetry(target, 2);
+  expect(terms).toMatchObject({ estimatedCny: 0.68, durationSec: 8, receipt: null, frames: [
+    { imageId: 9, seconds: 4 }, { imageId: 3, seconds: 4 },
+  ] });
+  for (const child of children) expect(await quoteBookVideoRetry({ ...target, takeId: child.id }, 2)).toEqual(terms);
+  expect(m.submit).not.toHaveBeenCalled(); expect(m.reserve).not.toHaveBeenCalled();
+  const accepted = { ...target, fingerprint: terms.fingerprint, estimatedCny: terms.estimatedCny };
+  const first = await submitBookVideoRetry(accepted, 2);
+  const again = await submitBookVideoRetry({ ...accepted, takeId: children[1].id }, 2);
+  expect(first.id).toBe(again.id);
+  expect(m.submit.mock.calls.map(([profile]) => profile)).toEqual(["video.wan-fast", "video.wan-fast"]);
+  const prompts = m.submit.mock.calls.map(([, call]) => call.input.prompt);
+  if (phase === "failed before a direction change") {
+    expect(terms).toMatchObject({directionChanged:true});
+    expect(prompts[1]).toContain("相机向右横移");
+  } else expect(prompts).toEqual(children.map(child => child.prompt));
+  expect(m.reserve).toHaveBeenCalledTimes(2);
 });
 
 it("only sends an explicitly unsent segment once when the first 302 receipt is unknown", async () => {
@@ -795,7 +1108,7 @@ describe("ordered warehouse video", () => {
 
 it("binds reviewed frames to the quote and refuses changed frames or duration before purchase", async () => {
   const review = { reviewId: "a7b27f0e-933e-4b6d-82d4-3b6d3def94c1", reviewRevision: 2, timelineVersion: 9 };
-  const plan = { images: input.imageIds.map(id => ({ id })), segmentSeconds: 1, sourceTakeId: 10, sourceDurationSec: 2, review };
+  const plan = { images: input.imageIds.map(id => ({ id })), segmentSeconds: 1, nonIntegerSegments: false, sourceTakeId: 10, sourceDurationSec: 2, review };
   m.reviewedPlan.mockResolvedValue(plan);
   const quote = await quoteWarehouseVideoSequence({ ...input, review }, 1);
   expect(quote.reviewedSource).toEqual({ takeId: 10, durationSec: 2, review });

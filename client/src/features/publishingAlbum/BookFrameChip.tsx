@@ -43,14 +43,14 @@ export function MotionPictureChip({ picture, onOpen, onEditImage, chapterId, cur
   const slot = currentEdition && chapterId ? shot?.plan?.find(slot=>slot.moduleId===picture.moduleId) : undefined;
   const placedUrl = slot ? slot.url : picture.url;
   const {url, displayed, isCandidate} = displayedBookFrame(shot, picture.partIds, placedUrl);
+  const label = picture.beat || picture.description;
   const reference = storyId && displayed ? <ImageRefToggleButton showLabel storyId={storyId} imageId={displayed.id}
-    imageUrl={displayed.url} label={picture.description || displayed.name}/> : null;
+    imageUrl={displayed.url} label={label || displayed.name}/> : null;
   const hint = ui(isCandidate ? "候选图，尚未采用" : url ? "画面内容" : "渲染成画面");
-  const label = picture.description;
   const caption = compact ? ui("第 {0} 张",[picture.number]) : label.trim() || hint;
   const thumbnail = url && <img src={url} alt={displayed ? hint+" #"+displayed.id : hint} loading="lazy" draggable={false} className="h-8 max-w-16 shrink-0 rounded-sm object-contain"/>;
   const edit = url && onEditImage ? <button type="button" aria-label={ui("在对话中编辑第 {0} 张图片",[picture.number])}
-    data-book-edit-image data-thumbnail-preview-own className="ml-1 inline-flex shrink-0 rounded align-middle focus-visible:outline"
+    data-book-edit-image data-book-cut-picture={picture.placementId} data-thumbnail-preview-own className="ml-1 inline-flex shrink-0 rounded align-middle focus-visible:outline"
     onClick={event => {
       event.stopPropagation();
       const placements = shot?.placements?.filter(p => p.url === placedUrl);
@@ -61,9 +61,9 @@ export function MotionPictureChip({ picture, onOpen, onEditImage, chapterId, cur
     <ImageIcon aria-hidden="true" size={15} className="shrink-0 text-muted-foreground"/>}<span className="min-w-0 whitespace-pre-line [overflow-wrap:anywhere]">{isCandidate && <small className="mr-1 text-muted-foreground">{ui("候选图")}</small>}{caption}</span></>;
   const style = "mx-1 inline-flex max-w-[min(36em,calc(100%_-_0.5rem))] items-center gap-1.5 rounded-md border border-[var(--panel-border)] bg-background px-2 py-1 align-middle text-left text-sm leading-snug";
   const activeStyle = focus ? " ring-2 ring-[var(--nayin-accent)]" : "";
-  if (!onOpen) return <>{edit}<span ref={cue} data-book-picture-cue={picture.moduleId} aria-current={focus ? true : undefined} className={style+activeStyle} title={label}>{contents}</span>{reference}</>;
+  if (!onOpen) return <>{edit}<span ref={cue} data-book-picture-cue={picture.moduleId} data-book-cut-picture={picture.placementId} aria-current={focus ? true : undefined} className={style+activeStyle} title={label}>{contents}</span>{reference}</>;
   return <>{edit}<Tooltip><TooltipTrigger asChild><button type="button" ref={cue} aria-current={focus ? true : undefined} className={style + activeStyle + " min-w-0 hover:border-current focus-visible:outline"}
-    data-book-picture-cue={picture.moduleId} aria-label={hint + " · " + label} aria-haspopup="dialog"
+    data-book-picture-cue={picture.moduleId} data-book-cut-picture={picture.placementId} aria-label={hint + " · " + label} aria-haspopup="dialog"
     onKeyDown={event => { if (event.key === "Delete" || event.key === "Backspace") { event.preventDefault(); event.stopPropagation(); } }}
     onClick={event => { event.stopPropagation(); onOpen(); }}>{contents}</button></TooltipTrigger>
     <TooltipContent collisionPadding={8} className="max-h-[var(--radix-tooltip-content-available-height)] max-w-[min(24rem,90vw)] overflow-y-auto whitespace-pre-wrap break-words">{label}</TooltipContent></Tooltip>

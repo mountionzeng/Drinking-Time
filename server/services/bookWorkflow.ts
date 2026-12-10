@@ -47,6 +47,11 @@ import {
 } from "../repositories/bookWorkflow";
 import { quoteStoryboardCompute, runPublishingVideoStoryboardTextCompute } from "./publishingVideoStoryboard";
 import { STORY_VISUAL_NARRATIVE_DIRECTION } from "./storyVisualNarrative";
+import { readBookAdoptedExamples, adoptedWritingContext } from "./bookAdoptedExamples";
+
+function writingSources(body:unknown,request:string,examples:string) {
+  return [storySourceMemory(body,request),examples].filter(Boolean).join("\n\n");
+}
 
 type Owner = { storyId: number; userId: number };
 type ActorInput = Owner & { actor: VersionActor };
@@ -636,7 +641,7 @@ export async function proposeManuscriptConversion(
     regenerate?: boolean;
     quoteFingerprint?: string;
   },
-  prepared?: { readings: Awaited<ReturnType<typeof manuscriptReadings>>; pictures: Awaited<ReturnType<typeof bookPictureLookup>> }
+  prepared?: { readings: Awaited<ReturnType<typeof manuscriptReadings>>; pictures: Awaited<ReturnType<typeof bookPictureLookup>>; examples?:string }
 ) {
   let claimed = false;
   let emotion: ReturnType<typeof storyboardEmotionBrief>;
@@ -711,10 +716,11 @@ export async function proposeManuscriptConversion(
     const selected = pagesAsSources(resolved, readings, input.request);
     const story = await getStoryById(input.storyId, input.userId);
     const showScenes = useScenesForDraft(input.request, input.conversation, selected);
+    const examples=prepared?.examples ?? adoptedWritingContext(await readBookAdoptedExamples(input,input.request));
     live = beginLiveManuscript(input, input.id, input.target, { showScenes });
     const response = await runPublishingVideoStoryboardTextCompute({
       onTextDelta: live.append,
-      ...conversionPrompt(input.target, source.kind, input.intent, input.request, input.conversation, selected, emotion, storySourceMemory(story?.body, input.request)),
+      ...conversionPrompt(input.target, source.kind, input.intent, input.request, input.conversation, selected, emotion, writingSources(story?.body,input.request,examples)),
       quoteFingerprint: input.quoteFingerprint,
     });
     const chapters = applyConversion(
@@ -856,11 +862,12 @@ export async function quoteFilmManuscript(input: Owner & FilmInput) {
   const story = await getStoryById(input.storyId, input.userId);
   if (!story) throw new TRPCError({ code: "NOT_FOUND", message: "故事不存在" });
   const rows = await listChapters(input.storyId, input.userId, "all");
+  const examples=adoptedWritingContext(await readBookAdoptedExamples(input,input.request));
   if (input.trialBase) {
     const basis = readingBasis(readBookWorkflow((story.body as Record<string, unknown>)?.bookWorkflow), rows, input.trialBase);
     await filmPageReadings(input, rows, basis.chapters.map(c => c.blocks.body));
     const latest = await getStoryById(input.storyId, input.userId);
-    const editor=trialEditor(basis.chapters,input.request,input.conversation,basis.parent, manuscriptEmotion(story.body, basis.chapters), storySourceMemory(latest?.body, input.request));
+    const editor=trialEditor(basis.chapters,input.request,input.conversation,basis.parent, manuscriptEmotion(story.body, basis.chapters), writingSources(latest?.body,input.request,examples));
     return editor.freeQuote ?? quoteStoryboardCompute(editor.prompt);
   }
   const pictures=await bookPictureLookup(input.userId,input.storyId);
@@ -870,7 +877,7 @@ export async function quoteFilmManuscript(input: Owner & FilmInput) {
   const readings = await filmPageReadings(input, rows, resolved.map(c => c.blocks.body));
   const selected = pagesAsSources(resolved, readings, input.request);
   const latest = await getStoryById(input.storyId, input.userId);
-  return quoteStoryboardCompute(conversionPrompt(input.target ?? "storyboard", source.kind, source.requestedIntent, input.request, input.conversation, selected, manuscriptEmotion(story.body, source.selected), storySourceMemory(latest?.body, input.request)));
+  return quoteStoryboardCompute(conversionPrompt(input.target ?? "storyboard", source.kind, source.requestedIntent, input.request, input.conversation, selected, manuscriptEmotion(story.body, source.selected), writingSources(latest?.body,input.request,examples)));
 }
 
 export async function generateFilmManuscript(input: ActorInput & FilmInput & { id: string }) {
@@ -884,11 +891,12 @@ export async function generateFilmManuscript(input: ActorInput & FilmInput & { i
   const pictures=await bookPictureLookup(input.userId,input.storyId);
   const chatText = await chatImageText(input,pictures);
   const active = await listChapters(input.storyId,input.userId,"all");
+  const examples=adoptedWritingContext(await readBookAdoptedExamples(input,input.request));
   const readings = await filmPageReadings(input, active, [...bookPicturesForConversion(active.filter(c=>!c.blocks.manuscriptArchived),pictures.urls).map(c=>c.blocks.body),...chatText.values()]);
   const source = await mutateBookWorkflow(input, ({ state, rows, body }) => {
     const { kind, chapters, selected: original, current, requestedIntent, fromChat } = filmSource(rows, state, input, chatText,pictures.urls);
     const selected=pagesAsSources(bookPicturesForConversion(original,pictures.urls),readings,input.request);
-    if (input.quoteFingerprint && quoteStoryboardCompute(conversionPrompt(input.target ?? "storyboard", kind, requestedIntent, input.request, input.conversation, selected, manuscriptEmotion(body, selected), storySourceMemory(body, input.request))).fingerprint !== input.quoteFingerprint)
+    if (input.quoteFingerprint && quoteStoryboardCompute(conversionPrompt(input.target ?? "storyboard", kind, requestedIntent, input.request, input.conversation, selected, manuscriptEmotion(body, selected), writingSources(body,input.request,examples))).fingerprint !== input.quoteFingerprint)
       throw conflict("分镜内容或报价已变化，请重新查看费用。");
     if (!fromChat && current?.fingerprint === manuscriptFingerprint(chapters)) return { result: current };
     const result = appendVersion(state, {
@@ -898,7 +906,7 @@ export async function generateFilmManuscript(input: ActorInput & FilmInput & { i
     return { result, ...(fromChat ? { replace: { kind, chapters } } : {}) };
   });
   const intent = { ...source.intent, purpose: input.request.trim().slice(0, 1000) || source.intent.purpose };
-  return proposeManuscriptConversion({ ...input, sourceId: source.id, target: input.target ?? "storyboard", intent, regenerate: true }, { readings, pictures });
+  return proposeManuscriptConversion({ ...input, sourceId: source.id, target: input.target ?? "storyboard", intent, regenerate: true }, { readings, pictures, examples });
 }
 export async function editConversionDraft(
   input: Owner & { actor?: VersionActor } & {
@@ -1184,6 +1192,7 @@ async function writeReadingTrial(
 ) {
   if ((input.target ?? "storyboard") !== "storyboard")
     throw bad("请选择分镜版。");
+  const examples=adoptedWritingContext(await readBookAdoptedExamples(input,input.request));
   const claim = await mutateBookWorkflow<{
     draft: ConversionDraft;
     editor?: ReturnType<typeof trialEditor>;
@@ -1213,7 +1222,7 @@ async function writeReadingTrial(
       input.conversation,
       basis.parent,
       manuscriptEmotion(body, basis.chapters),
-      storySourceMemory(body, input.request)
+      writingSources(body,input.request,examples)
     );
     if (
       !input.quoteFingerprint ||

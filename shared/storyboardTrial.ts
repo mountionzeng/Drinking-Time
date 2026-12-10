@@ -1,4 +1,5 @@
 import { readBookShotChapter } from "./bookShotDocument";
+import { stripAssistantReasoning } from "./assistantReplyText";
 import type { ConversionDraft } from "./bookWorkflow";
 
 const digit = "零一二三四五六七八九";
@@ -52,6 +53,18 @@ export function requestedShots(message: string, total: number) {
     result.add(total);
   return [...result];
 }
+/** A short approval refers to the last proposed edit, never to an earlier conversation or a purchase. */
+export function confirmedStoryboardPlan(reply: string, previous?: {id?: string; role: string; content: string; interfaceAction?: boolean}) {
+  if (previous?.role !== "assistant" || previous.interfaceAction || previous.id?.startsWith("reading-")) return;
+  const confirm = /^(?:(?:ok(?:ay)?|好[的啊]?|可以|行|同意)[，,。\s]*)?(?:(?:那|就)?(?:你|帮我)?(?:来)?改(?:吧|一下)|(?:就)?按(?:你说的|刚才说的|刚才的方案|这个方案|这个思路|这个|这样)(?:来|改|执行|改吧)|确认(?:修改|改稿))[。！!\s]*$/iu;
+  if (!confirm.test(reply.trim())) return;
+  const plan = stripAssistantReasoning(previous.content);
+  if (!plan || /报价|算力|确认生成|重新(?:渲染|出图)|[还或]是.{0,40}[？?]/u.test(plan)) return;
+  if (!/分镜|剧本|镜头|第.{1,4}镜|[两三四五]镜|人物线|叙事|剧情|开场|结尾|旁白|台词|段落|标题/u.test(plan)) return;
+  if (!/提前|重排|拆成|拆为|合并|移到|删去|删掉|改(?:成|为|用|「|“)|换成|换为|调整|补写|增加|新增/u.test(plan)) return;
+  return plan;
+}
+
 export function trialChatAction(
   message: string,
   selected: boolean

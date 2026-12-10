@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { IMAGE_TASK_POLL_MS, shouldKeepPolling } from "@/lib/imageTaskPolling";
+import { isConnectionError } from "@/lib/isConnectionError";
 import { estimateStoryboardMaskedEditCost } from "@shared/imageRenderCost";
 import { buildChatImageRemixRequest, type ChatImageRef } from "./chatImageRefs";
 import {
@@ -109,7 +110,8 @@ export function useTwoImageChat(input: {
       instruction: string,
       shotId?: string,
       shotLabel = "",
-      bookOptions?: BookCandidateOptions
+      bookOptions?: BookCandidateOptions,
+      placementReceipt?: string
     ) => {
       if (
         !storyId ||
@@ -143,7 +145,7 @@ export function useTwoImageChat(input: {
       });
       if (bookOptions?.singleOutput) {
         const targets = bookOptions.singleOutput.editSelectedFrame ? refs.slice(0,1) : refs;
-        live.current.recordTurn?.(storyId, instruction, `修改图片 ${targets.map(ref=>"#"+ref.imageId).join("、")}。请核对报价后确认生成。`);
+        live.current.recordTurn?.(storyId, instruction, [placementReceipt, `修改图片 ${targets.map(ref=>"#"+ref.imageId).join("、")}。请核对报价后确认生成。`].filter(Boolean).join("\n"));
       }
       return true;
     },
@@ -201,7 +203,17 @@ export function useTwoImageChat(input: {
                   accepted: true,
                   estimatedCny: draft.unitCost,
                 },
-              }).catch(error => {
+              }).catch(async error => {
+                if (book && requestId && isConnectionError(error)) {
+                  // Read the original receipt before describing a lost HTTP response as a failed render.
+                  try {
+                    return await utils.client.storyAgent.recoverStoryboardImage.mutate({storyId,requestId});
+                  } catch {
+                    const message="连接中断，暂时无法核对原单，请用“查询原单”查看结果。";
+                    errors.push(message);
+                    throw Error(message);
+                  }
+                }
                 errors.push(`第${index + 1}张：${error instanceof Error ? error.message : "请核对原任务。"}`);
                 throw error;
               });
@@ -215,7 +227,9 @@ export function useTwoImageChat(input: {
                 }
               }
               if (result.status !== "ok" || !result.imageId || !result.imageUrl) {
-                if ("error" in result && result.error && !errors.some(e=>e.startsWith(`第${index+1}张：`))) errors.push(`第${index+1}张：${result.error}`);
+                const pending = "recoveryPending" in result && result.recoveryPending && result.providerTaskId;
+                if ("error" in result && result.error && !errors.some(e=>e.startsWith(`第${index+1}张：`)))
+                  errors.push(pending ? `第${index+1}张已受理，正在等待原单回图。` : `第${index+1}张：${result.error}`);
                 throw Error(
                   ("error" in result && result.error) || "图片尚未返回"
                 );
@@ -249,7 +263,9 @@ export function useTwoImageChat(input: {
               live.current.recordTurn?.(storyId, text, `修改图片 ${target}：${result}`);
             }
             void Promise.allSettled([utils.storyAgent.storyMaterialState.invalidate({ storyId }), utils.storyAgent.chatImageRevisions.invalidate({ storyId })]);
-            if (book && candidates.length) void utils.chapters.shotPictures.invalidate({storyId, accountId});
+            if (book && candidates.length) void Promise.allSettled([utils.chapters.shotPictures.invalidate({storyId, accountId}),
+              utils.bookMedia.feedbackHistory.invalidate({storyId}),
+              utils.storyAgent.bookModuleVisualBasis.invalidate({storyId})]);
           }
         } finally {
           lock.current = false;
@@ -342,7 +358,9 @@ export function useTwoImageChat(input: {
       }));
       save({...state, candidates:candidates.sort((a,b)=>a.index-b.index), status:candidates.length ? "done" : "uncertain", error:[...new Set(errors)].join(" ") || undefined, nextReceiptCheckAt});
       if (!nextReceiptCheckAt) void utils.storyAgent.storyMaterialState.invalidate({storyId});
-      if (candidates.length) void utils.chapters.shotPictures.invalidate({storyId,accountId});
+      if (candidates.length) void Promise.allSettled([utils.chapters.shotPictures.invalidate({storyId,accountId}),
+        utils.bookMedia.feedbackHistory.invalidate({storyId}),
+        utils.storyAgent.bookModuleVisualBasis.invalidate({storyId})]);
     } finally { lock.current = false; }
   }, [book, storyId, accountId, scope, state, utils, save]);
   useEffect(() => {

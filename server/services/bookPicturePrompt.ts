@@ -4,6 +4,7 @@ import { stillVisualDescription } from "../../shared/stillVisualDescription";
 import { storyEmotion } from "./creationEmotion";
 import type { RenderContext } from "./renderGate";
 import { withMidjourneyNegativeTerms } from "./render/adapters/midjourney302";
+import { withBookFrameParameters, type BookFrameParameters } from "../../shared/bookFrameParameters";
 
 type StoryImage = NonNullable<RenderContext["storyImage"]>;
 type PictureBasis = {
@@ -53,12 +54,22 @@ export function bookPicturePromptContext(body: StoryImage["body"], memory: Story
   };
 }
 
-export function bookMjFramePrompt(prompt: string, sourceImage: boolean, monochrome = false, artNegatives: readonly string[] = []) {
-  const terms = sourceImage ? [] : ["text", "lettering", "typography", "captions", "borders", "frames"];
+export function bookMjFramePrompt(prompt: string, sourceImage: boolean, monochrome = false, artNegatives: readonly string[] = [], frameNegatives: readonly string[] = [], frameParameters?:BookFrameParameters, approvedArt?:string, adjustment?:string) {
+  if (!sourceImage && approvedArt) {
+    const art = approvedArt.replace(/https?:\/\/\S+|--[a-z][\w-]*(?:\s+(?!--)\S+)?/giu,"").trim();
+    if (art && !prompt.includes(art)) {
+      const flag = prompt.search(/(?:^|\s)--[a-z]/iu);
+      const end = flag < 0 ? prompt.length : flag;
+      prompt = prompt.slice(0,end) + "\n已确认的美术设定（本张原文明确改动的项目按本张）：\n" + art + prompt.slice(end);
+    }
+  }
+  if (!sourceImage && adjustment && !prompt.includes(adjustment)) prompt = "本轮指定修改：" + adjustment + "\n" + prompt;
+  const terms = sourceImage ? [] : ["text", "lettering", "typography", "captions", "borders", "frames", ...frameNegatives];
   if (sourceImage ? /黑白|灰阶|单色|\b(?:black.and.white|grayscale|monochrome)\b/iu.test(prompt) : monochrome)
     terms.push("color");
   // Only apply this medium constraint when the current shot inherits it from its art recipe.
   if (artNegatives.some(term => /^(?:摄影写实|写实摄影|照片写实|photography|photorealism|photorealistic)$/iu.test(term.trim())))
     terms.push("photography", "photorealism");
-  return terms.length ? withMidjourneyNegativeTerms(prompt, terms) : prompt;
+  const result=terms.length ? withMidjourneyNegativeTerms(prompt, terms) : prompt;
+  return frameParameters && !sourceImage ? withBookFrameParameters(result,frameParameters) : result;
 }

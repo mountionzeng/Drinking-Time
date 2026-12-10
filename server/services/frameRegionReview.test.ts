@@ -18,11 +18,26 @@ beforeEach(async () => {
     inspect: vi.fn(async (_frames, tasks) => tasks.map((task: any) => ({ target: task.target, imageId: task.imageId ?? (task.allowedImageIds?.includes(3) ? 3 : task.allowedImageIds?.[0] ?? 3), selectedPixels: 40, mask: imageBytes, protection: imageBytes, overlay: imageBytes }))),
     recolor: vi.fn(async () => ({ bytes: imageBytes, changedPixels: 30, outsideChangedPixels: 0 })),
     cloudQuote: vi.fn(async ({task})=>({requestId:'c7be11aa-8082-4bc6-9d79-1bb92118a715',sourceImageId:task.imageId,sourceImageUrl:`/api/images/${task.imageId}.png`,sourceSha:'sha',maskUrl:'/api/images/mask.png',maskSha:'sha',overlayUrl:'/api/images/overlay.png',prompt:'cloud edit',estimatedCny:.54,fingerprint:'a'.repeat(64),expiresAt:Date.now()+60000,width:12,height:10,growthPixels:1})),
+    videoPlan: vi.fn(async () => ({ storyId: 7, stableShotId: "third", shotNo: 3,
+      review: { reviewId: "11111111-1111-4111-8111-111111111111", reviewRevision: 1, timelineVersion: 9 },
+      sourceTakeId: 10, sourceDurationSec: 10, segmentSeconds: 2.5,
+      images: [{ id: 3, imageUrl: "/api/images/3.png", label: "#3" }], prompt: "keep the original motion" })),
     store: vi.fn(async (_bytes, _mime, options) => ({ status: "ok", imageKey: options.storageKey, imageUrl: `/api/images/${options.storageKey.split("/").at(-1)}` })),
     createImage: vi.fn(async image => { const row = { ...image, id: images.length + 1 }; images.push(row); return row; }),
   };
 });
 const next = (review: any, instruction: string) => ({ ...input, instruction, reviewId: review.id, expectedRevision: review.revision });
+it('用户只说“这里”这类代词时先问清对象，不分割、不调色、不改作品', async () => {
+  const first = (await runFrameRegionReview(input, d)).frameReview;
+  d.inspect.mockClear(); d.recolor.mockClear(); d.cloudQuote.mockClear(); d.update.mockClear(); d.createImage.mockClear();
+  const result = await runFrameRegionReview({ ...next(first, "把这里改暗一点"), imageId: 3 }, d);
+  expect(result.reply).toContain("请一起说要改什么");
+  expect(d.inspect).not.toHaveBeenCalled();
+  expect(d.recolor).not.toHaveBeenCalled();
+  expect(d.cloudQuote).not.toHaveBeenCalled();
+  expect(d.createImage).not.toHaveBeenCalled();
+});
+
 it('hands a rejected all-plane scope to edit clarification without repeating segmentation or purchasing', async () => {
   const first = (await runFrameRegionReview(input, d)).frameReview;
   const located = (await runFrameRegionReview({ ...next(first, '定位飞机范围'), imageId: 3 }, d)).frameReview;
@@ -477,6 +492,35 @@ describe("persistent region approval", () => {
     d.extract.mockResolvedValue({ frames: [], requestedCount: 5, failures: ["decoder failed"] });
     await expect(runFrameRegionReview(input, d)).rejects.toThrow("未全部完成"); expect(d.update).not.toHaveBeenCalled();
   });
+});
+
+it("端到端（不花钱）：抽帧→定位范围→确认→候选→视频报价，全程只用测试替身", async () => {
+  // 1 抽帧：只抽帧，不读图、不调色
+  const first = (await runFrameRegionReview(input, d)).frameReview;
+  expect(d.read).not.toHaveBeenCalled();
+  expect(d.recolor).not.toHaveBeenCalled();
+  // 2 定位范围
+  d.inspect.mockImplementation(async (_frames: unknown, tasks: Array<{ target: string }>) => tasks.map((task: any) => ({ target: task.target, imageId: 3, selectedPixels: task.target === "plane" ? 0 : 40, mask: imageBytes, protection: imageBytes, overlay: imageBytes })));
+  const located = (await runFrameRegionReview(next(first, "森林改绿色；飞机只要一个"), d)).frameReview;
+  expect(located.tasks.map((task: any) => task.target)).toContain("forest");
+  // 3 确认范围 → 出候选（本地调色，不购买）
+  const edited = (await runFrameRegionReview(next(located, "确认森林范围"), d)).frameReview;
+  expect(edited.tasks.find((task: any) => task.target === "forest")?.candidate).toBeDefined();
+  expect(d.recolor).toHaveBeenCalledTimes(1);
+  expect(d.cloudQuote).not.toHaveBeenCalled();
+  // 4 视频报价：只整理计划与报价，不提交付费
+  const result = await runFrameRegionReview(next(edited, "生成视频报价"), d);
+  expect("videoPlan" in result && result.videoPlan).toMatchObject({ sourceTakeId: 10, stableShotId: "third" });
+  expect(result.reply).toMatch(/报价|quote/i);
+});
+
+it("任意物体走本地开放词汇：把马改暗 → custom + horse 提示词并出范围", async () => {
+  const first = (await runFrameRegionReview(input, d)).frameReview;
+  const located = (await runFrameRegionReview(next(first, "把左边的马改暗一点"), d)).frameReview;
+  const task = located.tasks.find((row: any) => row.target === "custom");
+  expect(task?.customPrompt).toBe("horse");
+  expect(task?.overlayUrl).toBeDefined();
+  expect(d.inspect.mock.lastCall[1]).toEqual([expect.objectContaining({ target: "custom", customPrompt: "horse" })]);
 });
 
 it("allows explicit forest-only approval without approving unresolved airplane geometry", async () => {

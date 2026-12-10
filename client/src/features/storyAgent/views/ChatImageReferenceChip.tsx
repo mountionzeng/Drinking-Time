@@ -6,7 +6,7 @@ import { useShotImageName } from "./shotImageNames";
 import { X } from "lucide-react";
 
 /** The original URL is used at both sizes; previewing never changes the reference. */
-export function ChatImageReferenceChip({ imageId, imageUrl, onReference, onChooseBase, onRemove, note, caption, removeLabel }: { imageId: number; imageUrl: string; note?: string; caption?: string; removeLabel?: string; onReference?: () => void; onChooseBase?: () => void; onRemove?: () => void }) {
+export function ChatImageReferenceChip({ imageId, imageUrl, onReference, onChooseBase, onRemove, note, caption, removeLabel, movable }: { imageId: number; imageUrl: string; note?: string; caption?: string; removeLabel?: string; movable?:boolean; onReference?: () => void; onChooseBase?: () => void; onRemove?: () => void }) {
   const { language } = useUiLanguage();
   const [open, setOpen] = useState(false);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -19,12 +19,16 @@ export function ChatImageReferenceChip({ imageId, imageUrl, onReference, onChoos
   const chip = <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
       <button type="button" aria-label={onChooseBase ? (language === "en" ? `Edit ${label}` : `修改${label}`) : onReference ? (language === "en" ? `Reference ${label} in chat` : `引用${label}到聊天`) : label}
-        onClick={selectImage ? event => { event.preventDefault(); setOpen(false); selectImage(); } : undefined} data-testid="chat-image-reference-chip" data-chat-image-id={imageId}
+        draggable={movable || undefined} data-ref-key={movable ? "image:"+imageId : undefined} data-region-note={movable ? note : undefined}
+        style={movable ? {cursor:"grab",verticalAlign:"middle"} : undefined}
+        onClick={selectImage ? event => { event.preventDefault(); setOpen(false); selectImage(); } : undefined} data-testid="chat-image-reference-chip" data-chat-image-id={imageId} data-thumbnail-trigger
         className="inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-md border border-border bg-muted/50 p-1 pr-2 text-[11px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
-        onPointerEnter={event => { if (event.pointerType === "mouse" && !event.currentTarget?.closest("[data-picture-regions]")) { cancelClose(); setOpen(true); } }}
+        onPointerEnter={event => { if (event.pointerType === "mouse" && !event.currentTarget?.closest("[data-picture-regions],[data-thumbnail-preview-scope]")) { cancelClose(); setOpen(true); } }}
         onPointerLeave={closeSoon} onFocus={event => {
           cancelClose();
-          if (!event.currentTarget.closest("[data-cue-slot]") && (!selectImage || !event.currentTarget.closest("[data-picture-regions]") || event.currentTarget.matches(":focus-visible"))) setOpen(true);
+          const target = event.currentTarget;
+          if (target.closest("[data-cue-slot]")) return;
+          if (target.closest("[data-picture-regions]") ? !selectImage || target.matches(":focus-visible") : !target.closest("[data-thumbnail-preview-scope]")) setOpen(true);
         }} onBlur={closeSoon}>
         <img src={imageUrl} alt="" draggable={false} className="h-7 w-7 rounded object-contain" />
         <span className="max-w-[16ch] truncate">{note ? pictureRegionLabel(note, language === "en") : name ?? caption ?? label}</span>

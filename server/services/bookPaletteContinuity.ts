@@ -63,10 +63,23 @@ export async function gradeToBookPalettes(references:BookPalette[], targetBytes:
     return channels.map(c=>ref[c]-p[c]) as RGB;
   })];
   offsets.push(offsets[3]);
+  // A flat wash can occupy two or even three quantiles. Mapping their sub-level
+  // differences to separate reference colours turns compression noise into ink.
+  // Bound each channel's correction to 1.5 levels per input luma level. Consistent
+  // anchors retain the exact old transfer, including the original paper and accent.
+  const stable = offsets.map((offset,i)=>channels.map(c=>{
+    let lower=offset[c], upper=offset[c];
+    for (const [j,other] of offsets.entries()) {
+      const margin=1.5*Math.abs(anchors[i]-anchors[j]);
+      lower=Math.max(lower,other[c]-margin);
+      upper=Math.min(upper,other[c]+margin);
+    }
+    return (lower+upper)/2;
+  }));
   const curves=Array.from({length:256},(_,v)=>{
     let i=1; while(i<4 && anchors[i]<=v)i++;
     const t=(v-anchors[i-1])/Math.max(1,anchors[i]-anchors[i-1]);
-    return channels.map(c=>offsets[i-1][c]+t*(offsets[i][c]-offsets[i-1][c]));
+    return channels.map(c=>stable[i-1][c]+t*(stable[i][c]-stable[i-1][c]));
   });
   const rich=references.flatMap(ref=>ref.accent ? [ref.accent]:[]);
   const accent=source.accent, destination=rich.length ? mean(rich) : undefined;

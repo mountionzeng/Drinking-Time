@@ -6,12 +6,13 @@ import { bookImageUrl } from '@shared/bookImageBlock';
 import { illustrationParagraphs, compositionReferences } from '@shared/bookImageComposition';
 import type { BookModuleImageTask } from '@shared/bookModuleImageTask';
 import { formatComputeQuote } from '@shared/computeMoney';
-import { imageFailureDescription } from '@shared/imageFailureDescription';
+import { compositionFailureMessage } from '@shared/imageFailureDescription';
 import { useBookModuleActions } from './bookModuleActions';
 import { BookImageCompositionChat, type BookImageCompositionHandle } from './BookImageCompositionChat';
 import type { BookImageCompositionSession } from './bookImageCompositionSession';
 import { BookImageCompositionCard, compositionModelDetails, compositionStatus, compositionTargetLabel } from './BookImageCompositionCard';
-import { BookCompositionRetry } from './BookCompositionRetry';
+import { ImageReceiptButton } from './ImageReceiptButton';
+import { compositionReceiptAction } from '@shared/imageReceiptAction';
 
 function ParagraphLink({storyId,chapterId,url}:{storyId:number;chapterId:number;url:string}) {
   const ui=useUiText();
@@ -45,12 +46,16 @@ export function BookImageCompositionHistory({storyId,session,handle,onContinue,o
   const refresh=trpc.bookMedia.refreshComposition.useMutation();
   const [opened,setOpened]=useState<string|null>(null),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
   const [active,setActive]=useState<{key:string;task:BookModuleImageTask|null;proposing:boolean}|null>(null);
-  const [retryId,setRetryId]=useState<string|null>(null);
   const onTaskChange=useCallback((task:BookModuleImageTask|null,proposing:boolean)=>{
     if(session)setActive({key:session.key,task,proposing});
   },[session?.key]);
   const all=history.data??[];
   const records=all.filter(r=>!manuscriptKind || r.manuscriptKind===manuscriptKind || (!r.manuscriptKind && r.chapterId===chapterId)),detail=records.find(task=>task.id===opened);
+  function receiptFor(record:typeof records[number]) {
+    if (record.status === 'succeeded') return;
+    const action = record.receiptAction ?? compositionReceiptAction(record,all.findLast(r=>r.chapterId===record.chapterId && r.moduleId===record.moduleId));
+    return action && <ImageReceiptButton storyId={storyId} action={action} label="换模型重新渲染"/>;
+  }
   const current=active?.key===session?.key?active:null;
   const activeVersion=current?.task && !current.proposing ? records.find(r=>r.id===current.task!.id)?.version ?? all.length+1 : all.length+1;
   const activeShotNumbers=records.find(r=>r.id===current?.task?.id)?.shotNumbers ?? [...records].reverse().find(r=>session && r.chapterId===session.chapterId && r.composition?.sources.length===session.sources.length && r.composition.sources.every(s=>session.sources.some(source=>source.id===s.id)))?.shotNumbers;
@@ -73,17 +78,16 @@ export function BookImageCompositionHistory({storyId,session,handle,onContinue,o
       version={record.version} status={compositionStatus(record)} createdAt={record.createdAt}
       shotNumbers={record.shotNumbers} illustration={record.illustration}
       instruction={record.composition?.instructions.at(-1)??''}
-      summary={imageFailureDescription(record.error) || record.error || (record.status==='succeeded'?ui('图片已生成，原素材和这一版结果均已保留。'):ui('任务已保存，可以打开方案查看进度。'))}
-      onRetry={record.status==='failed' ? ()=>setRetryId(record.id) : undefined}
-      onOpen={()=>setOpened(record.id)} onContinue={()=>void resume(record)} disabled={busy}/>) }
-    {retryId && <BookCompositionRetry key={retryId} storyId={storyId} id={retryId} onClose={()=>setRetryId(null)}/>}
+      summary={compositionFailureMessage(record.error) || (record.status==='succeeded'?ui('图片已生成，原素材和这一版结果均已保留。'):ui('任务已保存，可以打开方案查看进度。'))}
+      receipt={receiptFor(record)}
+      onOpen={()=>setOpened(record.id)} onContinue={()=>void resume(record)} disabled={busy}/>)}
     {history.error && <p role="alert" className="text-xs text-destructive">{ui('暂时无法读取图像记录，请稍后重试。')}</p>}
     {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
     {session && <BookImageCompositionChat key={session.key} session={session} handle={handle} version={activeVersion} shotNumbers={activeShotNumbers} onTaskChange={onTaskChange} onContinue={onContinue}/>}
     <Dialog open={Boolean(detail)} onOpenChange={open=>{if(!open)setOpened(null);}}><DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
       {detail?.composition && <>
         <DialogHeader><DialogTitle>{compositionTargetLabel(detail.shotNumbers,ui,detail.illustration)} · {ui('图像 V{0} · 方案与参数',[detail.version])}</DialogTitle><DialogDescription>{ui(compositionStatus(detail))} · {detail.createdAt?new Date(detail.createdAt).toLocaleString():ui('历史记录')}</DialogDescription></DialogHeader>
-        <p className="text-xs text-muted-foreground">{compositionModelDetails(detail.provider, ui)} · {ui('确认时报价：')}{formatComputeQuote(detail.composition.estimatedCny + (detail.composition.sceneMaxCny ?? detail.composition.scenePreparation?.maxCny ?? 0))}</p>
+        <p className="text-xs text-muted-foreground">{compositionModelDetails(detail.provider, ui, Boolean(detail.composition.retrySourceId))} · {ui('确认时报价：')}{formatComputeQuote(detail.composition.estimatedCny + (detail.composition.sceneMaxCny ?? detail.composition.scenePreparation?.maxCny ?? 0))}</p>
         {detail.composition.sceneFallback && <p className="text-xs">{ui('文字服务限流，本轮已沿用原文和修改要求。')}</p>}
         {detail.composition.textOnlyRetry ? <p className="text-xs">{ui('本轮仅用文字生成，不发送参考图')}</p> :
           <div className="flex flex-wrap gap-2">{compositionReferences(detail.composition.sources).map((url,i)=><img key={url} src={url} alt={ui('参考图 {0}',[i+1])} className="h-20 max-w-36 object-contain"/>)}</div>}
@@ -97,10 +101,11 @@ export function BookImageCompositionHistory({storyId,session,handle,onContinue,o
             else setNotice(ui('请先核对当前图片任务，再选图修改。'));
           }}>{ui('修改图片 #{0}',[candidate.imageId])}</button>}
         </div>)}
-        {detail.error && <p role="alert" className="text-sm text-destructive">{ui(imageFailureDescription(detail.error) ?? detail.error)}</p>}
-        {['succeeded','failed'].includes(detail.status) && <button type="button" disabled={busy} className="rounded-md border px-3 py-2 text-sm" onClick={()=>void resume(detail,true)}>{ui('选择模型生成下一版')}</button>}
+        {detail.error && <p role="alert" className="text-sm text-destructive">{ui(compositionFailureMessage(detail.error) ?? detail.error)}</p>}
+        {detail.status==='succeeded' && <button type="button" disabled={busy} className="rounded-md border px-3 py-2 text-sm" onClick={()=>void resume(detail,true)}>{ui('选择模型生成下一版')}</button>}
+        {detail.status==='failed' && receiptFor(detail)}
         {['accepted','preparing','unknown'].includes(detail.status) && <button type="button" disabled={refresh.isPending} className="text-sm underline" onClick={async()=>{
-          try{await refresh.mutateAsync({storyId,chapterId:detail.chapterId,moduleIds:detail.composition!.sources.map(s=>s.id)});await utils.bookMedia.compositionHistory.invalidate({storyId});}
+          try{await refresh.mutateAsync({storyId,chapterId:detail.chapterId,moduleIds:detail.composition!.sources.map(s=>s.id),taskId:detail.id});await utils.bookMedia.compositionHistory.invalidate({storyId});}
           catch(e){setNotice(e instanceof Error?e.message:'暂未取得进度');}
         }}>{ui('查看进度')}</button>}
         <button type="button" className="rounded-md border px-3 py-2 text-sm disabled:opacity-40" disabled={busy} onClick={()=>void resume(detail)}>{ui('继续讨论')}</button>

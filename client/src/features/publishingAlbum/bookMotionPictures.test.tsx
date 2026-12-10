@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { bookMotionPictures, pictureBeats } from "./bookMotionPictures";
 import { BookFrameCatalog, MotionPictureChip } from "./BookFrameChip";
-import { shotVideoCandidateFrames } from "./bookVideoFrames";
+import { shotVideoCandidateFrames, videoFramesFromBookPicture } from "./bookVideoFrames";
+import { bookImageNextReply } from "./BookImageNextStep";
 import * as spine from "../storyAgent/spine/storySpine";
 import { BookFrameText, BookFrameTextContext, inlineFrameText } from "./BookFrameText";
 import { blockBody, newWritingBlock, writingStyleOf } from "./chapterBlockTree";
@@ -23,6 +24,18 @@ beforeAll(() => { vi.stubGlobal("React", React); });
 afterAll(() => { vi.unstubAllGlobals(); });
 
 describe("运镜中的画面标签", () => {
+  it("图位只展示本拍，编辑仍能取回原段落和原模块", () => {
+    const authored="门被推开了。随后孩子走进院子。最后孩子回头递出书包。";
+    const opening=field("画面描述｜第 1 张："+authored);
+    const next=field("画面描述｜第 2 张：孩子走进院子。");
+    const result=bookMotionPictures([shot,opening,next,motion]).groups.get(shot.id)!;
+    const [first,second]=result.pictures;
+    expect(first).toMatchObject({moduleId:opening.id,editId:opening.id,description:authored,beat:"门被推开了。"});
+    const chip=renderToStaticMarkup(<MotionPictureChip picture={first}/>);
+    expect(chip).toContain("门被推开了。");
+    expect(chip).not.toContain("递出书包");
+    expect(renderToStaticMarkup(<MotionPictureChip picture={second}/>)).toContain("孩子走进院子。");
+  });
   it("有图片的运镜只有一个原位文本编辑区", () => {
     const frames = new Map([[motion.id, view.hosts.get(motion.id)!.map(cue => ({
       ...cue, id: cue.picture.moduleId, chip: <MotionPictureChip picture={cue.picture}/>,
@@ -95,8 +108,25 @@ describe("运镜中的画面标签", () => {
     const adopted = field("![图片](/api/images/old.png)");
     expect(shotVideoCandidateFrames([shot,ridge,adopted,bridge,motion],shot.id,catalog[0])).toBeUndefined();
     const mixed = {...catalog[0],choices:[...catalog[0].choices,
-      {id:4,name:"#4",status:"candidate" as const,url:"/bridge.png",sourceModuleIds:[bridge.id]}]};
+      {id:4,name:"#4",status:"candidate" as const,url:"/api/images/bridge.png",sourceModuleIds:[bridge.id]}]};
     expect(shotVideoCandidateFrames([shot,ridge,adopted,bridge,motion],shot.id,mixed)?.map(p=>p.displayed?.id)).toEqual([1,4]);
+    const plan=[
+      {number:2,moduleId:bridge.id,url:undefined,adopted:false,hasCandidates:true},
+      {number:1,moduleId:ridge.id,url:"/api/images/old.png",adopted:true,hasCandidates:true},
+    ];
+    const revised={...mixed,plan,choices:[...mixed.choices,{id:6,name:"#6",status:"candidate" as const,url:"/edit.png",sourceModuleIds:[bridge.id]}]};
+    expect(videoFramesFromBookPicture(revised,bridge.id,4)).toEqual([1,4]);
+    expect(videoFramesFromBookPicture(revised,bridge.id,6)).toEqual([1,6]);
+    expect(videoFramesFromBookPicture(revised,ridge.id,3)).toEqual([3,6]);
+    expect(()=>videoFramesFromBookPicture({...catalog[0],plan},ridge.id,1)).toThrow("第 2 张");
+    expect(videoFramesFromBookPicture({...revised,plan:[plan[0]]},bridge.id,6)).toBeUndefined();
+    expect(bookImageNextReply("用这张图做视频")).toBe("video");
+    expect(bookImageNextReply("只用这一张做视频")).toBe("single-video");
+    const later = field("画面｜第 3 张：船靠岸。");
+    const draft = {...mixed,choices:[...mixed.choices,
+      {id:5,name:"#5",status:"candidate" as const,url:"/later.png",sourceModuleIds:[later.id]}]};
+    const twoPlaced = [shot,ridge,adopted,bridge,field("![图片](/api/images/bridge.png)"),later,motion];
+    expect(shotVideoCandidateFrames(twoPlaced,shot.id,draft,false,12)?.map(p=>p.displayed?.id)).toEqual([1,4,5]);
     const store = spine.storySpineStore.getState();
     const active = vi.spyOn(spine, "useStorySpine").mockImplementation(select => select({...store, activeStoryId:7}));
     try {

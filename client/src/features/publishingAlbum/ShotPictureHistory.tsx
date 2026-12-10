@@ -20,7 +20,7 @@ export function ShotPictureHistory({storyId,accountId,chapterId,moduleId,picture
     if (previousResult.current === resultVersion) return;
     previousResult.current = resultVersion;
     if (open) void history.refetch();
-    if (resultVersion.includes("succeeded")) void pictures.refetch();
+    if (resultVersion.includes("succeeded") || resultVersion.includes("accepted")) void pictures.refetch();
   },[resultVersion,open,history.refetch,pictures.refetch]);
   const shot=pictures.data?.find(row=>row.chapterId===chapterId && row.moduleId===moduleId);
   const slot = pictureModuleId ? shot?.plan?.find(p=>p.moduleId===pictureModuleId) : undefined;

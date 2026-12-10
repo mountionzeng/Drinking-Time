@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import { readBookShotChapter, shotDirections, shotMediaDirections, type BookShotChapter } from "../../shared/bookShotDocument";
 import { bookPictureSlots } from "../../shared/bookShotActions";
+import { bookProductionChapters } from "../../shared/bookShotFormat";
 import { currentManuscript, readBookWorkflow } from "../../shared/bookWorkflow";
 import { bookImageText, readBookImage } from "../../shared/bookImageBlock";
+import { historicalBookImageFeedback } from "../../shared/bookImageFeedback";
 import { chapterPackageBlockId } from "../../shared/chapterPackage";
 import { realignBlockIds } from "../../shared/chapterStore";
 import { normalizeWritingColumns } from "../../shared/bookWritingStyle";
@@ -29,11 +31,13 @@ const missing = () => new TRPCError({ code: "NOT_FOUND", message: "找不到本�
 const conflict = () => new TRPCError({ code: "CONFLICT", message: "镜头或用图已有更新，请重新查看图片版本。" });
 
 /** Only explicit shot links, page images and owned book receipts establish membership. */
-async function pictureCatalog(scope: Scope) {
+async function pictureCatalog(scope: Scope, workingChapterId?: number) {
   const { storyId, userId } = scope;
   const story = await getStoryById(storyId, userId);
   if (!story) throw missing();
-  const chapters = (await listChapters(storyId, userId, "storyboard")).filter(c => !c.blocks.shotTextOrigin);
+  const storyboard = await listChapters(storyId, userId, "storyboard");
+  const chapters = workingChapterId === undefined ? storyboard.filter(c => !c.blocks.shotTextOrigin) :
+    bookProductionChapters(storyboard, workingChapterId);
   if (!chapters.length) return { rows: [], timeline: undefined, archive:[], workflow:undefined };
   const [material, stored] = await Promise.all([
     getStoryMaterialState(storyId, userId),
@@ -42,15 +46,26 @@ async function pictureCatalog(scope: Scope) {
   if (!material) throw new Error("无法读取本故事素材。");
   const body = jsonRecord(story.body);
   const links = (Array.isArray(body.shots) ? body.shots : []).map(jsonRecord);
-  const tasks = [...moduleImageTasks(body).filter(t => t.status === "succeeded" && !t.composition), ...stored];
+  const tasks = [...moduleImageTasks(body).filter(t => t.candidates?.length && !t.composition), ...stored];
   const archive = (material.warehouseImages ?? []).filter(i => i.availability !== "missing" && i.status !== "rejected");
+  const receipts: StoryboardImageTask[] = Array.isArray(body.storyboardImageTasks) ? body.storyboardImageTasks : [];
+  const imageById = new Map(archive.map(image => [image.id, image]));
+  for (const receipt of receipts) {
+    const target = receipt?.meta?.bookChatPicture;
+    const parentId = receipt?.meta?.parentImageId;
+    if (!target || !receipt.meta?.detached || !parentId || receipt.status !== "succeeded" ||
+        receipt.shotIdentity !== "book-chat:" + receipt.requestId || receipt.result?.status !== "ok") continue;
+    const candidates = (receipt.result.candidates ?? []).filter(candidate =>
+      imageById.get(candidate.imageId)?.parentImageId === parentId);
+    if (candidates.length) tasks.push({...target, candidates});
+  }
   const frames = keyframesByImage(material.keyframeFamilies);
   const layout = new Map(buildTimelineLayout(material.timeline.items).map(row => [row.item.stableShotId, row]));
   const baselines = jsonRecord(body.bookShotSourceHashes);
   const rows = chapters.flatMap(chapter => {
     const document = readBookShotChapter(chapter);
     const rows = (chapter.blocks.writingStyle ?? []).map((row, index) => ({ ...row, text: document.texts[index] ?? "" }));
-    return document.shots.map(shot => {
+    return document.shots.map((shot, index) => {
     const linked = links.filter(row => jsonRecord(row.publishingVideo).draftShotId === shot.id);
     const link = linked.length === 1 ? linked[0] : undefined;
     const stableId = link && (link.stableShotId ?? link.shotIdentity ?? link.shotKey);
@@ -99,10 +114,18 @@ async function pictureCatalog(scope: Scope) {
     const edit = edition?.takeId === take?.id ? edition : undefined;
     const cut = jsonRecord(jsonRecord(take?.parameterSnapshot).bookCut);
     const offsetSec = cut.chapterId===chapter.id && cut.moduleId===shot.moduleId && typeof cut.offsetSec==="number" ? cut.offsetSec : undefined;
+    const pacingSegments = edit?.takeId === take?.id && videoRow?.item.visualClipsReplacePrimary
+      ? (videoRow.item.visualClips ?? []).filter(clip => clip.takeId === take?.id).map(clip => ({
+          sourceStartSec: clip.sourceStartSec,
+          sourceEndSec: clip.sourceEndSec,
+          playbackRate: clip.effects?.playbackRate ?? 1,
+        }))
+      : undefined;
     const confirmedVideo = take?.videoUrl ? { takeId: take.id, url: take.videoUrl, poster: currentUrl,
       ...(offsetSec ? {offsetSec} : {}),
       startSec: edit?.sourceStartSec ?? range?.startSec ?? 0,
       endSec: edit?.sourceEndSec ?? range?.endSec ?? take.durationSec,
+      ...(pacingSegments?.length ? { pacingSegments } : {}),
       playbackRate: edit?.effects.playbackRate ?? 1, muted: edit?.effects.muted ?? false } : undefined;
     const appliedOffsets = jsonRecord(jsonRecord(video && baselines[video.stableShotId]).pictureOffsets);
     const seconds = readProductionSeconds(shot.notes.split("\n"));
@@ -117,16 +140,21 @@ async function pictureCatalog(scope: Scope) {
           : videoRow && appliedOffsets[image.moduleId] === image.atFrame ? undefined : image.atFrame,
       };
     });
+    const directions = shotMediaDirections(shotDirections(shot.notes), "");
     return { chapterId: chapter.id, moduleId: shot.moduleId, videoShotId: video?.stableShotId, title: shot.title,
+      ...(workingChapterId && chapter.blocks.shotTextOrigin?.shotNo ? {sourceShotNo:chapter.blocks.shotTextOrigin.shotNo+index} : {}),
       revision: chapter.version, timelineVersion: video ? material.timeline.version : undefined, durationFrames, placements,
-      picture: shotMediaDirections(shotDirections(shot.notes), "").picture, pageUrl: pages[0], currentUrl,
+      picture: directions.picture, ...(directions.video ? {videoDirection:directions.video}:{}), pageUrl: pages[0], currentUrl,
       hasVideo: Boolean(video?.currentVideo), choices, ...(plan.length ? { plan } : {}), ...(confirmedVideo ? { confirmedVideo } : {}) };
     });
   });
   // A book-chat edit stays unassigned in the warehouse. Its completed receipt
   // and the stored image parent must agree before it can be shown beside a base.
-  const receipts: StoryboardImageTask[] = Array.isArray(body.storyboardImageTasks) ? body.storyboardImageTasks : [];
   const parents = new Map<number, number>();
+  for (const image of archive) {
+    if (image.parentImageId && image.generationType === "inpaint" && image.rawShotNo == null &&
+        image.prompt && historicalBookImageFeedback(image.prompt)) parents.set(image.id, image.parentImageId);
+  }
   for (const task of receipts) {
     if (task?.status !== "succeeded" || task.shotIdentity !== "book-chat:" + task.requestId ||
         !task.meta?.detached || !task.meta.parentImageId || task.result?.status !== "ok") continue;
@@ -144,7 +172,9 @@ async function pictureCatalog(scope: Scope) {
       if (locations.has(image.id) || image.parentImageId !== parent || parent >= image.id) continue;
       const location = locations.get(parent);
       if (!location) continue;
-      const choice = { ...location.choice, id: image.id, url: image.imageUrl, name: "#" + image.id, status: "candidate" as const };
+      const parentSlots = location.row.plan?.filter(slot => slot.url === location.choice.url) ?? [];
+      const sourceModuleIds = parentSlots.length ? parentSlots.map(slot=>slot.moduleId) : location.choice.sourceModuleIds;
+      const choice = { id: image.id, url: image.imageUrl, name: "#" + image.id, status: "candidate" as const, sourceModuleIds };
       location.row.choices.push(choice);
       locations.set(image.id, {row: location.row, choice});
     }
@@ -152,8 +182,8 @@ async function pictureCatalog(scope: Scope) {
   return { rows, timeline: material.timeline, archive, workflow:body.bookWorkflow };
 }
 
-export async function bookShotPictures(scope: Scope) {
-  return (await pictureCatalog(scope)).rows;
+export async function bookShotPictures(scope: Scope, workingChapterId?: number) {
+  return (await pictureCatalog(scope, workingChapterId)).rows;
 }
 
 export async function validateBookPlacementDraft(scope: Scope, chapter: BookShotChapter, previous?: BookShotChapter) {
@@ -188,19 +218,20 @@ export async function validateBookPlacementDraft(scope: Scope, chapter: BookShot
 }
 
 type PlacementAction = { kind:"remove"; blockId:string } | {kind:"time"; blockId:string; atFrame:number | null} | {kind:"append"; imageId:number} | {kind:"replace"; blockId:string; imageId:number}
-  | {kind:"assign"; imageId:number; shotNo:number; number:number; pictureModuleId:string; versionId?:string; keepFraming?:true};
+  | {kind:"assign"; imageId:number; shotNo:number; number:number; pictureModuleId:string; versionId?:string; workingChapterId?:number; keepFraming?:true};
 export async function editBookShotPlacement(input: Scope & {chapterId:number; moduleId:string; expectedVersion:number; editorName:string; action:PlacementAction}) {
   const {action} = input;
   const chapter = await getChapter(input.chapterId,input.userId);
   if (!chapter || chapter.storyId !== input.storyId || chapter.blocks.manuscriptArchived) throw missing();
   if (chapter.version !== input.expectedVersion) throw conflict();
-  const {rows,archive,workflow} = await pictureCatalog(input);
-  const shot = rows.find(r => r.chapterId === input.chapterId && r.moduleId === input.moduleId);
+  const {rows,archive,workflow} = await pictureCatalog(input, action.kind === "assign" ? action.workingChapterId : undefined);
+  const shotIndex = rows.findIndex(r => r.chapterId === input.chapterId && r.moduleId === input.moduleId);
+  const shot = rows[shotIndex];
   if (!shot || shot.revision !== input.expectedVersion) throw conflict();
   const doc = readBookShotChapter(chapter);
   const style = [...chapter.blocks.writingStyle!], texts = [...doc.texts];
   if (action.kind === "assign") {
-    if (rows[action.shotNo-1]!==shot) throw conflict();
+    if ((shot.sourceShotNo ?? shotIndex + 1) !== action.shotNo) throw conflict();
     const modules=style.map((row,i)=>({...row,text:texts[i]}));
     const slots=bookPictureSlots(modules,shot.moduleId).filter(p=>p.number===action.number);
     const slot=slots[0];

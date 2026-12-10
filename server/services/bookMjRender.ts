@@ -11,6 +11,9 @@ type BookMjOptions = LegnextOptions & { reviewedSourceImage?: string };
 export function bookMjOptions(
   style: {
     styleRef?: string;
+    supportSketchUrl?: string;
+    imageWeight?: number;
+    frameParameters?: import("../../shared/bookFrameParameters").BookFrameParameters;
     characterRef?: string;
     sourceImage?: { input: string };
     related: { kind: string; url: string }[];
@@ -19,7 +22,12 @@ export function bookMjOptions(
   inlinePoll: boolean
 ): BookMjOptions {
   if (style?.sourceImage) return { aspectRatio, inlinePoll, reviewedSourceImage: style.sourceImage.input };
-  const [sceneReference, ...context] = (style?.related ?? []).filter(ref => ref.kind === "content");
+  const related = style?.related ?? [];
+  const contents = related.filter(ref => ref.kind === "content");
+  const materials = related.filter(ref => ref.kind === "material");
+  const sceneInputs = contents.length ? contents : materials;
+  const [sceneReference, ...context] = style?.supportSketchUrl
+    ? [{ url:style.supportSketchUrl }, ...sceneInputs] : sceneInputs;
   const styles = (style?.related ?? [])
     .filter(ref => ref.kind === "style")
     .map(ref => ref.url);
@@ -27,6 +35,11 @@ export function bookMjOptions(
     aspectRatio,
     inlinePoll,
     ...(sceneReference ? { referenceImageUrl: sceneReference.url } : {}),
+    ...(!contents.length && materials.length ? { imageWeight: 0.25 } : {}),
+    ...(sceneReference && style?.imageWeight!==undefined ? {imageWeight:style.imageWeight} : {}),
+    ...(sceneReference && style?.frameParameters?.imageWeight !== undefined ? {imageWeight:style.frameParameters.imageWeight} : {}),
+    ...(style?.characterRef && style.frameParameters?.characterWeight !== undefined ? {characterWeight:style.frameParameters.characterWeight} : {}),
+    ...((styles.length || style?.styleRef) && style?.frameParameters?.styleWeight !== undefined ? {styleWeight:style.frameParameters.styleWeight} : {}),
     ...(context.length ? { referenceContextImageUrls: context.map(ref => ref.url) } : {}),
     ...(styles.length ? { additionalStyleRefs: styles } : {}),
     ...(style?.styleRef ? { styleRef: style.styleRef } : {}),

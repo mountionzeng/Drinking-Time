@@ -6,8 +6,9 @@ import type { Task } from './storyboardImageTask';
 import { jsonRecord } from '../repositories/storyValues';
 import { adjustedImageEditPlanId } from '../../shared/chatImageEditPlan';
 import { checkReviewedImageBalance } from './providerImageBalance';
+import { listUserBillingStatementSources } from '../repositories/computeLedger';
 import { randomUUID } from 'node:crypto';
-import { estimateStoryboardMaskedEditCost } from '../../shared/imageRenderCost';
+import { estimateStoryboardImageCost, estimateStoryboardMaskedEditCost } from '../../shared/imageRenderCost';
 vi.mock('./providerImageBalance', () => ({ checkReviewedImageBalance: vi.fn(async () => 'sufficient') }));
 const provider = vi.hoisted(() => ({ editImage: vi.fn(), resume302GptImageTask: vi.fn(), toPublicImageUrl: vi.fn(async (url: string) => url) }));
 vi.mock('./imageGen', async actual => ({ ...await actual<typeof import('./imageGen')>(), ...provider }));
@@ -78,14 +79,79 @@ it("book chat sends both owned originals for each output, honors the composition
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it("remembers the source slot and withdraws its prop without another purchase or image", async () => {
+  const {story, images, c} = await fixture();
+  const { insertChapter } = await import("../repositories/chapters");
+  const text = "画面｜第2张：桌上放着茶杯。";
+  const chapter = await insertChapter({storyId:story.id,userId:123,content:{title:"美术馆",layout:null,blocks:{
+    body:["开馆","画面｜第1张：树影落在窗台。",text,"画面｜第3张：手里捧着茶杯。"].join("\n"),
+    writingStyle:["shot","one","two","third"].map((id,i)=>({id,format:i?"text" as const:"shot" as const,parentId:i?"shot":null,lineCount:1,collapsed:false})),
+    manuscriptKind:"storyboard",blockIds:[],containsAiText:false,settings:null,coverKey:null,bodyTextureKey:null,images:{},illustrations:[]}}});
+  await updateStory(story.id,123,{body:{...jsonRecord((await getStoryById(story.id,123))?.body),bookModuleImageTasks:[{chapterId:chapter.id,moduleId:"third",status:"succeeded",
+    candidates:[{imageId:images[0].id,imageUrl:images[0].imageUrl}]}]}});
+  const slot = {storyId:story.id,chapterId:chapter.id,moduleId:"two"};
+  const request = {storyId:story.id, bookChatImageIds:[images[0].id], bookChatPicture:{chapterId:chapter.id,moduleId:"third"},
+    shotImageRequestId:randomUUID(), explicitInstruction:"本镜出现茶杯的其他图也沿用。",
+    costConfirmation:{accepted:true as const,estimatedCny:estimateStoryboardMaskedEditCost().estimatedCny}};
+  provider.editImage.mockImplementationOnce(async (_url, _prompt, opts) => {
+    await opts.onProviderTaskAccepted("cup-edit");
+    return {status:"error",providerTaskId:"cup-edit",errorCode:"timeout_pending"};
+  });
+  await c.generateForMobile(request);
+  provider.resume302GptImageTask.mockResolvedValueOnce({status:"ok",imageUrl:"/museum-cup.png",imageKey:"cup-edit"});
+  const recovered = await c.recoverStoryboardImage({storyId:story.id,requestId:request.shotImageRequestId});
+  if (recovered.status !== "ok") throw new Error("missing test candidate");
+  const stop = {storyId:story.id, imageId:recovered.imageId, instruction:"本镜其他图不再沿用这张图的道具。"};
+  const quoted = await c.bookModuleVisualBasis(slot);
+  expect(quoted?.shotPropImageId).toBe(recovered.imageId);
+  const preview = () => c.bookPicturePrompt({...slot,description:"桌上放着茶杯。"});
+  expect((await preview()).prompt).toContain(request.explicitInstruction.slice(0,-1));
+  const read = async () => jsonRecord((await getStoryById(story.id,123))?.body);
+  const before = await read();
+  const task = (before.storyboardImageTasks as Task[])[0];
+  expect(task.meta?.bookChatPicture).toEqual(request.bookChatPicture);
+  const assets = await getStoryGeneratedImages(story.id,123);
+  const statement = () => listUserBillingStatementSources({userId:123,limit:20,cursor:null});
+  const previousCharges = await statement();
+  vi.clearAllMocks();
+  await expect(caller(124).stopBookPropReference(stop)).rejects.toThrow();
+  await expect(c.stopBookPropReference({...stop,storyId:(await fixture()).story.id})).rejects.toThrow();
+  await expect(c.stopBookPropReference({...stop,instruction:"不再沿用花瓶。"})).rejects.toThrow();
+  expect(await read()).toEqual(before);
+  await Promise.all([c.stopBookPropReference(stop), c.stopBookPropReference(stop)]);
+  const saved = await read();
+  expect(saved.storyboardImageTasks).toEqual([{...task,bookPropStops:[{instruction:stop.instruction,at:expect.any(Number),userId:123}]}]);
+  await c.stopBookPropReference(stop);
+  expect(await read()).toEqual(saved);
+  expect((await c.bookModuleVisualBasis(slot))?.shotPropImageId).toBeUndefined();
+  expect((await preview()).prompt).not.toContain(request.explicitInstruction.slice(0,-1));
+  const stale = await c.generateForMobile({storyId:story.id,mode:"final",imageProvider:"midjourney",prompt:text,autoSelect:false,
+    moduleTarget:{chapterId:chapter.id,moduleId:"two",requestId:randomUUID(),expectedText:text,basisHash:quoted!.fingerprint,
+      relatedImageIds:[recovered.imageId],shotPicture:true,naturalFrame:true},
+    costConfirmation:{accepted:true,estimatedCny:estimateStoryboardImageCost().estimatedCny}});
+  expect(stale).toMatchObject({status:"error",error:expect.stringContaining("重新打开")});
+  expect(await getStoryGeneratedImages(story.id,123)).toEqual(assets);
+  expect(await statement()).toEqual(previousCharges);
+  expect(provider.editImage).not.toHaveBeenCalled();
+  expect(provider.resume302GptImageTask).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it("sends only the scene, original face photo and approved wardrobe while retaining the corrected slot's parent", async () => {
   const {story,images,c} = await fixture(3);
   const [original,scene,face,look] = images;
+  const {insertChapter}=await import("../repositories/chapters");
+  const chapter=await insertChapter({storyId:story.id,userId:123,content:{title:"画室",layout:null,blocks:{
+    body:"进门\n画面｜第1张：窗前肖像。",writingStyle:[{id:"shot",format:"shot",parentId:null,lineCount:1,collapsed:false},
+      {id:"slot",format:"text",parentId:"shot",lineCount:1,collapsed:false}],manuscriptKind:"storyboard",
+    blockIds:[],containsAiText:false,settings:null,coverKey:null,bodyTextureKey:null,images:{},illustrations:[]}}});
   const request = {storyId:story.id,bookChatImageIds:[scene.id,face.id,look.id],bookPortraitParentId:original.id,
-    bookChatPicture:{chapterId:21,moduleId:"slot"},shotImageRequestId:randomUUID(),explicitInstruction:"按本人原照校正侧脸。",
+    bookChatPicture:{chapterId:chapter.id,moduleId:"slot"},shotImageRequestId:randomUUID(),explicitInstruction:"按本人原照校正侧脸。",
     prompt:"保留错误侧脸",costConfirmation:{accepted:true as const,estimatedCny:estimateStoryboardMaskedEditCost().estimatedCny}};
   const other = await fixture();
   await expect(c.generateForMobile({...request,bookPortraitParentId:other.images[0].id})).rejects.toThrow("当前故事");
+  await expect(c.generateForMobile({...request,bookChatPicture:{chapterId:chapter.id,moduleId:"removed"}})).rejects.toThrow("图位");
+  expect(provider.editImage).not.toHaveBeenCalled();
   provider.editImage.mockImplementationOnce(async (_url,_prompt,options) => {
     await options.onProviderTaskAccepted("portrait-fix");
     return {status:"error",providerTaskId:"portrait-fix",errorCode:"timeout_pending"};

@@ -1,5 +1,12 @@
 import React from "react";
-import { PAUSED_FRAME_SHORTCUT_EVENT, type FrameReferenceEvent } from "@/features/creationEditor/frameNavigation";
+import {
+  PAUSED_FRAME_SHORTCUT_EVENT,
+  frameReferenceSeekDetail,
+  pausedSnapshotSeekDetail,
+  rememberFrameSeekDetail,
+  seekChatReference,
+  type FrameReferenceEvent,
+} from "@/features/creationEditor/frameNavigation";
 import { useEffect, useRef, useState } from "react";
 import { ImageIcon, X } from "lucide-react";
 import { trpc } from "@/lib/trpc";
@@ -64,6 +71,7 @@ export function pausedDraftIsCurrent(draft: Draft, storyId: number) {
 export function usePausedFrameChat(input: {
   storyId: number | null;
   enabled: boolean;
+  allowWarehouseFrame?: boolean;
   text: string;
   selectedImageId?: number | null;
   selectedImageUrl?: string;
@@ -71,10 +79,12 @@ export function usePausedFrameChat(input: {
   reviewFrame?: (frame: ChatFrameReference, text: string, options?: FrameReviewTurnOptions) => Promise<{ reply: string; frameReview?: FrameRegionReview } | null>;
   focusComposer?: () => void;
   onFrameReady?: (frame: ChatFrameReference) => void;
+  onInsertFrameChip?: (frame: ChatFrameReference, snapshot: PausedFrameSnapshot | null) => boolean;
 }) {
   const { language } = useUiLanguage();
   const en = language === "en";
   const live = useStorySpine(s => s.pausedPreviewFrame);
+  const unavailable = useStorySpine(s => s.pausedFrameUnavailable);
   const epoch = useStorySpine(s => s.storyScopeEpoch);
   const capture = trpc.creationAgent.chatFrameReferences.useMutation();
   const renderPalette = trpc.storyAgent.framePaletteRender.useMutation();
@@ -116,7 +126,7 @@ export function usePausedFrameChat(input: {
     else reset();
   };
   const relevant =
-    input.enabled &&
+    (input.enabled || (input.allowWarehouseFrame && pinned?.warehouseFrame)) &&
     (!input.selectedImageId || pinned?.manual) &&
     (usesPausedFrame(input.text) || Boolean(pinned?.manual));
   const extract = async (d: Draft, text: string) => {
@@ -146,8 +156,53 @@ export function usePausedFrameChat(input: {
     if (!pausedDraftIsCurrent(d, input.storyId)) return null;
     return frame;
   };
-  /** Enter with an empty box pins the playhead frame as a referenced card. */
+  /** Enter with an empty box or clicking "点击引用" pins the playhead frame (or inserts an inline chip when supported). */
   const pinLive = () => {
+    if (input.onInsertFrameChip) {
+      if (!input.enabled || !live || live.storyId !== input.storyId || busy.current) return false;
+      const d: Draft = { ...freezePausedFrame(), manual: true };
+      if (!d.snapshot) return false;
+      if (submitting.current) submitting.current.suppressed = true;
+      busy.current = true;
+      input.focusComposer?.();
+      setNotice(en ? "Attaching this frame…" : "正在引用这一帧…");
+      void extract(d, "引用这一帧 / Reference this frame")
+        .then(frame => {
+          if (!frame || !pausedDraftIsCurrent(d, input.storyId!)) return;
+          const baseSeek = frameReferenceSeekDetail(frame);
+          const displayAtMs =
+            typeof d.snapshot?.displaySeconds === "number" && Number.isFinite(d.snapshot.displaySeconds)
+              ? Math.round(d.snapshot.displaySeconds * 1000)
+              : undefined;
+          rememberFrameSeekDetail(frame.imageId, {
+            ...(baseSeek ?? pausedSnapshotSeekDetail(d.snapshot!)),
+            ...(displayAtMs != null ? { atMs: displayAtMs } : {}),
+            imageId: frame.imageId,
+          });
+          if (input.onInsertFrameChip?.(frame, d.snapshot)) {
+            if (draft.current === d) draft.current = null;
+            setPinned(null);
+            setPreview(null);
+            setExpanded(false);
+            setNotice("");
+            return;
+          }
+          draft.current = d;
+          setPinned(d);
+          setPreview(frame);
+          setExpanded(true);
+          setNotice(en ? "This frame is attached. Tell me what to change." : "已引用这一帧，直接说想怎么改。");
+        })
+        .catch(error => {
+          if (pausedDraftIsCurrent(d, input.storyId!)) {
+            setNotice(error instanceof Error ? error.message : "Frame unavailable");
+          }
+        })
+        .finally(() => {
+          busy.current = false;
+        });
+      return true;
+    }
     if (!input.enabled || pinned || !live || live.storyId !== input.storyId) return false;
     const d: Draft = { ...freezePausedFrame(), manual: true };
     if (!d.snapshot) return false;
@@ -159,7 +214,12 @@ export function usePausedFrameChat(input: {
     input.focusComposer?.();
     setNotice(en ? "This frame is attached. Tell me what to change." : "已引用这一帧，直接说想怎么改。");
     void extract(d, "引用这一帧 / Reference this frame")
-      .then(frame => { if (draft.current === d) setPreview(frame); })
+      .then(frame => {
+        if (frame) {
+          rememberFrameSeekDetail(frame.imageId, frameReferenceSeekDetail(frame) ?? pausedSnapshotSeekDetail(d.snapshot!));
+        }
+        if (draft.current === d) setPreview(frame);
+      })
       .catch(error => { if (draft.current === d) setNotice(error instanceof Error ? error.message : "Frame unavailable"); });
     return true;
   };
@@ -215,13 +275,15 @@ export function usePausedFrameChat(input: {
     const size=`${quote.dimensions.width}×${quote.dimensions.height}`;
     const cost=formatComputeQuote(quote.estimatedCny).replace(/算力$/,en?"compute units":"算力");
     const reader=`${quote.readingProviderLabel} / ${quote.readingModel}`;
-    record(d,en?`Base #${targetImageId} · color reference #${referenceImageId} · ${size}. ${quote.model} (${reader}), one candidate, including analysis: at most ${cost}. Base composition stays; no timeline replacement. Reply “confirm” or “cancel”.`
-      :`底图 #${targetImageId} · 仅配色参考 #${referenceImageId} · 锁定 ${size}。${quote.model}（${reader}），一张候选，含读图最多 ${cost}。保留底图构图，不替换剪辑线。回复“确认”或“取消”。`,"assistant",frame);
+    const quoted=(quote.renderContext??[]).filter(Boolean);
+    const basis=quoted.length?(en?`\nRender basis: ${quoted.join(" · ")}`:`\n渲染依据：${quoted.join(" · ")}`):"";
+    record(d,en?`Base #${targetImageId} · color reference #${referenceImageId} · ${size}. ${quote.model} (${reader}), one candidate, including analysis: at most ${cost}. Base composition stays; no timeline replacement. Reply “confirm” or “cancel”.${basis}`
+      :`底图 #${targetImageId} · 仅配色参考 #${referenceImageId} · 锁定 ${size}。${quote.model}（${reader}），一张候选，含读图最多 ${cost}。保留底图构图，不替换剪辑线。回复“确认”或“取消”。${basis}`,"assistant",frame);
     return "handled" as const;
   };
   const handle = async (text: string) => {
     const pending=palettePending.current;
-    if (input.enabled && pending && pausedDraftIsCurrent(pending.d,pending.storyId) && /^(确认|确认生成|取消|confirm|cancel)[。.!！]?$/i.test(text.trim())) {
+    if (pending && (input.enabled || input.allowWarehouseFrame && pending.d.warehouseFrame) && pausedDraftIsCurrent(pending.d,pending.storyId) && /^(确认|确认生成|取消|confirm|cancel)[。.!！]?$/i.test(text.trim())) {
       palettePending.current=null;
       record(pending.d,text,"user",pending.frame);
       if (/^(取消|cancel)/i.test(text.trim())) record(pending.d,en?"Cancelled; no model was called.":"已取消，未调用模型。","assistant",pending.frame);
@@ -239,7 +301,7 @@ export function usePausedFrameChat(input: {
       finally {busy.current=false;}
     }
     if (
-      !input.enabled ||
+      !(input.enabled || input.allowWarehouseFrame && draft.current?.warehouseFrame) ||
       (!draft.current?.manual && (input.selectedImageId || hasExplicitFrameTarget(text))) ||
       (!usesPausedFrame(text) && !draft.current?.manual)
     )
@@ -329,7 +391,7 @@ export function usePausedFrameChat(input: {
         event as CustomEvent<FrameReferenceEvent>
       ).detail;
       if (
-        !input.enabled ||
+        !(input.enabled || input.allowWarehouseFrame && (detail?.kind === "warehouse" || detail?.kind === "clear")) ||
         !detail ||
         (detail.kind === "clear" ? detail.storyId : detail.kind === "warehouse" ? detail.source.storyId : detail.snapshot.storyId) !==
           input.storyId
@@ -371,7 +433,11 @@ export function usePausedFrameChat(input: {
             spine.setActiveSelection(shotConversationSelection(frame.storyId, frame));
           }
           setPreview(frame);
-          if (frame) input.onFrameReady?.(frame);
+          if (frame) {
+            const seek = frameReferenceSeekDetail(frame);
+            if (seek) rememberFrameSeekDetail(frame.imageId, seek);
+            input.onFrameReady?.(frame);
+          }
           setNotice(
             frame
               ? en
@@ -398,9 +464,11 @@ export function usePausedFrameChat(input: {
     window.addEventListener(PAUSED_FRAME_SHORTCUT_EVENT, shortcut);
     return () =>
       window.removeEventListener(PAUSED_FRAME_SHORTCUT_EVENT, shortcut);
-  }, [input.enabled, input.storyId, input.text, input.selectedImageId, input.focusComposer, en]);
+  }, [input.enabled, input.allowWarehouseFrame, input.storyId, input.text, input.selectedImageId, input.focusComposer, en]);
   const contextFrame = pinned?.warehouseFrame ? null : pinned?.snapshot ?? live;
-  const contextTime = contextFrame ? (contextFrame.timelineFrame / TIMELINE_FPS).toFixed(2) : undefined;
+  const contextTime = contextFrame
+    ? (contextFrame.displaySeconds ?? contextFrame.timelineFrame / TIMELINE_FPS).toFixed(2)
+    : undefined;
   const contextLabel = pinned?.warehouseFrame && !pinned.suppressed
     ? (en ? `Attached source · Take ${pinned.warehouseFrame.takeId} · ${pinned.warehouseFrame.sourceTimeSec.toFixed(2)}s` : `已引用源视频 · Take ${pinned.warehouseFrame.takeId} · ${pinned.warehouseFrame.sourceTimeSec.toFixed(2)}s`)
     : input.enabled &&
@@ -414,7 +482,36 @@ export function usePausedFrameChat(input: {
     : contextLabel
     ? en ? `Describe changes to the frame at timeline ${contextTime}s…` : `说说全片 ${contextTime}s 这一帧想怎么改…`
     : undefined;
-  const panel = input.enabled ? (
+  // 暂停即出现：不依赖输入文字、不受选中图片/镜头门控影响；支持插入多枚帧图标时持续可点。
+  const livePanel =
+    (input.onInsertFrameChip ? true : !pinned) && input.enabled && live?.storyId === input.storyId ? (
+      <div
+        className="relative z-[2] text-[10px] text-muted-foreground"
+        aria-live="polite"
+      >
+        <button
+          type="button"
+          data-testid="live-playhead-frame-reference"
+          onClick={() => pinLive()}
+          title={en ? "Reference the frame at the playhead" : "引用播放头这一帧"}
+          aria-label={en ? "Reference this frame" : "引用这一帧"}
+          className="inline-flex h-6 items-center gap-1 hover:text-foreground"
+        >
+          <ImageIcon className="h-3.5 w-3.5" />
+          {en
+            ? `Playhead · ${(live.displaySeconds ?? live.timelineFrame / TIMELINE_FPS).toFixed(2)}s · click to reference`
+            : `播放头 · 全片 ${(live.displaySeconds ?? live.timelineFrame / TIMELINE_FPS).toFixed(2)}s · 点击引用`}
+        </button>
+      </div>
+    ) : !pinned && input.enabled && !live && unavailable ? (
+      <div className="relative z-[2] text-[10px] text-muted-foreground" aria-live="polite">
+        <span className="inline-flex h-6 items-center gap-1 opacity-70">
+          <ImageIcon className="h-3.5 w-3.5" />
+          {en ? "This frame cannot be mapped to the current cut" : unavailable}
+        </span>
+      </div>
+    ) : null;
+  const panel = input.enabled || input.allowWarehouseFrame && pinned?.warehouseFrame ? (
     <div className="relative z-[2] text-[10px] text-muted-foreground" aria-live="polite">
       {input.selectedImageId && input.selectedImageUrl && (
         <ChatImageReferenceChip key={`${input.selectedImageId}:${input.selectedImageUrl}`}
@@ -425,9 +522,15 @@ export function usePausedFrameChat(input: {
           <span className="inline-flex items-center gap-1">
             <button
               type="button"
-              onClick={() => void open()}
+              data-testid="pinned-frame-reference-trigger"
+              onClick={() => {
+                if (!pinned.warehouseFrame && pinned.snapshot) {
+                  seekChatReference(pausedSnapshotSeekDetail(pinned.snapshot));
+                }
+                void open();
+              }}
               title={
-                en ? "Preview referenced frame" : "查看引用帧 / Preview frame"
+                en ? "Preview & jump to referenced frame" : "查看并跳转到引用帧 / Preview & jump"
               }
               aria-label={
                 en ? "Preview referenced frame" : "查看引用帧 / Preview frame"
@@ -435,7 +538,7 @@ export function usePausedFrameChat(input: {
               className="inline-flex h-6 items-center gap-1"
             >
               <ImageIcon className="h-3.5 w-3.5" />
-              {pinned.warehouseFrame ? `${en ? "Source" : "源视频"} ${pinned.warehouseFrame.sourceTimeSec.toFixed(2)}` : (pinned.snapshot!.timelineFrame / TIMELINE_FPS).toFixed(2)}s
+              {pinned.warehouseFrame ? `${en ? "Source" : "源视频"} ${pinned.warehouseFrame.sourceTimeSec.toFixed(2)}` : (pinned.snapshot!.displaySeconds ?? pinned.snapshot!.timelineFrame / TIMELINE_FPS).toFixed(2)}s
             </button>
             <button
               type="button"
@@ -444,6 +547,10 @@ export function usePausedFrameChat(input: {
               }
               onClick={() => {
                 if (submitting.current) submitting.current.suppressed = true;
+                if (!input.text) {
+                  reset();
+                  return;
+                }
                 const d = { ...pinned, suppressed: true };
                 draft.current = d;
                 setPinned(d);
@@ -461,5 +568,5 @@ export function usePausedFrameChat(input: {
       {notice && <p>{notice}</p>}
     </div>
   ) : null;
-  return { begin, change, handle, pinLive, panel, placeholder, contextLabel, hasManualFrame: Boolean(pinned?.manual && !pinned.suppressed) };
+  return { begin, change, handle, pinLive, livePanel, panel, placeholder, contextLabel, hasManualFrame: Boolean(pinned?.manual && !pinned.suppressed) };
 }

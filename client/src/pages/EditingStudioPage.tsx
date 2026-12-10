@@ -7,8 +7,7 @@ import { hasPendingStudioDraft } from "@/features/storyAgent/studioDraftState";
 import { useDesktopWritingSession } from "@/features/writingCompanion/desktopWritingSession";
 import { startsCreativeConversation } from "@shared/creativeConversation";
 import type { WorkFormat } from "@shared/workFormatIntent";
-import type { BookSourceCell, BookSourceFocus } from "@/features/bookVideo/bookSourceField";
-import { readBookShotChapter } from "@shared/bookShotDocument";
+import { resolveBookSourceFocus, type BookSourceCell, type BookSourceFocus } from "@/features/bookVideo/bookSourceField";
 import { defaultManuscriptChapter } from "@/features/publishingAlbum/workingManuscripts";
 import { prepareMountedBook } from "@/features/bookVideo/bookPreparation";
 import { openReading, selectedBookVersion, selectedReading, selectedVideoVersion } from "@/features/publishingDraft/readingTrialSelection";
@@ -88,6 +87,7 @@ import { BookVideoWorkspace, BookVideoWorkspaceProvider, openVideoStoryboardEven
 import EditingNleWorkspace from "@/features/creationEditor/views/EditingNleWorkspace";
 import MaterialWarehousePanel from "@/features/creationEditor/views/MaterialWarehousePanel";
 import { ThumbnailPreviewScope } from "@/components/ui/thumbnail-preview";
+import {filmShotFocusEvent,visibleFilmShot,type FilmShotFocus} from "@/features/publishingAlbum/bookFilmFocus";
 import { useBookWarehouse } from "@/features/creationEditor/bookWarehouse";
 import PromptTablePanel from "@/features/creationEditor/views/PromptTablePanel";
 import {
@@ -184,7 +184,8 @@ function StudioWarehouse({ storyId, accountId, workspace, hasBookStoryboard, ...
   hasBookStoryboard: boolean;
 }) {
   const videoStoryboard = useSharedVideoStoryboard(hasBookStoryboard);
-  const bookWarehouse = useBookWarehouse(storyId, workspace === "publishing" || videoStoryboard ? accountId : undefined, videoStoryboard);
+  const filmBook=Boolean(props.focus?.bookShot);
+  const bookWarehouse = useBookWarehouse(storyId, workspace === "publishing" || videoStoryboard || filmBook ? accountId : undefined, videoStoryboard || filmBook);
   return <MaterialWarehousePanel {...props}
     key={`${storyId}:${bookWarehouse?.edition ?? (workspace === "editing" ? "video" : "default")}`}
     bookWarehouse={bookWarehouse}
@@ -228,17 +229,37 @@ function EditingStudioBody({
     setConfirmedIntent,
   } = useStoryAgentActions();
   const [chatCollapsed, setChatCollapsed] = useState(false);
-  type WarehouseFocus = { storyId: number; groupId: string | null; takeId?: number; tab?: "images" | "videos" | "music"; bookPicture?:WarehouseRenderJob["bookPicture"] };
+  type WarehouseFocus = { storyId: number; bookShot?:FilmShotFocus; groupId: string | null; takeId?: number; tab?: "images" | "videos" | "music"; bookPicture?:WarehouseRenderJob["bookPicture"] };
   const [previewFocus, setPreviewFocus] = useState<WarehouseFocus>();
   const [requestedFocus, setRequestedFocus] = useState<WarehouseFocus>();
+  const [filmFocus,setFilmFocus]=useState<WarehouseFocus>();
+  useEffect(()=>{
+    setFilmFocus(undefined);
+    const focus=(event:Event)=>{
+      const target=(event as CustomEvent<FilmShotFocus>).detail;
+      if(target?.storyId!==activeStoryId) return;
+      setFilmFocus(current=>!target.open && current?.bookShot?.chapterId===target.chapterId && current.bookShot.moduleId===target.moduleId ? current :
+        {storyId:target.storyId,groupId:null,bookShot:target});
+      setRequestedFocus(undefined);
+      if(target.open) onMaterialVisibleChange(true);
+    };
+    window.addEventListener(filmShotFocusEvent,focus);
+    return ()=>window.removeEventListener(filmShotFocusEvent,focus);
+  },[activeStoryId,workspace]);
   const followPreview = useCallback((storyId: number, groupId: string | null) => {
+    if(groupId) setFilmFocus(undefined);
     setPreviewFocus({ storyId, groupId });
     setRequestedFocus(current => current?.storyId === storyId && current.takeId ? current : undefined);
   }, []);
   useEffect(() => {
     if (!materialVisible) setRequestedFocus(undefined);
   }, [materialVisible]);
-  const warehouseFocus = requestedFocus?.storyId === activeStoryId ? requestedFocus : previewFocus;
+  useEffect(()=>{
+    if(!materialVisible || !activeStoryId || requestedFocus || previewFocus?.groupId || filmFocus?.storyId===activeStoryId) return;
+    const target=visibleFilmShot(activeStoryId);
+    if(target) setFilmFocus({storyId:activeStoryId,groupId:null,bookShot:target});
+  },[materialVisible,activeStoryId]);
+  const warehouseFocus = requestedFocus?.storyId === activeStoryId ? requestedFocus : filmFocus?.storyId===activeStoryId ? filmFocus : previewFocus;
   const openTimelineTake = (storyId: number, takeId: number) => {
     if (activeStoryId !== storyId) return;
     setRequestedFocus({storyId,groupId:null,tab:"videos",takeId});
@@ -623,7 +644,7 @@ function EditingStudioBody({
         <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <BookVideoWorkspace
-            active={workspace === "editing"}
+            active={workspace === "editing" && activeStoryId !== null}
             editionScope={activeStoryId && creationUser ? { storyId: activeStoryId, accountId: creationUser.id } : undefined}
             hasBookStoryboard={hasBookStoryboard}
             book={showingStoryboard => {
@@ -699,7 +720,7 @@ function EditingStudioBody({
               storyId={activeStoryId} accountId={creationUser?.id} workspace={workspace}
               hasBookStoryboard={workspace === "editing" && hasBookStoryboard}
               variant="drawer"
-              focus={(workspace === "editing" || workspace === "publishing" && warehouseFocus?.bookPicture) && warehouseFocus?.storyId === activeStoryId ? warehouseFocus : undefined}
+              focus={(workspace === "editing" || workspace === "publishing" && (warehouseFocus?.bookPicture || warehouseFocus?.bookShot)) && warehouseFocus?.storyId === activeStoryId ? warehouseFocus : undefined}
               renderJobs={renderJobs}
               onClose={() => onMaterialVisibleChange(false)} />
             : <section id="editing-material-warehouse" aria-label={_ui("素材仓库抽屉")} className="flex min-h-32 items-center justify-between gap-3 border-t p-4 text-sm text-muted-foreground">
@@ -893,35 +914,35 @@ export default function EditingStudioPage() {
     const scope = storySpineStore.getState();
     if (scope.activeStoryId !== storyId || !scope.accountId) return false;
     const request = ++navigation.current;
+    const accountId = scope.accountId;
+    const sourceEdition = () => [selectedBookVersion(accountId, storyId), selectedReading(accountId, storyId), selectedVideoVersion(accountId, storyId)];
+    const startingEdition = cell && sourceEdition();
     const current = () => {
       const now = storySpineStore.getState();
       return request === navigation.current && now.storyScopeEpoch === scope.storyScopeEpoch &&
-        now.accountId === scope.accountId && now.activeStoryId === storyId;
+        now.accountId === accountId && now.activeStoryId === storyId &&
+        (!startingEdition || sourceEdition().every((id, i) => id === startingEdition[i]));
     };
     const kind = format === "video" ? "storyboard" : "text";
     let focus: BookSourceFocus | undefined;
     const enabled = await utils.chapters.enabled.fetch();
     if (!current()) return false;
     if (enabled.enabled) {
+      await prepareMountedBook(storyId, scope.accountId);
+      if (!current()) return false;
       const version = selectedBookVersion(scope.accountId, storyId);
       const [chapters, history] = await Promise.all([
-        utils.chapters.list.fetch({ storyId, kind }),
+        utils.chapters.list.fetch({ storyId, kind }, cell ? { staleTime: 0 } : undefined),
         version ? utils.bookWorkflow.get.fetch({ storyId }) : undefined,
       ]);
-      if (!current()) return false;
-      await prepareMountedBook(storyId, scope.accountId);
       if (!current()) return false;
       const url = new URL(location.href);
       const openId = url.searchParams.get("storyId") === String(storyId) ? Number(url.searchParams.get("chapterId")) : 0;
       const chapter = cell ? chapters.find(row => row.id === cell.chapterId) :
         chapters.find(row => row.id === openId) ?? defaultManuscriptChapter(chapters);
       if (cell) {
-        const shot = chapter && readBookShotChapter(chapter).shots.find(row => row.moduleId === cell.shotId);
-        if (!shot) throw new Error(_ui("该镜头的来源已变化，请重新打开分镜稿。"));
-        const spoken = cell.field === "voice" && chapter?.blocks.writingStyle?.find(block =>
-          block.videoRole === "dialogue" && shot.sourceModuleIds.includes(chapter.id + ":" + block.id));
-        const moduleId = spoken ? spoken.id : cell.field === "title" ? shot.moduleId : shot.targets[cell.field]?.moduleId;
-        focus = { ...cell, moduleId };
+        focus = chapter && resolveBookSourceFocus(chapter, cell);
+        if (!focus) throw new Error(_ui("该镜头的来源已变化，请重新打开分镜稿。"));
       }
       const keepVersion = !cell && history?.state.versions.some(row => row.id === version && row.kind === kind);
       const reading = !cell && kind === "storyboard" ? selectedReading(scope.accountId, storyId) : "";

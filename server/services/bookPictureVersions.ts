@@ -12,6 +12,7 @@ import {
 import { getStoryById } from "../repositories/stories";
 import { jsonRecord } from "../repositories/storyValues";
 import { resolveImageAvailability } from "./imageAssets";
+import { manualImageChoice } from "../repositories/imageChoices";
 
 type Images = Awaited<ReturnType<typeof getStoryGeneratedImages>>;
 type Signals = Awaited<ReturnType<typeof getImageSignalsForImages>>;
@@ -60,14 +61,7 @@ export async function adoptedBookPictureChanges(
   });
 }
 
-export function manualImageChoice(signal: Signals[number]) {
-  return (
-    signal.action === "swipe_right" &&
-    !/auto|generation|migration|backfill/i.test(
-      String(jsonRecord(signal.metadata).source ?? "")
-    )
-  );
-}
+export { manualImageChoice };
 
 /** Follow only adopted edits. A common shot, matching prompt, or later generation is not a version link. */
 export async function bookPictureVersions(

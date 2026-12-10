@@ -6,12 +6,15 @@ import { useUiLanguage } from '@/features/uiLanguage/UiLanguage';
 import { readImagePrompt, type ComposerImage } from './imageGenerationDraft';
 import type { WarehouseSelectedImage } from '../../creationEditor/views/WarehouseImageSelection';
 import { ChatImageReferenceChip } from './ChatImageReferenceChip';
+import { getRememberedFrameSeekDetail } from '@/features/creationEditor/frameNavigation';
 
 export type InlineChatComposerHandle = { insert: (image: ComposerImage, note?: string) => boolean;
+  movePicture: (text:string, offset:number, imageId:number) => boolean;
   selectRegion: (image: ComposerImage, note: string) => ((recognizedNote: string) => void) | undefined; focus: () => void };
-function atom(imageId: number, image?: ComposerImage, note?: string, en = false) {
+function atom(imageId: number, image?: ComposerImage, note?: string, en = false, draggable = false) {
   const span = document.createElement('span');
   span.contentEditable = 'false'; span.dataset.refKey = `image:${imageId}`;
+  if (draggable) {span.draggable = true; span.style.cursor = 'grab';}
   const name = image?.label ?? (en ? 'Loading image' : '图片载入中');
   span.title = name;
   span.tabIndex = 0; span.setAttribute('role', 'img'); span.setAttribute('aria-label', name);
@@ -34,10 +37,10 @@ function atom(imageId: number, image?: ComposerImage, note?: string, en = false)
 
 /** DOM owns typing/IME/undo; external changes are applied only when the value actually differs. */
 export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
-  attachedFrame?: ReactNode; label?: string;
-  value: string; images: ComposerImage[]; warehouseImages?: WarehouseSelectedImage[]; onRemoveWarehouseImage?: (id: number) => void; placeholder: string; disabled?: boolean;
+  attachedFrame?: ReactNode; label?: string; sharedThumbnailPreview?: boolean;
+  filmDraft?:boolean; value: string; images: ComposerImage[]; warehouseImages?: WarehouseSelectedImage[]; onRemoveWarehouseImage?: (id: number) => void; placeholder: string; disabled?: boolean;
   onChange: (value: string) => void; onSubmit?: () => void; onError: (message: string) => void;
-}>(function InlineChatComposer({ value, images, warehouseImages, onRemoveWarehouseImage, attachedFrame, label, placeholder, disabled, onChange, onSubmit, onError }, ref) {
+}>(function InlineChatComposer({ filmDraft,value, images, warehouseImages, onRemoveWarehouseImage, attachedFrame, label, sharedThumbnailPreview, placeholder, disabled, onChange, onSubmit, onError }, ref) {
   const { language } = useUiLanguage();
   const en = language === "en";
   const root = useRef<HTMLDivElement>(null);
@@ -69,14 +72,14 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
         const note = chip.dataset.regionNote;
         const title = note ? image.label + ' · ' + pictureRegionLabel(note, en) : image.label;
         if (chip.title === title && chip.querySelector('img')) return;
-        const updated = atom(image.imageId!, image, note, en);
+        const updated = atom(image.imageId!, image, note, en, sharedThumbnailPreview);
         chip.replaceChildren(...Array.from(updated.childNodes));
         chip.title = title;
         chip.setAttribute('aria-label', title);
       });
       return;
     }
-    try { editor.replaceChildren(...chatPictureParts(value).map(p => p.imageId ? atom(p.imageId, images.find(i => i.imageId === p.imageId), p.note, en) : document.createTextNode(p.text))); }
+    try { editor.replaceChildren(...chatPictureParts(value).map(p => p.imageId ? atom(p.imageId, images.find(i => i.imageId === p.imageId), p.note, en, sharedThumbnailPreview) : document.createTextNode(p.text))); }
     catch { editor.textContent = value; }
     lastInput.current = value; range.current = null;
     // A restored/voice draft must show its current end, not a clipped first line.
@@ -84,12 +87,12 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
       const end = document.createRange(); end.selectNodeContents(editor); end.collapse(false);
       const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(end); remember();
     }
-    editor.scrollTop = editor.scrollHeight;
-  }, [value, images, en]);
+    editor.scrollTop = filmDraft && document.activeElement !== editor ? 0 : editor.scrollHeight;
+  }, [value, images, en, sharedThumbnailPreview, filmDraft]);
   const insert = (image: ComposerImage, note?: string) => {
     const editor = root.current;
     if (!editor || disabled || composing.current || !image.imageId) return;
-    try { inlineChatImageIds(readImagePrompt(editor) + inlineImageToken(image.imageId)); }
+    try { if(!filmDraft) inlineChatImageIds(readImagePrompt(editor) + inlineImageToken(image.imageId)); }
     catch (error) { onError((error as Error).message); return; }
     const key = `[data-ref-key="image:${image.imageId}"]`;
     const existing = Array.from(editor.querySelectorAll<HTMLElement>(key));
@@ -100,20 +103,53 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
     if (replace) insertion.selectNode(previous);
     else if (!saved) { insertion.selectNodeContents(editor); insertion.collapse(false); }
     else insertion.collapse(false);
-    const chip = atom(image.imageId, image, note, en);
+    const chip = atom(image.imageId, image, note, en, sharedThumbnailPreview);
     editor.focus({ preventScroll: true });
     const selection = window.getSelection();
     selection?.removeAllRanges(); selection?.addRange(insertion);
     if (!document.execCommand('insertHTML', false, chip.outerHTML + (replace ? '' : '&nbsp;'))) return;
+    const inserted = Array.from(editor.querySelectorAll<HTMLElement>(key)).find(node => !existing.includes(node));
     if (replace && saved && editor.contains(saved.commonAncestorContainer)) {
       saved.collapse(false); selection?.removeAllRanges(); selection?.addRange(saved);
+    } else if (inserted) {
+      // Chrome can leave the caret in the text that was split to insert the chip.
+      const after = document.createRange();
+      const next = inserted.nextSibling;
+      if (next instanceof Text && /^[\u00a0 ]/.test(next.data)) after.setStart(next, 1);
+      else after.setStartAfter(inserted);
+      after.collapse(true);
+      selection?.removeAllRanges(); selection?.addRange(after);
     }
     changed();
     // Native editing inserts a clone. Bind the background read to this exact occurrence.
-    return Array.from(editor.querySelectorAll<HTMLElement>(key)).find(node => !existing.includes(node));
+    return inserted;
   };
   useImperativeHandle(ref, () => ({
     focus: () => root.current?.focus({ preventScroll: true }),
+    movePicture: (text, offset, imageId) => {
+      const editor=root.current;
+      if (!editor || disabled || composing.current) return false;
+      const parts=chatPictureParts(text);
+      const fragment=document.createElement("div");
+      for (const part of parts) {
+        if (part.imageId) fragment.append(atom(part.imageId,images.find(i=>i.imageId===part.imageId),part.note,en,true));
+        else fragment.append(document.createTextNode(part.text));
+      }
+      // Use one native edit so undo restores the whole pre-drag draft.
+      const selection=window.getSelection();
+      if (!selection) return false;
+      editor.focus({preventScroll:true});
+      const all=document.createRange(); all.selectNodeContents(editor);
+      selection.removeAllRanges(); selection.addRange(all);
+      if (!document.execCommand("insertHTML",false,fragment.innerHTML)) return false;
+      const index=text.slice(0,offset).split(inlineImageToken(imageId)).length-1;
+      const chip=editor.querySelectorAll('[data-ref-key="image:'+imageId+'"]')[index];
+      if (chip) {
+        const caret=document.createRange(); caret.setStartAfter(chip); caret.collapse(true);
+        selection.removeAllRanges(); selection.addRange(caret);
+      }
+      changed(); return true;
+    },
     insert: (image, note) => Boolean(insert(image, note)),
     selectRegion: (image, note) => {
       const chip = insert(image, note);
@@ -133,6 +169,7 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
   }));
   const closeSoon = () => { clearTimeout(closeTimer.current); closeTimer.current = setTimeout(() => setPreview(null), 120); };
   const show = (target: EventTarget | null) => {
+    if (sharedThumbnailPreview) return;
     const chip = target instanceof Element ? target.closest<HTMLElement>('[data-ref-key]') : null;
     const image = images.find(i => i.key === chip?.dataset.refKey);
     if (chip && image) { clearTimeout(closeTimer.current); setPreview({ image, rect: chip.getBoundingClientRect() }); }
@@ -146,14 +183,17 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
         caption={images.find(i => i.imageId === image.id)?.label.match(/^\d+ · V\d+/)?.[0]}
         onRemove={onRemoveWarehouseImage && (() => onRemoveWarehouseImage(image.id))}
         removeLabel={(en ? 'Remove ' : '移除本条消息的') + (images.find(i => i.imageId === image.id)?.label ?? image.label)} /></span>)}
-    <div ref={root} role="textbox" aria-label={label ?? "消息输入框"} aria-multiline="true" aria-disabled={disabled}
-      contentEditable={!disabled} suppressContentEditableWarning data-placeholder={placeholder} data-testid="inline-chat-composer"
+    <div ref={root} role="textbox" aria-label={label ?? "消息输入框"} aria-multiline="true" aria-disabled={disabled} data-book-inline-preview={sharedThumbnailPreview || undefined}
+      contentEditable={!disabled} suppressContentEditableWarning data-placeholder={placeholder} data-testid={filmDraft ? "film-plan-composer" : "inline-chat-composer"}
       className="inline-chat-composer min-w-[9em] flex-1 min-h-8 max-h-40 overflow-y-auto px-1 py-1 text-xs leading-6 whitespace-pre-wrap break-words outline-none empty:before:content-[attr(data-placeholder)] empty:before:text-muted-foreground"
       onClick={event => {
-        // Clicking an image chip jumps the editor playhead to where that image sits.
+        // Clicking an image/frame chip jumps the editor playhead to where that frame or image sits.
         const chip = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-ref-key]') : null;
         const id = Number(chip?.dataset.refKey?.replace('image:', ''));
-        if (chip && Number.isFinite(id)) window.dispatchEvent(new CustomEvent('dt:chat-chip-seek', { detail: { imageId: id } }));
+        if (chip && Number.isFinite(id)) {
+          const detail = getRememberedFrameSeekDetail(id) ?? { imageId: id };
+          window.dispatchEvent(new CustomEvent('dt:chat-chip-seek', { detail }));
+        }
       }}
       onInput={changed} onKeyUp={remember} onMouseUp={remember} onBlur={remember}
       onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; changed(); }}

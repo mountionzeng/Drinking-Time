@@ -126,7 +126,7 @@ export function SavedManuscriptReader({ version, table, onProduce, onEditImage, 
         if (!shotTextOrigin) preceding += writingStyle?.filter(row => row.format === "shot").length ?? 0;
         const blocks = storyboardTableBlocks(body,writingStyle);
         return <section key={i}><h3 className="mb-2 font-medium">{chapter.title}</h3>
-          <BookStoryboardTable blocks={blocks} preceding={offset} disabled={busy} onEditImage={onEditImage}
+          <BookStoryboardTable blocks={blocks} snapshotChapterId={i + 1} preceding={offset} disabled={busy} onEditImage={onEditImage}
             pictureChapter={pictureChapter && (p=>pictureChapter(shotTextOrigin?.trialId,p.moduleId,p.shotId,p.description))}
             onProduce={onProduce && ((index,output)=>{
               const sourceKey = shotCueSourceKey(blocks,index,output);

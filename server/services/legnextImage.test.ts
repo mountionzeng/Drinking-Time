@@ -1,15 +1,78 @@
 import { afterEach, expect, it, vi } from "vitest";
 import sharp from "sharp";
-const m = vi.hoisted(() => ({ save: vi.fn(), access: vi.fn(), download: vi.fn(), publicUrl: vi.fn() }));
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { IMAGE_RECEIPT_LOOKUP_UNAVAILABLE, IMAGE_RECEIPT_NOT_FOUND } from "../../shared/imageOrderAdmission";
+const m = vi.hoisted(() => ({ save: vi.fn(), access: vi.fn(), download: vi.fn(), publicUrl: vi.fn(), imageDir: vi.fn() }));
 vi.mock("./legnextImageDownload", async original => ({
   ...await original<typeof import("./legnextImageDownload")>(),
   downloadLegnextImage: m.download,
 }));
-vi.mock("./imageGen", () => ({ storeImageBytes: m.save, toPublicImageUrl: m.publicUrl }));
+vi.mock("./imageGen", () => ({ storeImageBytes: m.save, toPublicImageUrl: m.publicUrl, localImageDir: m.imageDir }));
 vi.mock("./computeRequestAccess", () => ({ assertComputeRequestAccess: m.access }));
 import { generateLegnextImage, legnextPrompt, legnextRetexturePrompt, isPlainAsciiPrompt, LEGNEXT_RETEXTURE_MAX_PROMPT_CHARS, resumeLegnextImage } from "./legnextImage";
 const id = "12345678-1234-1234-1234-123456789abc";
 const receipt = `legnext:${id}`;
+it("keeps partial book downloads and uses the saved delivery URLs after the job lookup expires", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(),"legnext-interrupted-"));
+  m.imageDir.mockReturnValue(dir);
+  const urls = [0,1,2,3].map(i=>"https://oss.filenest.top/"+i+".png");
+  const png = await sharp({create:{width:80,height:80,channels:3,background:"teal"}}).png().toBuffer();
+  const lookup = vi.fn()
+    .mockResolvedValueOnce(Response.json({status:"completed",output:{image_urls:urls}}))
+    .mockResolvedValueOnce(Response.json({code:404,message:"Task not found"},{status:404}));
+  vi.stubGlobal("fetch",lookup);
+  let interrupted = true;
+  m.download.mockImplementation(async (url: URL) => {
+    if (interrupted && [urls[0],urls[2]].includes(url.href)) throw Error("transfer interrupted");
+    return png;
+  });
+  m.save.mockImplementation(async (bytes,_mime,options) => {
+    const name = path.basename(options.storageKey);
+    await writeFile(path.join(dir,name),bytes);
+    return {imageUrl:"/api/images/"+name,imageKey:options.storageKey};
+  });
+  try {
+    const first = await resumeLegnextImage(receipt,"book-diffusion");
+    expect(first.status).toBe("error");
+    expect(first.partialCandidates?.map(c=>c.candidateIndex)).toEqual([1,3]);
+    interrupted=false;
+    m.download.mockClear();
+    const recovered = await resumeLegnextImage(receipt,"book-diffusion");
+    expect(recovered.status).toBe("ok");
+    expect(recovered.candidates?.map(c=>c.candidateIndex)).toEqual([0,1,2,3]);
+    expect(m.download.mock.calls.map(([url])=>url.href).sort()).toEqual([urls[0],urls[2]]);
+    expect(m.save).toHaveBeenCalledTimes(4);
+    expect(lookup.mock.calls.every(([,init])=>!init.method)).toBe(true);
+  } finally {await rm(dir,{recursive:true,force:true});}
+});
+it("recovers verified book candidates from the exact missing provider job in their original order", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "legnext-book-candidates-"));
+  m.imageDir.mockReturnValue(dir);
+  const key = createHash("sha256").update(id).digest("hex");
+  const name = (index: number) => `legnext-${key}-${index}.png`;
+  const png = await sharp({create:{width:80,height:80,channels:3,background:"blue"}}).png().toBuffer();
+  const lookup = vi.fn().mockImplementation(async () => Response.json({code:404,message:"Task not found"}, {status:404}));
+  vi.stubGlobal("fetch", lookup);
+  try {
+    await writeFile(path.join(dir,name(3)), png);
+    await writeFile(path.join(dir,name(0)), png.subarray(0,50));
+    await writeFile(path.join(dir,name(1)), png);
+    const result = await resumeLegnextImage(receipt,"book-diffusion");
+    expect(result.status).toBe("ok");
+    expect(result.candidates?.map(c=>c.imageUrl)).toEqual([1,3].map(index=>"/api/images/"+name(index)));
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(lookup.mock.calls[0][1].method).toBeUndefined();
+    expect(m.download).not.toHaveBeenCalled();
+    expect(m.save).not.toHaveBeenCalled();
+    const other = "legnext:22345678-1234-1234-1234-123456789abc";
+    expect(await resumeLegnextImage(other,"book-diffusion")).toMatchObject({status:"error",message:IMAGE_RECEIPT_NOT_FOUND});
+    lookup.mockImplementationOnce(async () => Response.json({code:404,message:"Task not found"},{status:503}));
+    expect(await resumeLegnextImage(receipt,"book-diffusion")).toMatchObject({status:"error",message:IMAGE_RECEIPT_LOOKUP_UNAVAILABLE});
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});
 it("returns the existing receipt when a status body hangs without aborting", async () => {
   vi.useFakeTimers();
   try {

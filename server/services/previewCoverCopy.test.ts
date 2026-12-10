@@ -11,13 +11,31 @@ import { assignStoryImageToShot } from "../repositories/images";
 import { insertChapter } from "../repositories/chapters";
 import { artSystemsRouter } from "../routers/artSystems";
 import { appRouter } from "../routers";
-import { openPreviewCoverCopy, preparePreviewCoverCopy } from "./previewCoverCopy";
+import { openPreviewCoverCopy, preparePreviewCoverCopy, prepareBookSupportSketchUrl } from "./previewCoverCopy";
+import { bookSupportSketchSvg, type BookSupportSketch } from "../../shared/bookSupportSketch";
 import * as referenceHost from "./publicReferenceHost";
+import * as cropper from "./bookAppearanceCrop";
 
 const upload = vi.hoisted(() => vi.fn());
 vi.mock("./videoTransition302", async original => ({ ...await original<typeof import("./videoTransition302")>(), uploadFileTo302: upload }));
 const saved = { appOrigin: ENV.appOrigin, cookieSecret: ENV.cookieSecret, databaseUrl: ENV.databaseUrl, api302BaseUrl: ENV.api302BaseUrl };
 afterEach(() => { Object.assign(ENV, saved); upload.mockReset(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+it("uploads the exact JPEG shown in the book composition preview and checks its pixels before reuse", async () => {
+  const sketch: BookSupportSketch = {version:1,focus:"hands",shape:"box",ratio:"3:4"};
+  const expected = await sharp(Buffer.from(bookSupportSketchSvg(sketch))).jpeg({quality:88}).toBuffer();
+  const scope = {storyId:Date.now(),userId:4};
+  upload.mockImplementation(async ({bytes}) => {
+    expect(bytes.equals(expected)).toBe(true);
+    return "https://file.302.ai/test-pose.jpg";
+  });
+  const get = vi.fn(async () => new Response(new Uint8Array(expected), {headers:{"content-type":"image/jpeg"}}));
+  vi.stubGlobal("fetch",get);
+  const url=await prepareBookSupportSketchUrl(scope,sketch);
+  await expect(prepareBookSupportSketchUrl(scope,sketch)).resolves.toBe(url);
+  expect(upload).toHaveBeenCalledTimes(1);
+  expect(get).toHaveBeenCalledTimes(2);
+});
 
 it("falls back after an unreadable OSS thumbnail and verifies the same reduced bytes on 302", async () => {
   vi.stubEnv("DISABLE_AUTH", "false");
@@ -57,6 +75,22 @@ async function account(name: string) {
   expect(ctx.user?.role).toBe("user");
   return { id: ctx.user!.id, caller: artSystemsRouter.createCaller(ctx), ctx };
 }
+
+it("skips an unmatched material without publishing the full frame", async () => {
+  Object.assign(ENV, {databaseUrl:"", cookieSecret:randomUUID()});
+  const author = await account("surface-" + randomUUID());
+  const story = await createStory({userId:author.id, title:"Surface",body:{}});
+  const bytes = await sharp({create:{width:50,height:50,channels:3,background:"red"}}).png().toBuffer();
+  const source = "data:image/png;base64," + bytes.toString("base64");
+  const image = await createGeneratedImage({storyId:story.id,userId:author.id,imageUrl:source});
+  const scope = {storyId:story.id,userId:author.id,imageId:image.id,roundId:randomUUID(),appearance:"clothing" as const};
+  const crop = vi.spyOn(cropper,"bookAppearanceCrop").mockResolvedValue(undefined);
+  try {
+    await expect(preparePreviewCoverCopy(scope,source)).resolves.toBeUndefined();
+    await expect(preparePreviewCoverCopy({...scope,userId:author.id+1},source)).rejects.toThrow("封面已更换");
+    expect(upload).not.toHaveBeenCalled();
+  } finally { crop.mockRestore(); }
+});
 
 it("rechecks the current book's thumbnail with GET before reusing it in a newly authorized round", async () => {
   vi.stubEnv("DISABLE_AUTH", "false");
