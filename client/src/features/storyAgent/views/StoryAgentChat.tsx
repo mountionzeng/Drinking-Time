@@ -1754,6 +1754,11 @@ export default function StoryAgentChat({
           content = failed
             ? `修改中断：${failed}（已改：${applied.join("、") || "无"}）`
             : `已改第 ${shotNo} 镜：${applied.join("、")}（免费，未改原视频）。`;
+          // 让右侧分镜表和剪辑台看到新值：重新加载 story 并失效时间线素材缓存。
+          if (applied.length) {
+            await loadStory(activeStoryId, { silent: true, expectedActiveStoryId: activeStoryId }).catch(() => undefined);
+            void trialUtils.storyAgent.storyMaterialState.invalidate({ storyId: activeStoryId }).catch(() => undefined);
+          }
         }
         const reply: ChatMessage = { id: crypto.randomUUID(), role: "assistant", content, timestamp: Date.now() + 1 };
         if (storySpineStore.getState().storyScopeEpoch === state.storyScopeEpoch &&
@@ -3774,6 +3779,9 @@ export default function StoryAgentChat({
   const handleKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
+      // Empty box + a paused playhead frame: Enter attaches the frame as a card
+      // (same as clicking "点击引用"). With text, Enter still sends.
+      if (!input.trim() && !pendingMedia.length && pausedFrameChat.pinLive()) return;
       handleSubmit();
     }
   };
@@ -5225,7 +5233,7 @@ export default function StoryAgentChat({
               }
               feedbackClock.change(text); pausedFrameChat.change(text); setInput(text);
             }}
-            onSubmit={() => void handleSubmit()} onError={message => toast.info(message)}
+            onSubmit={() => { if (!input.trim() && !pendingMedia.length && pausedFrameChat.pinLive()) return; void handleSubmit(); }} onError={message => toast.info(message)}
           /> : <textarea
             ref={inputRef}
             rows={3}

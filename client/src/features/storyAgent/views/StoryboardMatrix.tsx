@@ -29,7 +29,10 @@ export type StoryboardMatrixField =
   | "sound"
   | "transitionOut"
   | "promptDraft"
-  | "videoPrompt";
+  | "videoPrompt"
+  | "emotion"
+  | "beat"
+  | "shotType";
 
 export type StoryboardMatrixRow = {
   field: StoryboardMatrixField;

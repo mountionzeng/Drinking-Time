@@ -59,6 +59,7 @@ const columns = [
       ["transitionOut", "衔接"],
     ],
   },
+  { title: "情绪与节奏", fields: [["emotion", "情绪"], ["beat", "节拍"], ["shotType", "景别"]] },
   { title: "音乐与音效", fields: [["sound", "背景音 / 音效"]] },
 ] as const;
 
