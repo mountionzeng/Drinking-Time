@@ -52,4 +52,9 @@ describe("video editor regression guards", () => {
     expect(layer).toContain("timeline.onSelectImageClipForChat?.(");
     expect(ws).toContain("onSelectImageClipForChat: selectTimelineImageClipForChat");
   });
+
+  it("clicking an image chip in the composer seeks the timeline to that image", () => {
+    expect(src("storyAgent/views/InlineChatComposer.tsx")).toContain("dt:chat-chip-seek");
+    expect(src("creationEditor/views/EditingNleWorkspace.tsx")).toContain('addEventListener("dt:chat-chip-seek"');
+  });
 });

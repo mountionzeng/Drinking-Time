@@ -15,7 +15,7 @@ function atom(imageId: number, image?: ComposerImage, note?: string, en = false)
   const name = image?.label ?? (en ? 'Loading image' : '图片载入中');
   span.title = name;
   span.tabIndex = 0; span.setAttribute('role', 'img'); span.setAttribute('aria-label', name);
-  span.className = 'inline-flex items-center gap-1 mx-0.5 px-1 rounded border border-primary/20 bg-primary/5 align-middle text-[10px] select-none cursor-help';
+  span.className = 'inline-flex items-center gap-1 mx-0.5 px-1 rounded border border-primary/20 bg-primary/5 align-middle text-[10px] select-none cursor-pointer';
   if (image) {
     const img = document.createElement('img'); img.src = image.imageUrl; img.alt = ''; img.draggable = false;
     img.className = 'h-6 w-7 rounded object-contain'; span.append(img);
@@ -149,6 +149,12 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
     <div ref={root} role="textbox" aria-label={label ?? "消息输入框"} aria-multiline="true" aria-disabled={disabled}
       contentEditable={!disabled} suppressContentEditableWarning data-placeholder={placeholder} data-testid="inline-chat-composer"
       className="inline-chat-composer min-w-[9em] flex-1 min-h-8 max-h-40 overflow-y-auto px-1 py-1 text-xs leading-6 whitespace-pre-wrap break-words outline-none empty:before:content-[attr(data-placeholder)] empty:before:text-muted-foreground"
+      onClick={event => {
+        // Clicking an image chip jumps the editor playhead to where that image sits.
+        const chip = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-ref-key]') : null;
+        const id = Number(chip?.dataset.refKey?.replace('image:', ''));
+        if (chip && Number.isFinite(id)) window.dispatchEvent(new CustomEvent('dt:chat-chip-seek', { detail: { imageId: id } }));
+      }}
       onInput={changed} onKeyUp={remember} onMouseUp={remember} onBlur={remember}
       onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; changed(); }}
       onKeyDown={event => {
