@@ -493,14 +493,16 @@ export function usePausedFrameChat(input: {
           type="button"
           data-testid="live-playhead-frame-reference"
           onClick={() => pinLive()}
-          title={en ? "Reference the frame at the playhead" : "引用播放头这一帧"}
+          title={en ? "Reference the frame at the playhead" : "引用播放头这一帧（可多次插入多枚图标）"}
           aria-label={en ? "Reference this frame" : "引用这一帧"}
-          className="inline-flex h-6 items-center gap-1 hover:text-foreground"
+          className="inline-flex h-6 max-w-full items-center gap-1 rounded-md border border-primary/25 bg-primary/5 px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-primary/15"
         >
-          <ImageIcon className="h-3.5 w-3.5" />
-          {en
-            ? `Playhead · ${(live.displaySeconds ?? live.timelineFrame / TIMELINE_FPS).toFixed(2)}s · click to reference`
-            : `播放头 · 全片 ${(live.displaySeconds ?? live.timelineFrame / TIMELINE_FPS).toFixed(2)}s · 点击引用`}
+          <ImageIcon className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">
+            {en
+              ? `Playhead · ${(live.displaySeconds ?? live.timelineFrame / TIMELINE_FPS).toFixed(2)}s · click to reference`
+              : `播放头 · 全片 ${(live.displaySeconds ?? live.timelineFrame / TIMELINE_FPS).toFixed(2)}s · 点击引用`}
+          </span>
         </button>
       </div>
     ) : !pinned && input.enabled && !live && unavailable ? (

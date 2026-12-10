@@ -804,13 +804,15 @@ export default function StoryAgentChat({
   const inlineMaterial = creationEditor?.materialState?.storyId===activeStoryId ? creationEditor?.materialState : workspaceContext==="book" ? bookLibrary.data : undefined;
   const inlineImages = useMemo(() => {
     const images = inlineMaterial && inlineMaterial.storyId===activeStoryId ? composerImages(inlineMaterial,language).filter(i=>i.imageId) : [];
+    const byId = new Map(extractedComposerImages.filter(i => i.imageId).map(i => [i.imageId!, i]));
+    const merged = images.map(i => (i.imageId && byId.has(i.imageId) ? { ...i, label: byId.get(i.imageId)!.label } : i));
     for (const extracted of extractedComposerImages) {
-      if (extracted.imageId && !images.some(i => i.imageId === extracted.imageId)) images.unshift(extracted);
+      if (extracted.imageId && !merged.some(i => i.imageId === extracted.imageId)) merged.unshift(extracted);
     }
     if (workspaceContext==="book" && chatImageRefsStore.getState().storyId===activeStoryId) {
-      for (const ref of remix.refs) if (!images.some(i=>i.imageId===ref.imageId)) images.push({...ref,key:"image:"+ref.imageId});
+      for (const ref of remix.refs) if (!merged.some(i=>i.imageId===ref.imageId)) merged.push({...ref,key:"image:"+ref.imageId});
     }
-    return images;
+    return merged;
   },[inlineMaterial,extractedComposerImages,activeStoryId,workspaceContext,remix.refs,language]);
   useEffect(()=>{
     if (workspaceContext!=="book" || !activeStoryId) return;
@@ -876,7 +878,7 @@ export default function StoryAgentChat({
     onFrameReady: frame => { setClosedShotHistory(`${frame.storyId}:${frame.stableShotId}`); readingHistory.current = false; },
     onInsertFrameChip: inVideoEditor ? (frame, snapshot) => {
       const sec = (snapshot?.displaySeconds ?? (frame.timelineFrame ?? 0) / TIMELINE_FPS).toFixed(2);
-      const label = `${labelForShot(frame.shotNo, frame.stableShotId)} · ${sec}s`;
+      const label = frame.caption?.trim() || `${labelForShot(frame.shotNo, frame.stableShotId)} · ${sec}s`;
       const composerImage: ComposerImage = {
         key: `image:${frame.imageId}`,
         imageId: frame.imageId,
@@ -884,9 +886,10 @@ export default function StoryAgentChat({
         label,
       };
       setExtractedComposerImages(prev => [composerImage, ...prev.filter(item => item.imageId !== frame.imageId)]);
-      if (!inlineImagesRef.current.some(item => item.imageId === frame.imageId)) {
-        inlineImagesRef.current = [composerImage, ...inlineImagesRef.current];
-      }
+      inlineImagesRef.current = [
+        composerImage,
+        ...inlineImagesRef.current.filter(item => item.imageId !== frame.imageId),
+      ];
       const inserted = Boolean(inlineInputRef.current?.insert(composerImage));
       if (inserted) {
         setClosedShotHistory(`${frame.storyId}:${frame.stableShotId}`);
@@ -5312,8 +5315,9 @@ export default function StoryAgentChat({
           <div className="chat-dock-editor desktop-companion-input min-w-0 flex-1">
         {!selectedChatShot && <div className="desktop-companion-composer flex min-w-0 items-end gap-1.5 pl-3" data-testid="chat-composer-companion" data-theme={visualTheme}>
           {companionAvatar}
-          <section aria-label={_ui(bookEditImage ? "当前图片上下文" : layoutContext ? "当前模块上下文" : "当前文字上下文")} className="min-w-0 flex-1">
-            {staticVideoContext && <p className="text-[11px] leading-relaxed text-muted-foreground" aria-live="polite">{staticVideoContext}</p>}
+          <section aria-label={_ui(bookEditImage ? "当前图片上下文" : layoutContext ? "当前模块上下文" : "当前文字上下文")} className="min-w-0 flex-1 space-y-1">
+            {pausedFrameChat.livePanel}
+            {!pausedFrameChat.livePanel && staticVideoContext && <p className="text-[11px] leading-relaxed text-muted-foreground" aria-live="polite">{staticVideoContext}</p>}
             {(isReplying || companionMessages.some(Boolean)) && <ChatCompanionStatus key={videoProgressScope} messages={companionMessages}
               priority={cutProgress || (isReplying ? _ui("已收到，正在处理 · 可以继续输入") : undefined)} />}
             {writingSnapshot?.layoutMemory && <LayoutMemoryDetails memory={writingSnapshot.layoutMemory} accountId={accountId} />}
@@ -5329,7 +5333,6 @@ export default function StoryAgentChat({
             {mediaQuestion.videoUrl && <video src={mediaQuestion.videoUrl} controls preload="metadata" className="mt-2 max-h-48 w-full rounded" />}
             <p className="mt-2 text-muted-foreground">{_ui(mediaQuestion.kind === "placement" ? "回复“放入”或“先保留”即可。" : "回复“确认”开始，或回复“取消”。")}</p>
           </article>}
-          {!selectedChatShot && pausedFrameChat.livePanel}
           {!selectedChatShot && pausedFrameChat.panel}
           {scanStatus && <p role="status" className="text-xs text-muted-foreground">{scanStatus}</p>}
           {feedbackPreview && <p role="status" data-testid="timeline-feedback-location" className="text-[11px] text-muted-foreground">

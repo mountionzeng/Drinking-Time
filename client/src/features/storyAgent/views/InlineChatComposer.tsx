@@ -24,7 +24,7 @@ function atom(imageId: number, image?: ComposerImage, note?: string, en = false,
     img.className = 'h-6 w-7 rounded object-contain'; span.append(img);
   }
   const label = document.createElement('span');
-  label.className = 'inline-block max-w-[16ch] truncate align-middle';
+  label.className = 'inline-block max-w-[24ch] truncate align-middle';
   label.textContent = note ? pictureRegionLabel(note, en) : name;
   span.append(label);
   if (note) {
