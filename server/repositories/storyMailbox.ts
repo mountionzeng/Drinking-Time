@@ -71,6 +71,7 @@ export async function mailboxThreads(
 }
 const entryColumns = {
   id: entries.id,
+  collaboration: sqlExpr<number>`JSON_CONTAINS_PATH(${entries.snapshot}, 'one', '$.collaboration')`,
   threadId: entries.threadId,
   senderId: entries.senderId,
   recipientId: entries.recipientId,
@@ -134,7 +135,7 @@ export async function mailboxEntries(
               order(e, { createdAt: new Date(cursor.at), id: cursor.id }) > 0
           )
           .slice(0, 31)
-          .map(({ snapshot: _, ...rest }) => rest)
+          .map(({ snapshot, ...rest }) => ({ ...rest, collaboration: Boolean(snapshot.collaboration) }))
       );
   const visible = rows.slice(0, 30),
     last = visible.at(-1);
@@ -233,7 +234,8 @@ export async function resolveMailboxContact(owner: number, id: string) {
 export async function withMailboxPair<T>(
   a: number,
   b: number,
-  work: (sql: MailboxSql | null) => Promise<T>
+  work: (sql: MailboxSql | null) => Promise<T>,
+  rollbackLocal?: () => void
 ): Promise<T> {
   const db = await getDb();
   if (a === b) throw mailboxGone();
@@ -268,10 +270,20 @@ export async function withMailboxPair<T>(
       return result;
     } catch (error) {
       Object.assign(memoryState, before);
+      rollbackLocal?.();
       throw error;
     }
   });
 }
+export async function requireMailboxCapacity(sql: MailboxSql | null, a: number, b: number) {
+  for (const owner of [a, b]) {
+    const [total] = sql ? await sql.select({ n: count() }).from(threads)
+      .where(or(eq(threads.senderId, owner), eq(threads.recipientId, owner))) :
+      [{ n: memoryState.storyMailboxThreads.filter(t => t.senderId === owner || t.recipientId === owner).length }];
+    if (total.n >= 200) throw new TRPCError({ code: "BAD_REQUEST", message: "故事往来已达容量，现有记录保留" });
+  }
+}
+
 export async function requireMailboxPair(
   sql: MailboxSql | null,
   a: number,
@@ -432,11 +444,12 @@ export async function appendMailboxSnapshot(
   return row;
 }
 export function mailboxEntryView(
-  row: Omit<StoryMailboxEntry, "snapshot">,
+  row: Omit<StoryMailboxEntry, "snapshot"> & { collaboration?: number | boolean },
   owner: number
 ): MailboxEntry {
   return {
     id: row.id,
+    ...(row.collaboration ? { collaboration: true as const } : {}),
     threadId: row.threadId,
     kind: row.kind,
     unread: row.recipientId === owner && !row.readAt,

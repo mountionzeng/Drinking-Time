@@ -3,6 +3,7 @@ import { trpc } from "@/lib/trpc";
 import { formatComputeQuote } from "@shared/computeMoney";
 import type { BookModuleImageTaskView } from "@shared/bookModuleImageTask";
 import { useUiText } from "@/features/uiLanguage/UiLanguage";
+import { BookImageNextStep } from "./BookImageNextStep";
 
 export function BookMjSecondOrder({
   task,
@@ -59,6 +60,8 @@ export function BookMjSecondOrder({
             ))}
           </div>
         )}
+        {second.status === "succeeded" && !task.sourceChanged &&
+          <BookImageNextStep storyId={scope.storyId} images={second.candidates} />}
       </div>
     );
   if (!quote || task.sourceChanged) return null;

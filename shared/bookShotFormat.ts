@@ -14,7 +14,7 @@ export const shotFieldPolicy = {
   music: "音乐收配器、节奏和进入、让位、结束的时点。",
   timing: "整片试排、待配音后调整等说明归时长与节奏。",
 } as const;
-export const shotFormatGuide = `所有故事的分镜沿用 统一镜头制作单。制作分为画面、视频、音乐、旁白四类。字幕归视频的上屏文字，现场音效独立标在声音部分，勿让配乐模型演奏音效。视频标注已明确的本镜总时长，绝不以全片切入秒数推算；资料缺失且影响成品时，只问一个具体问题。每镜用简短标题，可用栏目为${shotHeadings.join("、")}。按作者指定的栏目与时长写，允许暂缺。先从作者意图和作品情绪找出这一镜在全片变化中的位置，不把整条情绪弧重复塞进每一镜。把感受落实到本镜同一时间轴上的具体选择：画面描述只写一帧可见的人物姿态、相对位置、构图、材质、光色；视频写主体怎么动、机位、景别、何时起动和停住；音效写场内实际声源、远近、出现和消退；音乐单写配器、节奏密度、何时进入、让位或停奏。用同一个可见动作或停顿对齐各轨，勿把时间、运镜、台词或声音放进图片提示词。栏目归属规则：${Object.values(shotFieldPolicy).join("")}各轨可留白；保留指定的固定机位、原图、静音、原句及声画反差。不得为表现情绪增添无依据的人或事件。把文字资料拍成现场。先提取人物、事件和可核实的处境，再为观众选择一个具体的动作、一处空间或一个听得见的变化。旁白用讲述者自己的口吻接住画面。书名、页码、图注和引文归查证资料。只有作者明确要拍某件文献、阅读行为或呈现原句时，才把相应的纸面或文字写进成片。旧稿里曾经拍过铅字、翻页或朗读，只代表旧版拍法，修订时服从作者本轮的取舍。字幕单列为屏幕文字。旁白或台词的朗读原句单列，开口时间、语气和留白写在标题或时长说明里。默认只按镜号组织，地点和环境写进画面说明。只有作者明确要求分场时才给出场号与标题。整理已有整片稿时，按当前主稿逐镜保留数量、顺序、台词和素材；单镜候选须经作者采用才并入。事实、作者原话和创作建议分别标清，缺少的制作信息标待定。`;
+export const shotFormatGuide = `所有故事的分镜沿用 统一镜头制作单。制作分为画面、视频、音乐、旁白四类。字幕归视频的上屏文字，现场音效独立标在声音部分，勿让配乐模型演奏音效。视频标注已明确的本镜总时长，绝不以全片切入秒数推算；资料缺失且影响成品时，只问一个具体问题。每镜用简短标题，可用栏目为${shotHeadings.join("、")}。按作者指定的栏目与时长写，允许暂缺。先从作者意图和作品情绪找出这一镜在全片变化中的位置，不把整条情绪弧重复塞进每一镜。把感受落实到本镜同一时间轴上的具体选择：画面描述只写一帧可见的人物姿态、相对位置、构图、材质、光色；视频写主体怎么动、机位、景别、何时起动和停住；音效写场内实际声源、远近、出现和消退；音乐单写配器、节奏密度、何时进入、让位或停奏。用同一个可见动作或停顿对齐各轨，勿把时间、运镜、台词或声音放进图片提示词。栏目归属规则：${Object.values(shotFieldPolicy).join("")}各轨可留白；保留指定的固定机位、原图、静音、原句及声画反差。不得为表现情绪增添无依据的人或事件。把文字资料拍成现场。先提取人物、事件和可核实的处境，再为观众选择一个具体的动作、一处空间或一个听得见的变化。旁白用讲述者自己的口吻接住画面。书名、页码、图注和引文归查证资料。只有作者明确要拍某件文献、阅读行为或呈现原句时，才把相应的纸面或文字写进成片。旧稿里曾经拍过铅字、翻页或朗读，只代表旧版拍法，修订时服从作者本轮的取舍。字幕单列为屏幕文字。旁白或台词的朗读原句单列，开口时间、语气和留白写在标题或时长说明里。默认只按镜号组织，地点和环境写进画面说明。只有作者明确要求分场时才给出场号与标题。整理已有整片稿且作者没有要求重写时，按当前主稿逐镜保留数量、顺序、台词和素材；明确要求整片重写时，事实和明确锁定的内容照旧，其余可随新叙事重排。单镜候选须经作者采用才并入。事实、作者原话和创作建议分别标清，缺少的制作信息标待定。`;
 /** Read outline choices only from author instructions. A setting or a transition is ordinary shot content. */
 export function requestedSceneGrouping(instruction: string): boolean | undefined {
   const clauses = instruction.replace(/[“「『"][^”」』"]*[”」』"]/gu, "").split(/[，,。；;！!\n]+/u);
@@ -134,14 +134,18 @@ export function listsWholeStoryboard(message: string) {
     /(?:全部|所有|整片|整部|全片|完整|全套).{0,18}(?:镜头|分镜)|(?:镜头|分镜).{0,10}(?:全部|所有|整理全)/u.test(request);
 }
 
+export function isSeparateStoryboard(blocks: { shotTextOrigin?: unknown; standaloneStoryboard?: boolean }) {
+  return Boolean(blocks.shotTextOrigin || blocks.standaloneStoryboard);
+}
+
 /** A one-shot working version is separate from the continuous chapters of a full film. */
-export function bookProductionChapters<T extends { id: number; blocks: { body: string; shotTextOrigin?: { shotId: string } } }>(chapters: T[], chapterId?: number): T[] {
+export function bookProductionChapters<T extends { id: number; blocks: { body: string; shotTextOrigin?: unknown; standaloneStoryboard?: boolean } }>(chapters: T[], chapterId?: number): T[] {
   const selected = chapters.find(c => c.id === chapterId);
   if (chapterId !== undefined && !selected) return [];
-  if (selected?.blocks.shotTextOrigin) return [selected];
-  const main = chapters.filter(c => !c.blocks.shotTextOrigin);
+  if (selected && isSeparateStoryboard(selected.blocks)) return [selected];
+  const main = chapters.filter(c => !isSeparateStoryboard(c.blocks));
   if (main.some(c => c.blocks.body.trim())) return main;
-  const trials = chapters.filter(c => c.blocks.shotTextOrigin);
+  const trials = chapters.filter(c => isSeparateStoryboard(c.blocks));
   return !selected && trials.length === 1 ? trials : main;
 }
 

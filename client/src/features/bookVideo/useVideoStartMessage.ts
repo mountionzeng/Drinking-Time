@@ -6,7 +6,7 @@ type StartTurn = { id: string; timestamp: number; openedAt: number };
 
 // Keep the invitation at the point where this device first opened the editor.
 // It is a view preference, so it never changes the manuscript or model history.
-export function useVideoStartMessage(id: string | null, messages: ChatMessage[]) {
+export function useVideoStartMessage(id: string | null, messages: ChatMessage[], content = "这条视频，你想先做什么？也可以直接告诉我其他想法。") {
   const [turn, setTurn] = useState<StartTurn | null>(null);
   useEffect(() => {
     if (!id) return;
@@ -25,11 +25,11 @@ export function useVideoStartMessage(id: string | null, messages: ChatMessage[])
   const history = useMemo(() => {
     if (!active) return messages;
     const invitation: ChatMessage = { id: active.id, role: "assistant", timestamp: active.timestamp,
-      content: "这条视频，你想先做什么？也可以直接告诉我其他想法。", interfaceAction: true };
+      content, interfaceAction: true };
     const next = messages.findIndex(row => row.timestamp > invitation.timestamp);
     const index = next < 0 ? messages.length : next;
     return [...messages.slice(0, index), invitation, ...messages.slice(index)];
-  }, [active, messages]);
+  }, [active, messages, content]);
   const expanded = !!active && active.openedAt > 0 && !messages.some(row => row.role === "user" && row.timestamp > active.openedAt);
   function setExpanded(open: boolean) {
     if (!active) return;

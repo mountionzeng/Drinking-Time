@@ -5,6 +5,9 @@ import path from "node:path";
 import { onTestFinished } from "vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { insertChapter } from "../repositories/chapters";
+import { bookVideoShotId } from "../../shared/warehouseVideoSequence";
+import { bookMediaRouter } from "../routers/bookMedia";
+import type { TrpcContext } from "../_core/context";
 import { ENV } from "../_core/env";
 import { withVideoElementRule } from "../../shared/videoMotionPolicy";
 import {
@@ -78,6 +81,54 @@ afterEach(() => {
 });
 
 describe("videoJobs", () => {
+  it("quotes a rejected book still without purchasing and submits one nine-second Wan job for duplicate confirmations", async () => {
+    const story = await createStory({ userId: 1, title: "城墙", body: {} });
+    const source = await sourceFixture("book-video-retry");
+    const folder = await mkdtemp(path.join(tmpdir(), "book-video-retry-"));
+    const previousDir = ENV.localImageDir;
+    ENV.localImageDir = folder;
+    onTestFinished(async () => { ENV.localImageDir = previousDir; await rm(folder, { recursive: true, force: true }); });
+    await writeFile(path.join(folder, "source.png"), Buffer.from(source.split(",")[1], "base64"));
+    const image = await createGeneratedImage({ userId: 1, storyId: story.id, projectId: null, imageUrl: "/api/images/source.png",
+      imageKey: "source.png", prompt: "城墙", generationType: "initial", isCurrent: false });
+    const chapter = await insertChapter({ storyId: story.id, userId: 1, content: { title: "分镜", layout: null, blocks: {
+      body: "有人喊话\n![图片](/api/images/source.png)", manuscriptKind: "storyboard", blockIds: ["shot", "picture"],
+      writingStyle: [{ id: "shot", format: "shot", parentId: null, collapsed: false }, { id: "picture", format: "text", parentId: "shot", collapsed: false }],
+      containsAiText: false, settings: null, coverKey: null, bodyTextureKey: null,
+    } } });
+    const original = { storyId: story.id, userId: 1, stableShotId: await bookVideoShotId(chapter.id, "picture"), provider: "302",
+      model: "viduq2-pro-fast", status: "failed" as const, errorMessage: "第 1 张输入图未通过 Vidu 审核（AuditSubmitIllegal）",
+      sourceImageId: image.id, prompt: "镜头随人物目光抬起，第五秒停在城墙。", durationSec: 9, aspectRatio: "1:1", extractionCapability: "unavailable" as const };
+    const failed = await createVideoTake(original);
+    const duplicate = await createVideoTake(original);
+    const remote = vi.fn<typeof fetch>(async (_url, init) => Response.json(init?.method === "GET"
+      ? { data: { status: "processing" } } : { data: { id: "wan-123" } }));
+    vi.stubGlobal("fetch", remote);
+    const caller = bookMediaRouter.createCaller({ user: { id: 1 }, req: {}, res: {} } as TrpcContext);
+    const target = { storyId: story.id, takeId: failed.id };
+    const quote = await caller.quoteVideoRetry(target);
+    expect(quote).toMatchObject({ shotNo: 1, title: "有人喊话", imageId: image.id, estimatedCny: 0.34, durationSec: 9, receipt: null });
+    const confirm = { ...target, fingerprint: quote.fingerprint, estimatedCny: quote.estimatedCny, accepted: true as const };
+    await expect(caller.submitVideoRetry({ ...confirm, accepted: false as true })).rejects.toThrow();
+    await expect(caller.submitVideoRetry({ ...confirm, estimatedCny: 0 })).rejects.toThrow();
+    await expect(caller.submitVideoRetry({ ...confirm, fingerprint: "a".repeat(64) })).rejects.toThrow();
+    await expect(caller.quoteVideoRetry({ ...target, storyId: story.id + 1 })).rejects.toThrow();
+    const otherUser = bookMediaRouter.createCaller({ user: { id: 2 }, req: {}, res: {} } as TrpcContext);
+    await expect(otherUser.quoteVideoRetry(target)).rejects.toThrow();
+    expect(remote).not.toHaveBeenCalled();
+    const [first, second] = await Promise.all([caller.submitVideoRetry(confirm), caller.submitVideoRetry({ ...confirm, takeId: duplicate.id })]);
+    expect(first.take.id).toBe(second.take.id);
+    expect(first.take.id).not.toBe(failed.id);
+    expect(remote).toHaveBeenCalledTimes(1);
+    expect(String(remote.mock.calls[0][0])).toMatch(/\/wan-2\.2-i2v-fast$/);
+    expect(JSON.parse(String(remote.mock.calls[0][1]?.body))).toMatchObject({ image: source, prompt: withVideoElementRule(original.prompt),
+      frames_per_second: 12, num_frames: 109, resolution: "480p" });
+    expect((await caller.quoteVideoRetry(target)).receipt).toMatchObject({ id: first.take.id, status: "processing" });
+    await refreshVideoTakeStatus(first.take.id, 1);
+    expect(String(remote.mock.lastCall?.[0])).toMatch(/\/302\/task\/wan-123\/fetch$/);
+    expect((await getStoryVideoTakes(story.id, 1)).filter(take => take.status === "failed")).toHaveLength(2);
+  });
+
   it("keeps book image video separate from unrelated storyboard context and reuses its request", async () => {
     const folder = await mkdtemp(path.join(tmpdir(),"book-video-source-"));
     const previousDir = ENV.localImageDir;
@@ -364,7 +415,7 @@ describe("videoJobs", () => {
       nextReferenceShotNo: "SH07",
       promptDirector: {
         engineering: {
-          version: "video-prompt-engineering/v2",
+          version: "video-prompt-engineering/v3",
           editorHardConstraints: expect.stringContaining("转身"),
           continuityIn: expect.stringContaining("前一镜参考图：SH05"),
           continuityOut: expect.stringContaining("后一镜参考图：SH07"),
@@ -378,6 +429,7 @@ describe("videoJobs", () => {
     expect(requestBody.image_url).toBe(await sourceFixture("AAAA"));
     expect(requestBody.prompt).toContain("Editor hard constraints");
     expect(requestBody.prompt).toContain("转身");
+    expect(requestBody.prompt).toContain("boundary guidance only");
     expect(requestBody.prompt).toContain("前一镜参考图：SH05");
     expect(requestBody.prompt).toContain("后一镜参考图：SH07");
     expect(requestBody.prompt).toContain("previous selected frame");

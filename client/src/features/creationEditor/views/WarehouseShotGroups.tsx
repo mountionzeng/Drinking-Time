@@ -81,18 +81,20 @@ export function WarehouseShotMenu({
   groupId,
   active,
   onGroupChange,
+  showUnassigned = true,
 }: {
   groups: WarehouseShotGroup[];
   groupId: string | null;
   active: boolean;
   onGroupChange: (id: string) => void;
+  showUnassigned?: boolean;
 }) {
   const ui = useUiText();
   const choices = groups.filter(g => g.id !== UNASSIGNED_MEDIA);
   const group = choices.find(g => g.id === groupId);
   const unassignedCount = groups.find(g => g.id === UNASSIGNED_MEDIA)?.items.length ?? 0;
   const label = (g: WarehouseShotGroup) =>
-    `${warehouseGroupName(g, ui)}${g.subject ? ` · ${g.subject}` : ""} · ${g.items.length}`;
+    `${warehouseGroupName(g, ui)}${g.subject ? ` · ${g.subject}` : ""}${showUnassigned ? ` · ${g.items.length}` : ""}`;
   return (
     <><Select
       value={active ? group?.id ?? "" : ""}
@@ -116,9 +118,9 @@ export function WarehouseShotMenu({
         ))}
       </SelectContent>
     </Select>
-    <button type="button" aria-pressed={active && groupId === UNASSIGNED_MEDIA}
+    {showUnassigned && <button type="button" aria-pressed={active && groupId === UNASSIGNED_MEDIA}
       className="h-7 rounded-md px-2 text-xs text-muted-foreground hover:bg-muted aria-pressed:bg-primary/10 aria-pressed:text-primary"
-      onClick={() => onGroupChange(UNASSIGNED_MEDIA)}>{ui("未归类")} {unassignedCount}</button></>
+      onClick={() => onGroupChange(UNASSIGNED_MEDIA)}>{ui("未归类")} {unassignedCount}</button>}</>
   );
 }
 
@@ -127,6 +129,7 @@ export function WarehouseShotGroups({
   groupId,
   renderImage,
   onSelectVideo,
+  renderVideoAction,
   loading,
   error,
   leading,
@@ -141,6 +144,7 @@ export function WarehouseShotGroups({
     name: string
   ) => ReactNode;
   onSelectVideo: (id: number, sourceTimeSec?: number) => void;
+  renderVideoAction?: (id: number) => ReactNode;
   loading: boolean;
   error: unknown;
   leading?: ReactNode;
@@ -188,7 +192,7 @@ export function WarehouseShotGroups({
             >
               {item.kind === "image" ? renderImage(item, group, name) : item.kind === "asset" ? <WarehouseAssetCard item={item} name={name} storyId={storyId} /> : item.kind === "video" ? (
                 <WarehouseVideoThumbnail url={item.url} ready={item.ready} state={item.renderState} durationSec={item.durationSec} aspectRatio={item.aspectRatio}
-                  label={`${ui("编辑视频 / Edit video")} · ${name}`} onSelect={time => onSelectVideo(item.id, time)} />
+                  label={`${ui("编辑视频 / Edit video")} · ${name}`} onSelect={time => onSelectVideo(item.id, time)} onReferenceVideo={() => onSelectVideo(item.id)} />
               ) : (
                 <div className="flex h-[84px] flex-col items-center justify-center gap-1 bg-muted/30">
                   <Music2 className="size-5 text-muted-foreground" />
@@ -218,6 +222,7 @@ export function WarehouseShotGroups({
                   {name}
                 </p>
               ) : null}
+              {item.kind === "video" && renderVideoAction?.(item.id)}
             </article>
           );
         })}

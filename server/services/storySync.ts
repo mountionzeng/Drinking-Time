@@ -82,7 +82,10 @@ const BODY_FIELDS_TO_PRESERVE = [
 // Dedicated mutations own these slices. Generic whole-Story saves may carry an
 // older browser snapshot and must never replace the latest server copy.
 const SERVER_OWNED_BODY_FIELDS = [
+  "bookPageReadings",
+  "latestTimelineExport",
   "bookImageFrames",
+  "bookExposureReferences",
   "warehouseFiles",
   "creationEmotion",
   "bookWorkflow",
@@ -490,10 +493,32 @@ export function prepareStoryBody(
   for (const field of SERVER_OWNED_BODY_FIELDS) {
     if (hasOwn(existing, field)) {
       prepared[field] = existing[field];
-    } else if (["frameRegionReviews", "visualEditBriefs", "shotTextTrials", "shotSceneDirections", "warehouseFiles", "creationEmotion", "bookWorkflow", "videoWorkflow", "shotConversationMedia", "storyboardImageTasks", "storyboardFieldVersions", "artPreviewBatches", "artSystemReceipts", "bookModuleImageTasks", "bookVideoRecords", "bookShotSourceHashes", "textDraftHistory", "materialCapture", "textSourceLineage", "storyboardTextSource", "creationFlowReceipts", "creationFlowCommandReceipts"].includes(field)) {
+    } else if (["bookPageReadings", "frameRegionReviews", "visualEditBriefs", "shotTextTrials", "shotSceneDirections", "warehouseFiles", "creationEmotion", "bookWorkflow", "videoWorkflow", "shotConversationMedia", "storyboardImageTasks", "storyboardFieldVersions", "artPreviewBatches", "artSystemReceipts", "bookModuleImageTasks", "bookVideoRecords", "bookShotSourceHashes", "textDraftHistory", "materialCapture", "textSourceLineage", "storyboardTextSource", "creationFlowReceipts", "creationFlowCommandReceipts"].includes(field)) {
       // Generic saves cannot fabricate model results or adopted learning evidence.
       delete prepared[field];
     }
+  }
+  // A client saving its manuscript can still have the roster from before a character review.
+  const storedPeople = Array.isArray(existing.characters) ? existing.characters : [];
+  const reviewed = storedPeople.filter(p => p?.confirmedAt > 0);
+  if (reviewed.length || Array.isArray(prepared.characters)) {
+    const incoming = Array.isArray(prepared.characters) ? prepared.characters : storedPeople;
+    const names = new Set(reviewed.map(person=>person.name));
+    const aliases = new Set(reviewed.flatMap(person=>Array.isArray(person.aliases) ? person.aliases : []));
+    const people = incoming.filter(person=>!aliases.has(person?.name) || names.has(person?.name)).map(person => {
+      if (!person || typeof person !== "object") return person;
+      const {confirmedAt,aliases,bookArchived,...legacy} = person;
+      return legacy;
+    });
+    for (const person of reviewed) {
+      const at = people.findIndex(row => row?.name === person.name);
+      if (at < 0) people.push(person);
+      else people[at] = {...person, ...people[at], name: person.name, role: person.role, oneLiner: person.oneLiner,
+        ...(person.description !== undefined || people[at].description !== undefined ? {description:person.description ?? person.oneLiner} : {}),
+        aliases:person.aliases,bookArchived:person.bookArchived,
+        confirmedAt:person.confirmedAt};
+    }
+    prepared.characters = people;
   }
   prepared.shots = cleanStoryShotsForPersistence(
     mergeStoryShotsPreservingFields(existing.shots, prepared.shots)

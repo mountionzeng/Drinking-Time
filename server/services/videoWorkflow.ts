@@ -384,6 +384,7 @@ export async function exportVideoWorkVersion(
       ...input,
       targetAspectRatio: input.aspectRatio,
       frozenMaterial: version.material,
+      frozenShots: version.shots,
       frozenLegacyAudioSources: version.legacyAudioSources,
     });
   } catch {
@@ -397,6 +398,7 @@ export async function exportVideoWorkVersion(
       record.status = "ready";
       record.videoUrl = result.videoUrl;
       record.durationSec = result.durationSec;
+      record.shotRanges = result.shotRanges;
     } else {
       record.status = "failed";
       record.error = result.error;

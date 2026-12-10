@@ -1,14 +1,21 @@
 import { BookPageOrImage, useBookPageReadings } from "./BookPageExcerpt";
+import { BookFrameChip, MotionPictureChip, type BookPictureChatSource } from "./BookFrameChip";
+import { useBookPictureFocus } from "./bookPictureNavigation";
+import { bookMotionPictures } from "./bookMotionPictures";
+import { PictureSourceLinks } from "./PictureSourceLinks";
+import { BookAddFrame } from "./BookAddFrame";
+import { BookFrameTextContext, FRAME_DRAG_TYPE, type InlineFrame } from "./BookFrameText";
+import { frameShotOwners, placeFrameInText, type FrameAnchor } from "./bookFrameAnchor";
 import { useUiLanguage, useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
 import { mergeBookText } from "./mergeBookText";
 import { readBookAudio } from "@shared/bookAudioBlock";
 import { intersectingBookIds, resizeBookColumn, moveBookSelection, resizeBookSelection, selectedBookIds, type SelectionBox } from './bookBlockSelection';
 import { bookImageModule, transformBookImage } from "./bookImageTransform";
-import { bookImageUrl, readBookImage } from "@shared/bookImageBlock";
+import { bookImageText, bookImageUrl, readBookImage } from "@shared/bookImageBlock";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { BOOK_BLOCK_INDENT, bookBaseFont, deleteBookBlock, deleteBookBlocks, findBookDrop, layoutBookBlocks, moveBookBlockByKey, resizeBookBlock, type BookDropTarget, type BookPlacement } from './bookBlockLayout';
-import { blockAncestors, canSetBlockFormat, isHeading, setBlockFormat, type BlockFormat, type WritingBlock } from './chapterBlockTree';
+import { blockAncestors, blockSubtreeEnd, canSetBlockFormat, isHeading, newWritingBlock, setBlockFormat, type BlockFormat, type WritingBlock } from './chapterBlockTree';
 import type { ImageModule, ModuleHandle } from './imagePackModules';
 import { flushSync } from 'react-dom';
 import { bindBookViewZoom } from './bookViewZoom';
@@ -27,10 +34,13 @@ const cornerNames = { nw: '左上角', ne: '右上角', sw: '左下角', se: '�
 
 const action = 'min-h-11 w-full rounded px-3 py-2 text-left text-sm hover:bg-accent focus-visible:outline focus-visible:outline-2 disabled:opacity-40';
 
-export function BookBlockCanvas({ sourceStoryId, storyboard = false, shotMenu, showScenes = false, inlineReviewKey, precedingShots, importedChapterIds, blocks, disabled, onCommit, children, activeId, onSelect, onSelectionChange, onConvert, onConvertSelection, onComposeImage, textSelectionIds }: {
+export function BookBlockCanvas({ sourceStoryId, storyboard = false, shotMenu, onEditPicture, onAddShotPicture, onGenerateShotPicture, showScenes = false, inlineReviewKey, precedingShots, importedChapterIds, blocks, disabled, onCommit, children, activeId, onSelect, onSelectionChange, onConvert, onConvertSelection, onComposeImage, textSelectionIds }: {
   sourceStoryId?: number;
   storyboard?: boolean;
   shotMenu?(index:number,kind:ShotOutput):void;
+  onEditPicture?(source: BookPictureChatSource): void;
+  onAddShotPicture?(shotId: string): void;
+  onGenerateShotPicture?(shotId: string): void;
   onComposeImage?(ids: string[]): void;
   onConvertSelection?(ids: string[], kind: 'text' | 'music' | 'narration'): void;
   textSelectionIds?: string[];
@@ -71,6 +81,9 @@ export function BookBlockCanvas({ sourceStoryId, storyboard = false, shotMenu, s
   const [menuId, setMenuId] = useState<string | null>(null);
   const [preview, setPreview] = useState<WritingBlock[] | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [expandedImage, setExpandedImage] = useState<string | null>(null);
+  const movingFrame = useRef<string | null>(null);
+  const [timingRequest, setTimingRequest] = useState<{ id: string; serial: number } | null>(null);
   useLayoutEffect(() => { if (textSelectionIds) setSelectedIds(textSelectionIds); }, [textSelectionIds]);
   const [selecting, setSelecting] = useState(false);
   const selected = selectedBookIds(blocks, selectedIds);
@@ -135,12 +148,17 @@ export function BookBlockCanvas({ sourceStoryId, storyboard = false, shotMenu, s
   const [openImportedChapters, setOpenImportedChapters] = useState<Set<string>>(() => new Set());
   const chapterIds = new Set(importedChapterIds ?? []);
   const source = preview ?? blocks;
+  const focusedCue = useBookPictureFocus(s => s.at && s.at.storyId === sourceStoryId ? s.at.moduleId : undefined);
+  const revealAncestors = useMemo(() => new Set(focusedCue ? blockAncestors(source,focusedCue) : []), [source,focusedCue]);
+  const planned = useMemo(() => storyboard && !inlineReviewKey ? bookMotionPictures(source) : undefined, [storyboard, source, inlineReviewKey]);
+  const hidden = new Set(planned?.hidden);
   const sceneParents = new Map(source.filter(b => b.format === 'scene').map(b => [b.id, b.parentId]));
   const flat = !showScenes && sceneParents.size > 0;
   const indexes = flat ? new Map(source.map((b, i) => [b.id, i])) : undefined;
   const displayed = source.filter(b => !flat || b.format !== 'scene').map(block => {
     let parentId = block.parentId;
     while (flat && parentId && sceneParents.has(parentId)) parentId = sceneParents.get(parentId) ?? null;
+    if (revealAncestors.has(block.id)) return {...block,parentId,collapsed:false};
     if (chapterIds.has(block.id) && block.format === 'heading1')
       return { ...block, parentId, collapsed: !openImportedChapters.has(block.id) };
     return parentId === block.parentId ? block : { ...block, parentId };
@@ -169,13 +187,20 @@ export function BookBlockCanvas({ sourceStoryId, storyboard = false, shotMenu, s
   }, [musicUrls]);
   const summaries = useMemo(() => bookOutlineSummaries(preview ?? blocks, audioDurations), [preview, blocks, audioDurations]);
   const shotCount = blocks.filter(block => block.format === 'shot').length;
-  const layouts = layoutBookBlocks(displayed,imageRatios,pageWidth, chapterIds,previewHeights,pageReadings).map(item => indexes ? { ...item, index: indexes.get(item.block.id)! } : item);
+  const stripHeight = pageReadings.size ? Math.max(BOOK_SHOT_IMAGES_HEIGHT * scale, 44) : 44;
+  const layouts = layoutBookBlocks(displayed,imageRatios,pageWidth, chapterIds,previewHeights,pageReadings,
+    storyboard ? { expandedId: expandedImage, stripHeight: stripHeight / scale, hidden } : undefined
+  ).map(item => indexes ? { ...item, index: indexes.get(item.block.id)! } : item);
   useLayoutEffect(()=>{
-    const previews=Array.from(root.current?.querySelectorAll<HTMLElement>(inlineReviewKey ? '[data-book-math-preview], [data-book-prompt-preview], [data-book-sentence-review]' : '[data-book-math-preview], [data-book-prompt-preview]')??[]);
+    const previews=Array.from(root.current?.querySelectorAll<HTMLElement>('[data-book-math-preview], [data-book-prompt-preview], [data-book-frame-preview], [data-book-sentence-review]')??[]);
     let cancelled=false;
     const measure=()=>{
       if(cancelled)return;
-      const next=Object.fromEntries(previews.map(node=>[node.dataset.bookMathPreview ?? node.dataset.bookPromptPreview ?? node.dataset.bookSentenceReview!,Math.ceil(node.scrollHeight/scale)+4]));
+      const next: Record<string, number> = {};
+      for (const node of previews) {
+        const id = node.dataset.bookMathPreview ?? node.dataset.bookPromptPreview ?? node.dataset.bookFramePreview ?? node.dataset.bookSentenceReview!;
+        next[id] = Math.max(next[id] ?? 0, Math.ceil(node.scrollHeight/scale)+4);
+      }
       setPreviewHeights(previous=>Object.keys(previous).length===Object.keys(next).length&&Object.entries(next).every(([id,height])=>previous[id]===height)?previous:next);
     };
     measure();
@@ -315,7 +340,87 @@ export function BookBlockCanvas({ sourceStoryId, storyboard = false, shotMenu, s
     } else apply(current.next, current.id, false);
   }
 
-  return <>{selecting && <div className="sticky top-0 z-40 flex flex-wrap items-center gap-2 bg-background py-2 text-sm" data-stage-swipe="ignore">
+  const sourceById = new Map(source.map(block => [block.id, block]));
+  const owners = frameShotOwners(source);
+  const visibleHosts = new Set(layouts.map(({ block }) => block.id));
+  const inlineFrames = new Map<string, InlineFrame[]>();
+  const rowIndex = new Map(blocks.map((row, i) => [row.id, i]));
+  for (const [host, cues] of planned?.hosts ?? []) {
+    inlineFrames.set(host, cues.map(({ picture, offset, replace }, i) => ({
+      id: "cue:" + picture.moduleId + ":" + i, offset, replace,
+      chip: <><MotionPictureChip picture={picture} onEditImage={onEditPicture} onOpen={!disabled && shotMenu ? () => {
+        const index = rowIndex.get(picture.moduleId);
+        if (index !== undefined) shotMenu(index, "image");
+      } : undefined}/>{sourceStoryId && picture.pages.length > 0 && <PictureSourceLinks storyId={sourceStoryId} pages={picture.pages}/>}</>,
+    })));
+  }
+  const placedIds = new Set<string>();
+  function addFrame(shotId: string, anchor?: FrameAnchor) {
+    if (!storyboard || disabled) return null;
+    return <BookAddFrame shotId={shotId} onGenerate={onGenerateShotPicture && (() => onGenerateShotPicture(shotId))} onAdd={url => {
+      const added = { ...newWritingBlock(bookImageText(url), shotId), pictureTextAnchor: anchor };
+      const at = blockSubtreeEnd(blocks, blocks.findIndex(block => block.id === shotId));
+      apply([...blocks.slice(0, at), added, ...blocks.slice(at)], added.id, false);
+    }} />;
+  }
+  function frameChip(image: { id: string; url: string }, shotId: string, index: number) {
+    const images = summaries.get(shotId)?.images ?? [];
+    return <BookFrameChip blockId={image.id} url={image.url} shotId={shotId} index={index} primary={index === 0}
+      atFrame={sourceById.get(image.id)?.pictureAtFrame}
+      usedFrames={images.filter(other => other.id !== image.id).map(other => sourceById.get(other.id)?.pictureAtFrame)}
+      openTiming={timingRequest?.id === image.id ? timingRequest.serial : undefined}
+      onTimingShown={() => setTimingRequest(null)}
+      onDragStart={disabled ? undefined : event => {
+        movingFrame.current = image.id;
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData(FRAME_DRAG_TYPE, image.id);
+      }}
+      onDragEnd={() => { movingFrame.current = null; }}
+      onRemove={disabled ? undefined : () => removeImage(image.id)}
+      onEdit={disabled ? undefined : () => {
+        setSelectedIds([image.id]);
+        if (onEditPicture) onEditPicture({ blockId: image.id, url: image.url });
+        else { setExpandedImage(image.id); onSelect(image.id); }
+      }}
+      onVersion={disabled ? undefined : version => {
+        const old = readBookImage(sourceById.get(image.id)?.text ?? "");
+        apply(blocks.map(block => block.id === image.id ? {
+          ...block, text: bookImageText(version.url, undefined, old?.scale, old?.frame),
+        } : block), image.id, false);
+      }}
+      onTime={disabled ? undefined : frame => apply(blocks.map(block => block.id === image.id ? {
+        ...block, pictureAtFrame: frame ?? undefined,
+      } : block), image.id, false)}
+    />;
+  }
+  if (storyboard) for (const shot of source.filter(block => block.format === "shot")) {
+    summaries.get(shot.id)?.images.forEach((image, index) => {
+      const row = sourceById.get(image.id);
+      const anchor = row?.pictureTextAnchor;
+      if (!anchor || !visibleHosts.has(anchor.moduleId) || (owners.has(anchor.moduleId) && owners.get(anchor.moduleId) !== shot.id)
+          || pageReadings.has(image.url) || readBookImage(row?.text ?? "")?.videoUrl) return;
+      const list = inlineFrames.get(anchor.moduleId) ?? [];
+      list.push({ id: image.id, offset: anchor.offset, chip: <span className="mx-1 inline-flex items-center gap-1 align-middle">
+        {frameChip(image, shot.id, index)}{addFrame(shot.id, anchor)}
+      </span> });
+      inlineFrames.set(anchor.moduleId, list);
+      placedIds.add(image.id);
+    });
+  }
+  const frameContext = storyboard ? {
+    frames: inlineFrames,
+    dragging: () => movingFrame.current,
+    drop: (id: string, anchor: FrameAnchor) => {
+      if (disabled || movingFrame.current !== id) return;
+      movingFrame.current = null;
+      const next = placeFrameInText(blocks, id, anchor);
+      if (next === blocks) return;
+      apply(next, anchor.moduleId, false);
+      setTimingRequest(previous => ({ id, serial: (previous?.serial ?? 0) + 1 }));
+    },
+  } : null;
+
+  return <BookFrameTextContext.Provider value={frameContext}>{selecting && <div className="sticky top-0 z-40 flex flex-wrap items-center gap-2 bg-background py-2 text-sm" data-stage-swipe="ignore">
     <span>{_ui("已选")}{" "}{selected.size} {_ui("个")}</span>
     <button type="button" className="min-h-11 px-2" onClick={() => {setSelecting(false);root.current?.focus({preventScroll:true});}}>{_ui("完成选择")}</button>
     {selected.size > 1 && mergeBookText(blocks,[...selected]) !== blocks && <button type="button" className="min-h-11 px-2" onClick={() => {const first=blocks.find(b=>selected.has(b.id));if(first) apply(mergeBookText(blocks,[...selected]),first.id);setSelectedIds([]);setSelecting(false);}}>{_ui("合并文字")}</button>}
@@ -388,15 +493,15 @@ export function BookBlockCanvas({ sourceStoryId, storyboard = false, shotMenu, s
             if (disabled || event.button !== 0) return;
             if (matchTarget) { event.preventDefault(); event.stopPropagation(); return; }
             if ((event.target as HTMLElement).closest('[data-book-handle]')) return;
-            if (selecting || event.shiftKey && !(event.target as HTMLElement).closest('textarea')) {
+            if (selecting || event.shiftKey && !(event.target as HTMLElement).closest('textarea,[data-book-motion-editor]')) {
               event.preventDefault(); event.stopPropagation();
               root.current?.focus({ preventScroll: true });
               const id = (event.target as Element).closest<HTMLElement>('[data-book-image-ref]')?.dataset.bookImageRef ?? block.id;
               setSelectedIds(previous => { const ids = previous.length ? previous : activeId ? [activeId] : []; return ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id]; });
-            } else if (!selected.has(block.id) || (event.target as HTMLElement).closest('textarea')) setSelectedIds([]);
+            } else if (!selected.has(block.id) || (event.target as HTMLElement).closest('textarea,[data-book-motion-editor]')) setSelectedIds([]);
           }} onClickCapture={event => {
             if ((event.target as HTMLElement).closest('[data-book-handle]')) return;
-            if (selecting || event.shiftKey && !(event.target as HTMLElement).closest('textarea')) { event.preventDefault(); event.stopPropagation(); return; }
+            if (selecting || event.shiftKey && !(event.target as HTMLElement).closest('textarea,[data-book-motion-editor]')) { event.preventDefault(); event.stopPropagation(); return; }
             if (!matchTarget || disabled) return;
             event.preventDefault(); event.stopPropagation();
             if (bookImageUrl(block.text) || block.id === matchTarget) return;
@@ -510,14 +615,21 @@ export function BookBlockCanvas({ sourceStoryId, storyboard = false, shotMenu, s
                 <span className="shrink-0 select-none text-[var(--nayin-accent)]" style={{ fontSize: 18 * scale, height: 32 * scale, lineHeight: `${32 * scale}px` }}><span data-book-number={block.id} title={number.shotNumber ? numberLabel : undefined} style={{ fontSize: (number.kind === 'chapter' || number.kind === 'scene' ? 26 : 18) * scale }}>{number.shotNumber ? _ui("第 {0} 镜", [number.shotNumber]) : numberLabel}</span>{(block.format === 'scene' || block.format === 'heading1') && <span className="ml-3 text-muted-foreground">{block.format === 'scene' ? [_ui("{0} 个镜头", [summary.shots]), ...(summary.images.length ? [_ui("{0} 张图片", [summary.images.length])] : [])].join(' · ') : _ui("{0} 节", [summary.sections])}</span>}</span>
                 <div className="min-h-0 flex-1">{children(block, index, { fontSize: placement.fontSize * scale, lineHeight: 1.6, fontWeight: 650,
                   color: block.emphasis === 'bright' ? 'var(--nayin-accent)' : undefined, textShadow: block.emphasis === 'bright' ? '0 0 6px rgba(255,255,255,.8)' : undefined })}</div>
-                {summaryText && <p data-book-summary={block.id} className="shrink-0 text-muted-foreground" style={{ height: BOOK_SHOT_SUMMARY_HEIGHT * scale, fontSize: 18 * scale, lineHeight: `${28 * scale}px` }}>{summaryText}</p>}
-                {block.format === 'shot' && !block.collapsed && summary.images.length > 0 && <div aria-label={_ui("镜头参考图")} className="flex shrink-0 gap-2 overflow-x-auto" style={{ height: BOOK_SHOT_IMAGES_HEIGHT * scale }}>
-                  {summary.images.map((image, i) => <BookPageOrImage key={image.id} blockId={image.id} url={image.url} context={block.text + " " + (source.find(b=>b.parentId===block.id && b.videoRole==="dialogue")?.text ?? "")}><button type="button" disabled={disabled}
+                {summaryText && <p data-book-summary={block.id} className="shrink-0 text-muted-foreground" style={{ height: BOOK_SHOT_SUMMARY_HEIGHT * scale, fontSize: 18 * scale, lineHeight: `${28 * scale}px` }}>
+                  {summaryText}
+                  {onAddShotPicture && !disabled && !block.collapsed && <button type="button" className="ml-2 underline"
+                    onClick={event => { event.stopPropagation(); onAddShotPicture(block.id); }}>{_ui("添加画面")}</button>}
+                </p>}
+                {block.format === 'shot' && !block.collapsed && summary.images.length > 0 && <div aria-label={_ui("镜头参考图")} className="flex shrink-0 gap-2 overflow-x-auto" style={{ height: storyboard ? stripHeight : BOOK_SHOT_IMAGES_HEIGHT * scale }}>
+                  {summary.images.map((image, i) => placedIds.has(image.id) ? null : <BookPageOrImage key={image.id} blockId={image.id} url={image.url} context={block.text + " " + (source.find(b=>b.parentId===block.id && b.videoRole==="dialogue")?.text ?? "")}>
+                    {storyboard && !readBookImage(sourceById.get(image.id)?.text ?? "")?.videoUrl ? frameChip(image, block.id, i)
+                    : <button type="button" disabled={disabled}
                     data-book-image-ref={image.id} aria-pressed={activeId === image.id || selected.has(image.id)}
                     className="shrink-0 self-start rounded aria-pressed:outline aria-pressed:outline-2 aria-pressed:-outline-offset-2 aria-pressed:outline-primary"
                     onClick={event => { event.currentTarget.focus({preventScroll:true}); setSelectedIds([image.id]); onSelect(image.id); }}>
                     <img src={image.url} alt={_ui("镜头参考图 {0}", [i + 1])} loading="lazy" className="rounded object-contain object-left" style={{ height: 92 * scale, maxWidth: 180 * scale }} />
-                  </button></BookPageOrImage>)}
+                  </button>}</BookPageOrImage>)}
+                  {summary.images.some(image => !placedIds.has(image.id)) && addFrame(block.id)}
                 </div>}
               </div> :
               children(block, index, { fontSize: placement.fontSize * scale, lineHeight: 1.6, fontWeight: isHeading(block) || block.emphasis === 'bright' ? 650 : 400,
@@ -595,5 +707,5 @@ export function BookBlockCanvas({ sourceStoryId, storyboard = false, shotMenu, s
     {selected.size > 1 && <span role="status" className="pointer-events-none absolute -top-7 right-1 text-xs text-muted-foreground">{_ui("已选")}{" "}{selected.size} {_ui("个模块 · 拖把手移动，拖角标缩放")}</span>}
   </div></div>
 
-  </>;
+  </BookFrameTextContext.Provider>;
 }

@@ -5,6 +5,10 @@ import { readShotField, splitSoundSpeechTiming } from "./bookShotFormat";
 import { readBookImage } from "./bookImageBlock";
 import { readBookAudio } from "./bookAudioBlock";
 import { pictureDirections } from "./stillVisualDescription";
+import { pictureSourcePages } from "./pictureSourcePages";
+import { sameBookBeat, visualBookBeats } from "./bookPictureBeats";
+import { selectionContentFingerprint } from "./selectionContext";
+import type { BookWritingStyle } from "./bookWritingStyle";
 
 export const shotOutputLabels = {
   image: {name:"画面描述", hint:"渲染成图片"},
@@ -49,7 +53,18 @@ export function shotActionHeading(text: string) {
   return { ...first, detail, prefix, inline: body.trim() };
 }
 
-type Row = {id: string; text: string; format: string; parentId: string | null; videoRole?: string};
+type Row = {id: string; text: string; format: string; parentId: string | null; videoRole?: string; pictureBeat?: BookWritingStyle[number]["pictureBeat"]};
+/** The same stills, in manuscript order, that can be placed on this shot. */
+function shotStillFrames(rows: readonly Row[], shotId: string) {
+  const members = new Set<string>([shotId]);
+  return rows.filter(row => {
+    if (row.format === "shot" || !row.parentId || !members.has(row.parentId)) return false;
+    members.add(row.id);
+    const media = readBookImage(row.text);
+    return media && !media.videoUrl;
+  });
+}
+export type PictureDescriptionField = { id: string; start: number; value: string };
 
 /** A dedicated screen-text field may contain several sentences or physical lines. */
 function captionContent(content: string) {
@@ -85,12 +100,12 @@ export function resolveShotAction(rows: Row[], index: number) {
 }
 
 /** The manuscript menu addresses an actual shot, including when opened on one of its children. */
-export function shotOutputSource(rows:Row[], index:number, kind:ShotOutput) {
+export function shotOutputSource(rows:Row[], index:number, kind:ShotOutput, includePictureFields = false) {
   // Older manuscripts can keep several labelled fields inside one editable module.
   // Split only the read projection. Saving and source checks still use the full original row.
   if (!rows[index]) return;
   const projected: Row[] = [];
-  const original = new Map<string, Row>();
+  const original = new Map<string, {row: Row; start: number}>();
   let selected = 0;
   for (const [i, row] of rows.entries()) {
     if (i === index) selected = projected.length;
@@ -102,21 +117,172 @@ export function shotOutputSource(rows:Row[], index:number, kind:ShotOutput) {
       }
     }
     if (pieces.length < 2) projected.push(row);
-    else for (const [part, text] of pieces.entries()) {
-      const id = JSON.stringify([row.id, part]);
-      projected.push({ ...row, id, text });
-      original.set(id, row);
+    else {
+      let start = 0;
+      for (const [part, text] of pieces.entries()) {
+        const id = JSON.stringify([row.id, part]);
+        projected.push({ ...row, id, text });
+        original.set(id, {row, start});
+        start += text.length + 1;
+      }
     }
   }
   const result = readOutputSource(projected, selected, kind);
-  if (!result || !original.size) return result;
+  if (!result) return;
+  const pictureFields = kind === "image" && includePictureFields ? result.parts.map(part => {
+    const segment = original.get(part.id);
+    const prefix = shotActionHeading(part.text)?.prefix.length ?? 0;
+    const start = part.text.indexOf(part.content, prefix);
+    const leading = pictureSourcePages(part.content).leading;
+    return {id: segment?.row.id ?? part.id, start: (segment?.start ?? 0) + start + leading, value: part.content.slice(leading)};
+  }) : undefined;
+  const editing = pictureFields ? {pictureFields} : {};
+  if (!original.size) return { ...result, ...editing };
   const parts: typeof result.parts = [];
   for (const part of result.parts) {
-    const row = original.get(part.id);
+    const row = original.get(part.id)?.row;
     const source = row ? { ...part, id: row.id, text: row.text } : part;
     if (!parts.some(p => p.id === source.id)) parts.push(source);
   }
-  return { ...result, moduleId: original.get(result.moduleId)?.id ?? result.moduleId, parts };
+  return { ...result, moduleId: original.get(result.moduleId)?.row.id ?? result.moduleId, parts, ...editing };
+}
+
+/** The numbered picture fields are individual render targets inside one shot. */
+export function numberedBookPictureSources(rows: Row[], shotId: string) {
+  const pictures = rows.flatMap((row, index) => {
+    if (row.parentId !== shotId || row.format !== "text") return [];
+    const heading = shotActionHeading(row.text);
+    const ordinal = heading?.output === "image" && /[｜|]\s*第\s*(\d+)\s*张$/u.exec(heading.label)?.[1];
+    const picture = ordinal && shotOutputSource(rows, index, "image");
+    return picture ? [{ ...picture, number: Number(ordinal) }] : [];
+  });
+  // Earlier unnumbered cues retain their ordinal and task identity when new numbered cues are appended.
+  const firstNumber = pictures[0]?.number;
+  if (firstNumber > 1) {
+    const existing = new Set(pictures.map(p=>p.moduleId));
+    const legacy = rows.flatMap((row,i)=>{
+      if (row.parentId!==shotId || shotActionHeading(row.text)?.output!=="image" || existing.has(row.id)) return [];
+      const source = shotOutputSource(rows,i,"image");
+      return source ? [source] : [];
+    }).slice(0,firstNumber-1);
+    pictures.unshift(...legacy.map((source,i)=>({...source,number:i+1})));
+  }
+  return pictures;
+}
+
+export function bookPictureSlots(rows: Row[], shotId: string, numbered=numberedBookPictureSources(rows,shotId)) {
+  const fields = numbered.length ? numbered : rows.flatMap((row, index) => {
+    if (row.parentId !== shotId || shotActionHeading(row.text)?.output !== "image") return [];
+    const source = shotOutputSource(rows, index, "image");
+    return source ? [source] : [];
+  }).map((source, index) => ({ ...source, number: index + 1 }));
+  return fields.map(field => {
+    const partIds = new Set([field.moduleId, ...field.parts.map(p => p.id)]);
+    const anchor = rows.findLastIndex(row => partIds.has(row.id));
+    let placed: typeof rows[number] | undefined;
+    for (const row of rows.slice(anchor + 1)) {
+      if (row.parentId !== shotId || shotActionHeading(row.text)) break;
+      const image = readBookImage(row.text);
+      if (image && !image.videoUrl) { placed=row; break; }
+    }
+    if (!placed && field.number===1 && !/[｜|]\s*第\s*1\s*张/u.test(field.label)) {
+      placed=rows.slice(0,rows.findIndex(row=>row.id===field.moduleId)).find(row=>{
+        const image=row.parentId===shotId && readBookImage(row.text);
+        return image && !image.videoUrl;
+      });
+    }
+    return { number: field.number, moduleId: field.moduleId, prompt: field.prompt, authored:field.parts.map(p=>p.content).join("\n"), partIds, anchor, placed,
+      pictureBeat:rows.find(row=>row.id===field.moduleId)?.pictureBeat,
+      singleUnnumbered: !numbered.length && fields.length === 1 };
+  });
+}
+
+/** Prepare only what the author has described. Unspecified pictures stay blank for review. */
+export function bookPictureSplitRequest(text: string): string[] | null {
+  const split = /(?:拆(?:成|为)|分(?:成|为))\s*([2-9两二三四五六七八九])\s*[张幅](?:图片|图|画面)/u.exec(text);
+  if (!split) return null;
+  const count = ({ 两: 2, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 } as Record<string, number>)[split[1]] ?? Number(split[1]);
+  const descriptions = [...text.slice(split.index + split[0].length).matchAll(
+    /(?:^|[，,。；;\n])\s*(?:一张|第\s*[1-9一二三四五六七八九]\s*张)(?:先|再)?(?:讲的是|讲|拍|画|表现|呈现)?\s*[：:]?\s*([^，,。；;\n][^。；;\n]*?)(?=[，,。；;\n]\s*(?:一张|第\s*[1-9一二三四五六七八九]\s*张)|[。；;\n]|$)/gu,
+  )].map(match => match[1].trim());
+  return Array.from({ length: count }, (_, index) => descriptions[index] ?? "");
+}
+
+export function bookPictureAddRequest(text: string): { shotNo?: number; description: string } | null {
+  const match = /^(?:请\s*)?(?:帮我|给我|我想|咱们)?\s*(?:(?:在|给|为)\s*)?(?:第?\s*(\d+)\s*镜\s*(?:里|中)?\s*|本镜\s*|这一镜\s*)?(?:再)?(?:加|补|增加|添加)\s*(?:(?:一|1)?\s*[张幅])?(?:图片|图|画面)\s*(?:(?:[,，：:、]\s*|(?=画|拍|表现|交代))([^\n]*?))?\s*[。！!]?$/u.exec(text.trim());
+  return match ? { shotNo: match[1] ? Number(match[1]) : undefined, description: (match[2] ?? "").replace(/^(?:画|拍)\s*(?!面|摄)/u, "").trim() } : null;
+}
+
+export const maxExtraBookPictures = 8;
+
+/** The selected picture still covers the opening. Group the remaining sentences in reading order. */
+export function extraBookPictureDescriptions(source: string, requested = 0) {
+  const sentences = source.split(/(?<=[。！？；])|\n+|[，,](?=(?:随后|然后|接着|最后))/u).map(s => s.trim()).filter(Boolean);
+  const continuation = sentences.slice(1);
+  const count = requested || Math.min(maxExtraBookPictures, Math.max(1, continuation.length));
+  if (!Number.isInteger(count) || count < 1 || count > maxExtraBookPictures)
+    throw new Error("每次可以增加 1 到 8 张图。");
+  return Array.from({length:count}, (_, i) => {
+    if (count >= continuation.length) return continuation[i] ?? "";
+    return continuation.slice(Math.floor(i * continuation.length / count), Math.floor((i + 1) * continuation.length / count)).join("");
+  });
+}
+
+export function suggestBookPictureSequence(source: string) {
+  const text = source.trim();
+  if (!text) return null;
+  const declared = bookPictureSplitRequest(text);
+  if (declared?.every(Boolean)) return { descriptions: declared, reason: "原文已分开描述各张画面。" };
+  if (/(?:同一[张幅](?:画面|画|图)(?:里|中)?(?:同时|并列)|(?:只用|只画|仅用)一[张幅]|双联画|三联画|四格漫画)/u.test(text))
+    return {descriptions:[pictureDirections(text).picture],reason:"按作者指定的单幅构图制作。"};
+  const descriptions = text.split(/\s*(?:[。；，;,]\s*|\n+)(?:然后|再|随后|接着|最后)?(?:切(?:换)?[到回向至]|(?:镜头|画面)转[到向])\s*/u)
+    .map(part => pictureDirections(part).picture.trim()).filter(Boolean);
+  if (descriptions.length > 1 && descriptions.length <= 9 && descriptions.every(description => description.length <= 2000))
+    return { descriptions, reason: "原文有明确切换的画面，按出现顺序分开会更清楚。" };
+  const picture = pictureDirections(text).picture.trim();
+  const beats = visualBookBeats(picture);
+  if (beats.length > 1 && beats.length <= 1+maxExtraBookPictures && beats.every(s=>s.length<=2000))
+    return { descriptions:beats, reason:"原文里有先后发生的动作或状态变化。" };
+  return picture ? { descriptions: [picture], reason: "可以先从一张画面开始。" } : null;
+}
+
+type SequenceSlot = Pick<ReturnType<typeof bookPictureSlots>[number],"moduleId"|"number"|"prompt"> & Pick<Row,"pictureBeat"> & {authored?:string};
+export function bookPictureCoverage(slots: SequenceSlot[], moduleId: string, description?:string) {
+  const at=slots.findIndex(p=>p.moduleId===moduleId);
+  if (at<0) return;
+  const plan=suggestBookPictureSequence(description ?? slots[at].authored ?? slots[at].prompt);
+  if (!plan || plan.descriptions.length<2) return;
+  const used = new Set<number>([at]);
+  const openings = slots.map((p,j)=>j>at && !p.pictureBeat ? suggestBookPictureSequence(p.authored ?? p.prompt)?.descriptions[0] ?? p.prompt : "");
+  const frames=plan.descriptions.map((text,i)=>{
+    const key=selectionContentFingerprint(text);
+    const target = i===0 ? at : slots.findIndex((p,j)=>j>at && !used.has(j) && (
+      p.pictureBeat ? p.pictureBeat.sourceId===moduleId && p.pictureBeat.key===key : sameBookBeat(text,openings[j])));
+    if (target>=0) used.add(target);
+    return {text,key,number:target<0 ? undefined : slots[target].number};
+  });
+  return {reason:plan.reason,frames};
+}
+
+/** Older editions kept the author's captions but did not yet store a link to the opening. */
+export function bookBeatOpening(slots:SequenceSlot[], moduleId:string) {
+  const at=slots.findIndex(s=>s.moduleId===moduleId);
+  if (at<=0) return;
+  const current=slots[at];
+  const matches=slots.slice(0,at).flatMap(s=>{
+    if (current.pictureBeat && s.moduleId!==current.pictureBeat.sourceId) return [];
+    const sequence=bookPictureCoverage(slots,s.moduleId);
+    return sequence?.frames.slice(1).some(frame=>frame.number===current.number &&
+      (!current.pictureBeat || frame.key===current.pictureBeat.key)) ? [sequence.frames[0].text] : [];
+  });
+  return matches.length===1 ? matches[0] : undefined;
+}
+
+export function bookBeatContinuity(slots:SequenceSlot[], moduleId:string) {
+  const opening=bookBeatOpening(slots,moduleId);
+  if (!opening) return;
+  return "同段开场（供辨认人物、地点和光向）：" + opening +
+    "\n本张承接同一人物的衣着、物件和来向，只呈现本张描述的动作。";
 }
 
 function readOutputSource(rows:Row[], index:number, kind:ShotOutput) {
@@ -166,7 +332,7 @@ function readOutputSource(rows:Row[], index:number, kind:ShotOutput) {
     parts.push(...screen);
     if (screen.length) label="屏幕文字";
   }
-  const images = children.filter(r=>readBookImage(r.text));
+  const images = kind === "video" ? shotStillFrames(rows,owner.id) : children.filter(r=>readBookImage(r.text));
   const content = parts.map(p=>p.content).join("\n\n").trim();
   if ((kind === "narration" || (kind === "subtitle" && label !== "屏幕文字")) && !/第\s*\d+\s*秒/.test(label)) {
     const sound = children.flatMap(row => shotActionHeading(row.text)?.output === "sfx" ? [resolveShotAction(rows, rows.indexOf(row))] : []);

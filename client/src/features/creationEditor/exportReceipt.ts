@@ -1,4 +1,4 @@
-export type ExportReceipt = { storyId: number; videoUrl: string; durationSec: number; mediaDiagnostics?: string[] };
+export type ExportReceipt = { storyId: number; videoUrl: string; durationSec: number; mailboxRecorded?: boolean; mediaDiagnostics?: string[] };
 type Store = Pick<Storage, "getItem" | "setItem">;
 export const exportReceiptKey = (accountId: number | null, storyId: number | null) =>
   accountId != null && storyId != null ? `timeline-export-v1:${accountId}:${storyId}` : null;

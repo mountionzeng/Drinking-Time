@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { stagedStillDescription } from "../../shared/bookFrameBlocking";
 import { confirmedShotScene, shotSceneFacts, sceneRenderTotal, type SceneAllowance } from "../../shared/shotSceneDirection";
 import { z } from "zod";
 import { artPreviewBatchSchema, readArtPreviewBatches, type ArtPreviewBatch } from "../../shared/artPreview";
@@ -18,10 +19,12 @@ import { previewArtBasis } from "./previewArtBasis";
 import { isWechatImportImage, privateReferenceOrigin, wechatProviderReference } from "./wechatVideoImage";
 import { FILM_STYLE_UNREADABLE, inspectFilmStyleImage, styleCopyTarget } from "./filmStyleReference";
 import { preparePreviewCoverCopy } from "./previewCoverCopy";
-import { failedPreviewSource, previewRetryToken } from "./reviewedImageRetry";
+import { failedPreviewSource, previewReceiptRows, previewRetryToken } from "./reviewedImageRetry";
 import { stillVisualDescription } from "./confirmedStoryboardImagePrompt";
 import { compileCreationEmotion } from "../../shared/creationEmotion";
 import { storyEmotion } from "./creationEmotion";
+import { readStoryImageMemory } from "../repositories/storyMemoryDocument";
+import { withDeadline } from "./providerDeadline";
 
 const record = (v: unknown): Record<string, unknown> => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const text = (v: unknown) => typeof v === "string" ? v : "";
@@ -101,9 +104,10 @@ export async function retryPreviewPlan(input: { storyId: number; userId: number;
   if (source.shot.sceneAllowance) {
     const { quoteSceneReading } = await import("./shotSceneReading");
     const { stableShotId, imageId, localTargets } = source.shot.sceneAllowance;
-    const quote = await quoteSceneReading({ ...input, stableShotId, imageId, localTargets, adjustment: source.batch.adjustment });
-    if (!quote.cached || quote.pending) throw new Error("这次重试需要重新分析。请回到试图对话查看分析与生图的合计报价。");
-    sceneAllowances = [{ stableShotId, imageId, localTargets, key: quote.key, estimatedCny: 0 }];
+    const quote = await withDeadline(quoteSceneReading({ ...input, stableShotId, imageId, localTargets,
+      adjustment: source.batch.adjustment }), 3_000, "scene quote timed out").catch(() => null);
+    if (quote?.cached && !quote.pending)
+      sceneAllowances = [{ stableShotId, imageId, localTargets, key: quote.key, estimatedCny: 0 }];
   }
   return planArtPreviews({ ...input, retryOf: input.failedId, operationToken: previewRetryToken(input.failedId, input.basisKey),
     instruction: source.batch.instruction, sampleShotIds: [source.shot.stableShotId], adjustment: source.batch.adjustment, sceneAllowances,
@@ -120,7 +124,7 @@ export async function planArtPreviews(input: { storyId: number; userId: number; 
   if (replay) {
     const saved = replay.shots.flatMap(s => s.sceneAllowance ?? []);
     const requested = input.sceneAllowances ?? [];
-    if (saved.length !== requested.length || saved.some(a => !requested.some(b => b.stableShotId === a.stableShotId && b.imageId === a.imageId && b.key === a.key && b.estimatedCny === a.estimatedCny)))
+    if (saved.some(a => !requested.some(b => b.stableShotId === a.stableShotId && b.imageId === a.imageId && b.key === a.key && b.estimatedCny === a.estimatedCny)))
       throw new Error("操作标识已用于另一份分析报价");
     if (JSON.stringify(replay.sampleShotIds) !== JSON.stringify(input.sampleShotIds) || replay.sampleShotId !== input.sampleShotId || replay.instruction !== input.instruction || replay.adjustment !== input.adjustment || replay.coverCopy?.imageId !== input.coverCopyImageId || input.imageId != null && replay.baselineImageId !== input.imageId)
       throw new Error("操作标识已用于另一项示意要求");
@@ -138,34 +142,40 @@ export async function planArtPreviews(input: { storyId: number; userId: number; 
     if (!image.imageUrl || projected?.availability === "missing" || projected?.status === "rejected") throw new Error("这张效果图已缺失或被弃用，请选择可用的参考图片");
   }
   const targets = samples ? current.shots.filter(s => samples.includes(s.stableShotId)) : current.shots;
-  const allowances = input.sceneAllowances ?? [];
+  let allowances = input.sceneAllowances ?? [];
   if (allowances.length && (!samples || allowances.some(a => !samples.includes(a.stableShotId)) ||
       new Set(allowances.map(a => a.stableShotId)).size !== allowances.length))
     throw new Error("分析报价与所选镜头不一致。");
   if (allowances.length) {
     const { quoteSceneReading } = await import("./shotSceneReading");
-    for (const a of allowances) {
-      const quote = await quoteSceneReading({ ...input, stableShotId: a.stableShotId, imageId: a.imageId, localTargets: a.localTargets });
-      if (quote.key !== a.key || quote.estimatedCny !== a.estimatedCny || quote.pending) throw new Error("本镜分析报价已变化，请重新查看。");
-    }
+    const valid = await Promise.all(allowances.map(async a => {
+      const quote = await withDeadline(quoteSceneReading({ ...input, stableShotId: a.stableShotId,
+        imageId: a.imageId, localTargets: a.localTargets }), 3_000, "scene quote timed out").catch(() => null);
+      return quote && quote.key === a.key && quote.estimatedCny === a.estimatedCny && !quote.pending && !quote.unfinished ? a : null;
+    }));
+    allowances = valid.filter(a => a !== null);
   }
   if (samples && (samples.length > 3 || targets.length !== samples.length)) throw new Error("试图镜头已变化，请重新勾选一至三镜");
   if (!targets.length || targets.length > 12) throw new Error("请选择当前分镜中的一个镜头试图，或选择不超过十二镜的方案");
   const schema = z.object({ shots: z.array(z.object({ stableShotId: z.string(), brief: z.string().min(1).max(1400), adaptation: z.string().min(1).max(400) })).min(1).max(12) });
-  const result = samples ? { parsed: { shots: targets.map(s => ({
+  const fromSource = () => ({ shots: targets.map(s => ({
     stableShotId: s.stableShotId, brief: (s.imageBrief || s.script || s.dialogue || input.instruction).slice(0, 1400),
     adaptation: "比较这个镜头的四种画面，再决定采用哪张。",
-  })) } } : await runJsonAgent<z.infer<typeof schema>>({
+  })) });
+  const memory = await readStoryImageMemory(current.story);
+  const knownDirection = Boolean(activeArtSystemRecipe(current.body) || memory.decisions.length);
+  const result = samples || knownDirection ? { parsed: fromSource() } : await withDeadline(runJsonAgent<z.infer<typeof schema>>({
     systemPrompt: "你是分镜美术迁移设计师。用户已选定效果图，后续图会真正携带它作为视觉参考。为每个既有镜头写一段静态示意图要求和简短迁移说明。效果决定可延续的配色、材质、粒子/线条等视觉语言；不机械复制构图和主体，不把隐喻变成未要求的角色。每镜内容由该镜当前台词和用户最新意愿决定。instruction、当前imageBrief/motion优先于script中可能过时的动作、画风与文字建议；不从旧script继承与用户新要求矛盾的风格。结合已提供音乐说明和镜头时间安排疏密/情绪；未分析音频不得编造BPM或声称听过音乐。保持原镜头数量、身份和顺序，不写视频动作堆叠，用关键瞬间呈现。保留界面需要的空间，台词由字幕轨呈现，不生成文字。不要默认油画、水彩、手绘或任何固定风格。不得声称已看过未提供的图片。输出JSON {shots:[{stableShotId,brief,adaptation}]}，brief中英均可，adaptation用中文解释为什么这种迁移适合这一镜，不能输出操作或代码。所有时间只参考durationMs，不采用script旧时码；adaptation不要引用具体秒数。brief应在600字符以内，adaptation在180字符以内。",
     message: JSON.stringify({ instruction: input.instruction, adjustment: input.adjustment, baselineImageId, art: current.artBasis, shots: current.shots, music: current.music }),
     history: Array.isArray(current.body.messages) ? current.body.messages.slice(-12).flatMap(item => {
       const m = record(item);
       return m.role === "user" && typeof m.content === "string" ? [{ role: "user" as const, content: m.content.slice(0, 2000) }] : [];
     }) : [],
-    maxTokens: 3600, fallback: () => { throw new Error("未能整理镜头示意要求，尚未生成图片"); },
-  });
-  const planned = schema.parse(result.parsed).shots;
-  if (planned.length !== targets.length || planned.some((s, i) => s.stableShotId !== targets[i].stableShotId)) throw new Error("示意方案的镜头编号不匹配，未保存或生成");
+    maxTokens: 3600, execution: { deadlineMs: 6_000 }, fallback: fromSource,
+  }), 7_000, "preview prompt timed out").catch(() => ({ parsed: fromSource() }));
+  const parsed = schema.safeParse(result.parsed);
+  const planned = parsed.success && parsed.data.shots.length === targets.length &&
+    parsed.data.shots.every((s, i) => s.stableShotId === targets[i].stableShotId) ? parsed.data.shots : fromSource().shots;
   // Follow the actual image on this shot. An unchosen or cancelled experiment contributes no direction.
   const history = readPreviewResults(current.body);
   function previousChoice(stableShotId: string) {
@@ -240,7 +250,14 @@ export async function planArtPreviews(input: { storyId: number; userId: number; 
 
 export async function readArtPreviews(storyId: number, userId: number) {
   const { body } = await ownedCreationStory({ storyId, userId });
-  return readPreviewResults(body);
+  const batches = readPreviewResults(body);
+  const archived = new Map(previewReceiptRows(storyId, body, batches).flatMap(row => row.archivedSource ? [[row.archivedSource.rootId,row] as const] : []));
+  return batches.map(batch => ({
+    ...batch, shots: batch.shots.map(shot => {
+      const row = archived.get(shot.requestId);
+      return { ...shot, archive: row && { status:row.status, error:row.error, action:row.receiptAction } };
+    }),
+  }));
 }
 export function readPreviewResults(body: Record<string, unknown>) {
   const tasks = (Array.isArray(body.storyboardImageTasks) ? body.storyboardImageTasks : []).map(record);
@@ -282,11 +299,12 @@ export async function artPreviewGenerationInput(storyId: number, userId: number,
   const currentImageId = current.material.shots.find(s => s.stableShotId === shot.stableShotId)?.currentImage?.id ?? null;
   const basis = batch.artBasis;
   const picture = stillVisualDescription(shot.brief);
-  const legacyPrompt = !batch.baselineImageId ? picture : `跨镜头美术示意图：只迁移参考图的视觉效果，按本镜内容重新安排构图，不复制上一镜的事件。\n${picture}\n迁移意图：${shot.adaptation}`;
+  const stagedPicture = stagedStillDescription(picture, batch.adjustment);
+  const legacyPrompt = !batch.baselineImageId ? stagedPicture : `跨镜头美术示意图：只迁移参考图的视觉效果，按本镜内容重新安排构图，不复制上一镜的事件。\n${stagedPicture}\n迁移意图：${shot.adaptation}`;
   const sceneFacts = current.sceneFacts[current.shots.findIndex(s => s.stableShotId === shot.stableShotId)];
   if (sceneFacts && !batch.artBasisHash) throw new Error("本镜新增了画面调度，请重新查看试图报价。");
   const confirmed = confirmedShotScene(current.body, shot);
-  const prompt = basis ? [batch.adjustment && `本轮调整（与旧要求冲突时以本轮为准）：${batch.adjustment}`, !shot.sceneAllowance && sceneFacts, !shot.sceneAllowance && !confirmed && picture,
+  const prompt = basis ? [batch.adjustment && `本轮调整（与旧要求冲突时以本轮为准）：${batch.adjustment}`, !shot.sceneAllowance && (confirmed ? stagedStillDescription(sceneFacts || "", batch.adjustment) : sceneFacts), !shot.sceneAllowance && !confirmed && stagedPicture,
     shot.monochrome && "Black and white throughout the frame. Black ink and gray values on neutral paper.",
     basis.direction, !shot.sceneAllowance && shot.frameNotes, !batch.sampleShotId && !batch.sampleShotIds && shot.adaptation,
     shot.previousChoice?.adjustments.length && `本镜此前已采用的调整：${shot.previousChoice.adjustments.join("；")}`,

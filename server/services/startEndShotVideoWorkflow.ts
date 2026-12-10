@@ -57,9 +57,9 @@ import {
 } from "./videoGen";
 import {
   estimateViduQ2TransitionCny,
-  refreshViduTransition,
   uploadFileToVidu,
 } from "./videoTransition302";
+import { refreshBookSegment } from "./bookMotion302";
 
 function current302Origin(): string {
   return httpsOriginFrom(ENV.api302BaseUrl) || DEFAULT_302_BASE_URL;
@@ -996,6 +996,8 @@ export async function refreshStartEndShotVideoTake(
   if (!current || !isStartEndShotVideoTake(current)) {
     return { status: "error", error: "首尾帧视频任务不存在或无权操作" };
   }
+  if (current.status === "failed" && snapshot(current).generationState === "task_failed" &&
+      current.errorMessage !== "Vidu 视频生成失败") return { status: "ok", take: current };
   current = await recoverVideoReceipt(current);
   if (current.status === "available") return { status: "ok", take: current };
   if (!current.taskId) {
@@ -1014,10 +1016,17 @@ export async function refreshStartEndShotVideoTake(
       error: "首尾帧视频任务无法从提交快照恢复查询路径，已停止用当前配置猜测",
     };
   }
-  const refreshed = await refreshViduTransition(current.taskId, {
+  const refreshed = await refreshBookSegment(current.taskId, {
     baseUrl: target.baseUrl,
     pollPath: target.pollPath,
   });
+  // An old terminal receipt can gain an explanation, never a second settlement or download.
+  if (current.status === "failed" && snapshot(current).generationState === "task_failed") {
+    const take = refreshed.status === "task_failed" && current.errorMessage !== refreshed.message
+      ? await patchTake(current, userId, { errorMessage: refreshed.message })
+      : current;
+    return { status: "ok", take };
+  }
   if (refreshed.status === "available") {
     await finishVideoBilling(current, { videoUrl: refreshed.videoUrl });
     const managed = await materializeVideoUrl(refreshed.videoUrl, current.id);

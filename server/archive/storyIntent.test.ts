@@ -128,6 +128,14 @@ describe("recognizeStoryIntent", () => {
     expect(result.missingQuestion).toContain("能力");
   });
 
+  it("uses local intent on provider failure with a bounded inference request", async () => {
+    llmMocks.invokeLLM.mockRejectedValueOnce(new Error("provider unavailable"));
+    await expect(recognizeStoryIntent({ message: "我要发到领英找工作" })).resolves.toMatchObject({
+      modelLabel: "本地兜底", purpose: "linkedin_job_search",
+    });
+    expect(llmMocks.invokeLLM).toHaveBeenCalledWith(expect.objectContaining({ deadlineMs: 7_000 }));
+  });
+
   it("模型给出未知枚举时会归一化成安全默认值", async () => {
     llmMocks.invokeLLM.mockResolvedValueOnce(
       makeLLMResponse(

@@ -18,6 +18,7 @@ import {
   type StoryContextSnapshot,
 } from "@shared/storyContextShare";
 import { isPersistedStoryId } from "@shared/persistedStoryId";
+import { OPEN_STORY_MAILBOX } from "@shared/storyMailbox";
 
 export function StoryContextText({
   snapshot,
@@ -138,6 +139,14 @@ export function StoryContextShareDialog({
           <DialogDescription>
             {_ui("有链接即可阅读、转发；你可以选择是否允许对方参与创作。")}</DialogDescription>
         </DialogHeader>
+        <div className="flex flex-wrap gap-2">
+          {(["wechat", "web"] as const).map(channel => <Button key={channel} variant="outline" disabled={busy} onClick={() => {
+            const section = "invite-" + channel;
+            const unhandled = window.dispatchEvent(new CustomEvent(OPEN_STORY_MAILBOX, { cancelable: true, detail: { section, storyId } }));
+            onOpenChange(false);
+            if (unhandled) window.location.assign(`/editing?storyId=${storyId}&invite=${channel}`);
+          }}>{_ui(channel === "wechat" ? "微信好友 · 邀请二维码" : "网页好友")}</Button>)}
+        </div>
         {typeof window !== "undefined" &&
         /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname) ? (
           <p className="rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">

@@ -1,4 +1,5 @@
 import { stillVisualDescription } from "../../shared/stillVisualDescription";
+import { stagedStillDescription } from "../../shared/bookFrameBlocking";
 export { stillVisualDescription } from "../../shared/stillVisualDescription";
 import { confirmedShotScene, shotSceneFacts } from "../../shared/shotSceneDirection";
 import { SCENE_OBJECT_DIRECTION, STILL_EDGE_INTEGRATION } from "../../shared/sceneObjectDirection";
@@ -23,11 +24,13 @@ export function unreferencedArtFramePrompt(input: {
   if (!recipe?.system || !input.shot) return null;
   const scene = stillVisualDescription(text(input.instruction) || text(input.shot.promptDraft));
   if (!scene) return null;
+  const facts = shotSceneFacts(input.body, input.shot);
+  const confirmed = confirmedShotScene(input.body, input.shot);
   return [
-    shotSceneFacts(input.body, input.shot),
+    input.instruction ? facts : stagedStillDescription(facts),
     recipe.system.englishPrompt,
-    (!confirmedShotScene(input.body, input.shot) || input.instruction) && scene,
-    ...[!confirmedShotScene(input.body, input.shot) && input.shot.subject, input.shot.location, input.shot.timeLight, input.shot.colorPalette, input.shot.materialTexture]
+    (!confirmed || input.instruction) && stagedStillDescription(scene, input.instruction ? undefined : facts),
+    ...[!confirmed && input.shot.subject, input.shot.location, input.shot.timeLight, input.shot.colorPalette, input.shot.materialTexture]
       .map(value => stillVisualDescription(text(value))).filter(value => value && !scene.includes(value)),
     // There is no selected content image on this path. Instructions about its
     // unseen objects can otherwise introduce exactly the objects they forbid.
@@ -53,8 +56,9 @@ export function confirmedStoryboardImagePrompt(input: {
   if (!shot) return null;
   const staging = shotSceneFacts(input.body, shot);
   const confirmed = confirmedShotScene(input.body, shot);
-  if (!staging && !systemPrompt && (!text(provenance.groupId) || !text(provenance.draftShotId))) return null;
   const requirement = stillVisualDescription(text(input.instruction) || text(shot.promptDraft));
+  const staged = stagedStillDescription(requirement, input.instruction ? undefined : staging);
+  if (!staging && !systemPrompt && (!text(provenance.groupId) || !text(provenance.draftShotId)) && staged === requirement) return null;
   if (!requirement && !staging) return null;
   const shots = Array.isArray(input.body.shots) ? input.body.shots.map(record) : [];
   const index = shots.findIndex(s => s.stableShotId === shot.stableShotId && s.shotNo === shot.shotNo);
@@ -71,13 +75,13 @@ export function confirmedStoryboardImagePrompt(input: {
     .map(s => `镜头 ${s.shotNo}：${[s.subject, s.action].map(value => stillVisualDescription(text(value))).filter(Boolean).join("；").slice(0, 250)}`);
   const interfaceShot = /界面|对话框|网页|应用屏幕|\b(?:interface|UI|webpage|app screen)\b/i.test([requirement, visualFacts].join(" "));
   return [
-    staging,
-    (!confirmed || input.instruction) && `【本镜画面】${requirement}`,
+    input.instruction ? staging : stagedStillDescription(staging),
+    (!confirmed || input.instruction) && `【本镜画面】${staged}`,
     visualFacts ? `【画面事实】${visualFacts}` : "",
     systemPrompt,
     `【影片】${input.title}${direction ? `；${direction}` : ""}`,
     interfaceShot ? "Render the interface artwork itself, retaining its shapes and blank lettering areas. Preserve only the surroundings specified for this shot." : "",
-    !confirmed && adjacent.length ? `【衔接背景，不绘制相邻镜头】${adjacent.join("；")}` : "",
+    !confirmed && staged === requirement && adjacent.length ? `【衔接背景，不绘制相邻镜头】${adjacent.join("；")}` : "",
     "完整单幅电影画面，按当前镜头表现主体、动作和场景，沿用本片已确认的媒介、线条、材质与色调。文字由独立文字轨叠加。",
     SCENE_OBJECT_DIRECTION,
     STILL_EDGE_INTEGRATION,
@@ -89,7 +93,7 @@ export function confirmedStoryboardImagePrompt(input: {
 export function composedStoryboardImagePrompt(body: Record<string, unknown>, instruction: string): string {
   const recipe = activeArtSystemRecipe(body);
   return [
-    stillVisualDescription(instruction),
+    stagedStillDescription(stillVisualDescription(instruction)),
     SCENE_OBJECT_DIRECTION,
     STILL_EDGE_INTEGRATION,
     recipe?.system?.englishPrompt || artSystemPrompt(body),

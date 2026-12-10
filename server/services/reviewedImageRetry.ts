@@ -11,6 +11,8 @@ import { readArtPreviewBatches, type ArtPreviewBatch } from "../../shared/artPre
 import { getStoryById } from "../repositories/stories";
 import { jsonRecord } from "../repositories/storyValues";
 import type { Task } from "./storyboardImageTask";
+import type { ArchivedPreviewOffer } from "../../shared/archivedPreviewRetry";
+import { archivedReceiptAction, type ImageReceiptAction } from "../../shared/imageReceiptAction";
 
 function requestUuid(parts: unknown[]) {
   const hex = createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -82,6 +84,10 @@ type WarehouseImageAttempt = {
   storyId: number; shotId: string; requestId: string; requestIds: string[]; startedAt: number;
   status: Task["status"]; offer?: ImageRetryOffer; error?: string; failureCount?: number;
   previewRetry?: { failedId: string; version: number; referenceId?: number };
+  archivedPreviewRetry?: ArchivedPreviewOffer;
+  archivedPreviewReceipt?: boolean;
+  archivedSource?: {rootId:string;version:number;shotNo:number};
+  receiptAction?: ImageReceiptAction;
 };
 
 /** Resolve one owned, final receipt against the exact shot in its saved preview plan. */
@@ -109,6 +115,22 @@ function previewAttempts(storyId: number, batches: ArtPreviewBatch[], byId: Map<
       retried.add(batch.retryOf);
       parents.set(task.requestId, batch.retryOf);
     }
+    if (!liveShots.has(shot.stableShotId) || byId.get(retryRequestId(task.requestId))?.archivedPreview) {
+      const chain = imageAttemptHistory(byId, task.requestId);
+      const latest = chain.at(-1)!;
+      const adjustments = [batch.adjustment, ...chain.map(t => t.archivedPreview?.adjustment)].filter((s):s is string => Boolean(s));
+      const offer = canRetryImage(latest) && latest.result?.status === "error" && !latest.result.staleReleased && !liveShots.has(shot.stableShotId)
+        ? { rootId:task.requestId, failedId:latest.requestId, version:batch.version, shotNo:shot.shotNo, brief:shot.brief, adjustments } : undefined;
+      if (task.status === "succeeded" && chain.length === 1) continue;
+      rows.push({storyId,shotId:shot.stableShotId, requestId:latest.requestId,requestIds:chain.map(t=>t.requestId),
+        startedAt:latest.createdAt ?? batch.createdAt,status:latest.status,
+        archivedPreviewRetry:offer,archivedPreviewReceipt:!!latest.archivedPreview,
+        archivedSource:{rootId:task.requestId,version:batch.version,shotNo:shot.shotNo},
+        receiptAction:archivedReceiptAction(latest.status, latest.requestId, offer),
+        error:latest.result?.status==="error"?imageFailureReason(latest.result.error):undefined,
+        failureCount:chain.filter(t=>t.status==="failed").length});
+      continue;
+    }
     if (task.status === "failed") counts.set(shot.stableShotId, (counts.get(shot.stableShotId) ?? 0) + 1);
     if (task.status !== "failed" && !batch.retryOf) continue;
     rows.push({ storyId, shotId: shot.stableShotId, requestId: task.requestId, requestIds: [task.requestId],
@@ -118,10 +140,17 @@ function previewAttempts(storyId: number, batches: ArtPreviewBatch[], byId: Map<
         referenceId: batch.explicitBaseline ? batch.baselineImageId ?? undefined : undefined } : undefined });
   }
   return rows.filter(row => !retried.has(row.requestId)).map(row => {
-    const chain = new Set([row.requestId]);
+    const chain = new Set(row.requestIds);
     for (let id = parents.get(row.requestId); id && !chain.has(id); id = parents.get(id)) chain.add(id);
-    return { ...row, requestIds: [...chain], failureCount: counts.get(row.shotId) };
+    return { ...row, requestIds: [...chain], failureCount: row.failureCount ?? counts.get(row.shotId) };
   });
+}
+
+export function previewReceiptRows(storyId: number, body: Record<string, unknown>, batches: ArtPreviewBatch[]) {
+  const tasks: Task[] = Array.isArray(body.storyboardImageTasks) ? body.storyboardImageTasks : [];
+  const byId = new Map(tasks.map(task => [task.requestId, task]));
+  const shots = new Set((Array.isArray(body.shots) ? body.shots : []).map(shotIdentityFromShot));
+  return previewAttempts(storyId, batches, byId, shots);
 }
 
 /** A compact projection of saved receipts for the warehouse, including attempts made on another device. */

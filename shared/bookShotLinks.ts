@@ -1,4 +1,5 @@
 import { bookReferenceIntent } from "./bookRenderReference";
+import { frameSetting } from "./bookFrameBlocking";
 
 type VisualShot = {
   id: string;
@@ -70,5 +71,6 @@ export function bookShotLinks(shots: VisualShot[], preceding = 0) {
 
 export function linkedScenePrompt(current: string, link?: BookShotLink) {
   if (!current || link?.reason !== "同一场景" || !link.sourcePicture || link.sourcePicture === current) return current;
+  if (frameSetting(current)) return current;
   return `延续此前的环境（${link.sourcePicture}）。\n这一帧按以下构图呈现。\n${current}`;
 }

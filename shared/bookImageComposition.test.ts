@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { compositionSources, compositionReferences, compositionPrompt, compositionQuote, isBookImageCreationIntent } from './bookImageComposition';
+import { compositionSources, compositionReferences, compositionPrompt, compositionQuote, compositionArticleContext, isBookImageCreationIntent } from './bookImageComposition';
 const sources = [{id:'i',text:'![图片](/api/images/teapot.png)'},{id:'t',text:'茶壶从白屏蹦出，保留手绘线条'}];
 describe('book image composition', () => {
+  it('uses the attached paragraph or sibling prose, without adding other shots or expanding explicit selections', () => {
+    const image = {...sources[0],parentId:'shot1'};
+    const prose = {...sources[1],parentId:'shot1'};
+    const second = {...prose,id:'second',text:'窗外渐亮'};
+    const blocks = [image,prose,second,{...prose,id:'outside',parentId:'shot2'},{...image,id:'another'}];
+    expect(compositionArticleContext(blocks,[image])).toEqual([sources[1],{id:'second',text:'窗外渐亮'}]);
+    expect(compositionArticleContext([{...image,pictureTextAnchor:{moduleId:'second'}},...blocks.slice(1)],[image])).toEqual([{id:'second',text:'窗外渐亮'}]);
+    expect(compositionArticleContext(blocks,[image,second])).toEqual([]);
+    expect(compositionArticleContext([image],[image])).toEqual([]);
+  });
   it('keeps document order and ignores blank modules without dropping text', () => {
     expect(compositionSources([...sources,{id:'blank',text:''}], ['t','blank','i'])).toEqual(sources);
     expect(compositionSources(sources)).toEqual(sources);

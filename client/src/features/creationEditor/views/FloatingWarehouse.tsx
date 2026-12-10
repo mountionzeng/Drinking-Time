@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode, type CSSProperties } from 
 import { createPortal } from 'react-dom';
 
 /** A non-modal palette: the manuscript remains usable behind it. Position is UI-only. */
-export function FloatingWarehouse({ expanded, compact = false, children }: { expanded: boolean; compact?: boolean; children: ReactNode }) {
+export function FloatingWarehouse({ expanded, compact = false, aboveTimeline = false, children }: { expanded: boolean; compact?: boolean; aboveTimeline?: boolean; children: ReactNode }) {
   const _ui = useDesktopUiText();
   const panel = useRef<HTMLElement>(null);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
@@ -29,7 +29,7 @@ export function FloatingWarehouse({ expanded, compact = false, children }: { exp
   const style: CSSProperties = compact
     ? { width: expanded ? 'calc(100vw - 24px)' : 'min(620px, calc(100vw - 24px))', height: 'auto',
         maxHeight: 'calc(100dvh - 24px)',
-        ...(expanded ? {left:12, bottom:12} : position ? {left:position.left,top:position.top} : {right:16,bottom:16}) }
+        ...(expanded ? {left:12, bottom:12} : position ? {left:position.left,top:position.top} : aboveTimeline ? {right:16,top:84} : {right:16,bottom:16}) }
     : expanded
     ? { inset: 12 }
     : { width: 'min(620px, calc(100vw - 24px))', height: 'auto',

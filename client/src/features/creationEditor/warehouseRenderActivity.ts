@@ -1,4 +1,5 @@
 import type { Mutation, QueryClient } from "@tanstack/react-query";
+import { archivedReceiptAction, compositionReceiptAction, type ImageReceiptAction } from "@shared/imageReceiptAction";
 import type { ImageRetryOffer, warehouseImageAttempts } from "../../../../server/services/reviewedImageRetry";
 
 export type WarehouseRenderJob = {
@@ -9,18 +10,38 @@ export type WarehouseRenderJob = {
   state: "rendering" | "unknown" | "failed" | "ready";
   startedAt: number;
   requestId?: string;
+  bookChatEdit?: boolean;
+  bookPicture?: { chapterId: number; moduleId: string; previousTaskId?: string; receiptHeading?: string };
   imageTaskId?: string;
   compositionId?: string;
+  compositionVersion?: number;
   mediaTaskId?: string;
   takeId?: number;
+  videoRetry?: boolean;
   sequence?: boolean;
   assetId?: number;
   url?: string;
   retry?: ImageRetryOffer;
   previewRetry?: Awaited<ReturnType<typeof warehouseImageAttempts>>[number]["previewRetry"];
+  archivedPreviewRetry?: Awaited<ReturnType<typeof warehouseImageAttempts>>[number]["archivedPreviewRetry"];
+  archivedPreviewReceipt?: boolean;
+  archivedSource?: {rootId:string;version:number;shotNo:number};
+  receiptAction?: ImageReceiptAction;
   failureCount?: number;
   error?: string;
 };
+
+// Older browser receipts predate server-projected actions. Interpret only their recorded origin.
+export function warehouseReceiptAction(job: WarehouseRenderJob): ImageReceiptAction | undefined {
+  if (job.kind !== "image" || job.state === "ready") return;
+  if (job.receiptAction && (job.state === "failed" || job.receiptAction.kind.startsWith("check-"))) return job.receiptAction;
+  const status = job.state === "rendering" ? "accepted" : job.state;
+  if (job.archivedPreviewRetry || job.archivedPreviewReceipt) {
+    const id = job.requestId ?? job.archivedPreviewRetry?.failedId;
+    if (id) return archivedReceiptAction(status,id,job.archivedPreviewRetry);
+  }
+  if (job.compositionId) return compositionReceiptAction({id:job.compositionId,status});
+}
 
 /** Replace the entire local attempt chain with its latest persisted receipt. */
 export function mergeImageAttempts(jobs: readonly WarehouseRenderJob[], attempts: Awaited<ReturnType<typeof warehouseImageAttempts>>) {
@@ -34,13 +55,15 @@ export function mergeImageAttempts(jobs: readonly WarehouseRenderJob[], attempts
     const state = attempt.status === "failed" ? "failed" : attempt.status === "unknown" ? "unknown" : "rendering";
     merged.push({ id: attempt.requestId, requestId: attempt.requestId, startedAt: attempt.startedAt, storyId: attempt.storyId,
       shotId: attempt.shotId, kind: "image", state, error: attempt.error, retry: attempt.offer,
-      previewRetry: attempt.previewRetry, failureCount: attempt.failureCount });
+      previewRetry: attempt.previewRetry, archivedPreviewRetry:attempt.archivedPreviewRetry, archivedPreviewReceipt:attempt.archivedPreviewReceipt,
+      archivedSource:attempt.archivedSource, receiptAction:attempt.receiptAction, failureCount: attempt.failureCount });
   }
   return merged.sort((a, b) => b.startedAt - a.startedAt);
 }
 
 // Only production mutations. Quotes, chat, imports, adoption and polling are not renders.
 const producers: Record<string, WarehouseRenderJob["kind"]> = {
+  "artSystems.retryArchivedPreview": "image",
   "storyAgent.generateForMobile": "image",
   "storyAgent.gradeVideoLuminance": "video",
   "storyAgent.gradeVideoRegion": "video",
@@ -50,6 +73,7 @@ const producers: Record<string, WarehouseRenderJob["kind"]> = {
   "creationAgent.generateShotVideo": "video",
   "creationAgent.submitStartEndShotVideo": "video",
   "bookMedia.video": "video",
+  "bookMedia.submitVideoRetry": "video",
   "warehouseVideoSequence.submit": "video",
   "timelineMedia.generateSceneAudio": "audio",
   "timelineMedia.generateNarrationCandidate": "audio",
@@ -67,10 +91,18 @@ export function renderJobFromMutation(mutation: Pick<Mutation, "mutationId" | "o
   if (input.recoverOnly === true) return null;
   const storyId = positive(input.storyId);
   if (!kind || !storyId || mutation.state.status === "idle") return null;
+  const chatPicture = record(input.bookChatPicture);
+  const target = input.bookChatPicture ? chatPicture : record(input.moduleTarget);
+  const chapterId = positive(target.chapterId), moduleId = string(target.moduleId);
   const job: WarehouseRenderJob = {
     id: `render:${mutation.state.submittedAt}:${mutation.mutationId}`,
     sequence: Array.isArray(path) && path.join(".") === "warehouseVideoSequence.submit" ? true : undefined,
+    ...(Array.isArray(path) && path.join(".") === "bookMedia.submitVideoRetry" ? { videoRetry: true } : {}),
     storyId, kind, state: "rendering", startedAt: mutation.state.submittedAt,
+    archivedPreviewReceipt: Array.isArray(path) && path.join(".") === "artSystems.retryArchivedPreview" || undefined,
+    ...(kind === "image" && (target.naturalFrame === true || input.bookChatPicture) && chapterId && moduleId
+      ? {bookPicture:{chapterId, moduleId, previousTaskId:string(target.previousTaskId)},
+        ...(input.bookChatPicture ? {bookChatEdit:true} : {})} : {}),
     shotId: string(input.conversationShotId) ?? string(input.stableShotId) ?? string(input.shotIdentity),
     requestId: string(input.shotImageRequestId) ?? string(input.requestId) ?? string(record(input.moduleTarget).requestId),
   };
@@ -88,6 +120,7 @@ export function renderJobResult(job: WarehouseRenderJob, value: unknown): Wareho
   const state = take.status ?? result.status;
   const next = {
     ...job,
+    requestId: job.requestId ?? (job.archivedPreviewReceipt ? string(result.requestId) : undefined),
     mediaTaskId: string(result.mediaTaskId) ?? job.mediaTaskId,
     imageTaskId: string(result.imageTaskId) ?? job.imageTaskId,
     compositionId: result.composition ? string(result.id) : job.compositionId,
@@ -96,11 +129,11 @@ export function renderJobResult(job: WarehouseRenderJob, value: unknown): Wareho
     url: string(take.videoUrl) ?? string(result.videoUrl) ?? string(result.imageUrl) ?? string(result.audioUrl) ?? string(candidate.audioUrl) ?? string(asset.audioUrl) ?? string(first.imageUrl) ?? job.url,
   };
   // Some legacy image APIs return HTTP success + status:error for accepted work.
-  if (result.pending === true || (result.providerTaskId && ["error", "accepted"].includes(String(state)))) {
+  if (result.pending === true || result.recoveryPending === true || (result.providerTaskId && ["error", "accepted"].includes(String(state)))) {
     return { ...next, state: next.imageTaskId || next.requestId || next.compositionId ? "rendering" : "unknown" };
   }
   if (result.submissionUncertain === true || (typeof result.error === "string" && result.error.startsWith("配音结果待确认"))) return { ...next, state: "unknown" };
-  if (["error", "failed", "timeout"].includes(String(state))) return { ...next, state: "failed", error: string(result.error) ?? job.error };
+  if (["error", "failed", "timeout"].includes(String(state))) return { ...next, state: "failed", error: string(take.errorMessage) ?? string(take.error) ?? string(result.error) ?? job.error };
   if (["submission-unknown", "submission_unknown", "unknown", "missing", "unfollowable"].includes(String(state))) return { ...next, state: "unknown" };
   if (["submitted", "submitting", "processing", "pending", "accepted", "preparing"].includes(String(state))) return { ...next, state: "rendering" };
   if (next.takeId && result.videoUrl) return { ...next, state: "ready" };

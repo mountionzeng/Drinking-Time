@@ -91,7 +91,8 @@ export function promptShotCode(shot: ShotDisplayLike): string {
 
 export function shotNumberFromIdentity(value: unknown): number | null {
   const normalized = normalizeShotIdentity(value);
-  if (!normalized) return null;
+  // A book shot identifies a chapter and a manuscript module. Neither is a shot number.
+  if (!normalized || normalized.startsWith("book-shot-")) return null;
 
   const canonical = canonicalizeShotNo(normalized);
   if (canonical) return Number(canonical.slice(2));

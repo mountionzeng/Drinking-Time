@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { inlineImageToken as t } from '@shared/inlineChatImages';
-import { compileInlineChatDraft, continueInlineImageEdit, selectedRegionReply } from './inlineChatDraft';
+import { bookRelightReference, compileInlineChatDraft, continueInlineImageEdit, selectedRegionReply } from './inlineChatDraft';
 import { buildChatImageRemixRequest } from './chatImageRefs';
 import { normalizeChatMessages } from './types';
 const images = [2109,2110].map(imageId => ({imageId, imageUrl:`/api/images/${imageId}.png`, label:`图片 #${imageId}`}));
@@ -90,4 +90,13 @@ it('keeps a cited scope decision in its own review and preserves ordinary or mul
   expect(selectedRegionReply(t(2109) + ' 确认范围', 2109, review)).toBe('确认范围');
   for (const request of [t(2110) + ' 确认范围', t(2110) + t(2109) + ' 确认范围', t(2109) + ' 调整饱和度'])
     expect(selectedRegionReply(request, 2109, review)).toBeNull();
+});
+
+it("uses the current edit result for a relight, with an explicit image number taking priority", () => {
+  const instruction = "再亮一点点，光源是一盏灯，是淡黄色的，阴影处偏蓝";
+  expect(bookRelightReference(instruction, images, 2110)).toMatchObject({ refs: [{ imageId: 2110 }] });
+  expect(bookRelightReference("图片 #2109，" + instruction, images, 2110)).toMatchObject({ refs: [{ imageId: 2109 }] });
+  expect(bookRelightReference("图片 #9999，" + instruction, images, 2110)).toEqual({ missing: 9999 });
+  expect(bookRelightReference("只调亮度", images, 2110)).toBeNull();
+  expect(bookRelightReference("第 2 镜，" + instruction, images, 2110)).toBeNull();
 });

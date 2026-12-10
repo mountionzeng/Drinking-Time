@@ -722,6 +722,7 @@ export async function generateMobileStoryConversationTurn(
             message: replyInput.message,
             history: replyInput.history,
             writingContext: replyInput.writingContext,
+            storyOwner:owner,
             storyTitle: replyInput.storyTitle,
           })
         : replyFromStoryAgent({

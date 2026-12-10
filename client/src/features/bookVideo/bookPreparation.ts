@@ -48,3 +48,7 @@ export async function prepareMountedBook(
 ) {
   await preparations.get(key(storyId, accountId))?.();
 }
+
+export async function refreshMountedBook(storyId: number, accountId: number | null, chapters: {id: number; version: number}[]) {
+  await refreshers.get(key(storyId, accountId))?.(chapters);
+}

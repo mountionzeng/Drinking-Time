@@ -7,9 +7,11 @@ const button =
 export function VideoWorkflowControls({
   storyId,
   disabled,
+  selectedId,
 }: {
   storyId: number;
   disabled: boolean;
+  selectedId?: string;
 }) {
   const query = trpc.videoWorkflow.get.useQuery(
     { storyId },
@@ -65,9 +67,11 @@ export function VideoWorkflowControls({
       if (scope.current === storyId) setBusy(false);
     }
   }
+  const Container = selectedId ? "article" : "details";
+  const Heading = selectedId ? "h2" : "summary";
   return (
     <section aria-label="视频作品版本" className="space-y-3 border-b pb-3">
-      <p className="font-medium">视频作品版本</p>
+      {!selectedId && <><p className="font-medium">视频作品版本</p>
       {query.data?.bookUpdated && (
         <div
           role="status"
@@ -140,7 +144,7 @@ export function VideoWorkflowControls({
       </button>
       <p className="text-xs text-muted-foreground">
         保存当前剪辑、素材、字幕和音轨；后续编辑不改动已保存版本。分镜方案确认与成片版本分别记录。
-      </p>
+      </p></>}
       {query.isLoading && <p role="status">正在读取视频版本…</p>}
       {query.error && (
         <p role="alert">
@@ -150,12 +154,12 @@ export function VideoWorkflowControls({
           </button>
         </p>
       )}
-      {[...(query.data?.state.versions ?? [])].reverse().map(version => (
-        <details key={version.id} className="border-t py-2">
-          <summary className="cursor-pointer">
+      {[...(query.data?.state.versions ?? [])].reverse().filter(v => !selectedId || selectedId === v.id).map(version => (
+        <Container key={version.id} className={selectedId ? "space-y-2" : "border-t py-2"}>
+          <Heading className={selectedId ? "font-medium" : "cursor-pointer"}>
             视频版 V{version.number} · {version.name} ·{" "}
             {new Date(version.createdAt).toLocaleString()}
-          </summary>
+          </Heading>
           <p className="mt-2 text-xs">
             编辑：{version.author.name} · 确认：{version.confirmedBy.name}
           </p>
@@ -174,7 +178,7 @@ export function VideoWorkflowControls({
               : "旧版未记录"}{" "}
             · {version.material.timeline.items.length} 个镜头／片段
           </p>
-          <details className="my-2">
+          {!selectedId && <details className="my-2">
             <summary className="cursor-pointer text-xs">
               查看当时的镜头与素材
             </summary>
@@ -187,7 +191,7 @@ export function VideoWorkflowControls({
                 {String(shot.action ?? "")}
               </p>
             ))}
-          </details>
+          </details>}
           <div className="flex flex-wrap items-center gap-2">
             <label className="text-xs">
               导出尺寸比例{" "}
@@ -246,7 +250,7 @@ export function VideoWorkflowControls({
               {record.error && <p role="alert">{record.error}</p>}
             </div>
           ))}
-        </details>
+        </Container>
       ))}
       {error && (
         <p role="alert" className="text-destructive">

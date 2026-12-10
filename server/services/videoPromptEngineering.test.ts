@@ -1,13 +1,46 @@
 import { describe, expect, it } from "vitest";
+import { analyzeCreationEmotion } from "../../shared/creationEmotion";
+import { storyVideoContext } from "./videoShotContext";
 
 import {
   compileMjVideoProviderPrompt,
+  compileViduSinglePrompt,
   compileVideoPromptEngineering,
   finalizeVideoPromptEngineering,
   VIDEO_PROMPT_ENGINEERING_VERSION,
 } from "./videoPromptEngineering";
 
 describe("videoPromptEngineering", () => {
+  it("uses corrected story and shot pacing while keeping the cut outside the generated clip", () => {
+    const revision = (n: number, scope: {kind: "story"} | {kind: "shot"; id: string}, raw: string) => ({
+      revision: n, scope, intent: { raw }, reading: analyzeCreationEmotion(raw),
+      userId: 1, createdAt: "2026-12-02T00:00:00.000Z",
+    });
+    const context = storyVideoContext({
+      creationEmotion: { schemaVersion: 1, revision: 4, history: [
+        revision(1, {kind: "story"}, "先沉住气，后面才明白"),
+        revision(2, {kind: "shot", id: "inside"}, "在屋里多留一拍"),
+        revision(3, {kind: "shot", id: "outside"}, "另一个镜头的私有节拍"),
+        revision(4, {kind: "shot", id: "inside"}, "听完就切，把停留给门外"),
+      ] },
+      shots: [
+        { stableShotId: "inside", cameraMove: "固定机位", videoEnd: "靠门的人欠身听完", transitionIntent: "下一条才切出屋子" },
+        { stableShotId: "outside", action: "门外有人抬担架" },
+      ],
+    }, "inside", 1);
+    const prompt = compileVideoPromptEngineering({ ...context, shotNo: 1, draftPrompt: "", fallbackPrompt: "" });
+    expect(context.nextShot?.action).toBe("门外有人抬担架");
+    expect(prompt.narrativeBeat).toContain("先沉住气，后面才明白");
+    expect(prompt.narrativeBeat).toContain("听完就切，把停留给门外");
+    expect(prompt.narrativeBeat).not.toMatch(/在屋里多留一拍|另一个镜头的私有节拍/);
+    expect(prompt.narrativeBeat).toContain("两条视频之间的剪辑意图");
+    expect(prompt.continuityOut).toContain("靠门的人欠身听完");
+    expect(prompt.threeBeatMotion).not.toContain("下一条才切出屋子");
+    expect(prompt.cameraPlan).toContain("固定机位");
+    expect(compileViduSinglePrompt(prompt)).toContain("先沉住气，后面才明白");
+    expect(compileViduSinglePrompt(prompt)).not.toMatch(/下一条才切出屋子|听完就切/);
+  });
+
   it("turns the editor intent and neighboring shots into one causal prompt package", () => {
     const engineering = compileVideoPromptEngineering({
       shotNo: 9,
@@ -41,6 +74,12 @@ describe("videoPromptEngineering", () => {
     );
     expect(engineering.continuityIn).toContain("眼睛扫黑");
     expect(engineering.continuityOut).toContain("红色硬边切入下一镜");
+    expect(engineering.continuityOut).toContain("白纸从下方铺满画面");
+    expect(engineering.threeBeatMotion).toContain("空间完全撑开后收稳");
+    expect(engineering.threeBeatMotion).not.toContain("白纸");
+    expect(engineering.finalPrompt).not.toMatch(/白纸|眼睛扫黑|红色硬边切入下一镜/);
+    expect(compileMjVideoProviderPrompt(engineering)).not.toContain("白纸");
+    expect(compileViduSinglePrompt(engineering)).not.toContain("白纸");
     expect(engineering.threeBeatMotion).toContain("起势 0-25%");
     expect(engineering.threeBeatMotion).toContain("重心");
     expect(engineering.threeBeatMotion).toContain("环境才回应");
@@ -68,6 +107,27 @@ describe("videoPromptEngineering", () => {
       "女主必须从黑暗中撑开自己的空间"
     );
     expect(directed.source).toBe("vision-directed");
+  });
+
+  it.each([
+    { intent: "读清听者停顿时的眼神", shotType: "听者面部特写", cameraHeight: "与坐着的听者视线齐平" },
+    { intent: "读清桌边的人与门口的距离", shotType: "保留桌边和门口的中远景", cameraHeight: "立姿胸口高度" },
+  ])("retains the author's framing when the shot is meant to $intent", ({ intent, shotType, cameraHeight }) => {
+    const base = compileVideoPromptEngineering({
+      shotNo: 1,
+      draftPrompt: "",
+      fallbackPrompt: "",
+      currentShot: { action: "听者坐在门边", intent, shotType, cameraHeight },
+    });
+    const directed = finalizeVideoPromptEngineering(base, "The camera holds as the seated listener pauses.", "vision-directed");
+    expect(base.cameraPlan).toContain(shotType);
+    expect(base.cameraPlan).toContain(cameraHeight);
+    expect(compileViduSinglePrompt(base)).toContain(shotType);
+    expect(directed.finalPrompt).toContain(`景别：${shotType}`);
+    expect(directed.finalPrompt).toContain(`机位高度：${cameraHeight}`);
+    expect(compileMjVideoProviderPrompt(directed)).toContain(`FRAMING: 景别：${shotType}`);
+    const approved = finalizeVideoPromptEngineering(base, "Frame the seated listener in a medium shot.", "editor-approved");
+    expect(compileMjVideoProviderPrompt(approved)).not.toContain("FRAMING:");
   });
 
   it("keeps a vision-classified material lock at the very front of the final prompt", () => {

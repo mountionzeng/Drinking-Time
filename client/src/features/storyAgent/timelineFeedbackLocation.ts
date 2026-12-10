@@ -33,6 +33,13 @@ export function readFeedbackClock(storyId: number | null) {
   return storyId == null ? null : editors.get(storyId)?.read() ?? null;
 }
 
+export function focusTimelineVideoAt(storyId: number, startMs: number) {
+  const editor = editors.get(storyId);
+  if (!editor || startMs >= editor.read().totalMs) return false;
+  editor.focus({ startMs, endMs: startMs }, ["visual"]);
+  return true;
+}
+
 const pointAt = /这里|这儿|此处|这一?段|这个位置|这一?句|刚才|现在|此时|当前|\bhere\b/iu;
 const locateOnly = /定位|标记|标一下|只记录|暂不修改|\b(?:locate|mark)\b/iu;
 const playbackFeedback = /(?:太|有点)[快慢早晚大小高低响暗亮吵闷重]|[快慢早晚亮暗轻响大小高低](?:了|一些|一点|点)|提前|提早|推迟|延后|听不清|卡顿|卡[了住一]|闪[了一]|抖|刺耳|抢拍|不同步|对不上|跳帧|掉拍|\b(?:quieter|louder|slower|faster|delay)\b/iu;

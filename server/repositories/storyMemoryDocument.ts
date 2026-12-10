@@ -4,7 +4,8 @@ import {
   storyConversationMessages as messages,
   type Story,
 } from "../../drizzle/schema";
-import { storyMemoryMarkdown } from "../../shared/storyMemoryDocument";
+import { storyMemoryImageContext, storyMemoryMarkdown } from "../../shared/storyMemoryDocument";
+import type { ShotMemoryRef } from "../../shared/storyCreativeMemory";
 import { ensureLocalPromptLineageLoaded, getDb, memoryState } from "./runtime";
 import { adoptedMailboxMemories } from "./storyMailboxMemory";
 
@@ -40,17 +41,10 @@ export async function listAuthoredStoryNotes(storyId: number, userId: number) {
 }
 
 /** A conversation turn can commit separately from the archive on another device. */
-export async function readStoryMemory(
-  story: Story,
-  compact = false,
-  knownTurns?: readonly unknown[],
-  extraTurns: readonly unknown[] = []
-) {
+async function storyMemoryTurns(story: Story) {
   const db = await getDb();
-  let turns: readonly unknown[];
-  if (knownTurns) turns = knownTurns;
-  else if (db) {
-    turns = await db
+  if (db) {
+    return db
       .select({
         clientMessageId: messages.clientMessageId,
         role: messages.role,
@@ -63,13 +57,29 @@ export async function readStoryMemory(
         and(eq(messages.storyId, story.id), eq(messages.userId, story.userId))
       )
       .orderBy(asc(messages.id));
-  } else {
-    await ensureLocalPromptLineageLoaded();
-    turns = memoryState.promptLineage.messages.filter(
-      m => m.storyId === story.id && m.userId === story.userId
-    );
   }
-  const [notes, adopted] = await Promise.all([
+  await ensureLocalPromptLineageLoaded();
+  return memoryState.promptLineage.messages.filter(
+    m => m.storyId === story.id && m.userId === story.userId
+  );
+}
+
+export async function readStoryImageMemory(story: Story, shot?: ShotMemoryRef) {
+  const turns = await storyMemoryTurns(story).catch(() => {
+    console.warn("[story-memory] durable turns unavailable; using the story archive");
+    return [];
+  });
+  return storyMemoryImageContext(story.body, turns, shot);
+}
+
+export async function readStoryMemory(
+  story: Story,
+  compact = false,
+  knownTurns?: readonly unknown[],
+  extraTurns: readonly unknown[] = []
+) {
+  const [turns, notes, adopted] = await Promise.all([
+    knownTurns ?? storyMemoryTurns(story),
     listAuthoredStoryNotes(story.id, story.userId),
     adoptedMailboxMemories(story.id, story.userId),
   ]);

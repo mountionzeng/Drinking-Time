@@ -14,6 +14,43 @@ const { createGeneratedImage, createImageSignal } = await import(
 const { markAccountImageOpened, trashMemoryStory, openedAccountImages } =
   await import("../repositories/memorySpace");
 const { findStoryPictures } = await import("./storyPictureRecall");
+it("recalls the actual photo in an older owned manuscript from its surrounding words",async()=>{
+  const owner=791,story=await createStory({userId:owner,title:"站台",body:{}});
+  const img=await createGeneratedImage({userId:owner,storyId:story.id,imageUrl:"/uploads/old-platform.jpg",isCurrent:false});
+  const chapter={title:"回程",blocks:{body:"雨棚下的家人合影\n![图片]("+img.imageUrl+")\n列车缓缓进站。"}};
+  await updateStory(story.id,owner,{body:{bookWorkflow:{schemaVersion:1,revision:1,current:{},conversions:[],
+    versions:[{number:4,chapters:[chapter]}]}}});
+  const words="第3镜那张雨棚下的合照找不着了";
+  expect(asksForStoryPictures(words)).toBe(true);
+  expect((await findStoryPictures(owner,story.id,words))[0]).toMatchObject({imageId:img.id,url:img.imageUrl,reason:"原稿已用"});
+  await expect(findStoryPictures(owner+1,story.id,words)).rejects.toThrow();
+});
+it("archives the owned scan once and reads the durable text on subsequent requests", async () => {
+  const owner = 793;
+  const story = await createStory({ userId: owner, title: "渡口", body: {} });
+  const url = "/api/wechat-import/media/" + "a".repeat(64) + ".png";
+  await createGeneratedImage({ userId: owner, storyId: story.id, imageUrl: url, prompt: "扫描页《渡口》第8页" }, "user_import");
+  const read = vi.spyOn(await import("./wechatVideoImage"), "readOwnedWechatImage").mockResolvedValue(Buffer.from("scan"));
+  const ocr = vi.spyOn(await import("./bookPageOcr"), "localBookPage").mockResolvedValue({
+    text: "那年渡船由阿萍掌舵。", page: "8", textPage: true,
+  });
+  try {
+    const { storyPageReadings } = await import("./storyPictureRecall");
+    const { getStoryById } = await import("../repositories/stories");
+    const { storyMemoryMarkdown } = await import("../../shared/storyMemoryDocument");
+    const first = await storyPageReadings(owner, story.id, [url]);
+    expect(first[0]?.reading.text).toContain("阿萍掌舵");
+    const saved = (await getStoryById(story.id, owner))!.body;
+    expect(storyMemoryMarkdown(saved)).toContain("阿萍掌舵");
+    expect(await storyPageReadings(owner, story.id, [url])).toEqual(first);
+    expect(ocr).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
+    await expect(storyPageReadings(owner + 1, story.id, [url])).rejects.toThrow();
+  } finally {
+    read.mockRestore();
+    ocr.mockRestore();
+  }
+});
 afterAll(async () => {
   vi.unstubAllEnvs();
   await rm(temp, { recursive: true, force: true });

@@ -1,4 +1,4 @@
-import { forestPaletteStatus, regionLabels, type FrameRegionReview, type FrameRegionSource } from "@shared/frameRegionReview";
+import { forestPaletteStatus, regionTaskLabel, type FrameRegionReview, type FrameRegionSource } from "@shared/frameRegionReview";
 import { useUiLanguage } from "@/features/uiLanguage/UiLanguage";
 import { ChatFrameReferences } from "./ChatFrameReferences";
 import type { ChatImageRevision } from "@shared/chatImageRevision";
@@ -40,7 +40,7 @@ export function ChatFrameRegionReview({ review, storyId, selectedImageId, onSele
       const videoFrame = review.frames.find(frame => frame.imageId === task.imageId);
       const frame = videoFrame ?? review.sourceImages?.find(source => source.imageId === task.imageId);
       if (!frame) return null;
-      const label = regionLabels[task.target][en ? "en" : "zh"];
+      const label = regionTaskLabel(task, en ? "en" : "zh");
       const paletteStatus = task.candidate ? forestPaletteStatus(task.candidate.imageId, [review]) : "unreviewed";
       const rejected = paletteStatus === "rejected";
       const quote = task.shapeQuote;

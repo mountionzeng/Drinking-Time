@@ -5,12 +5,15 @@ import {
   getMailboxHandoff,
   mailboxHandoffCanCreate,
   mailboxWechatBinding,
+  prepareWechatFriendInvite,
+  storyFriendInvites,
+  revokeFriendInvite,
 } from "../repositories/storyMailboxHandoff";
 import { mailboxSelectionSchema } from "../../shared/storyMailboxSelection";
 import { captureMailboxPackage } from "../repositories/storyMailboxPackage";
 import { mailboxParts } from "../repositories/storyMailboxSelection";
 import { z } from "zod";
-import { router, protectedProcedure } from "../_core/trpc";
+import { router, protectedProcedure, publicProcedure } from "../_core/trpc";
 import {
   mailboxContacts,
   mailboxEntries,
@@ -18,14 +21,23 @@ import {
   markMailboxRead,
   removeMailboxContact,
   resolveMailboxContact,
+  requireMailboxPair,
 } from "../repositories/storyMailbox";
+import { getDb } from "../repositories/runtime";
+import { nativeMailboxDocument } from "../services/storyMailboxNativeView";
 import {
   previewMailboxStory,
   sendMailboxStory,
   refreshMailboxThread,
   mailboxStoryChoices,
 } from "../repositories/storyMailboxActions";
-import { receiveMailboxStory } from "../repositories/storyMailboxImport";
+import { mailboxCollaborationInvite } from "../../shared/mailboxCollaboration";
+import { authoredCollaborations, mailboxCollaborationUpdates, reviewMailboxCollaboration, storyCollaborations, mailboxPeerVideoTracks } from "../repositories/storyMailboxCollaborationReview";
+import { authorizeMailboxCollaboration, webFriendInvitation } from "../repositories/storyMailboxCollaboration";
+import { receiveMailboxStory, joinMailboxCollaboration, existingCollaboratorCopy } from "../repositories/storyMailboxImport";
+import { AUDIO_TRACK_KINDS } from "../../shared/timelineAudioModel";
+import { adoptPeerAsset } from "../repositories/storyMailboxAdoptAsset";
+import { adoptMailboxClip } from "../repositories/storyMailboxAdoptClip";
 import { publishMailboxMemory, readMailboxMemory } from "../repositories/storyMailboxMemory";
 const contact = z.object({ contactId: z.string().length(43) });
 export const storyMailboxRouter = router({
@@ -43,12 +55,95 @@ export const storyMailboxRouter = router({
       ctx.res.setHeader?.("Cache-Control", "private, no-store");
       return readMailboxMemory(ctx.user.id, input.entryId);
     }),
+  friendInviteInfo: publicProcedure.input(mailboxCollaborationInvite)
+    .query(async ({ ctx, input }) => {
+      ctx.res.setHeader?.("Cache-Control", "private, no-store");
+      const row = await webFriendInvitation(input);
+      return row ? { title: row.snapshot.title, canEdit: Boolean(row.snapshot.shareCollaboration) } : null;
+    }),
+  collaborationInvite: protectedProcedure.input(mailboxCollaborationInvite)
+    .query(async ({ ctx, input }) => {
+      ctx.res.setHeader?.("Cache-Control", "private, no-store");
+      const web = await webFriendInvitation(input);
+      if (web) {
+        const own = web.userId === ctx.user.id;
+        if (!own) await requireMailboxPair(await getDb(), web.userId, ctx.user.id);
+        return { title: web.snapshot.title, partial: Boolean(web.snapshot.selection), own, canEdit: Boolean(web.snapshot.shareCollaboration),
+          copyStoryId: !own && web.snapshot.shareCollaboration ? await existingCollaboratorCopy(await getDb(), web, ctx.user.id) : null,
+          document: nativeMailboxDocument(web, false) };
+      }
+      const { row } = await authorizeMailboxCollaboration(ctx.user.id, input);
+      await requireMailboxPair(await getDb(), row.userId, ctx.user.id);
+      const copyStoryId = await existingCollaboratorCopy(await getDb(), row, ctx.user.id);
+      return { title: row.snapshot.title, partial: Boolean(row.snapshot.selection), ...(copyStoryId ? { copyStoryId } : {}) };
+    }),
+  joinCollaboration: protectedProcedure.input(mailboxCollaborationInvite)
+    .mutation(({ ctx, input }) => joinMailboxCollaboration(ctx.user.id, input)),
+  collaborations: protectedProcedure.input(z.object({ storyId: z.number().int().positive() }))
+    .query(({ ctx, input }) => mailboxCollaborationUpdates(ctx.user.id, input.storyId)),
+  refreshCollaborations: protectedProcedure.input(z.object({ storyId: z.number().int().positive() }))
+    .mutation(async ({ ctx, input }) => {
+      const related = await authoredCollaborations(ctx.user.id, input.storyId);
+      for (const { thread } of related) {
+        try { await refreshMailboxThread(ctx.user.id, thread.id); }
+        catch (error) {
+          if (!(error instanceof TRPCError && error.code === "FORBIDDEN")) throw error;
+        }
+      }
+      return mailboxCollaborationUpdates(ctx.user.id, input.storyId);
+    }),
+  peerVideoTracks: protectedProcedure.input(z.object({ storyId: z.number().int().positive() }))
+    .query(({ ctx, input }) => {
+      ctx.res.setHeader?.("Cache-Control", "private, no-store");
+      return mailboxPeerVideoTracks(ctx.user.id, input.storyId);
+    }),
+  adoptPeerClip: protectedProcedure.input(z.object({ storyId: z.number().int().positive(), threadId: z.string().uuid(),
+    clipId: z.string().min(1).max(200), revision: z.string().regex(/^[a-f0-9]{64}$/), expectedVersion: z.number().int().nonnegative(),
+    layer: z.number().int().min(0).max(63) })).mutation(({ ctx, input }) => adoptMailboxClip(ctx.user.id, input)),
+  adoptPeerAsset: protectedProcedure.input(z.object({ storyId: z.number().int().positive(), threadId: z.string().uuid(),
+    clipId: z.string().regex(/^asset:(image|video|audio):[1-9]\d*$/), revision: z.string().regex(/^[a-f0-9]{64}$/),
+    expectedVersion: z.number().int().nonnegative(), startFrame: z.number().int().min(0).max(2_147_483_647),
+    layer: z.number().int().min(0).max(63), audioKind: z.enum(AUDIO_TRACK_KINDS).optional() }))
+    .mutation(({ ctx, input }) => adoptPeerAsset(ctx.user.id, input)),
+  refreshPeerVideoTracks: protectedProcedure.input(z.object({ storyId: z.number().int().positive() }))
+    .mutation(async ({ ctx, input }) => {
+      const related = await storyCollaborations(ctx.user.id, input.storyId);
+      for (const { thread } of related) {
+        try { await refreshMailboxThread(ctx.user.id, thread.id); }
+        catch (error) {
+          if (!(error instanceof TRPCError && error.code === "FORBIDDEN")) throw error;
+        }
+      }
+      return mailboxPeerVideoTracks(ctx.user.id, input.storyId);
+    }),
+  reviewCollaboration: protectedProcedure.input(z.object({ storyId: z.number().int().positive(), entryId: z.string().uuid() }))
+    .query(({ ctx, input }) => {
+      ctx.res.setHeader?.("Cache-Control", "private, no-store");
+      return reviewMailboxCollaboration(ctx.user.id, input.storyId, input.entryId);
+    }),
   nativeStatus: protectedProcedure.query(async ({ ctx }) => ({
+    friendInviteEnabled: mailboxHandoffCanCreate(ctx.user.id),
     enabled: mailboxHandoffCanCreate(ctx.user.id) && wechatLoginQrConfigured(),
     bound:
       mailboxHandoffCanCreate(ctx.user.id) &&
       Boolean(await mailboxWechatBinding(ctx.user.id)),
   })),
+  prepareFriendInvite: protectedProcedure
+    .input(z.object({
+      mode: z.enum(["edit", "view"]),
+      storyId: z.number().int().positive(),
+      selection: mailboxSelectionSchema.optional(),
+      fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+      requestId: z.string().uuid(),
+    }).strict())
+    .mutation(({ ctx, input }) => prepareWechatFriendInvite(ctx.user.id, input)),
+  friendInvites: protectedProcedure.input(z.object({ storyId: z.number().int().positive() }))
+    .query(({ ctx, input }) => {
+      ctx.res.setHeader?.("Cache-Control", "private, no-store");
+      return storyFriendInvites(ctx.user.id, input.storyId);
+    }),
+  revokeFriendInvite: protectedProcedure.input(z.object({ storyId: z.number().int().positive(), id: z.string().uuid() }))
+    .mutation(({ ctx, input }) => revokeFriendInvite(ctx.user.id, input.storyId, input.id)),
   nativeCreate: protectedProcedure
     .input(
       z.object({

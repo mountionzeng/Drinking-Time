@@ -376,6 +376,17 @@ describe("openWritingCompanion", () => {
 });
 
 describe("replyAsWritingCompanion", () => {
+  it("leaves an unanswered question behind when the user changes subject", async () => {
+    const invoke = fakeInvoke("那我们先写门外的担架。你当时为什么没有回头？");
+    const result = await replyAsWritingCompanion({
+      message: "我想先写门外的担架。",
+      writingContext: { draft: "门闩响了。", cursor: 5 },
+      history: [{ role: "assistant", content: "你当时为什么没有回头?" }],
+    }, invoke);
+    expect(result.reply).toBe("那我们先写门外的担架。");
+    expect(systemText(invoke)).toContain("同一条信息最多主动问一次");
+  });
+
   afterEach(() => vi.restoreAllMocks());
 
   it.each([false, true])(

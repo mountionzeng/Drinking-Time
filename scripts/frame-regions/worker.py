@@ -15,8 +15,9 @@ import numpy as np
 from PIL import Image, PngImagePlugin
 from scipy.ndimage import binary_closing, label
 
-PROMPTS = ['tree foliage', 'paper airplane', 'clouds', 'buildings', 'ground', 'tree trunks', 'interface panel']
-INDEX = {'forest': 0, 'plane': 1, 'cloud': 2, 'city': 3}
+PROMPTS = ['tree foliage', 'paper airplane', 'clouds', 'buildings', 'ground', 'tree trunks', 'interface panel',
+           'city wall', 'person', 'lamp', 'sky']
+INDEX = {'forest': 0, 'plane': 1, 'cloud': 2, 'city': 3, 'wall': 7, 'person': 8, 'lamp': 9, 'sky': 10}
 
 
 def forest_foliage_scope(image, mask, protected, objects):
@@ -24,8 +25,7 @@ def forest_foliage_scope(image, mask, protected, objects):
     return mask & objects & ~protected & color_mask(image, (70, 265), .06)
 
 
-def select(maps, target, threshold, area):
-    index = INDEX[target]
+def select(maps, index, threshold, area):
     other = [i for i in range(len(PROMPTS)) if i != index]
     score = maps[index]
     mask = (score >= threshold) & (score > maps[other].max(axis=0) + .015)
@@ -162,12 +162,16 @@ def inspect(request):
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     fingerprint = model_fingerprint(model_path)
     predict = image_predictor(model_path)
+    prompts = list(PROMPTS)
+    for task in request['tasks']:
+        if task['target'] not in INDEX and task.get('prompt') and task['prompt'] not in prompts:
+            prompts.append(task['prompt'])
     maps_by_id, images_by_id, keys_by_id = {}, {}, {}
     for frame in request['frames']:
         image = Image.open(frame['path']).convert('RGB')
         key = hashlib.sha256((fingerprint + hashlib.sha256(Path(frame['path']).read_bytes()).hexdigest()).encode()).hexdigest()
         images_by_id[frame['imageId']], keys_by_id[frame['imageId']] = image, key
-        maps_by_id[frame['imageId']] = cached_maps(cache, key, (len(PROMPTS), image.height, image.width), lambda: predict(image))
+        maps_by_id[frame['imageId']] = cached_maps(cache, key, (len(prompts), image.height, image.width), lambda: predict(image, prompts))
     cloud_refiner = cloud_fingerprint = None
     if any(task['target'] == 'cloud' for task in request['tasks']):
         from cloud_regions import CloudBoundaryRefiner, boundary_fingerprint, tiled_maps, REVISION
@@ -175,10 +179,12 @@ def inspect(request):
         if not (cloud_path / 'model.safetensors').is_file():
             raise ValueError('Cloud boundary model is not installed; existing regions are retained')
         cloud_refiner, cloud_fingerprint = CloudBoundaryRefiner(cloud_path), boundary_fingerprint(cloud_path)
+    def index_of(task):
+        return INDEX[task['target']] if task['target'] in INDEX else prompts.index(task['prompt'])
     def proposed(frame, task):
         image_id = frame['imageId']
         if task['target'] != 'cloud':
-            result = select(maps_by_id[image_id], task['target'], task['threshold'], task['area'])
+            result = select(maps_by_id[image_id], index_of(task), task['threshold'], task['area'])
             if task['target'] != 'forest' or (result[0].any() and not task.get('forestTone')):
                 return (*result, result[0])
             # Green-tone correction needs complete tree instances: a small nonempty
@@ -226,7 +232,8 @@ def inspect(request):
         rgb = np.asarray(Image.open(frame['path']).convert('RGB'))
         overlay = rgb.copy()
         overlay[mask] = np.rint(rgb[mask] * .55 + np.array([232, 60, 144]) * .45).astype(np.uint8)
-        stem = Path(request['output']) / task['target']
+        slug = task['target'] if task['target'] in INDEX else 'custom-' + hashlib.sha256(str(task.get('prompt', '')).encode()).hexdigest()[:8]
+        stem = Path(request['output']) / slug
         mask_path, protect_path, overlay_path = [str(stem) + suffix for suffix in ['-mask.png', '-protected.png', '-overlay.png']]
         Image.fromarray(mask.astype(np.uint8) * 255).save(mask_path)
         Image.fromarray(protected.astype(np.uint8) * 255).save(protect_path)

@@ -1,4 +1,6 @@
 import { inspectSourceFrame, type FrameReading } from "./sourceFrameReading";
+import { bookMotionCost, type BookMotionProfile } from "../../shared/bookMotionModels";
+import { submitRender } from "./render/submitRender";
 import { isWarehouseVideoSequence, refreshWarehouseVideoSequence } from "./warehouseVideoSequence";
 import { directionFromTimeline, readVideoTimelineCues, type VideoTimelineCue } from "./videoTimelineCues";
 import { hasUnreviewedFrameRefinement } from "../../shared/chatImageRevision";
@@ -381,6 +383,7 @@ function sanitizeApprovedVideoPrompt(raw: string): string {
 }
 
 function snapshot(input: {
+  reviewedRetry?: StartShotVideoJobInput["reviewedRetry"];
   fingerprint?: string;
   timelineCue?: VideoTimelineCue | null;
   renderMode?: ShotVideoRenderMode;
@@ -403,7 +406,7 @@ function snapshot(input: {
   /** Frozen at submission; poll/recovery read this, never the current VIDEO_302_* config. */
   renderProfile?: RenderProfileSnapshot;
 }) {
-  const providerStatus = getShotVideoProviderStatus(input.renderMode);
+  const providerStatus = getShotVideoProviderStatus(input.renderMode, input.reviewedRetry?.profile);
   const characterReferenceImageUrl =
     input.characterReferenceImageUrl?.startsWith("data:")
       ? "inline-image"
@@ -414,6 +417,7 @@ function snapshot(input: {
       : input.storyStyleReferenceImageUrl;
   return {
     renderMode: input.renderMode,
+    ...(input.reviewedRetry && { retryOfTakeId: input.reviewedRetry.sourceTakeId, resolution: "480p" }),
     ...(input.fingerprint ? { fingerprint: input.fingerprint, kind: "chat-cue-opening" } : {}),
     ...(input.timelineCue ? { timelineCue: input.timelineCue } : {}),
     ...(input.renderMode === "economy" ? { resolution: "720p", candidateCount: 1 } : {}),
@@ -462,10 +466,13 @@ function statusForRefresh(
 }
 
 export type StartShotVideoJobInput = {
+  /** Set only after the server rechecks a failed receipt and its confirmed alternative quote. */
+  reviewedRetry?: { key: string; sourceTakeId: number; profile: BookMotionProfile };
   /** Verified by the warehouse quote service. Never accepted from the public generator. */
   reviewedOpening?: { key: string; fingerprint: string; sourceImage: string; timelineCue: VideoTimelineCue | null };
   renderMode?: ShotVideoRenderMode;
-  bookTarget?: { chapterId: number; moduleId: string };
+  bookTarget?: { chapterId: number; moduleId: string; candidateClip?: true };
+  bookStoryLook?: string;
   storyId: number;
   shotNo: number;
   stableShotId?: string | null;
@@ -594,7 +601,7 @@ export async function startShotVideoJob(
     ...context.currentShot,
     videoPrompt: context.currentShot?.videoPrompt || input.prompt,
   });
-  if (!input.reviewedOpening && renderDecision.strategy === "local-transform") {
+  if (!input.reviewedOpening && !input.reviewedRetry && renderDecision.strategy === "local-transform") {
     return createLocalMotionVideoTake({
       storyId: input.storyId,
       userId,
@@ -609,7 +616,7 @@ export async function startShotVideoJob(
       rerenderRequestId: input.rerenderRequestId,
     });
   }
-  const providerStatus = getShotVideoProviderStatus(input.renderMode);
+  const providerStatus = getShotVideoProviderStatus(input.renderMode, input.reviewedRetry?.profile);
   const motion = input.motion ?? providerStatus.motion;
   if (shotVideoPriceProfile(providerStatus.submitPath) === "mj-turbo") durationSec = 5;
   const previousReference = videoReferenceAsset(
@@ -641,7 +648,7 @@ export async function startShotVideoJob(
     }
   }
   const deterministicPrompt = input.directorPromptApproved
-    ? sanitizeApprovedVideoPrompt(input.prompt)
+    ? sanitizeApprovedVideoPrompt([input.prompt,isOwnedBookImage && input.bookStoryLook].filter(Boolean).join("\n"))
     : promptWithVideoReferences({
         prompt: input.prompt,
         previousReference,
@@ -673,7 +680,7 @@ export async function startShotVideoJob(
         "editor-approved"
       )
     : baseEngineering;
-  const idempotencyKey = input.reviewedOpening?.key ?? hashParts(
+  const idempotencyKey = input.reviewedRetry?.key ?? input.reviewedOpening?.key ?? hashParts(
     input.storyId,
     stableShotId,
     input.imageId,
@@ -702,7 +709,7 @@ export async function startShotVideoJob(
   const matchesOpening = (take: VideoTake) => !input.reviewedOpening ||
     parameterSnapshotRecord(take.parameterSnapshot).fingerprint === input.reviewedOpening.fingerprint;
   if (existing && !matchesOpening(existing)) return {status:"error",error:"此请求已有其他回执，请查看原任务"};
-  if (existing && (input.reviewedOpening || existing.status !== "failed")) {
+  if (existing && (input.reviewedOpening || input.reviewedRetry || existing.status !== "failed")) {
     return { status: "ok", take: existing };
   }
 
@@ -728,7 +735,8 @@ export async function startShotVideoJob(
         storyId: input.storyId,
         requestHash: idempotencyKey,
         maxCostMinor: fromYuan(
-          estimateShotVideoCost({ durationSec, motion, priceProfile: input.renderMode === "economy" ? "vidu-economy" : shotVideoPriceProfile(providerStatus.submitPath) }).estimatedCny
+          input.reviewedRetry ? bookMotionCost(input.reviewedRetry.profile, durationSec) :
+            estimateShotVideoCost({ durationSec, motion, priceProfile: input.renderMode === "economy" ? "vidu-economy" : shotVideoPriceProfile(providerStatus.submitPath) }).estimatedCny
         ),
       });
       if (reservation.outcome === "replayed") {
@@ -798,9 +806,9 @@ export async function startShotVideoJob(
     const measuredMotion = !input.directorPromptApproved && directedVideoPrompt.length + localDirection.length + 1 <= room
       ? directedVideoPrompt + "\n" + localDirection : directedVideoPrompt;
     const authoredPrompt = withArtSystemVideoPrompt(measuredMotion, artBody, isMjVideo ? 500 : input.renderMode === "economy" ? 2000 : 5000);
-    const videoPrompt = input.reviewedOpening ? input.prompt : timelineDirection ? timelineDirection + "\n" + authoredPrompt : authoredPrompt;
+    const videoPrompt = input.reviewedOpening || input.reviewedRetry ? input.prompt : timelineDirection ? timelineDirection + "\n" + authoredPrompt : authoredPrompt;
 
-    const renderProfile = buildRenderSnapshot(shotVideoRenderProfileId(input.renderMode), {
+    const renderProfile = buildRenderSnapshot(input.reviewedRetry?.profile ?? shotVideoRenderProfileId(input.renderMode), {
       endpoint: providerStatus.submitPath,
       pollPath: providerStatus.pollPath || undefined,
       baseUrl: providerStatus.baseUrl,
@@ -823,6 +831,7 @@ export async function startShotVideoJob(
       durationSec,
       aspectRatio,
       parameterSnapshot: snapshot({
+        reviewedRetry: input.reviewedRetry,
         sourceFrameReading,
         fingerprint:input.reviewedOpening?.fingerprint,
         timelineCue,
@@ -844,12 +853,12 @@ export async function startShotVideoJob(
       idempotencyKey,
       extractionCapability: "unavailable" as const,
     };
-    const claim = input.reviewedOpening ? await createVideoTakeIdempotently(takeInput) : { take:await createVideoTake(takeInput), created:true };
+    const claim = input.reviewedOpening || input.reviewedRetry ? await createVideoTakeIdempotently(takeInput) : { take:await createVideoTake(takeInput), created:true };
     const take = claim.take;
     if (!claim.created) return matchesOpening(take) ? {status:"ok",take} : {status:"error",error:"此请求已有其他回执，请查看原任务"};
 
     providerStarted = true;
-    const submitted = await submitShotVideo({
+    const shotInput = {
       renderMode: input.renderMode,
       prompt: videoPrompt,
       sourceImage,
@@ -857,7 +866,10 @@ export async function startShotVideoJob(
       durationSec,
       aspectRatio,
       motion,
-    });
+    };
+    const submitted = input.reviewedRetry
+      ? await submitRender(input.reviewedRetry.profile, { input: shotInput })
+      : await submitShotVideo(shotInput);
 
     if (submitted.status !== "ok") {
       const error = explainVideoProviderError(submitted.message);
@@ -878,9 +890,9 @@ export async function startShotVideoJob(
         status: unknownSubmission ? "unfollowable" : "failed",
         errorMessage,
         taskId: submitted.taskId ?? null,
-        ...(submitted.providerError
-          ? { parameterSnapshot: { ...parameterSnapshotRecord(take.parameterSnapshot), providerError: submitted.providerError } }
-          : {}),
+        parameterSnapshot: { ...parameterSnapshotRecord(take.parameterSnapshot),
+          ...(submitted.providerError && { providerError: submitted.providerError }),
+          ...(!unknownSubmission && { generationState: "submit_rejected" }) },
       });
       return { status: "error", error: errorMessage, take: failed ?? take };
     }
@@ -932,6 +944,7 @@ export async function startShotVideoJob(
       extractionCapability:
         managed?.status === "ok" ? "available" : "unavailable",
       parameterSnapshot: snapshot({
+        reviewedRetry: input.reviewedRetry,
         sourceFrameReading,
         fingerprint:input.reviewedOpening?.fingerprint,
         rerenderRequestId:input.rerenderRequestId,
@@ -1147,9 +1160,8 @@ export async function refreshVideoTakeStatus(
   const updated = await updateVideoTake(take.id, userId, {
     status: statusForRefresh(refreshed.status),
     errorMessage: explainVideoProviderError(refreshed.message),
-    ...(providerError
-      ? { parameterSnapshot: { ...parameterSnapshotRecord(take.parameterSnapshot), providerError } }
-      : {}),
+    parameterSnapshot: { ...parameterSnapshotRecord(take.parameterSnapshot), ...(providerError ? { providerError } : {}),
+      generationState: refreshed.status === "failed" && "providerConfirmed" in refreshed && refreshed.providerConfirmed ? "task_failed" : "query_error" },
   });
   return { status: "ok", take: updated ?? take };
 }

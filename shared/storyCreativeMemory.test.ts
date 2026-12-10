@@ -4,6 +4,7 @@ import {
   extractCreativeDecisions,
   filmInheritedDecisions,
   inheritedDecisionsForShot,
+  imageCreativeDecisions,
   isNonCreativeUserTurn,
 } from "./storyCreativeMemory";
 
@@ -28,6 +29,50 @@ describe("isNonCreativeUserTurn", () => {
 });
 
 describe("extractCreativeDecisions and inheritance", () => {
+  const recipe = { version: 1, system: { name: "木刻", confirmedAt: 20, aspectRatio: "1:1" } };
+  const afterConfirmation = (content: string, timestamp = 30) =>
+    extractCreativeDecisions({ body: { artDirection: { recipe } }, turns: [{ role: "user", content, timestamp }] });
+  it.each(["如果改成 9:16 会怎么样？", "不要把画风换成水彩，也别改成 9:16。",
+    "比如画风是水彩，画幅用 9:16。", "这一次只试一下冷色光线。", "参考海报的尺寸是 9:16。",
+    "画风是水彩吗？", "画幅改成 9:16，可以吗？", "先试一下。画风改成水彩。",
+    "视频改成16:9。", "画面里有一盏灯，光线很暗。"])(
+    "讨论或试画不改确认的画幅和画风：%s", content => {
+      const decisions = filmInheritedDecisions(afterConfirmation(content));
+      expect(decisions.find(d=>d.kind==="aspectRatio")?.value).toBe("1:1");
+      expect(decisions.find(d=>d.kind==="artStyle")?.value).toBe("木刻");
+      expect(decisions.find(d=>d.kind==="lighting")).toBeUndefined();
+    });
+  it("明确改动按项生效，试画仅供本轮使用", () => {
+    const unchanged = afterConfirmation("画幅不动，只把光线调亮。");
+    expect(filmInheritedDecisions(unchanged).find(d=>d.kind==="lighting")?.value).toContain("亮");
+    expect(filmInheritedDecisions(unchanged).find(d=>d.kind==="aspectRatio")?.value).toBe("1:1");
+    const trial = "这次只试一下，画风换成水彩，画幅改成 3:2。";
+    expect(filmInheritedDecisions(afterConfirmation(trial)).find(d=>d.kind==="artStyle")?.value).toBe("木刻");
+    const round = imageCreativeDecisions(unchanged, {}, trial);
+    expect(round.find(d=>d.kind==="artStyle")?.value).toBe("水彩");
+    expect(round.find(d=>d.kind==="aspectRatio")?.value).toBe("3:2");
+    const explicit = filmInheritedDecisions(afterConfirmation("后续画风改成水彩，画幅改成 3:2。"));
+    expect(explicit.find(d=>d.kind==="artStyle")?.value).toBe("水彩");
+    expect(explicit.find(d=>d.kind==="aspectRatio")?.value).toBe("3:2");
+  });
+  it("配方确认覆盖早先画幅，草案不能成为已确认设定", () => {
+    expect(filmInheritedDecisions(afterConfirmation("画幅改成 9:16。", 10)).find(d=>d.kind==="aspectRatio")?.value).toBe("1:1");
+    expect(extractCreativeDecisions({body:{artDirection:{phase:"recipe-review",recipe:{style:["水彩"],aspectRatio:"2:3"}}}})).toEqual([]);
+  });
+  it("后面镜头的改动不能倒灌到前一镜", () => {
+    const decisions = afterConfirmation("第 08 镜画风改成水彩。");
+    const style = (shotNo: number) => imageCreativeDecisions(decisions, {shotNo}).find(d=>d.kind==="artStyle")?.value;
+    expect(style(7)).toBe("木刻");
+    expect(style(8)).toBe("水彩");
+    expect(style(9)).toBe("水彩");
+  });
+  it("orders the confirmed roster between earlier and later author corrections", () => {
+    const body = {characters:[{name:"舟舟",role:"船工",confirmedAt:20}]};
+    const decide = (timestamp: number) => filmInheritedDecisions(extractCreativeDecisions({body,
+      turns:[{role:"user",content:"请把人物改成：一名司灯员。",timestamp}]})).find(d=>d.kind==="character")?.value;
+    expect(decide(10)).toBe("舟舟，船工");
+    expect(decide(30)).toContain("司灯员");
+  });
   it("updates as new dialogue arrives and lets the next shot inherit earlier ideas", () => {
     const opening = {
       role: "user" as const,

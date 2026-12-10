@@ -5,37 +5,35 @@ import { bookReferenceIntent, type BookReferenceSource, type BookRenderReference
 
 type Scope = { storyId: number; chapterId: number; moduleId: string };
 type Role = BookRenderReference["use"];
-export function useBookRenderReference(scope: Scope, enabled: boolean, instruction: string, relatedShot?: number, filmImageId?: number | null) {
+export function useBookRenderReference(scope: Scope, enabled: boolean, instruction: string, relatedShot?: number, filmImageId?: number | null, prior?:BookRenderReference) {
   const hint = bookReferenceIntent(instruction);
   const [manual, setManual] = useState<string | null>(null);
   const [id, setId] = useState("");
   const [role, setRole] = useState<Role>();
-  const [consent, setConsent] = useState("");
-  const value = manual ?? String(hint?.source ?? relatedShot ?? "none");
+  const inherited = manual === null && !hint ? prior : undefined;
+  const value = manual ?? String(hint?.source ?? inherited?.source ?? relatedShot ?? "none");
   const source: BookReferenceSource | undefined = value === "above" || value === "previous" ? value :
     /^\d{1,4}$/.test(value) && Number(value) > 0 ? Number(value) : undefined;
-  const use = role ?? hint?.use ?? (manual === null && relatedShot && filmImageId ? "scene" : "continuity");
+  const use = role ?? hint?.use ?? inherited?.use ?? (manual === null && relatedShot && filmImageId ? "scene" : "continuity");
   const query = trpc.storyAgent.bookModuleReferenceImages.useQuery({ ...scope, source: source ?? "above" },
     { enabled: enabled && source !== undefined, retry: false, refetchOnMount: "always" });
   const choices = enabled && source !== undefined ? query.data ?? [] : [];
   const selected = choices.find(c => c.fingerprint === id) ??
-    (choices.length === 1 && choices[0].kind !== "candidate" ? choices[0] : undefined);
-  const consentKey = selected ? selected.fingerprint + ":" + use : "";
+    (inherited ? choices.find(c => c.imageId === inherited.imageId) : choices.length === 1 && choices[0].kind !== "candidate" ? choices[0] : undefined);
   const pending = enabled && source !== undefined && query.isFetching;
-  const confirmed = Boolean(selected && consent === consentKey);
-  const reference: BookRenderReference | undefined = enabled && source !== undefined && selected ? {
-    source, imageId: selected.imageId, fingerprint: selected.fingerprint, use, sendThumbnail: selected.needsCopy && confirmed, allowPublicHosting: selected.needsCopy && confirmed ? true : undefined,
-  } : undefined;
   const sameScene = source === relatedShot && relatedShot !== undefined;
   const requiresImage = /(?:参考图|参考照片|(?:镜头?|上方|上面)的?(?:底图|原图|图片|照片|图像|图))/u.test(instruction);
-  const automatic = manual === null && sameScene && (!hint || (hint.use === "continuity" && !requiresImage));
-  const textOnly = automatic && !reference && !pending && !query.isError;
-  const blocked = enabled && value !== "none" && !textOnly && (!reference || pending || query.isError || Boolean(selected?.needsCopy && !confirmed));
-  return { value, source, use, choices, selected, textOnly, keepLinkedScene: value === "none" || sameScene, pending, error: query.error?.message, confirmed, reference, blocked,
-    chooseSource(next: string) { setManual(next); setId(""); setRole(undefined); setConsent(""); },
-    chooseImage(next: string) { setId(next); setConsent(""); },
-    chooseRole(next: Role) { setRole(next); setConsent(""); },
-    allow(checked: boolean) { setConsent(checked ? consentKey : ""); } };
+  const automatic = !inherited && manual === null && sameScene && (!hint || (hint.use === "continuity" && !requiresImage));
+  const reference: BookRenderReference | undefined = enabled && source !== undefined && selected &&
+    (!automatic || Boolean(id || role)) ? {
+      source, imageId: selected.imageId, fingerprint: selected.fingerprint, use, sendThumbnail: false,
+    } : undefined;
+  const textOnly = automatic && !reference;
+  const blocked = enabled && value !== "none" && !automatic && Boolean(!reference || pending || query.isError);
+  return { value, source, use, choices, selected, textOnly, keepLinkedScene: value === "none" || sameScene, pending, error: query.error?.message, reference, blocked,
+    chooseSource(next: string) { setManual(next); setId(""); setRole(undefined); },
+    chooseImage(next: string) { setId(next); },
+    chooseRole(next: Role) { setRole(next); } };
 }
 
 export function BookRenderReferencePicker({ model: m, disabled }: { model: ReturnType<typeof useBookRenderReference>; disabled: boolean }) {
@@ -61,11 +59,9 @@ export function BookRenderReferencePicker({ model: m, disabled }: { model: Retur
         </label>)}</div>}
       {m.selected && <label>{ui("参考用途")} <select aria-label={ui("参考用途")} value={m.use} onChange={e => m.chooseRole(e.target.value as Role)}>
         <option value="continuity">{ui("延续同一场景和人物")}</option>
-        <option value="scene">{ui("参考画面内容和构图")}</option><option value="style">{ui("仅参考色调和画风")}</option>
+        <option value="scene">{ui("参考该镜的画面描述")}</option><option value="style">{ui("仅沿用全片画风")}</option>
       </select></label>}
-      {m.selected && m.use === "continuity" && <p className="text-xs text-muted-foreground">{ui("沿用图中可见的建筑、人物和天气。机位、动作或光线按本镜要求调整。")}</p>}
-      {m.selected?.needsCopy && <label className="block"><input type="checkbox" checked={m.confirmed} onChange={e => m.allow(e.target.checked)} />
-        {" "}{ui("允许本轮将 #{0} 的缩图上传至 OSS 或 302，供图片服务读取。持有链接的人也可查看缩图。", [m.selected.imageId])}</label>}
+      {m.selected && m.use !== "style" && <p className="text-xs text-muted-foreground">{ui("参考该镜的分镜文字，机位、动作和光线按本镜要求调整。")}</p>}
     </>}
   </fieldset>;
 }

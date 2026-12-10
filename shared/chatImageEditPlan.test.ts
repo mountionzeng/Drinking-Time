@@ -3,6 +3,25 @@ import { createChatImageEditPlan, imageEditPlanError, imageEditPlanOutputCount, 
 
 const refs = [11, 22, 33].map(imageId => ({ imageId, imageUrl: `/${imageId}.png`, label: `#${imageId}` }));
 describe('chat image edit intent confirmation', () => {
+  it('quotes one background edit while keeping the first image as the only subject source', () => {
+    const pair = refs.slice(0, 2);
+    const plan = createChatImageEditPlan(pair,
+      '图1（图片 #11） 图2（图片 #22） 这完全不是一个人，第一张图背景改成和图二一样就行');
+    expect(plan).toMatchObject({
+      mode: 'compose',
+      status: 'draft',
+      preserve: expect.stringContaining('脸'),
+      images: [
+        { imageId: 11, role: 'target', copies: 1 },
+        { imageId: 22, role: 'reference', purpose: expect.stringContaining('背景') },
+      ],
+    });
+    const output = imageEditPlanOutput({ ...plan, status: 'submitted' }, 11, 1);
+    expect(output.refs.map(image => image.imageId)).toEqual([11, 22]);
+    expect(output.instruction).toContain('保留底图人物的身份、脸');
+    expect(output.instruction).toContain('左右方位');
+    expect(createChatImageEditPlan(pair, '不要把第一张图背景改成和图二一样').images.every(image => image.role === 'undecided')).toBe(true);
+  });
   it('requires an explicit object choice before an ambiguous removal can be submitted', () => {
     const instruction = '不是这个范围，你只需要去掉一个飞机和他的尾巴就好了';
     const plan = createChatImageEditPlan(refs.slice(0, 1), instruction);

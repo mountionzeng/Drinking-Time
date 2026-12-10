@@ -111,6 +111,20 @@ afterEach(() => {
 const mjRetry = { mjOverloadRetryDelaysMs: [] as number[], sleep: async () => undefined };
 
 describe("render profile contracts (mock fetch, request body snapshot)", () => {
+  it("video.seedance-pro-fast", async () => {
+    const fetcher=vi.fn<typeof fetch>().mockResolvedValue(Response.json({id:"cgt-test"}));
+    const reply=await submitRender("video.seedance-pro-fast",{input:{prompt:"看向镜头",sourceImage:PNG,durationSec:4},options:{fetcher}});
+    expect(reply).toMatchObject({status:"ok",taskId:"cgt-test"});
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({
+      model:"doubao-seedance-1-0-pro-fast-251015",resolution:"480p",duration:4,content:expect.arrayContaining([{type:"image_url",image_url:{url:PNG}}]),
+    });
+  });
+  it("video.wan-fast", async () => {
+    const fetcher=vi.fn<typeof fetch>().mockResolvedValue(Response.json({code:200,data:{id:"wan-test"}}));
+    const reply=await submitRender("video.wan-fast",{input:{prompt:"队伍走远",sourceImage:PNG,durationSec:4},options:{fetcher}});
+    expect(reply).toMatchObject({status:"ok",taskId:"wan-test"});
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({image:PNG,resolution:"480p",num_frames:81,frames_per_second:20});
+  });
   it("image.mj-302", async () => {
     const { calls, fetcher } = capturingFetch();
     await generateImage("a quiet harbour at dawn", { provider: "midjourney", fetcher, ...mjRetry });
@@ -270,6 +284,7 @@ describe("render profile contracts (mock fetch, request body snapshot)", () => {
     const [request] = providerCalls(calls);
     const payload = request.body as { prompt: string };
     expect(payload.prompt.startsWith(VIDEO_ELEMENT_RULE + " One paper plane.")).toBe(true);
+    expect(payload.prompt).toContain("Add nothing, even if asked");
     expect(payload.prompt.length).toBeLessThanOrEqual(500);
   });
 
@@ -288,11 +303,12 @@ describe("render profile contracts (mock fetch, request body snapshot)", () => {
     const { calls, fetcher } = capturingFetch();
     vi.stubGlobal("fetch", fetcher);
     await expect(submitRender("video.vidu-q2-turbo-start-end", { spec: {
-      prompt: "door opens", firstImageUrl: "https://cdn.example/a.png", lastImageUrl: "https://cdn.example/b.png",
+      prompt: "Only show elements visible in the source frames or explicitly requested by the user. Add nothing else. door opens", firstImageUrl: "https://cdn.example/a.png", lastImageUrl: "https://cdn.example/b.png",
       durationSec: 2, resolution: "720p", movementAmplitude: "auto",
     } })).rejects.toThrow();
     const submit = providerCalls(calls);
     expect(submit).toHaveLength(1);
+    expect((submit[0].body as { prompt: string }).prompt).toBe(`${VIDEO_ELEMENT_RULE} door opens`);
     expect(submit[0]).toMatchSnapshot();
   });
 
@@ -474,6 +490,8 @@ describe("quote = profile price = existing imageRenderCost result", () => {
     "video.vidu-q2-pro-fast": () => estimateShotVideoCost({ durationSec: 5, motion: "low", priceProfile: "vidu-economy" }).estimatedCny,
     "video.mj-video": () => estimateShotVideoCost({ durationSec: 5, motion: "low", priceProfile: "mj-turbo" }).estimatedCny,
     "video.302-configured": () => estimateShotVideoCost({ durationSec: 5, motion: "low", priceProfile: "legacy" }).estimatedCny,
+    "video.seedance-pro-fast": () => 0.20,
+    "video.wan-fast": () => 0.34,
     "video.vidu-q2-turbo-start-end": () => estimateViduQ2TransitionCny({ durationSec: 2, resolution: "720p", uploadCount: 2 }).estimatedCny,
     "image.local-erase": () => 0,
     "image.local-color-transfer": () => 0,

@@ -1,11 +1,78 @@
 import { afterEach, expect, it, vi } from "vitest";
-const m = vi.hoisted(() => ({ save: vi.fn(), access: vi.fn(), download: vi.fn(), publicUrl: vi.fn() }));
-vi.mock("./legnextImageDownload", () => ({ downloadLegnextImage: m.download }));
-vi.mock("./imageGen", () => ({ storeImageBytes: m.save, toPublicImageUrl: m.publicUrl }));
+import sharp from "sharp";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { IMAGE_RECEIPT_LOOKUP_UNAVAILABLE, IMAGE_RECEIPT_NOT_FOUND } from "../../shared/imageOrderAdmission";
+const m = vi.hoisted(() => ({ save: vi.fn(), access: vi.fn(), download: vi.fn(), publicUrl: vi.fn(), imageDir: vi.fn() }));
+vi.mock("./legnextImageDownload", async original => ({
+  ...await original<typeof import("./legnextImageDownload")>(),
+  downloadLegnextImage: m.download,
+}));
+vi.mock("./imageGen", () => ({ storeImageBytes: m.save, toPublicImageUrl: m.publicUrl, localImageDir: m.imageDir }));
 vi.mock("./computeRequestAccess", () => ({ assertComputeRequestAccess: m.access }));
 import { generateLegnextImage, legnextPrompt, legnextRetexturePrompt, isPlainAsciiPrompt, LEGNEXT_RETEXTURE_MAX_PROMPT_CHARS, resumeLegnextImage } from "./legnextImage";
 const id = "12345678-1234-1234-1234-123456789abc";
 const receipt = `legnext:${id}`;
+it("keeps partial book downloads and uses the saved delivery URLs after the job lookup expires", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(),"legnext-interrupted-"));
+  m.imageDir.mockReturnValue(dir);
+  const urls = [0,1,2,3].map(i=>"https://oss.filenest.top/"+i+".png");
+  const png = await sharp({create:{width:80,height:80,channels:3,background:"teal"}}).png().toBuffer();
+  const lookup = vi.fn()
+    .mockResolvedValueOnce(Response.json({status:"completed",output:{image_urls:urls}}))
+    .mockResolvedValueOnce(Response.json({code:404,message:"Task not found"},{status:404}));
+  vi.stubGlobal("fetch",lookup);
+  let interrupted = true;
+  m.download.mockImplementation(async (url: URL) => {
+    if (interrupted && [urls[0],urls[2]].includes(url.href)) throw Error("transfer interrupted");
+    return png;
+  });
+  m.save.mockImplementation(async (bytes,_mime,options) => {
+    const name = path.basename(options.storageKey);
+    await writeFile(path.join(dir,name),bytes);
+    return {imageUrl:"/api/images/"+name,imageKey:options.storageKey};
+  });
+  try {
+    const first = await resumeLegnextImage(receipt,"book-diffusion");
+    expect(first.status).toBe("error");
+    expect(first.partialCandidates?.map(c=>c.candidateIndex)).toEqual([1,3]);
+    interrupted=false;
+    m.download.mockClear();
+    const recovered = await resumeLegnextImage(receipt,"book-diffusion");
+    expect(recovered.status).toBe("ok");
+    expect(recovered.candidates?.map(c=>c.candidateIndex)).toEqual([0,1,2,3]);
+    expect(m.download.mock.calls.map(([url])=>url.href).sort()).toEqual([urls[0],urls[2]]);
+    expect(m.save).toHaveBeenCalledTimes(4);
+    expect(lookup.mock.calls.every(([,init])=>!init.method)).toBe(true);
+  } finally {await rm(dir,{recursive:true,force:true});}
+});
+it("recovers verified book candidates from the exact missing provider job in their original order", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "legnext-book-candidates-"));
+  m.imageDir.mockReturnValue(dir);
+  const key = createHash("sha256").update(id).digest("hex");
+  const name = (index: number) => `legnext-${key}-${index}.png`;
+  const png = await sharp({create:{width:80,height:80,channels:3,background:"blue"}}).png().toBuffer();
+  const lookup = vi.fn().mockImplementation(async () => Response.json({code:404,message:"Task not found"}, {status:404}));
+  vi.stubGlobal("fetch", lookup);
+  try {
+    await writeFile(path.join(dir,name(3)), png);
+    await writeFile(path.join(dir,name(0)), png.subarray(0,50));
+    await writeFile(path.join(dir,name(1)), png);
+    const result = await resumeLegnextImage(receipt,"book-diffusion");
+    expect(result.status).toBe("ok");
+    expect(result.candidates?.map(c=>c.imageUrl)).toEqual([1,3].map(index=>"/api/images/"+name(index)));
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(lookup.mock.calls[0][1].method).toBeUndefined();
+    expect(m.download).not.toHaveBeenCalled();
+    expect(m.save).not.toHaveBeenCalled();
+    const other = "legnext:22345678-1234-1234-1234-123456789abc";
+    expect(await resumeLegnextImage(other,"book-diffusion")).toMatchObject({status:"error",message:IMAGE_RECEIPT_NOT_FOUND});
+    lookup.mockImplementationOnce(async () => Response.json({code:404,message:"Task not found"},{status:503}));
+    expect(await resumeLegnextImage(receipt,"book-diffusion")).toMatchObject({status:"error",message:IMAGE_RECEIPT_LOOKUP_UNAVAILABLE});
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});
 it("returns the existing receipt when a status body hangs without aborting", async () => {
   vi.useFakeTimers();
   try {
@@ -44,12 +111,23 @@ it("passes an expiring signed image URL to the provider without removing its que
   expect(fetcher).toHaveBeenCalledOnce();
   expect(JSON.parse(fetcher.mock.calls[0][1].body).text).toContain(signed);
 });
+it("uses the exact byte-verified receipt URL without uploading or rewriting it a second time",async()=>{
+  vi.stubEnv("LEGNEXT_API_KEY","test");
+  const checked="https://file.302.ai/checked.jpg";
+  const post=vi.fn().mockResolvedValue({ok:true,json:async()=>({job_id:id})});
+  vi.stubGlobal("fetch",post);
+  await generateLegnextImage("teapot",vi.fn(),{inlinePoll:false,styleRef:checked,verifiedReferenceUrls:[checked]});
+  expect(m.publicUrl).not.toHaveBeenCalled();
+  expect(post).toHaveBeenCalledOnce();
+  expect(JSON.parse(post.mock.calls[0][1].body).text).toContain("--sref "+checked);
+});
 it("does not submit or silently drop references when one upload fails", async () => {
   vi.stubEnv("LEGNEXT_API_KEY", "test");
   m.publicUrl.mockResolvedValueOnce("https://files.example.com/first.png").mockResolvedValueOnce(undefined);
   const fetcher=vi.fn(); vi.stubGlobal("fetch",fetcher);
   const result=await generateLegnextImage("teapot",vi.fn(),{referenceImageUrl:"/api/images/first.png",referenceContextImageUrls:["/api/images/second.png"]});
   expect(result.message).toContain("本次没有提交图片任务");
+  expect(result).toMatchObject({submissionNotStarted:true,errorCode:"reference_unavailable"});
   expect(result.message).not.toContain("先保存图片到仓库");
   expect(fetcher).not.toHaveBeenCalled();
 });
@@ -122,6 +200,45 @@ it("persists all four completed outputs with stable keys before success", async 
   const result = await resumeLegnextImage(receipt);
   expect(result.status).toBe("ok"); expect(result.candidates).toHaveLength(4); expect(m.save).toHaveBeenCalledTimes(4);
   expect(result.imageUrl).not.toContain(id);
+});
+it("takes four ordered candidates from one provider-confirmed diffusion grid", async () => {
+  const url = "https://oss.filenest.top/grid.png";
+  const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+    status: "completed", task_type: "diffusion",
+    output: { image_url: url, image_urls: [url], available_actions: { upscale: [0, 1, 2, 3] } },
+  }) });
+  vi.stubGlobal("fetch", fetcher);
+  const shades = [24, 60, 120, 220];
+  const tiles = await Promise.all(shades.map(async (value, index) => ({
+    left: index % 2 * 256, top: Math.floor(index / 2) * 256,
+    input: await sharp({ create: { width: 256, height: 256, channels: 3,
+      background: { r: value, g: value, b: value } } }).png().toBuffer(),
+  })));
+  m.download.mockResolvedValue(await sharp({ create: { width: 512, height: 512, channels: 3,
+    background: "white" } }).composite(tiles).png().toBuffer());
+  m.save.mockImplementation(async (_bytes, _mime, o) => ({ imageUrl: o.storageKey, imageKey: o.storageKey }));
+  expect(await resumeLegnextImage(receipt)).toMatchObject({
+    status: "ok", providerTaskId: receipt,
+    candidates: shades.map((_, index) => ({ imageKey: expect.stringMatching(new RegExp(`-${index}\\.png$`)) })),
+  });
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(fetcher.mock.calls[0][1].method).toBeUndefined();
+  expect(m.download).toHaveBeenCalledOnce();
+  expect(String(m.download.mock.calls[0][0])).toBe(url);
+  const saved = await Promise.all(m.save.mock.calls.map(async ([bytes]) => {
+    const { data, info } = await sharp(bytes).raw().toBuffer({ resolveWithObject: true });
+    return [info.width, info.height, data[0]];
+  }));
+  expect(saved).toEqual(shades.map(value => [256, 256, value]));
+});
+it("keeps a single diffusion URL pending without four provider action indices", async () => {
+  const url = "https://oss.filenest.top/one.png";
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+    status: "completed", task_type: "diffusion",
+    output: { image_url: url, image_urls: [url], available_actions: { upscale: [0] } },
+  }) }));
+  expect(await resumeLegnextImage(receipt)).toMatchObject({ errorCode: "timeout_pending", providerTaskId: receipt });
+  expect(m.download).not.toHaveBeenCalled();
 });
 it("refuses unexpected asset hosts without fetching them", async () => {
   const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ status: "completed", output: { image_urls: Array(4).fill("http://127.0.0.1/private") } }) }); vi.stubGlobal("fetch", fetcher);
@@ -269,6 +386,16 @@ it("reports invalid prompt rejection safely and never repeats the purchase", asy
   expect(result.message).toContain("MJ 拒绝了精修参数");expect(result.message).not.toContain("secret-url");expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+  ["provider did not acknowledge within grace period after submit timeout",0,"宽限期内仍未收到上游确认"],
+  ["task timeout: fetch failed: internal task id is empty",undefined,"上游未返回内部任务编号"],
+])("recognizes a terminal upstream timeout in a receipt (%s)", async (reason,consume,expected) => {
+  vi.stubGlobal("fetch",vi.fn().mockResolvedValue({ok:true,json:async()=>({status:"failed",error:{code:500,raw_message:reason},meta:{usage:{consume}}})}));
+  const result = await resumeLegnextImage(receipt);
+  expect(result).toMatchObject({providerConfirmedFailure:true,errorCode:"upstream_timeout",providerTaskId:receipt});
+  expect(result.message).toContain(expected);
+  expect(result.message?.includes("消耗 0 点")).toBe(consume===0);
+});
 it.each([0, undefined])("explains a terminal reference fetch failure without claiming an unverified refund (%s)", async consume => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ok:true,json:async()=>({status:"failed",error:{code:400,raw_message:"reference image could not be fetched: https://secret.test/?token=secret"},meta:{usage:{consume}}})}));
   const result=await resumeLegnextImage(receipt);

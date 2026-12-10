@@ -1,7 +1,8 @@
 import type { SceneLayout } from "./shotSceneDirection";
+import { bindBookFrame, frameSlotLabels } from "./bookFrameBlocking";
 import { stillVisualDescription } from "./stillVisualDescription";
 
-type Beat = { subject: string; evidence: string };
+type Beat = { subject: string; evidence: string; positionLabel?: string };
 type Question = { kind: "gaze" | "position" | "actor" | "visual" | "model"; focus: string };
 export type TextSceneIntent = { beats: Beat[]; question?: Question };
 
@@ -14,11 +15,14 @@ const gaze = /视线|目光|看向|望向|注视|凝视|看着|望着|对视|仰
 const gesture = /挥手|招手|摆手|示意|\b(?:waves?|beckons?)\b/i;
 const pronoun = /^(?:他|她|它|他们|她们|对方|其中一人|有人|he|she|they|someone)$/i;
 
-function readBeat(evidence: string): Beat {
-  const match = action.exec(evidence);
+function readBeat(evidence: string, actions = action): Beat {
+  const match = actions.exec(evidence);
   const unassigned = { subject: "", evidence };
   if (!match?.index) return unassigned;
   const before = evidence.slice(0, match.index).trim();
+  // Partial visibility and a line of sight can describe the preceding actor.
+  // The noun before “露在” or “目光落在” does not establish another actor.
+  if (/^(?:目光|视线)/u.test(evidence) || (match[0] === "在" && /露$|落$/u.test(before))) return unassigned;
   if (/[「“"『]|被|想起|梦见|提到|镜头|画面切|不要|并未|没有|不曾|未曾|不让|让|要求|并非|画外|不入画|不出场|^从|[不没未别]$|\b(?:by|remembers?|not|never)\b/i.test(before)) return unassigned;
   let subject = before.replace(placePrefix, "")
     .replace(/^(?:[一二两三四五六七八九十\d]+[名位个]|the |a |an )/i, "")
@@ -37,6 +41,34 @@ function clauses(source: string) {
   return source.split(/[\n，,。；;！？!?]|\.\s+(?=[A-Z])/u).map(v => v.trim()).filter(Boolean);
 }
 
+export function writtenActorSubjects(visual: string): string[] {
+  const subjects = clauses(visual).flatMap(clause => {
+    const {subject} = readBeat(clause, castingAction);
+    if (!subject || pronoun.test(subject)) return [];
+    const name = subject.replace(/(?:(?:正在|已经|轻轻|慢慢|侧身|转身|向前|倒着|并肩|刚刚))+$/u,"")
+      .replace(/(队员|战士|同伴|队友|同事|同学|学生|士兵)刚$/u,"$1");
+    if (!name || name.length > 24 || /[，。]|先露|留着|看见|听见|伸出|衣摆|影子|^仍从|^[把给]|的人$|^(?:人|众人|大家|两人|一行人|两个人)$/u.test(name)) return [];
+    const actor = name.replace(/^.{1,12}的(?=.{1,8}$)/u,"");
+    // A segmented conjunction joins two actors. 和 inside 张和平 belongs to the name.
+    if (!/[和与]/u.test(actor)) return [actor];
+    let first = 0;
+    const names = [];
+    for (const word of actorWords.segment(actor)) {
+      if (/^[和与]$/u.test(word.segment) && word.index - first >= 2 && actor.length - word.index > 2) {
+        names.push(actor.slice(first,word.index));
+        first = word.index + 1;
+      }
+    }
+    return [...names,actor.slice(first)];
+  });
+  return [...new Set(subjects)];
+}
+const actorWords = new Intl.Segmenter("zh", {granularity:"word"});
+
+// Candidate identities require a human action or an explicit position beside another person.
+// Keep the broader scene parser (which also tracks objects) independent.
+const castingAction = /先跑进|还在(?=[^，。]{1,8}(?:下|上|旁|边|里))|侧身停在|骑着|骑马|骑车|(?:[向朝].{1,10}?)?(?:挥手|招手|摆手|摆了.{0,3}手)|举手|抬手|点头|抬头|回头|低头|探出(?:半个)?身|仰起(?:脸|头)|欠着身|伸出双手|抬起|把.{1,8}举高|看着|望向|看向|注视|走向|走进|走到|走出|走过|站在|坐在|坐得|蹲在|在[他她]身(?:侧|边|后|旁)|递给|交给|接过|推开|牵着|搬运|指向|\b(?:rides?|waves?|stands?|sits?|walks?|hands?|gives?)\b/iu;
+
 /** This unmetered reading quotes written evidence. Use a richer layout only if the user requested it. */
 export function textSceneIntent(source: string, established = "", layout?: SceneLayout): TextSceneIntent {
   if (layout && (layout.people.length || layout.objects.length)) {
@@ -46,17 +78,19 @@ export function textSceneIntent(source: string, established = "", layout?: Scene
     const focus = layout.uncertain.find(v => v.trim());
     return { beats, question: focus ? { kind: "model", focus } : undefined };
   }
-  const visual = source.split("\n").map(stillVisualDescription).filter(Boolean).join("\n");
-  const beats: Beat[] = [];
+  const visual = stillVisualDescription(source);
+  const frame = bindBookFrame(visual);
+  const clauseBeats: Beat[] = [];
   const bySubject = new Map<string, string[]>();
   const seen = new Set<string>();
   for (const sentence of visual.split(/[。；;！？!?\n]|\.\s+(?=[A-Z])/u)) {
     let previous = "";
     for (const clause of clauses(sentence)) {
       const beat = readBeat(clause);
-      if (!seen.has(clause)) { beats.push(beat); seen.add(clause); }
+      if (!seen.has(clause)) { clauseBeats.push(beat); seen.add(clause); }
       // A comma can continue an already named subject's action (“小满坐下，看向窗外”).
-      const subject = beat.subject || (action.exec(clause)?.index === 0 ? previous : "");
+      const continuesAction = action.exec(clause)?.index === 0 || /^(?:目光|视线)/u.test(clause);
+      const subject = beat.subject || (continuesAction ? previous : "");
       if (subject && !pronoun.test(subject)) {
         if (!bySubject.has(subject)) bySubject.set(subject, []);
         bySubject.get(subject)!.push(clause);
@@ -64,11 +98,14 @@ export function textSceneIntent(source: string, established = "", layout?: Scene
       previous = subject;
     }
   }
+  const beats = frame ? [frame.first, frame.second].map((evidence, i) => ({
+    subject: "", evidence, positionLabel: frameSlotLabels[frame.axis][i],
+  })) : clauseBeats;
   if (!beats.length) return { beats, question: { kind: "visual", focus: "" } };
   const subjects = [...bySubject.keys()];
   const existing = clauses(established);
   const evidenceFor = (subject: string) => [...bySubject.get(subject)!, ...existing.filter(line => line.includes(subject))];
-  const unclearActor = beats.find(b => pronoun.test(b.subject));
+  const unclearActor = clauseBeats.find(b => pronoun.test(b.subject));
   if (unclearActor && !established.includes(unclearActor.evidence) &&
     (subjects.length !== 1 || /递给|交给|叫住|和|与|跟|\b(?:with|and|to)\b/i.test(visual))) {
     return { beats, question: { kind: "actor", focus: unclearActor.evidence.length <= 100 ? unclearActor.evidence : unclearActor.subject } };
@@ -80,7 +117,7 @@ export function textSceneIntent(source: string, established = "", layout?: Scene
     return { beats, question: { kind: "gaze", focus: observer } };
   }
   const missing = subjects.filter(name => !evidenceFor(name).some(e => placed.test(e)));
-  if (subjects.length > 1 && missing.length) return { beats, question: { kind: "position", focus: missing.slice(0, 3).join("、") } };
+  if (!frame && subjects.length > 1 && missing.length) return { beats, question: { kind: "position", focus: missing.slice(0, 3).join("、") } };
   return { beats };
 }
 

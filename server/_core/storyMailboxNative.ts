@@ -1,3 +1,4 @@
+import { nativeFilmProofPattern, prepareNativeFilmShare, readNativeFilmShare, resolveNativeFilmShare } from "../repositories/storyMailboxFilmShare";
 import { Router, json } from "express";
 import { z } from "zod";
 import { timingSafeEqual } from "node:crypto";
@@ -21,10 +22,22 @@ import {
 import {
   nativeMailboxDocument,
   nativeMailboxMedia,
+  mailboxPublicOrigin,
 } from "../services/storyMailboxNativeView";
+import { authoredCollaborations, mailboxCollaborationUpdates } from "../repositories/storyMailboxCollaborationReview";
+import { refreshMailboxThread } from "../repositories/storyMailboxActions";
+import { MAX_MAILBOX_AVATAR_BASE64, saveCollaborationAvatar } from "../repositories/storyMailboxAvatar";
+import { desktopCollaborationPath } from "../repositories/storyMailboxCollaboration";
+import { bookFilmFile, findNativeBookFilm, finishedExports } from "../repositories/storyMailboxBookFilm";
+import { getStoryById } from "../repositories/stories";
 import { localVideoDir } from "../services/videoMedia";
 import { resolveManagedAudioPath } from "../services/audioMedia";
+import { nativeMailboxVideo } from "./storyMailboxNativeVideo";
+import { shelfCopyId, readShelfCopy } from "../repositories/storyMailboxShelfCopy";
+const receiptToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional();
 const requestSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("receiveBook"), id: z.string().uuid(), token: receiptToken }).strict(),
+  z.object({ action: z.literal("savedBook"), storyId: z.string().regex(/^story-received-[0-9a-f-]{36}-[0-9a-f]{44}$/) }).strict(),
   z
     .object({
       action: z.literal("preview"),
@@ -37,7 +50,12 @@ const requestSchema = z.discriminatedUnion("action", [
       code: z.string().regex(/^[A-F0-9]{28}$/),
     })
     .strict(),
+  z.object({ action: z.literal("shareBookFilm"), storyId: z.string().regex(/^story-[a-z0-9-]{1,100}$/), exportedAt: z.number().int().positive(), withStoryboard: z.literal(true).optional() }).strict(),
+  z.object({ action: z.literal("shareMailboxFilm"), id: z.string().uuid(),
+    token: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(), withStoryboard: z.literal(true).optional() }).strict(),
+  z.object({ action: z.literal("readSharedFilm"), proof: z.string().regex(nativeFilmProofPattern) }).strict(),
   z.object({ action: z.literal("list") }).strict(),
+  z.object({ action: z.literal("bookFilm"), storyId: z.string().regex(/^story-[a-z0-9-]{1,100}$/) }).strict(),
   z
     .object({
       action: z.literal("read"),
@@ -53,14 +71,49 @@ const requestSchema = z.discriminatedUnion("action", [
       action: z.literal("share"),
       id: z.string().uuid(),
       fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+      collaboration: z.boolean().optional(),
     })
     .strict(),
   z.object({ action: z.literal("revoke"), id: z.string().uuid() }).strict(),
+  z.object({ action: z.literal("updates"), id: z.string().uuid() }).strict(),
+  z.object({ action: z.literal("videoReview"), id: z.string().uuid(), token: receiptToken }).strict(),
+  z.object({ action: z.literal("videoClip"), id: z.string().uuid(), token: receiptToken,
+    thread: z.string().uuid(), clip: z.string().min(1).max(200) }).strict(),
+  z.object({
+    action: z.literal("avatar"), id: z.string().uuid(),
+    token: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),
+    base64: z.string().min(16).max(MAX_MAILBOX_AVATAR_BASE64).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+  }).strict(),
 ]);
 export async function executeNativeMailbox(
   subject: string,
   input: z.infer<typeof requestSchema>
 ) {
+  if (input.action === "shareBookFilm" || input.action === "shareMailboxFilm")
+    return prepareNativeFilmShare(subject, input);
+  if (input.action === "readSharedFilm") return readNativeFilmShare(input.proof, subject);
+  if (input.action === "savedBook") {
+    const row = await readShelfCopy(subject, input.storyId);
+    if (!row) throw new Error("mailbox_unavailable");
+    return { document: nativeMailboxDocument(row, false) };
+  }
+  if (input.action === "bookFilm") {
+    const film = await findNativeBookFilm(subject, input.storyId);
+    if (!film && input.storyId.startsWith("story-received-")) {
+      const row = await readShelfCopy(subject, input.storyId);
+      if (!row) throw new Error("mailbox_unavailable");
+      return { film: nativeMailboxDocument(row, false).media.find(item => item.finished) ?? null };
+    }
+    if (!film) return { film: null };
+    const expires = Date.now() + 20 * 60 * 1000;
+    const signature = handoffMac(`book-film:${film.userId}:${film.storyId}:${film.createdAt}:${expires}`);
+    return { film: { url: `${mailboxPublicOrigin()}/api/mailbox-native-media/book/${film.storyId}/${film.createdAt}?u=${film.userId}&e=${expires}&token=${signature}`,
+      exportedAt: film.createdAt, shotRanges: film.shotRanges } };
+  }
+  if (input.action === "avatar") {
+    await saveCollaborationAvatar(subject, input.id, input.token, input.base64);
+    return { saved: true };
+  }
   if (input.action === "list")
     return { stories: await listNativeMailbox(subject) };
   if (input.action === "preview") {
@@ -78,21 +131,45 @@ export async function executeNativeMailbox(
     input.id,
     "token" in input ? input.token : undefined
   );
-  if (input.action === "read")
+  if (input.action === "read") {
+    const path = mine ? undefined : desktopCollaborationPath(row, subject);
     return {
-      document: nativeMailboxDocument(row, mine),
+      document: { ...nativeMailboxDocument(row, mine), ...(mine || path ? { canSave: true } : {}),
+        ...(mine && row.shareHash && row.snapshot.shareCollaboration ? { collaborationShared: true } : {}),
+        ...(path ? { desktopEditUrl: mailboxPublicOrigin() + path } : {}) },
       ...(mine ? { fingerprint: row.snapshot.fingerprint } : {}),
     };
+  }
+  if (input.action === "receiveBook") {
+    if (!mine && !desktopCollaborationPath(row, subject)) throw new Error("mailbox_scope_changed");
+    const document = nativeMailboxDocument(row, mine);
+    return { storyId: shelfCopyId(subject, row), title: document.title, chapters: document.chapters,
+      shotRanges: document.media.find(item => item.finished)?.shotRanges ?? [] };
+  }
+  if (input.action === "videoReview" || input.action === "videoClip") {
+    return nativeMailboxVideo(subject, row, mine, input.action === "videoClip"
+      ? { thread: input.thread, clip: input.clip } : undefined);
+  }
+  if (input.action === "updates") {
+    if (!mine) throw new Error("mailbox_scope_changed");
+    const pairs = await authoredCollaborations(row.userId, row.sourceStoryId);
+    for (const { thread, collaboration } of pairs) {
+      if (collaboration.handoffId === row.id && collaboration.generation === row.shareHash)
+        await refreshMailboxThread(row.userId, thread.id).catch(() => {});
+    }
+    const updates = await mailboxCollaborationUpdates(row.userId, row.sourceStoryId, row.id);
+    return { updates: updates.map(({ authorName, savedAt, changes, joined }) => ({ authorName, savedAt, changes, joined })) };
+  }
   if (
     !mine ||
     (input.action === "share" && input.fingerprint !== row.snapshot.fingerprint)
   )
     throw new Error("mailbox_scope_changed");
-  return shareNativeMailbox(subject, input.id, input.action === "revoke");
+  return shareNativeMailbox(subject, input.id, input.action === "revoke", input.action === "share" && input.collaboration === true);
 }
 export function storyMailboxNativeRoutes() {
   const router = Router();
-  router.use(json({ limit: "8kb" }));
+  router.use(json({ limit: "48kb" }));
   router.post("/mailbox", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     try {
@@ -131,6 +208,39 @@ export function storyMailboxNativeRoutes() {
 }
 export function storyMailboxNativeMediaRoutes() {
   const router = Router();
+  router.get("/film-share/:proof", async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    try {
+      const film = mailboxHandoffEnabled() && await resolveNativeFilmShare(req.params.proof);
+      if (!film) return res.sendStatus(404);
+      res.sendFile(film.file, error => {
+        if (error && !res.headersSent) res.sendStatus(404);
+      });
+    } catch {
+      if (!res.headersSent) res.sendStatus(503);
+    }
+  });
+  router.get("/book/:storyId/:stamp", async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    try {
+      const storyId = Number(req.params.storyId), stamp = Number(req.params.stamp);
+      const userId = Number(req.query.u), expires = Number(req.query.e), token = String(req.query.token || "");
+      if (!mailboxHandoffEnabled() || ![storyId, stamp, userId, expires].every(value => Number.isSafeInteger(value) && value > 0) ||
+          expires <= Date.now() || expires > Date.now() + 20 * 60 * 1000 || !/^[a-f0-9]{64}$/.test(token))
+        return res.sendStatus(404);
+      const expected = handoffMac(`book-film:${userId}:${storyId}:${stamp}:${expires}`);
+      if (!timingSafeEqual(Buffer.from(expected), Buffer.from(token))) return res.sendStatus(404);
+      const story = await getStoryById(storyId, userId);
+      if (!finishedExports(story?.body, storyId).some(film => film.createdAt === stamp)) return res.sendStatus(404);
+      res.sendFile(bookFilmFile(storyId, stamp), error => {
+        if (error && !res.headersSent) res.sendStatus(404);
+      });
+    } catch {
+      if (!res.headersSent) res.sendStatus(503);
+    }
+  });
   router.get("/:id/:index", async (req, res) => {
     res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");

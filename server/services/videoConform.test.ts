@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { VIDEO_ELEMENT_RULE } from "../../shared/videoMotionPolicy";
 
 const dbMocks = vi.hoisted(() => ({
   createVideoTake: vi.fn(),
@@ -197,7 +198,7 @@ describe("videoConform", () => {
         prompt: "preserve camera movement",
       })
     ).toEqual({
-      text_prompt: "Only show elements visible in the source frames or explicitly requested by the user. Add nothing else. Match lens, scale and direction. Cut on action across incompatible views; never stitch. preserve camera movement",
+      text_prompt: `${VIDEO_ELEMENT_RULE} preserve camera movement`,
       seconds: "10",
       outpaint_aspect_ratio: "5:3",
     });

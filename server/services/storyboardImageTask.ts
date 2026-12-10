@@ -5,10 +5,14 @@ import { randomUUID } from "node:crypto";
 import { getStoryById, updateStoryBodyIfRevision } from "../repositories/stories";
 import { jsonRecord, persistedStoryBodyRevision } from "../repositories/storyValues";
 import { resumeLegnextImage } from "./legnextImage";
-import { resume302GptImageTask, type ImageGenResult, type ProviderErrorDetail } from "./imageGen";
+import type { ArchivedPreviewRoute } from "../../shared/archivedPreviewRetry";
+import { finishPublishingCoverBilling } from "./publishingCoverBilling";
+import { bookMjReceiptLookup, resume302MidjourneyTask, resume302GptImageTask, type ImageGenResult, type ProviderErrorDetail } from "./imageGen";
 import type { ChatImageRevision, ImageDimensions, ImageEditDimensionCheck } from "../../shared/chatImageRevision";
 import { normalizeImageEditResult, readImageDimensions } from "./imageEditDimensions";
-const resumeTask = (id: string, meta?: Meta) => meta?.provider === "local-palette" ? Promise.resolve<ImageGenResult>({status:"error",message:"Local results do not have provider tasks"})
+const resumeTask = (id: string, meta?: Meta) => meta?.renderProfile?.profileId === "image.mj-302" ? resume302MidjourneyTask(id, bookMjReceiptLookup)
+  : meta?.renderProfile?.profileId === "image.gpt-image-2.5.generate" ? resume302GptImageTask(id, {gptImageModel:"gpt-image-2.5-sunburst",gptTimeoutMs:8000})
+  : meta?.provider === "local-palette" ? Promise.resolve<ImageGenResult>({status:"error",message:"Local results do not have provider tasks"})
   : meta?.provider === "flux-kontext-pro" ? resume302FluxEdit(id)
   : meta?.provider === "302-mj-edit" ? resume302MjEdit(id)
   : meta?.provider === "gpt-image" ? resume302GptImageTask(id, { gptImageModel: "gpt-image-2", gptTimeoutMs: 8000, gptPollIntervalMs: 1000,
@@ -16,16 +20,19 @@ const resumeTask = (id: string, meta?: Meta) => meta?.provider === "local-palett
   : meta?.editMode ? resumeLegnextImage(id, meta.editMode) : resumeLegnextImage(id);
 const resumeOutput = (url: string, id: string, meta?: Meta): Promise<ImageGenResult> => meta?.provider === "local-palette"
   ? Promise.resolve({status:"ok",imageUrl:url}) : resume302FluxResult(url,id);
+import type { BookModuleImageTarget } from "../../shared/bookModuleImageTask";
+import { withdrawBookProp } from "./bookShotPropFeedback";
 import type { RenderProfileSnapshot } from "./render/snapshot";
 import { SHOT_LOCK_LEASE_MS, UNKNOWN_TASK_STALE_MS, staleShotLockReason } from "./shotLock";
 export { SHOT_LOCK_LEASE_MS, UNKNOWN_TASK_STALE_MS, staleShotLockReason } from "./shotLock";
 const KEY = "storyboardImageTasks";
 type Result = { status: "ok"; imageId: number; imageUrl: string; candidates: ChatImageRevision["candidates"]; providerResultUrl?: string; providerTaskId?: string; submissionUncertain?: boolean } | { status: "error"; error: string; providerResultUrl?: string; providerTaskId?: string; submissionUncertain?: boolean; recoveryPending?: boolean; providerError?: ProviderErrorDetail; staleReleased?: boolean };
-type Meta = { maskedEdit?: {sourceImageUrl:string;maskImageUrl:string;featherPixels:number}; renderProfile?: RenderProfileSnapshot; paletteAnalysis?: unknown; localPalette?: unknown; paletteReferenceImageId?: number; paletteReading?: unknown; sourceDimensions?: ImageDimensions; editMode?: "retexture"; referenceOnly?: boolean; provider?: "gpt-image" | "302-mj-edit" | "flux-kontext-pro" | "flux-kontext-dev" | "local-palette"; parentImageId?: number; conversationRevision?: boolean; instruction?: string; prompt: string; shotNo: string; promptCompilationId?: number | null; generationType: "initial" | "inpaint"; detached?: boolean };
+type Meta = { imageModel?: string; bookChatPicture?: BookModuleImageTarget; maskedEdit?: {sourceImageUrl:string;maskImageUrl:string;featherPixels:number}; renderProfile?: RenderProfileSnapshot; paletteAnalysis?: unknown; localPalette?: unknown; paletteReferenceImageId?: number; paletteReading?: unknown; sourceDimensions?: ImageDimensions; editMode?: "retexture"; referenceOnly?: boolean; provider?: "gpt-image" | "302-mj-edit" | "flux-kontext-pro" | "flux-kontext-dev" | "local-palette"; parentImageId?: number; conversationRevision?: boolean; instruction?: string; prompt: string; shotNo: string | null; promptCompilationId?: number | null; generationType: "initial" | "inpaint"; detached?: boolean };
 type ReviewedOutput = { planMessageId: string; imageId: number; copy: number };
-export type Task = { reviewedOutput?: ReviewedOutput; analysisStartedAt?: number; continuedBy?: { requestId: string; userId: number; at: number }; createdAt?: number; decision?: { kind: "kept" | "replaced"; referenceOnly?: boolean; imageId?: number; at: number; userId: number }; leaseOwner?: string; leaseUntil?: number; meta?: Meta; id: string; requestId: string; shotIdentity: string; status: "preparing" | "unknown" | "accepted" | "failed" | "succeeded"; providerResultUrl?: string; providerTaskId?: string; result?: Result };
-type Scope = { reviewedOutput?: ReviewedOutput; continueAfterUnknownRequestId?: string; requireNewIntent?: boolean; storyId: number; userId: number; shotIdentity: string; requestId: string };
-async function change<T>(scope: Scope, mutate: (tasks: Task[]) => T): Promise<T> {
+type ArchivedPreview = { route: ArchivedPreviewRoute; adjustment: string; billingOperationId: string | null };
+export type Task = { bookPropStops?: { subject?: string; instruction: string; userId: number; at: number }[]; archivedPreview?: ArchivedPreview; reviewedOutput?: ReviewedOutput; analysisStartedAt?: number; continuedBy?: { requestId: string; userId: number; at: number }; createdAt?: number; decision?: { kind: "kept" | "replaced"; referenceOnly?: boolean; imageId?: number; at: number; userId: number }; leaseOwner?: string; leaseUntil?: number; meta?: Meta; id: string; requestId: string; shotIdentity: string; status: "preparing" | "unknown" | "accepted" | "failed" | "succeeded"; providerResultUrl?: string; providerTaskId?: string; result?: Result };
+type Scope = { archivedPreview?: ArchivedPreview; reviewedOutput?: ReviewedOutput; continueAfterUnknownRequestId?: string; requireNewIntent?: boolean; storyId: number; userId: number; shotIdentity: string; requestId: string };
+async function change<T>(scope: Pick<Scope, "userId" | "storyId">, mutate: (tasks: Task[]) => T): Promise<T> {
   for (let n = 0; n < 12; n++) {
     const story = await getStoryById(scope.storyId, scope.userId);
     if (!story) throw new Error("故事不存在或无权访问");
@@ -38,6 +45,9 @@ async function change<T>(scope: Scope, mutate: (tasks: Task[]) => T): Promise<T>
     if (await updateStoryBodyIfRevision({ id: scope.storyId, userId: scope.userId, expectedRevision: revision, body: { ...body, [KEY]: tasks, _revision: revision + 1 } })) return result;
   }
   throw new Error("故事正在更新，请稍后查看图片任务");
+}
+export function stopBookPropReference(scope: Pick<Scope, "userId" | "storyId"> & { imageId: number; instruction: string }) {
+  return change(scope, tasks => withdrawBookProp(tasks, scope.imageId, scope.instruction, scope.userId));
 }
 class ShotLockLostError extends Error { constructor() { super("shot lock lost"); this.name = "ShotLockLostError"; } }
 export type StoryboardImageRender = (submit: (accepted: (id: string) => Promise<void>, ready: (url: string) => Promise<void>) => Promise<ImageGenResult>, meta: Meta) => Promise<ImageGenResult>;
@@ -67,6 +77,7 @@ export async function runStoryboardImageTask(scope: Scope, execute: (render: Sto
       } else return pending;
     }
     const next: Task = { reviewedOutput: scope.reviewedOutput, id, createdAt: now, requestId: scope.requestId, shotIdentity: scope.shotIdentity, status: "preparing", leaseOwner: id, leaseUntil: now + SHOT_LOCK_LEASE_MS };
+    if (scope.archivedPreview) next.archivedPreview = scope.archivedPreview;
     tasks.push(next); return next;
   });
   if (scope.requireNewIntent && task.requestId !== scope.requestId)
@@ -121,14 +132,14 @@ export async function runStoryboardImageTask(scope: Scope, execute: (render: Sto
       const result = { status: "error" as const, recoveryPending: recovered.errorCode === "timeout_pending", providerTaskId: task.providerTaskId, error: recovered.message ?? "图片尚未就绪，请稍后恢复", ...(recovered.providerError ? { providerError: recovered.providerError } : {}) };
       // Legnext marks uncertain reads as timeout_pending; a terminal provider
       // failure must stop gallery recovery rather than spin forever.
-      if (task.meta?.provider ? recovered.providerConfirmedFailure : !recovered.errorCode && recovered.providerTaskId) await update(t => { t.status = "failed"; t.result = result; });
+      if (task.archivedPreview || task.meta?.provider ? recovered.providerConfirmedFailure : !recovered.errorCode && recovered.providerTaskId) await update(t => { t.status = "failed"; t.result = result; });
       return result;
     }
     const story = await getStoryById(scope.storyId, scope.userId);
     if (!story || !task.meta) return { status: "error", providerTaskId: task.providerTaskId, error: "任务已完成，恢复元数据缺失，请联系支持；不要重新购买。" };
     const existing = await getStoryGeneratedImages(scope.storyId, scope.userId);
     const candidates = [];
-    const { maskedEdit, paletteAnalysis, localPalette, paletteReferenceImageId, paletteReading, sourceDimensions, detached, provider, conversationRevision, instruction, editMode, referenceOnly, renderProfile: _renderProfile, ...imageMeta } = task.meta;
+    const { bookChatPicture, maskedEdit, paletteAnalysis, localPalette, paletteReferenceImageId, paletteReading, sourceDimensions, detached, provider, conversationRevision, instruction, editMode, referenceOnly, renderProfile: _renderProfile, ...imageMeta } = task.meta;
     for (const candidate of recovered.candidates?.length ? recovered.candidates : recovered.imageUrl ? [{ imageUrl: recovered.imageUrl, imageKey: recovered.imageKey }] : []) {
       const image = existing.find(image => (provider === "local-palette" ? image.imageUrl === candidate.imageUrl : Boolean(candidate.imageKey) && image.imageKey === candidate.imageKey) && image.parentImageId === (imageMeta.parentImageId ?? null) && image.shotIdentity === (detached ? null : scope.shotIdentity)) ?? await createGeneratedImage({
         ...imageMeta, projectId: story.projectId, storyId: scope.storyId, userId: scope.userId,
@@ -214,7 +225,19 @@ export async function recoverStoryboardImageTask(storyId: number, userId: number
   const tasks = jsonRecord(story.body)[KEY] as Task[] | undefined;
   const task = tasks?.find(t => t.requestId === requestId || t.providerTaskId === requestId);
   if (!task) return { status: "error", error: "未找到原任务，未提交新的生成请求" };
-  return runStoryboardImageTask({ storyId, userId, requestId: task.requestId, shotIdentity: task.shotIdentity }, async () => { throw new Error("恢复不允许购买"); });
+  const result = await runStoryboardImageTask({ storyId, userId, requestId: task.requestId, shotIdentity: task.shotIdentity }, async () => { throw new Error("恢复不允许购买"); });
+  if (task.archivedPreview?.billingOperationId) await settleArchivedPreview(storyId, userId, task.requestId);
+  return result;
+}
+
+export async function settleArchivedPreview(storyId: number, userId: number, requestId: string) {
+  const story = await getStoryById(storyId, userId);
+  const tasks = jsonRecord(story?.body)[KEY] as Task[] | undefined;
+  const task = tasks?.find(t => t.requestId === requestId);
+  const operationId = task?.archivedPreview?.billingOperationId;
+  if (operationId && task && ["succeeded", "failed", "unknown"].includes(task.status))
+    await finishPublishingCoverBilling(operationId, task.status === "succeeded" ? "succeeded" :
+      task.status === "failed" && !task.result?.submissionUncertain ? "definite_failure" : "uncertain");
 }
 
 export async function pendingStoryboardImageTasks(storyId: number, userId: number) {

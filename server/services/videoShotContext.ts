@@ -1,5 +1,6 @@
 import { canonicalizeShotNo } from "../../shared/imageAsset";
 import { normalizeShotIdentity } from "../../shared/shotIdentity";
+import { emotionStateSchema, resolveCreationEmotion } from "../../shared/creationEmotion";
 import type { VideoPromptShotContext } from "./videoPromptDirector";
 
 export function storyVideoContext(
@@ -38,6 +39,23 @@ export function storyVideoContext(
   });
   if (index < 0) return {};
 
+  const current = shots[index];
+  const emotion = emotionStateSchema.safeParse(record.creationEmotion);
+  const linkedDraft = current.publishingVideo as { draftShotId?: unknown } | undefined;
+  const chapterId = typeof linkedDraft?.draftShotId === "string"
+    ? /^book-shot-(\d+)-/.exec(linkedDraft.draftShotId)?.[1]
+    : undefined;
+  const currentId = normalizeShotIdentity(current.stableShotId) ??
+    normalizeShotIdentity(current.shotIdentity) ?? normalizeShotIdentity(current.shotKey);
+  const snapshot = emotion.success
+    ? resolveCreationEmotion(emotion.data, { chapterId, shotId: currentId ?? undefined })
+    : undefined;
+  const emotionPacing = snapshot?.layers.slice().reverse().flatMap(layer => {
+    if (!layer.intent) return [];
+    const scope = { story: "作品", chapter: "章节", shot: "本镜" }[layer.scope.kind];
+    return [`${scope}：${layer.intent.raw.replace(/\s+/g, " ").slice(0, 75)}`];
+  }).join("\n");
+
   const context = (
     shot: Record<string, unknown> | undefined
   ): VideoPromptShotContext | undefined => {
@@ -50,6 +68,8 @@ export function storyVideoContext(
       cameraHeight: value("cameraHeight"),
       lens: value("lens"),
       intent: value("intent"),
+      ...(shot === current && emotionPacing ? { emotionPacing } : {}),
+      ...(value("location") ? { location: value("location") } : {}),
       subject: value("subject"),
       action: value("action"),
       performance: value("performance"),

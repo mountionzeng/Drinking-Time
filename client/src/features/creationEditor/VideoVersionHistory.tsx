@@ -1,3 +1,4 @@
+import { MailboxCollaborationHistory } from "@/features/storyMailbox/MailboxCollaborationHistory";
 import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
 import { VideoWorkflowControls } from "./VideoWorkflowControls";
 import { confirmedBookVideoVersions } from "@shared/bookVideoCreation";
@@ -86,6 +87,7 @@ export function VideoVersionHistory({ storyId, disabled = false }: { storyId: nu
     <button type="button" className="rounded-md border px-3 py-1.5 text-sm" disabled={disabled} aria-expanded={open} onClick={() => setOpen(!open)}>{_ui("历史版本")}</button>
     <button type="button" className="ml-2 rounded-md border px-3 py-1.5 text-sm" disabled={disabled} onClick={() => setOpen(true)}>{_ui("恢复误删 / Recover")}</button>
     {open && <section aria-label={_ui("视频历史版本")} className="mt-2 max-h-80 space-y-3 overflow-auto rounded-lg border p-3 text-sm">
+      <MailboxCollaborationHistory key={storyId} storyId={storyId} />
       <VideoWorkflowControls key={storyId} storyId={storyId} disabled={disabled} />
       {revisions.length > 0 && <div className="space-y-2" aria-label={_ui("自动剪辑修订")}>
         <p className="text-xs text-muted-foreground">{_ui("最近 30 次剪辑修订会自动保留，刷新后仍可恢复镜头和画面。查看不会采用；恢复保留当前聊天、现有镜头文字、音乐和字幕。")}</p>

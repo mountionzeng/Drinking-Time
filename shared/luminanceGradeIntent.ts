@@ -45,6 +45,12 @@ const OTHER_CHANGE = new RegExp([
   "\\b(?:shapes?|redraw|regenerate|add|remove|crop|composition|text|style|sharpen|blur|details?|pose|trees?|clouds?|background|saturat\\w*|hue|colou?rs?|contrast|warmer|cooler)\\b",
 ].join("|"), "i");
 
+const LIGHTING_CHANGE = /光源|(?:一|1)盏灯|(?:灯光|光线|阴影|暗部|亮部|高光|受光面).{0,18}(?:偏[蓝黄橙青红绿紫]|[蓝黄橙青红绿紫]色|色温|暖|冷)|(?:淡|浅|深|暖|冷)[蓝黄橙青红绿紫]色|(?:light source|one lamp|blue shadows|yellow light)/iu;
+
+export function isImageRelightRequest(text: string) {
+  return BRIGHT.test(text) && LIGHTING_CHANGE.test(text);
+}
+
 type Found = { ref: LuminanceRef; start: number; end: number };
 
 const REF = /(?:图片|图像|image|img)?\s*#\s*(\d+)|(?:图片|图像)\s*(\d{3,})|第\s*([一二两三四五六七八九十\d]{1,3})\s*(张|幅|镜头|镜)|镜头\s*(\d{1,3})|图(?![片像])\s*([一二两三四五六七八九十\d]{1,3})(?![\d张幅镜])/gi;
@@ -80,7 +86,7 @@ export function parseLuminanceGradeIntent(input: string): LuminanceGradeIntent |
   if (/^(?:怎么|如何|为什么|能否|是不是|how\b|why\b)/i.test(text) || /[吗么]\s*[?？]?$/.test(text)) return null;
   let cleaned = text;
   for (const pattern of KEEP) cleaned = cleaned.replace(pattern, " ");
-  if (OTHER_CHANGE.test(cleaned)) return null;
+  if (OTHER_CHANGE.test(cleaned) || isImageRelightRequest(cleaned)) return null;
   // 「生成视频」「渲染」是付费制作，不在这里接。
   if (/生成|渲染|出图|制作|generate|render/i.test(cleaned)) return null;
   const strengths = strengthsOf(text);

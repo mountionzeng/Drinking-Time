@@ -10,7 +10,7 @@
  * 每个 worktree 启动的 dev server 读写自己目录下的 .webdev/local-persist.json，
  * 所以「多个 dev server 并行」=「多份互不相通的数据」。
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -287,7 +287,7 @@ export function buildReport(input: ReportInput): string {
     if (worktreeError) {
       lines.push("服务归属无法确认，不能判断当前开发环境是否健康。");
     } else if (projectPids.size === 0) {
-      lines.push("当前没有任何 dev server 在运行。");
+      lines.push("当前仓库已登记的工作树均未检测到开发服务。");
     } else if (projectPids.size === 1) {
       const only = [...projectPids.values()][0];
       lines.push(
@@ -489,9 +489,41 @@ export function collectEnvironment(): ReportInput {
   };
 }
 
+function reportPort3000Source(environment: ReportInput, checkRemote: boolean): boolean {
+  const listeners = environment.listeners.filter(listener => listener.port === 3000);
+  const worktree = listeners.length === 1
+    ? environment.worktrees.find(item => item.path === listeners[0].worktreePath)
+    : undefined;
+  if (environment.lsofError || !worktree?.head) {
+    console.log("⚠️ 无法确认 3000 的运行工作树。");
+    return false;
+  }
+
+  const git = (args: string[]) => spawnSync("git", args, {
+    cwd: worktree.path, encoding: "utf-8", timeout: 8000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  });
+  const head = worktree.head.slice(0, 8);
+  const remoteLabel = checkRemote ? "远端 main" : "已获取的 origin/main";
+  const target = git(checkRemote
+    ? ["ls-remote", "--exit-code", "origin", "refs/heads/main"]
+    : ["rev-parse", "--verify", "refs/remotes/origin/main"]);
+  const revision = target.status === 0 ? target.stdout.trim().split(/\s+/)[0] : "";
+  if (!/^[a-f0-9]{40,64}$/.test(revision)) {
+    console.log(`⚠️ 3000 源码基线 ${head}，无法核对${remoteLabel}。`);
+    return false;
+  }
+  const included = revision === worktree.head ||
+    git(["merge-base", "--is-ancestor", revision, worktree.head]).status === 0;
+  const comparison = `3000 源码基线 ${head} · ${remoteLabel} ${revision.slice(0, 8)}`;
+  console.log(included ? `✓ ${comparison}，已包含该版本。` : `⚠️ ${comparison}，尚未包含或无法验证已包含该版本。`);
+  return included;
+}
+
 function main(): void {
   const environment = collectEnvironment();
   console.log(buildReport(environment));
+  const checkRemote = process.argv.includes("--latest");
+  if (!reportPort3000Source(environment, checkRemote) && checkRemote) process.exitCode = 1;
 
   if (process.argv.includes("--check")) {
     const violations = findEnvironmentViolations(environment);

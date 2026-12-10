@@ -1,7 +1,9 @@
 import { liveManuscripts } from "../services/liveManuscript";
+import { reviewCreationGaps } from "../services/creationNextStepContext";
 import { trialImport } from "../services/storyboardTrial";
 import { getVideoBookSource, quoteVideoBook, generateVideoBook, videoBookInput } from "../services/videoBook";
 import { z } from "zod";
+import { bookCharacterEdit, bookCharacterInput } from "../../shared/bookCharacters";
 import { protectedProcedure, router } from "../_core/trpc";
 import {
   creationIntentSchema,
@@ -9,6 +11,8 @@ import {
 } from "../../shared/bookWorkflow";
 import {
   getBookWorkflow,
+  confirmBookCharacters,
+  editBookCharacter,
   saveManuscriptVersion,
   restoreManuscriptVersion,
   proposeManuscriptConversion,
@@ -28,6 +32,15 @@ const film = owner.extend({
   conversation: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().max(20000) })).max(500).refine(messages => messages.reduce((sum, message) => sum + message.content.length, 0) <= 100000, "聊天内容过长，请先缩小范围"),
 });
 export const bookWorkflowRouter = router({
+  editCharacter: protectedProcedure.input(owner.extend({expected:z.number().int().nonnegative(),edit:bookCharacterEdit}))
+    .mutation(({ctx,input}) => editBookCharacter({...input,userId:ctx.user.id})),
+  nextStep: protectedProcedure.input(owner).query(({ctx, input}) =>
+    reviewCreationGaps({storyId: input.storyId, userId: ctx.user.id})),
+  confirmCharacters: protectedProcedure.input(owner.extend({
+    expected:z.string().max(80), people:z.array(bookCharacterInput).max(100), versionId:z.string().uuid().optional(), profileOnly:z.boolean().optional(),
+    pictureEdit:z.object({name:z.string().trim().min(1).max(100),restoreAt:z.number().int().min(0).max(100).optional()}).optional(),
+    picture:z.object({chapterId:z.number().int().positive(),moduleId:z.string().min(1).max(100),description:z.string().max(200000)}).optional(),
+  }).refine(v=>Boolean(v.versionId || v.picture))).mutation(({ctx,input}) => confirmBookCharacters({...input,userId:ctx.user.id})),
   organizeReading: protectedProcedure.input(record.extend({ expectedFingerprint: z.string().length(64) })).mutation(({ ctx, input }) =>
     organizeStoryboardReading({ ...input, userId: ctx.user.id, actor: { userId: ctx.user.id, name: ctx.user.name || "未设置称呼" } })),
   importReading: protectedProcedure.input(record.extend({ reading:trialImport,expectedFingerprint:z.string().length(64) })).mutation(({ctx,input})=>

@@ -47,6 +47,20 @@ beforeEach(() => {
 afterEach(() => Object.assign(ENV, saved));
 
 describe("image prompt preparation", () => {
+  it("admits only candidates with a configured rate within the approved scene budget", async () => {
+    ENV.openaiNextApiKey = "test-key";
+    ENV.api302Key = "test-key";
+    vi.stubEnv("TEXT_PRICE_OPENAI_NEXT_PER_1K_YUAN","50");
+    vi.stubEnv("TEXT_PRICE_302_PER_1K_YUAN","50");
+    vi.stubEnv("SHOT_TEXT_302_MODEL","test-scene");
+    vi.stubEnv("TEXT_PRICE_302_TEST_SCENE_PER_1K_YUAN","0.001");
+    try {
+      await invokeImagePromptCompiler(messages, {key:"test",maxCostMinor:5000});
+      expect(inference.mock.calls[0][0].explicitCandidates.map((c:{model:string})=>c.model)).toEqual(["test-scene"]);
+      await expect(invokeImagePromptCompiler(messages,{key:"tiny",maxCostMinor:1})).rejects.toThrow("报价");
+      expect(inference).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllEnvs(); }
+  });
   it("explains rate limiting without suggesting an image was submitted", () => {
     const error = new InferenceError("rejected", [{ provider: "openai-next", model: "test", status: 429, category: "rate_limit", aborted: false, acceptanceUnknown: false }]);
     expect(imagePromptPreparationError(error)).toBe("配图文字服务当前繁忙，尚未提交出图，请稍后重试。");

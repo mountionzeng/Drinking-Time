@@ -1,5 +1,7 @@
 import * as mailboxVideo from "./services/storyMailboxVideo";
 import { localVideoDir } from "./services/videoMedia";
+import sharp from "sharp";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, writeFile, readFile, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,6 +29,7 @@ import {
   upsertPublishingPlatformDraft,
 } from "../shared/publishingDraft";
 import { ENV } from "./_core/env";
+import { DEFAULT_TIMELINE_TRANSFORM } from "../shared/storyMaterial";
 const api = (id: number) =>
   storyMailboxRouter.createCaller({
     user: { id, name: id === 1 ? "林" : "岱" },
@@ -532,6 +535,26 @@ describe("private full-story mailbox", () => {
     );
     expect(memoryState.storyTimelines[0]).toEqual(original);
   });
+  it("keeps the other participant's history and later changes when the recipient trashes their copy", async () => {
+    const { trashMemoryStory } = await import("./repositories/memorySpace");
+    const id = await story();
+    const { entry, sent } = await send(id);
+    const bob = api(2);
+    const copy = await bob.receive({ entryId: entry.id });
+    const contactId = mailboxContactId(2, 1);
+    const previous = (await bob.history({ contactId })).entries.map(letter => letter.id);
+    await trashMemoryStory(2, copy.storyId);
+    expect(await getStoryById(copy.storyId, 2)).toBeNull();
+    expect(await getStoryById(id, 1)).not.toBeNull();
+    const chapter = memoryState.storyChapters.find(item => item.storyId === id)!;
+    chapter.blocks.body = "作者在朋友收起副本后修改了正文";
+    await bob.refresh({ threadId: sent.threadId });
+    const history = await bob.history({ contactId });
+    expect(history.entries.map(letter => letter.id)).toEqual(expect.arrayContaining(previous));
+    expect(history.entries[0]).toMatchObject({ mine: false, kind: "updated", authorName: "林",
+      changes: expect.arrayContaining([expect.objectContaining({ kind: "text", updated: 1 })]) });
+    expect(await getStoryById(copy.storyId, 2)).toBeNull();
+  });
   it("attributes saved edits, avoids count-only diffs, and stops future updates after removal", async () => {
     const { entry, sent } = await send(await story());
     const received = await api(2).receive({ entryId: entry.id });
@@ -931,4 +954,372 @@ describe("fixed partial story sharing", () => {
     expect(copy.images).toHaveLength(0);
     expect(copy.chapters).toHaveLength(0);
   });
+  it("delivers a take with its editable book shot, pins its selection and checks the book again at send", async () => {
+    const storyId = await completeStory();
+    const source = memoryState.stories.find(s => s.id === storyId)!.body as { shots: Array<Record<string, unknown>> };
+    source.shots[0].publishingVideo = { draftShotId: "book-shot-130-a", sourceModuleIds: ["130:a", "130:dirs"] };
+    const directions = "画面：纸船贴着水面\n视频：缓慢推近\n音乐：一声钟响\n旁白：天亮了。";
+    const text = "桥下\n" + directions + "\n![图片](/api/images/private.png)\n下一个镜头\n私人台词";
+    const chapter = { id: 130, userId: 1, storyId, title: "河岸", position: 1, version: 1,
+      blocks: { ...blocks(text), manuscriptKind: "storyboard" as const, writingStyle: [
+        { id: "a", format: "shot" as const, parentId: null, collapsed: false },
+        { id: "dirs", format: "text" as const, parentId: "a", collapsed: false, lineCount: 4 },
+        { id: "image", format: "text" as const, parentId: "a", collapsed: false },
+        { id: "b", format: "shot" as const, parentId: null, collapsed: false },
+        { id: "private", format: "text" as const, parentId: "b", collapsed: false },
+      ] }, layout: null, createdAt: at, updatedAt: at };
+    memoryState.storyChapters.push(chapter);
+    const alice = api(1), bob = api(2);
+    const take = (await alice.parts({ storyId })).find(p => p.key === "video:501")!;
+    expect(take.storyboardKey).toBeTruthy();
+    const selection = { version: 1 as const, keys: [take.storyboardKey!] };
+    expect((await alice.preview({ storyId, selection: { version: 1, keys: [take.key] } })).inventory.chapters).toBe(0);
+    const preview = await alice.preview({ storyId, selection });
+    expect(preview.inventory).toMatchObject({ chapters: 1, videos: 1, images: 0, timelineItems: 0 });
+    const input = { storyId, selection, fingerprint: preview.fingerprint, contactId: mailboxContactId(1, 2), requestId: randomUUID() };
+    chapter.blocks.body = text.replace("天亮了。", "天亮了吗？");
+    await expect(alice.send(input)).rejects.toMatchObject({ code: "CONFLICT" });
+    chapter.blocks.body = text;
+    const sent = await alice.send(input);
+    const entry = memoryState.storyMailboxEntries.at(-1)!;
+    expect(JSON.stringify(entry.snapshot)).not.toMatch(/私人台词|private\.png|最新保存的文字/);
+    const copy = await bob.receive({ entryId: entry.id });
+    const { listChapters, saveChapterContent } = await import("./repositories/chapters");
+    const [received] = await listChapters(copy.storyId, 2, "storyboard");
+    expect(received.blocks.body).toBe("桥下\n" + directions);
+    const { getBookWorkflow } = await import("./services/bookWorkflow");
+    expect((await getBookWorkflow({ userId: 2, storyId: copy.storyId })).preferredKind).toBe("storyboard");
+    expect(await listChapters(copy.storyId, 1, "storyboard")).toEqual([]);
+    const edited = received.blocks.body.replace("一声钟响", "只留风声");
+    await saveChapterContent({ id: received.id, userId: 2, expectedVersion: received.version, reason: "save",
+      content: { blocks: { ...blocks(edited), manuscriptKind: "storyboard" } } });
+    await alice.refresh({ threadId: sent.threadId });
+    expect(memoryState.storyMailboxEntries.at(-1)?.snapshot.chapters[0]?.blocks.body).toBe(edited);
+    expect(chapter.blocks.body).toBe(text);
+    // A different chapter newly occupying the original module/shot number isn't part of this grant.
+    chapter.id = 131;
+    source.shots[0].publishingVideo = { draftShotId: "book-shot-131-a" };
+    await alice.refresh({ threadId: sent.threadId });
+    const authorEntries = memoryState.storyMailboxEntries.filter(e => e.senderId === 1);
+    expect(authorEntries.at(-1)?.snapshot.videos).toHaveLength(1);
+    expect(authorEntries.at(-1)?.snapshot.chapters).toHaveLength(0);
+  });
+  it("shares the rendered shot from the saved video edition even after the book has been revised", async () => {
+    const storyId = await completeStory();
+    const body = memoryState.stories.find(s => s.id === storyId)!.body as Record<string, any>;
+    const origin = { trialId: "original", shotId: "paper", source: "作者" };
+    const page = (writing: string, id: string) => ({ title: id, layout: null,
+      blocks: { ...blocks(writing), manuscriptKind: "storyboard", shotTextOrigin: { ...origin, shotId: id } } });
+    const manuscript = { id: "frozen", number: 1, kind: "storyboard", chapters: [page("随船入画", "paper"), page("PRIVATE：没有剪入", "dock")] };
+    body.bookWorkflow = { schemaVersion: 1, revision: 2, current: { storyboard: "later" }, conversions: [], versions: [
+      manuscript, { ...manuscript, id: "later", number: 2, chapters: [page("PRIVATE：新版倒着走", "paper")] }] };
+    const film = body.videoWorkflow.versions[0];
+    film.manuscriptSource = { id: "frozen", number: 1, kind: "storyboard" };
+    film.shots = [{ stableShotId: "paper", shotNo: 1 }, { stableShotId: "dock", shotNo: 2 }];
+    film.exports[0].durationSec = 1;
+    film.exports[0].shotRanges = [{ shotNo: 1, startMs: 0, endMs: 1000 }];
+    const part = (await api(1).parts({ storyId })).find(p => p.label === "export-1")!;
+    const selection = { version: 1 as const, keys: [part.storyboardKey!] };
+    const preview = await api(1).preview({ storyId, selection });
+    await api(1).send({ storyId, selection, fingerprint: preview.fingerprint, contactId: mailboxContactId(1, 2), requestId: randomUUID() });
+    const entry = memoryState.storyMailboxEntries.at(-1)!;
+    expect(JSON.stringify(entry.snapshot)).not.toContain("PRIVATE");
+    const copy = await api(2).receive({ entryId: entry.id });
+    const pkg = await captureMailboxPackage(copy.storyId, 2);
+    expect(pkg.chapters.map(c => c.blocks.body)).toEqual(["随船入画"]);
+    expect((await api(2).parts({ storyId: copy.storyId })).find(p => p.label === "export-1")?.storyboardKey).toBeTruthy();
+  });
+});
+
+it("joins from the same WeChat identity, retains finished video, and compares independently saved edits", async () => {
+  vi.stubEnv("WECHAT_MAILBOX_ENABLED", "true");
+  const { createMailboxHandoff, confirmMailboxHandoff, shareNativeMailbox } = await import("./repositories/storyMailboxHandoff");
+  const { executeNativeMailbox } = await import("./_core/storyMailboxNative");
+  const { rememberStoryFinishedFilm } = await import("./repositories/storyFinishedFilm");
+  const { saveChapterContent } = await import("./repositories/chapters");
+  const alice = api(1), bob = api(2), other = api(3);
+  const ownerSubject = `shiguang:${"a".repeat(64)}`, friendSubject = `shiguang:${"b".repeat(64)}`;
+  memoryState.accountIdentities.push(
+    { id: 1, userId: 2, provider: "wechat", subject: friendSubject, verifiedAt: at, createdAt: at, updatedAt: at },
+    { id: 2, userId: 3, provider: "wechat", subject: `shiguang:${"c".repeat(64)}`, verifiedAt: at, createdAt: at, updatedAt: at },
+  );
+  const id = (await createStory({ userId: 1, title: "纸飞机", body: {
+    shots: [
+      { stableShotId: "paper", shotNo: 1, subject: "A paper airplane" },
+      { stableShotId: "window", shotNo: 2, subject: "The window" },
+    ],
+    messages: [{ role: "user", content: "private thought" }],
+  } })).id;
+  memoryState.storyChapters.push({ id: 101, storyId: id, userId: 1, position: 0, title: "开场",
+    blocks: blocks("飞机穿过窗边。"), layout: null, version: 1, createdAt: at, updatedAt: at });
+  const untouchedShot = { stableShotId: "window", included: true, position: 1, timelineStartFrame: 180,
+    durationFrames: 30, plannedDurationMs: 1000, transform: DEFAULT_TIMELINE_TRANSFORM };
+  memoryState.storyTimelines.push({ id: 1, storyId: id, userId: 1, version: 5,
+    items: [{ stableShotId: "paper", included: true, position: 0, timelineStartFrame: 30,
+      durationFrames: 90, plannedDurationMs: 3000, transform: DEFAULT_TIMELINE_TRANSFORM }, untouchedShot],
+    createdAt: at, updatedAt: at });
+  const { updateStoryTimeline } = await import("./repositories/timelines");
+  const take: s.VideoTake = {
+    id: 501, storyId: id, userId: 1, stableShotId: "paper", sourceImageId: null, status: "available",
+    promptCompilationId: null, taskId: null, provider: "302", model: "video", prompt: "", subtitle: null,
+    durationSec: 5, aspectRatio: "16:9", videoKey: "take-501.mp4", videoUrl: "/api/videos/take-501.mp4",
+    errorMessage: null, parameterSnapshot: null, idempotencyKey: null, extractionCapability: "available",
+    createdAt: at, updatedAt: at,
+  };
+  const otherTake = { ...take, id: 502, stableShotId: "window", videoKey: "take-502.mp4", videoUrl: "/api/videos/take-502.mp4" };
+  memoryState.videoTakes.push(take, otherTake);
+  memoryState.videoTimelineSelections.push(...[take, otherTake].map((clip, index) => ({
+    id: 701 + index, storyId: id, userId: 1, stableShotId: clip.stableShotId, takeId: clip.id, rangeId: null,
+    selectionType: "full_take" as const, createdAt: at, updatedAt: at,
+  })));
+  const videoUrl = `/api/videos/export-${id}-${+at}.mp4`;
+  await mkdir(localVideoDir(), { recursive: true });
+  execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+    "testsrc2=s=96x64:r=30:d=5", "-an", "-c:v", "libx264", path.join(localVideoDir(), take.videoKey!)]);
+  await writeFile(path.join(localVideoDir(), otherTake.videoKey), "window-shot");
+  await writeFile(path.join(localVideoDir(), path.basename(videoUrl)), "paper-airplane");
+  const shotRanges = [{ shotNo: 1, startMs: 1000, endMs: 3000, description: "纸飞机飞过窗边" }];
+  await rememberStoryFinishedFilm(1, id, { videoUrl, durationSec: 3, createdAt: +at, shotRanges });
+
+  const preview = await alice.preview({ storyId: id });
+  expect(preview.inventory.exports).toBe(1);
+  const handoff = await createMailboxHandoff(1, { storyId: id, requestId: randomUUID(), fingerprint: preview.fingerprint });
+  await confirmMailboxHandoff(ownerSubject, handoff.code);
+  const viewOnly = await shareNativeMailbox(ownerSubject, handoff.id);
+  expect(await executeNativeMailbox(friendSubject, { action: "read", id: handoff.id, token: viewOnly.token! }))
+    .toMatchObject({ document: { title: "纸飞机" } });
+  const readOnlyDocument = await executeNativeMailbox(friendSubject, { action: "read", id: handoff.id, token: viewOnly.token! });
+  const photo = await sharp({ create: { width: 40, height: 40, channels: 3, background: "#3366aa" } }).png().toBuffer();
+  const avatar = photo.toString("base64");
+  await expect(executeNativeMailbox(friendSubject, { action: "avatar", id: handoff.id, token: viewOnly.token!, base64: avatar }))
+    .rejects.toThrow();
+  expect(JSON.stringify(readOnlyDocument)).not.toContain("desktopEditUrl");
+  const share = await shareNativeMailbox(ownerSubject, handoff.id, false, true);
+  expect(share.token).not.toBe(viewOnly.token);
+  await expect(executeNativeMailbox(friendSubject, { action: "read", id: handoff.id, token: viewOnly.token! })).rejects.toThrow();
+  const opened = await executeNativeMailbox(friendSubject, { action: "read", id: handoff.id, token: share.token! });
+  if (!("document" in opened)) throw new Error("expected native story");
+  const doc = opened.document!;
+  expect(doc.title).toBe("纸飞机");
+  expect(doc.media).toContainEqual(expect.objectContaining({ kind: "video", finished: true, shotRanges }));
+  expect(await executeNativeMailbox(friendSubject, { action: "avatar", id: handoff.id, token: share.token!, base64: avatar }))
+    .toEqual({ saved: true });
+  expect(JSON.stringify(doc)).not.toContain("private thought");
+  expect(await alice.collaborations({ storyId: id })).toEqual([]);
+  if (!("desktopEditUrl" in doc) || !doc.desktopEditUrl) throw new Error("missing edit invitation");
+  const invite = { id: handoff.id, proof: doc.desktopEditUrl.split("/").at(-1)! };
+  expect(await bob.collaborationInvite(invite)).toEqual({ title: "纸飞机", partial: false });
+  await expect(other.joinCollaboration(invite)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  const joined = await bob.joinCollaboration(invite);
+  expect((await bob.joinCollaboration(invite)).storyId).toBe(joined.storyId);
+  expect((await bob.collaborationInvite(invite))).toMatchObject({ copyStoryId: joined.storyId });
+  expect(await getStoryById(joined.storyId, 1)).toBeNull();
+  expect(await alice.peerVideoTracks({ storyId: id })).toEqual({ hasPeers: true, tracks: [] });
+  expect(await bob.peerVideoTracks({ storyId: joined.storyId })).toEqual({ hasPeers: true, tracks: [] });
+  expect(await other.refreshPeerVideoTracks({ storyId: id })).toEqual({ hasPeers: false, tracks: [] });
+  expect(await bob.refreshPeerVideoTracks({ storyId: id })).toEqual({ hasPeers: false, tracks: [] });
+  const authorBefore = structuredClone(await getStoryById(id, 1));
+  const chapter = memoryState.storyChapters.find(row => row.storyId === joined.storyId)!;
+  const saved = await saveChapterContent({ id: chapter.id, userId: 2, expectedVersion: chapter.version, reason: "保存修改",
+    content: { blocks: blocks("飞机擦过窗边，在门口落下。") } });
+  expect(await alice.refreshPeerVideoTracks({ storyId: id })).toEqual({ hasPeers: true, tracks: [] });
+  const [textUpdate] = await alice.collaborations({ storyId: id });
+  expect(await alice.reviewCollaboration({ storyId: id, entryId: textUpdate.entryId })).toMatchObject({
+    chapters: [{ title: "开场", before: "飞机穿过窗边。", after: "飞机擦过窗边，在门口落下。", mine: "飞机穿过窗边。" }],
+  });
+  const timeline = memoryState.storyTimelines.find(row => row.storyId === joined.storyId)!;
+  const updateDuration = async (storyId: number, userId: number, version: number, durationFrames: number) =>
+    updateStoryTimeline({ storyId, userId, expectedVersion: version, items: [{
+      stableShotId: "paper", included: true, position: 0, timelineStartFrame: 30, durationFrames,
+      plannedDurationMs: durationFrames / 30 * 1000, transform: DEFAULT_TIMELINE_TRANSFORM,
+    }, untouchedShot] });
+  await updateDuration(joined.storyId, 2, timeline.version, 120);
+  const entryCount = memoryState.storyMailboxEntries.length;
+  const friendEdit = await alice.peerVideoTracks({ storyId: id });
+  expect(memoryState.storyMailboxEntries).toHaveLength(entryCount);
+  expect(friendEdit).toEqual({ hasPeers: true, tracks: [{
+    id: expect.any(String), authorName: "岱", avatarUrl: expect.stringMatching(/^data:image\/jpeg;base64,/),
+    clips: [{ id: "primary:paper", shotNo: 1, startFrame: 30, durationFrames: 120, change: "updated", revision: expect.stringMatching(/^[a-f0-9]{64}$/) }],
+  }] });
+  const bytes = Buffer.from(friendEdit.tracks[0].avatarUrl!.split(",")[1], "base64");
+  expect(await sharp(bytes).metadata()).toMatchObject({ width: 96, height: 96, format: "jpeg" });
+  const updates = await alice.refreshCollaborations({ storyId: id });
+  expect(updates).toMatchObject([{ authorName: "岱", joined: false, changes: expect.arrayContaining([{ kind: "timelineItems", updated: 1 }]) }]);
+  expect((await alice.refreshCollaborations({ storyId: id }))[0].entryId).toBe(updates[0].entryId);
+  const compare = { storyId: id, entryId: updates[0].entryId };
+  expect(await alice.reviewCollaboration(compare)).toMatchObject({
+    chapters: [],
+    timeline: { mine: [{ duration: 3 }, { duration: 1 }], friend: [{ duration: 4, change: true }, { duration: 1, change: false }] },
+  });
+  await expect(bob.reviewCollaboration(compare)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  expect(await executeNativeMailbox(ownerSubject, { action: "updates", id: handoff.id }))
+    .toMatchObject({ updates: [{ authorName: "岱", joined: false }] });
+  await expect(executeNativeMailbox(friendSubject, { action: "updates", id: handoff.id })).rejects.toThrow();
+  expect(await getStoryById(id, 1)).toEqual(authorBefore);
+  expect(memoryState.storyTimelines.find(row => row.storyId === id)?.version).toBe(5);
+  await updateDuration(id, 1, 5, 150);
+  expect(await bob.peerVideoTracks({ storyId: joined.storyId })).toMatchObject({ tracks: [{
+    authorName: "林", clips: [{ startFrame: 30, durationFrames: 150, change: "updated" }],
+  }] });
+  const continued = await saveChapterContent({ id: chapter.id, userId: 2, expectedVersion: saved.version, reason: "继续编辑",
+    content: { blocks: blocks("飞机在门口停稳。") } });
+  expect(await alice.refreshPeerVideoTracks({ storyId: id })).toEqual(friendEdit);
+  const clip = friendEdit.tracks[0].clips[0];
+  const request = { storyId: id, expectedVersion: 6, clipId: clip.id, threadId: friendEdit.tracks[0].id, revision: clip.revision!, layer: 0 };
+  await expect(other.adoptPeerClip(request)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  await expect(bob.adoptPeerClip(request)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  await expect(alice.adoptPeerClip({ ...request, revision: "0".repeat(64) })).rejects.toMatchObject({ code: "CONFLICT" });
+  const adopted = await alice.adoptPeerClip(request);
+  expect(adopted.version).toBe(7);
+  const { getStoryTimeline } = await import("./repositories/timelines");
+  const reopened = await getStoryTimeline(id, 1);
+  expect(reopened?.items).toEqual([expect.objectContaining({ durationFrames: 120, timelineStartFrame: 30,
+    primaryVideoEdit: expect.objectContaining({ takeId: adopted.takeId, sourceEndSec: 4 }) }), untouchedShot]);
+  expect(await getStoryById(id, 1)).toEqual(authorBefore);
+  await expect(alice.adoptPeerClip(request)).rejects.toMatchObject({ code: "CONFLICT" });
+  const destination = memoryState.videoTakes.find(t => t.id === adopted.takeId)!;
+  expect(destination).toMatchObject({ storyId: id, userId: 1, stableShotId: "paper" });
+  expect((await readFile(path.join(localVideoDir(), destination.videoKey!))).length).toBeGreaterThan(500);
+  await executeNativeMailbox(ownerSubject, { action: "avatar", id: handoff.id, base64: avatar });
+  const reverseTrack = (await bob.peerVideoTracks({ storyId: joined.storyId })).tracks[0];
+  expect(reverseTrack).toMatchObject({ isStoryAuthor: true, avatarUrl: expect.stringContaining("data:image/jpeg;base64,") });
+  const fromAuthor = reverseTrack.clips.find(c => c.id === "primary:paper")!;
+  const reverse = await bob.adoptPeerClip({ ...request, storyId: joined.storyId, expectedVersion: timeline.version,
+    clipId: fromAuthor.id, revision: fromAuthor.revision!, layer: 1 });
+  expect(memoryState.videoTakes.find(t => t.id === reverse.takeId)).toMatchObject({ userId: 2, storyId: joined.storyId });
+  expect((await getStoryTimeline(id, 1))?.version).toBe(7);
+
+  // The fresh image, video and sound are separate from already placed edits. Only the drop writes.
+  await mkdir(ENV.localImageDir, { recursive: true });
+  await writeFile(path.join(ENV.localImageDir, "plane.png"), photo);
+  const image: s.GeneratedImage = { id: 904, projectId: null, storyId: id, userId: 1, shotNo: "01", shotIdentity: "paper",
+    imageKey: "plane.png", imageUrl: "/api/images/plane.png", prompt: null, promptCompilationId: null,
+    generationType: "generate", parentImageId: null, isCurrent: true, maskKey: null, createdAt: at };
+  memoryState.generatedImages.push(image);
+  memoryState.videoTakes.push({ ...take, id: 905, model: "generated", provider: "local", videoUrl: "/api/videos/take-905.mp4", videoKey: "take-905.mp4" });
+  await writeFile(path.join(localVideoDir(), "take-905.mp4"), await readFile(path.join(localVideoDir(), take.videoKey!)));
+  const audioKey = "9".repeat(32);
+  await writeFile(resolveManagedAudioPath(audioKey), "synthetic sound");
+  memoryState.storyAudioAssets.push({ id: 906, storyId: id, userId: 1, storageKey: audioKey, displayName: "窗外", mediaKind: "ambience",
+    sourceKind: "tts", sourceKey: null, checksum: null, status: "ready", failureReason: null, durationFrames: 60, durationSeconds: 2,
+    sampleRate: 48000, channels: 1, codecName: "wav", formatName: "wav", provenance: null, createdAt: at, updatedAt: at });
+  const assets = (await bob.peerVideoTracks({ storyId: joined.storyId })).tracks[0].assets!;
+  expect(assets.map(asset => asset.id).sort()).toEqual(["asset:audio:906","asset:image:904","asset:video:905"]);
+  const { mailboxPeerAssetPreview } = await import("./repositories/storyMailboxCollaborationReview");
+  expect(await mailboxPeerAssetPreview(3, joined.storyId, reverseTrack.id, assets[0].id, assets[0].revision)).toBeUndefined();
+  const previewImage = await mailboxPeerAssetPreview(2, joined.storyId, reverseTrack.id, assets[0].id, assets[0].revision);
+  expect(await readFile(previewImage!.file)).toEqual(photo);
+  const originalItems = structuredClone((await getStoryTimeline(id, 1))?.items);
+  for (const asset of assets) {
+    const input = { storyId: joined.storyId, threadId: reverseTrack.id, clipId: asset.id, revision: asset.revision,
+      expectedVersion: timeline.version, startFrame: 47, layer: 1 };
+    await expect(other.adoptPeerAsset(input)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    const copied = await bob.adoptPeerAsset(input);
+    await expect(bob.adoptPeerAsset(input)).rejects.toMatchObject({ code: "CONFLICT" });
+    const placed = await getStoryTimeline(joined.storyId, 2);
+    if (asset.kind === "image") {
+      const own = memoryState.generatedImages.find(i => i.id === copied.assetId)!;
+      expect(own).toMatchObject({ storyId: joined.storyId, userId: 2, parentImageId: null });
+      expect(await readFile(path.join(ENV.localImageDir, path.basename(own.imageUrl)))).toEqual(photo);
+      expect(placed?.items).toEqual(expect.arrayContaining([expect.objectContaining({
+        imageClips: [expect.objectContaining({ imageId: own.id, timelineStartFrame: 47, visualLayer: 1 })] })]));
+    } else if (asset.kind === "audio") {
+      expect(placed?.extensions?.audioTracks).toMatchObject({ tracks: expect.arrayContaining([expect.objectContaining({
+        kind: "ambience", clips: [expect.objectContaining({ assetId: copied.assetId, timelineStartFrame: 47 })] })]) });
+    } else {
+      expect(placed?.items).toEqual(expect.arrayContaining([expect.objectContaining({
+        visualClips: [expect.objectContaining({ takeId: copied.assetId, visualLayer: 1 })] })]));
+    }
+  }
+  const visibleToAuthor = (await alice.peerVideoTracks({ storyId: id })).tracks[0];
+  expect(visibleToAuthor.assets).toBeUndefined();
+  expect(visibleToAuthor.clips).toEqual(expect.arrayContaining([
+    expect.objectContaining({ mediaKind: "image", startFrame: 47, change: "added" }),
+    expect.objectContaining({ mediaKind: "audio", startFrame: 47, change: "added" }),
+  ]));
+  expect((await getStoryTimeline(id, 1))?.items).toEqual(originalItems);
+  const beforeRevocation = await alice.collaborations({ storyId: id });
+  await shareNativeMailbox(ownerSubject, handoff.id, true);
+  await expect(bob.joinCollaboration(invite)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  await saveChapterContent({ id: chapter.id, userId: 2, expectedVersion: continued.version, reason: "继续编辑",
+    content: { blocks: blocks("停止分享后只保存在好友自己的版本。") } });
+  const currentTimeline = memoryState.storyTimelines.find(row => row.storyId === joined.storyId)!;
+  await updateDuration(joined.storyId, 2, currentTimeline.version, 60);
+  await expect(bob.adoptPeerAsset({ storyId: joined.storyId, threadId: reverseTrack.id, clipId: assets[0].id, revision: assets[0].revision,
+    expectedVersion: currentTimeline.version, startFrame: 47, layer: 1 })).rejects.toMatchObject({ code: "NOT_FOUND" });
+  const archive = await alice.peerVideoTracks({ storyId: id });
+  expect(archive.tracks[0].clips[0]).toEqual({ id: clip.id, shotNo: 1, change: "updated", startFrame: 30, durationFrames: 120 });
+  await expect(alice.adoptPeerClip({ ...request, expectedVersion: 7 })).rejects.toMatchObject({ code: "NOT_FOUND" });
+  expect(await alice.refreshCollaborations({ storyId: id })).toEqual(beforeRevocation);
+});
+
+it("opens a recipient QR after registration and exposes only a joined editor's copy in their own WeChat", async () => {
+  vi.stubEnv("WECHAT_MAILBOX_ENABLED", "true");
+  vi.stubEnv("WECHAT_MAILBOX_ALLOWED_USER_IDS", "1");
+  memoryState.storyMailboxContacts.length = 0; // New recipients have never met the author.
+  const alice = api(1), bob = api(2), third = api(3);
+  const subject = (id: number) => `shiguang:${String(id).repeat(64)}`;
+  for (const userId of [1, 2, 3]) memoryState.accountIdentities.push({
+    id: userId, userId, provider: "wechat", subject: subject(userId), verifiedAt: at, createdAt: at, updatedAt: at,
+  });
+  const id = (await createStory({ userId: 1, title: "纸飞机", body: {} })).id;
+  memoryState.storyChapters.push({ id: 101, storyId: id, userId: 1, position: 0, title: "开场",
+    blocks: blocks("飞机落地"), layout: null, version: 1, createdAt: at, updatedAt: at });
+  const preview = await alice.preview({ storyId: id });
+  const issue = (mode: "view" | "edit") => alice.prepareFriendInvite({ storyId: id, mode, requestId: randomUUID(), fingerprint: preview.fingerprint });
+  const invite = (issued: { id: string; path: string }) => ({ id: issued.id, proof: issued.path.split("/").at(-1)! });
+  const view = invite(await issue("view"));
+  expect(await bob.friendInviteInfo(view)).toEqual({ title: "纸飞机", canEdit: false });
+  expect(await bob.collaborationInvite(view)).toMatchObject({ canEdit: false, document: { chapters: [{ title: "开场", text: "飞机落地" }] } });
+  await expect(bob.joinCollaboration(view)).rejects.toThrow();
+  const edit = invite(await issue("edit"));
+  expect(memoryState.storyMailboxWechatBindings).toHaveLength(0);
+  expect(memoryState.storyMailboxThreads).toHaveLength(0);
+  expect(await bob.friendInviteInfo({ ...edit, proof: "0".repeat(64) })).toBeNull();
+  await expect(alice.joinCollaboration(edit)).rejects.toThrow();
+  const { listNativeMailbox, readNativeMailbox } = await import("./repositories/storyMailboxHandoff");
+  expect(await listNativeMailbox(subject(2))).toEqual([]);
+  await expect(readNativeMailbox(subject(2), edit.id)).rejects.toThrow();
+  const result = await bob.joinCollaboration(edit);
+  expect(await bob.joinCollaboration(edit)).toMatchObject({ storyId: result.storyId, repeated: true });
+  expect(await listNativeMailbox(subject(2))).toMatchObject([{ id: edit.id }]);
+  expect((await readNativeMailbox(subject(2), edit.id)).mine).toBe(false);
+  await expect(readNativeMailbox(subject(3), edit.id)).rejects.toThrow();
+  expect(await alice.friendInvites({ storyId: id })).toHaveLength(2);
+  await expect(third.revokeFriendInvite({ storyId: id, id: edit.id })).rejects.toThrow();
+  await alice.revokeFriendInvite({ storyId: id, id: edit.id });
+  await expect(bob.joinCollaboration(edit)).rejects.toThrow();
+  expect(await listNativeMailbox(subject(2))).toEqual([]);
+  expect(await getStoryById(result.storyId, 2)).not.toBeNull();
+});
+
+it("initializes a WeChat collaboration from exactly the selected material", async () => {
+  vi.stubEnv("WECHAT_MAILBOX_ENABLED", "true");
+  const { createMailboxHandoff, confirmMailboxHandoff, shareNativeMailbox } = await import("./repositories/storyMailboxHandoff");
+  const { executeNativeMailbox } = await import("./_core/storyMailboxNative");
+  const author = api(1), friend = api(2);
+  const ownerSubject = "shiguang:" + "a".repeat(64), friendSubject = "shiguang:" + "b".repeat(64);
+  memoryState.accountIdentities.push({ id: 1, userId: 2, provider: "wechat", subject: friendSubject,
+    verifiedAt: at, createdAt: at, updatedAt: at });
+  const id = (await createStory({ userId: 1, title: "选段试稿", body: {} })).id;
+  for (const [index, text] of ["可以共享的开场", "作者的私有结尾"].entries()) {
+    memoryState.storyChapters.push({ id: 100 + index, storyId: id, userId: 1, position: index, title: "段落 " + index,
+      blocks: blocks(text), layout: null, version: 1, createdAt: at, updatedAt: at });
+  }
+  const parts = await author.parts({ storyId: id });
+  const selection = { version: 1 as const, keys: [parts.find(part => part.label === "可以共享的开场")!.key] };
+  const preview = await author.preview({ storyId: id, selection });
+  const handoff = await createMailboxHandoff(1, { storyId: id, requestId: randomUUID(), selection, fingerprint: preview.fingerprint });
+  await confirmMailboxHandoff(ownerSubject, handoff.code);
+  const share = await shareNativeMailbox(ownerSubject, handoff.id, false, true);
+  const opened = await executeNativeMailbox(friendSubject, { action: "read", id: handoff.id, token: share.token! });
+  if (!("document" in opened)) throw new Error("expected native story");
+  expect(JSON.stringify(opened.document)).not.toContain("作者的私有结尾");
+  if (!opened.document || !("desktopEditUrl" in opened.document) || !opened.document.desktopEditUrl) throw new Error("missing edit invitation");
+  const invite = { id: handoff.id, proof: opened.document.desktopEditUrl.split("/").at(-1)! };
+  expect(await friend.collaborationInvite(invite)).toMatchObject({ partial: true });
+  const copy = await friend.joinCollaboration(invite);
+  const saved = await captureMailboxPackage(copy.storyId, 2);
+  expect(saved.chapters.map(c => c.blocks.body)).toEqual(["可以共享的开场"]);
+  expect(JSON.stringify(saved)).not.toContain("作者的私有结尾");
 });

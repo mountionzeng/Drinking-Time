@@ -1,7 +1,8 @@
 import express from "express";
 import { createServer, type Server } from "node:http";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, copyFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
@@ -26,10 +27,15 @@ import {
 } from "../repositories/storyMailboxHandoff";
 import { nativeMailboxDocument } from "../services/storyMailboxNativeView";
 import { localVideoDir } from "../services/videoMedia";
-import type { User } from "../../drizzle/schema";
+import { collaborationClipMediaRoutes } from "./collaborationClipMedia";
+import { DEFAULT_TIMELINE_TRANSFORM, DEFAULT_TIMELINE_VIDEO_EFFECTS, timelineMsToFrames } from "../../shared/storyMaterial";
+import { joinMailboxCollaboration } from "../repositories/storyMailboxImport";
+import { getStoryTimeline, updateStoryTimeline } from "../repositories/timelines";
+import type { StoryChapter, User, VideoTake } from "../../drizzle/schema";
 vi.mock("../services/accountIdentity", () => ({
   accountDatabaseReady: async () => true,
   allowShiguangDesktopTransferAttempt: async () => true,
+  findWechatWalletOwner: async (subject: string) => memoryState.accountIdentities.find(row => row.subject === subject)?.userId ?? null,
 }));
 const nonces = vi.hoisted(() => new Set<string>());
 vi.mock("../repositories/shiguangBridgeNonces", () => ({
@@ -58,6 +64,7 @@ beforeEach(async () => {
   const app = express();
   app.use("/api/shiguang", storyMailboxNativeRoutes());
   app.use("/api/mailbox-native-media", storyMailboxNativeMediaRoutes());
+  app.use("/api/collaboration-clips", collaborationClipMediaRoutes(async req => Number(req.header("x-test-user")) || null));
   server = createServer(app);
   await new Promise<void>(r => server.listen(0, "127.0.0.1", r));
   const address = server.address() as { port: number };
@@ -162,3 +169,214 @@ it("streams only retained media with a current signature, supports ranges and re
   await shareNativeMailbox(owner, result.id);
   expect((await fetch(localUrl)).status).toBe(404);
 });
+
+it("only streams the finished export linked to the exact native book and verified owner", async () => {
+  const owner = `shiguang:${"a".repeat(64)}`, stranger = `shiguang:${"b".repeat(64)}`;
+  const at = new Date(), stamp = +at;
+  memoryState.users.push({ id: 1, name: "Author" } as User, { id: 2, name: "Other" } as User);
+  for (const [index, subject] of [owner, stranger].entries())
+    memoryState.accountIdentities.push({ id: index + 1, userId: index + 1, provider: "wechat", subject,
+      verifiedAt: at, createdAt: at, updatedAt: at });
+  const { id } = await createStory({ userId: 1, title: "纸舟", body: {} });
+  await createStory({ userId: 2, title: "纸舟", body: {} });
+  const { rememberStoryFinishedFilm } = await import("../repositories/storyFinishedFilm");
+  const book = "story-paper-boat";
+  memoryState.storyChapters.push({ storyId: id, userId: 1, blocks: { wechatImport: { storyId: book } } } as StoryChapter);
+  const shotRanges = [{ shotNo: 1, startMs: 0, endMs: 2000 }];
+  await rememberStoryFinishedFilm(1, id, { createdAt: stamp, videoUrl: `/api/videos/export-${id}-${stamp}.mp4`, durationSec: 2, shotRanges });
+  await mkdir(localVideoDir(), { recursive: true });
+  await writeFile(path.join(localVideoDir(), `export-${id}-${stamp}.mp4`), "0123456789");
+  const request = { action: "bookFilm", storyId: book };
+  expect(await (await post({ ...request, subject: stranger }, "book-film-stranger-0001")).json()).toEqual({ film: null });
+  expect(await (await post({ ...request, subject: owner, storyId: "story-unlinked" }, "book-film-unlinked-0001")).json()).toEqual({ film: null });
+  const response = await post({ ...request, subject: owner }, "book-film-owner-00001");
+  expect(response.status).toBe(200);
+  const { film } = await response.json() as { film: { url: string; shotRanges: unknown } };
+  expect(film.shotRanges).toEqual(shotRanges);
+  const remote = new URL(film.url), local = new URL(remote.pathname + remote.search, base);
+  const bytes = await fetch(local, { headers: { range: "bytes=2-5" } });
+  expect(bytes.status).toBe(206);
+  expect(await bytes.text()).toBe("2345");
+  local.searchParams.set("u", "2");
+  expect((await fetch(local)).status).toBe(404);
+});
+
+it("forwards the same playable film and lets a collaborator preview only the friend's saved cut", async () => {
+  const owner = `shiguang:${"a".repeat(64)}`, friend = `shiguang:${"b".repeat(64)}`;
+  const at = new Date();
+  memoryState.users.push({ id: 1, name: "Author" } as User, { id: 2, name: "Friend" } as User, { id: 3, name: "Stranger" } as User);
+  memoryState.accountIdentities.push(...[owner, friend].map((subject, i) => ({
+    id: i + 1, userId: i + 1, provider: "wechat" as const, subject, verifiedAt: at, createdAt: at, updatedAt: at,
+  })));
+  const { id: storyId } = await createStory({ userId: 1, title: "纸飞机", body: { shots: [{ stableShotId: "paper", shotNo: 1 }] } });
+  const takeId = 401, videoKey = `take-${takeId}.mp4`, exportKey = `export-${storyId}-${+at}.mp4`;
+  await mkdir(localVideoDir(), { recursive: true });
+  execFileSync("ffmpeg", ["-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=3", "-c:v", "libx264", path.join(localVideoDir(), videoKey)], { stdio: "ignore" });
+  await copyFile(path.join(localVideoDir(), videoKey), path.join(localVideoDir(), exportKey));
+  memoryState.videoTakes.push({ id: takeId, storyId, userId: 1, stableShotId: "paper", status: "available",
+    model: "test", provider: "local", videoUrl: `/api/videos/${videoKey}`, videoKey, durationSec: 3, createdAt: at, updatedAt: at } as VideoTake);
+  memoryState.videoTimelineSelections.push({ id: 1, storyId, userId: 1, stableShotId: "paper", takeId, rangeId: null,
+    selectionType: "full_take", createdAt: at, updatedAt: at });
+  const item = { stableShotId: "paper", included: true, position: 0, plannedDurationMs: 3000,
+    durationFrames: timelineMsToFrames(3000), transform: DEFAULT_TIMELINE_TRANSFORM };
+  memoryState.storyTimelines.push({ id: 1, storyId, userId: 1, items: [item], version: 1, createdAt: at, updatedAt: at });
+  const { rememberStoryFinishedFilm } = await import("../repositories/storyFinishedFilm");
+  const shotRanges = [{ shotNo: 1, startMs: 0, endMs: 3000 }];
+  const page = { id: "1".repeat(64), shotId: "paper", title: "飞出窗外", text: "画面：纸飞机迎光。\n旁白：出发了。" };
+  await rememberStoryFinishedFilm(1, storyId, { createdAt: +at, durationSec: 3, videoUrl: `/api/videos/${exportKey}`, shotRanges, storyboard: [page] });
+  const preview = await previewMailboxStory(1, storyId);
+  const handoff = await createMailboxHandoff(1, { storyId, requestId: randomUUID(), fingerprint: preview.fingerprint });
+  await confirmMailboxHandoff(owner, handoff.code);
+
+  const prepared = await post({ subject: owner, action: "shareMailboxFilm", id: handoff.id }, "film-prepare-00000001");
+  expect(prepared.status).toBe(200);
+  const { proof } = await prepared.json() as { proof: string };
+  const forwarded = await post({ subject: friend, action: "readSharedFilm", proof }, "film-forward-00000001");
+  const incoming = await forwarded.json() as { film: { url: string; shotRanges: unknown } };
+  expect(Object.keys(incoming)).toEqual(["film"]);
+  expect(incoming.film.shotRanges).toEqual(shotRanges);
+  expect(incoming.film).not.toHaveProperty("storyboard");
+  const bundled = await post({ subject: owner, action: "shareMailboxFilm", id: handoff.id, withStoryboard: true }, randomUUID());
+  expect(bundled.status).toBe(200);
+  const bundledProof = (await bundled.json() as { proof: string }).proof;
+  const viewed = await (await post({ subject: friend, action: "readSharedFilm", proof: bundledProof }, randomUUID())).json();
+  expect(viewed).toEqual({ film: { url: expect.any(String), shotRanges, storyboard: [{ title: page.title, text: page.text }] } });
+  const sharedUrl = new URL(incoming.film.url);
+  const media = new URL(sharedUrl.pathname, base);
+  expect((await fetch(media, { headers: { range: "bytes=0-15" } })).status).toBe(206);
+  const forwardedAgain = await post({ subject: `shiguang:${"c".repeat(64)}`, action: "readSharedFilm", proof }, "film-forward-00000002");
+  expect(await forwardedAgain.json()).toEqual(incoming);
+  await expect(readNativeMailbox(friend, handoff.id)).rejects.toThrow();
+
+  const guest = `shiguang:${"c".repeat(64)}`;
+  const review = async (subject: string, token?: string) =>
+    post({ subject, action: "videoReview", id: handoff.id, ...(token ? { token } : {}) }, randomUUID());
+  const empty = { joined: false, tracks: [] };
+  const viewOnly = await shareNativeMailbox(owner, handoff.id);
+  expect(await (await review(friend, viewOnly.token!)).json()).toEqual(empty);
+  const share = await shareNativeMailbox(owner, handoff.id, false, true);
+  const { desktopCollaborationPath } = await import("../repositories/storyMailboxCollaboration");
+  const joinProof = desktopCollaborationPath((await readNativeMailbox(friend, handoff.id, share.token!)).row, friend)!.split("/").at(-1)!;
+  expect(await (await review(friend, share.token!)).json()).toEqual(empty);
+  expect(await (await review(guest, share.token!)).json()).toEqual(empty);
+  expect((await review(friend, viewOnly.token!)).status).toBe(409);
+  const copy = await joinMailboxCollaboration(2, { id: handoff.id, proof: joinProof });
+  const peerTake = memoryState.videoTakes.find(take => take.storyId === copy.storyId)!;
+  const timeline = await getStoryTimeline(copy.storyId, 2);
+  const trimmed = { ...item, plannedDurationMs: 1000, durationFrames: timelineMsToFrames(1000),
+    primaryVideoEdit: { takeId: peerTake.id, sourceStartSec: 0.75, sourceEndSec: 1.75, effects: DEFAULT_TIMELINE_VIDEO_EFFECTS } };
+  const threadId = memoryState.storyMailboxThreads[0].id;
+  expect(await (await review(owner)).json()).toEqual({ joined: true, tracks: [] });
+  const clip = new URL(`/api/collaboration-clips/${storyId}/${threadId}?clip=primary:paper`, base);
+  const nativeClip = async (subject: string, token?: string, clip = "primary:paper") => {
+    const result = await post({ subject, action: "videoClip", id: handoff.id, thread: threadId, clip,
+      ...(token ? { token } : {}) }, randomUUID());
+    expect(result.status).toBe(200);
+    const payload = await result.json() as { url: string | null };
+    return payload.url ? new URL(new URL(payload.url).pathname, base) : null;
+  };
+  const as = (user: number) => ({ headers: { "x-test-user": String(user) } });
+  expect((await fetch(clip, as(1))).status).toBe(404);
+  await updateStoryTimeline({ storyId: copy.storyId, userId: 2, expectedVersion: timeline!.version, items: [trimmed] });
+  expect(await (await review(owner)).json()).toMatchObject({ joined: true, tracks: [{ authorName: "Friend", clips: [{
+    id: "primary:paper", shotNo: 1, startMs: 0, endMs: 1000, change: "updated",
+  }] }] });
+  expect(await nativeClip(guest, share.token!)).toBeNull();
+  expect(await nativeClip(owner, undefined, "primary:unshared")).toBeNull();
+  expect((await fetch(clip, as(3))).status).toBe(404);
+  const playback = await fetch(clip, as(1));
+  expect(playback.status).toBe(200);
+  const editedFile = path.join(dir, "preview.mp4");
+  await writeFile(editedFile, Buffer.from(await playback.arrayBuffer()));
+  const duration = Number(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", editedFile]).toString());
+  expect(duration).toBeCloseTo(1, 1);
+  expect((await fetch(clip, { headers: { ...as(1).headers, range: "bytes=0-15" } })).status).toBe(206);
+  const incomingNative = await nativeClip(owner);
+  expect(incomingNative).not.toBeNull();
+  const nativeBytes = await fetch(incomingNative!);
+  expect(nativeBytes.status).toBe(200);
+  expect(Buffer.from(await nativeBytes.arrayBuffer())).toEqual(await readFile(editedFile));
+  await updateStoryTimeline({ storyId, userId: 1, expectedVersion: 1, items: [{
+    ...item, timelineStartFrame: timelineMsToFrames(500),
+  }] });
+  const oppositeClip = new URL(`/api/collaboration-clips/${copy.storyId}/${threadId}?clip=primary:paper`, base);
+  expect((await fetch(oppositeClip, { headers: { ...as(2).headers, range: "bytes=0-15" } })).status).toBe(206);
+  expect(await (await review(friend, share.token!)).json()).toMatchObject({ joined: true, tracks: [{ authorName: "Author", clips: [{
+    id: "primary:paper", startMs: 500, endMs: 3500, change: "updated",
+  }] }] });
+  const oppositeNative = await nativeClip(friend, share.token!);
+  expect(oppositeNative).not.toBeNull();
+  expect((await fetch(oppositeNative!, { headers: { range: "bytes=0-15" } })).status).toBe(206);
+  expect((await fetch(oppositeNative!.href.replace(/\.[a-f0-9]{64}$/, "." + "0".repeat(64)))).status).toBe(404);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60_000);
+  expect((await fetch(oppositeNative!)).status).toBe(404);
+  clock.mockRestore();
+
+  await shareNativeMailbox(owner, handoff.id, true);
+  expect((await fetch(media)).status).toBe(404);
+  expect((await fetch(clip, as(1))).status).toBe(404);
+  expect((await fetch(incomingNative!)).status).toBe(404);
+  expect((await fetch(oppositeNative!)).status).toBe(404);
+  const reopened = await shareNativeMailbox(owner, handoff.id, false, true);
+  const invitedAgain = await readNativeMailbox(friend, handoff.id, reopened.token!);
+  const proofAgain = desktopCollaborationPath(invitedAgain.row, friend)!.split("/").at(-1)!;
+  expect((await joinMailboxCollaboration(2, { id: handoff.id, proof: proofAgain })).storyId).toBe(copy.storyId);
+  expect((await fetch(oppositeNative!)).status).toBe(404);
+  const newClip = await nativeClip(friend, reopened.token!);
+  expect(newClip).not.toBeNull();
+  expect((await fetch(newClip!, { headers: { range: "bytes=0-15" } })).status).toBe(206);
+}, 25_000);
+
+it("keeps an explicitly received editable book and its film scoped to the accepting WeChat account", async () => {
+  const owner = `shiguang:${"a".repeat(64)}`, friend = `shiguang:${"b".repeat(64)}`, guest = `shiguang:${"c".repeat(64)}`;
+  const at = new Date();
+  memoryState.users.push({ id: 1, name: "Author" } as User, { id: 2, name: "Friend" } as User);
+  memoryState.accountIdentities.push({ id: 2, userId: 2, provider: "wechat", subject: friend, verifiedAt: at, createdAt: at, updatedAt: at });
+  const { id: storyId } = await createStory({ userId: 1, title: "纸飞机", body: {} });
+  const { rememberStoryFinishedFilm } = await import("../repositories/storyFinishedFilm");
+  const shotRanges = [{ shotNo: 1, startMs: 0, endMs: 3000 }];
+  const exportKey = `export-${storyId}-${+at}.mp4`;
+  await mkdir(localVideoDir(), { recursive: true });
+  await writeFile(path.join(localVideoDir(), exportKey), "received-story-range-check");
+  await rememberStoryFinishedFilm(1, storyId, { createdAt: +at, durationSec: 3, videoUrl: `/api/videos/${exportKey}`, shotRanges });
+  const preview = await previewMailboxStory(1, storyId);
+  const handoff = await createMailboxHandoff(1, { storyId, requestId: randomUUID(), fingerprint: preview.fingerprint });
+  await confirmMailboxHandoff(owner, handoff.code);
+  const receive = (subject: string, token?: string) => post({ action: "receiveBook", id: handoff.id,
+    subject, ...(token ? { token } : {}) }, randomUUID());
+  const viewOnly = await shareNativeMailbox(owner, handoff.id);
+  expect((await receive(friend)).status).toBe(409);
+  expect((await receive(friend, viewOnly.token!)).status).toBe(409);
+  const share = await shareNativeMailbox(owner, handoff.id, false, true);
+  const received = await (await receive(friend, share.token!)).json();
+  expect(received).toMatchObject({ title: "纸飞机", shotRanges, chapters: [] });
+  expect(received.storyId).toMatch(/^story-received-/);
+  expect(await (await receive(friend, share.token!)).json()).toEqual(received);
+  expect((await (await receive(owner)).json()).storyId).not.toBe(received.storyId);
+  const savedBook = (subject: string, action: string) => post({ action, storyId: received.storyId, subject }, randomUUID());
+  expect((await savedBook(guest, "savedBook")).status).toBe(409);
+  expect((await savedBook(owner, "bookFilm")).status).toBe(409);
+  expect(await (await savedBook(friend, "bookFilm")).json()).toMatchObject({ film: { shotRanges } });
+  const forwardSaved = () => post({ action: "shareBookFilm", subject: friend, storyId: received.storyId, exportedAt: +at }, randomUUID());
+  expect((await forwardSaved()).status).toBe(200);
+  await shareNativeMailbox(owner, handoff.id, true);
+  expect((await receive(friend, share.token!)).status).toBe(409);
+  const saved = await (await savedBook(friend, "savedBook")).json();
+  expect(saved.document).toMatchObject({ id: handoff.id, title: received.title, chapters: received.chapters });
+  const retainedUrl = new URL(saved.document.media.find((m: { finished?: boolean }) => m.finished).url);
+  expect((await fetch(new URL(retainedUrl.pathname + retainedUrl.search, base), { headers: { range: "bytes=0-15" } })).status).toBe(206);
+  expect((await forwardSaved()).status).toBe(409);
+  await shareNativeMailbox(owner, handoff.id, false, true);
+  expect((await forwardSaved()).status).toBe(409);
+  const { id: personalStory } = await createStory({ userId: 2, title: "自己的剪辑", body: {} });
+  // Once the copy has its own export, its book player and forwards use that cut.
+  const later = +at + 1000;
+  const ownExport = `export-${personalStory}-${later}.mp4`;
+  memoryState.storyChapters.push({ storyId: personalStory, userId: 2, blocks: { wechatImport: { storyId: received.storyId } } } as StoryChapter);
+  await copyFile(path.join(localVideoDir(), exportKey), path.join(localVideoDir(), ownExport));
+  await rememberStoryFinishedFilm(2, personalStory, { createdAt: later, durationSec: 3, videoUrl: `/api/videos/${ownExport}`, shotRanges });
+  const ownFilm = await (await savedBook(friend, "bookFilm")).json();
+  expect(ownFilm.film.url).toContain(`/book/${personalStory}/${later}?`);
+  const ownForward = await post({ action: "shareBookFilm", subject: friend, storyId: received.storyId, exportedAt: later }, randomUUID());
+  expect(ownForward.status).toBe(200);
+}, 30_000);

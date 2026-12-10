@@ -33,6 +33,24 @@ export function isReviewFailure(error?: string | null) {
   return !!error && /The Prompt image has not passed the review/i.test(error);
 }
 
+/** For a failed book illustration, distinguish prompt preparation from a rejected image order. */
+export function bookIllustrationFailure(error: string | undefined) {
+  if (!error) return;
+  if (isReviewFailure(error)) return { message: "参考图未通过图片服务审核。", unsubmitted: false };
+  if (/LLM invoke failed:[^\n]*\b429\s*\(rate_limit\)/i.test(error))
+    return { message: "出图前的文字服务限流，图片任务尚未提交。", unsubmitted: true };
+  if (error.includes("参考图暂时无法上传到模型可读取的位置") && error.includes("本次没有提交图片任务"))
+    return { message: "参考图上传失败，图片任务尚未提交。", unsubmitted: true };
+  if (/^(?:参考图回读失败（HTTP \d{3}）|准备参考图超时|参考地址返回的内容不是可用图片)。本次没有提交图片任务。$/.test(error))
+    return { message: error, unsubmitted: true };
+  if (/^302 (?:上传缩图|校验缩图地址|回读缩图)失败。本次没有提交生成。$/.test(error))
+    return { message: error, unsubmitted: true };
+}
+
+export function compositionFailureMessage(error?: string) {
+  return bookIllustrationFailure(error)?.message ?? imageFailureDescription(error) ?? error;
+}
+
 /** Failures that happened before any paid image order was submitted. */
 export function isUnsubmittedImageFailure(error?: string | null) {
   return isAnalysisFailure(error) || isVisionAuthFailure(error) ||

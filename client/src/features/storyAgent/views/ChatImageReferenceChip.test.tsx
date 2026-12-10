@@ -19,10 +19,22 @@ it("shows a real thumbnail with the exact image identity before preview is opene
 });
 it("opens on mouse hover or keyboard focus and keeps the preview open while the pointer enters it",()=>{
  render();m.button.onPointerEnter({pointerType:"touch"});expect(m.setOpen).not.toHaveBeenCalled();
- m.button.onPointerEnter({pointerType:"mouse"});expect(m.setOpen).toHaveBeenLastCalledWith(true);
+ m.button.onPointerEnter({pointerType:"mouse",currentTarget:{closest:()=>null}});expect(m.setOpen).toHaveBeenLastCalledWith(true);
  m.button.onPointerLeave();m.content.onPointerEnter();vi.advanceTimersByTime(150);expect(m.setOpen).not.toHaveBeenCalledWith(false);
  m.content.onPointerLeave();vi.advanceTimersByTime(150);expect(m.setOpen).toHaveBeenLastCalledWith(false);
- m.button.onFocus();expect(m.setOpen).toHaveBeenLastCalledWith(true);
+ m.button.onFocus({currentTarget:{closest:()=>null}});expect(m.setOpen).toHaveBeenLastCalledWith(true);
+});
+it("delegates book icon hover and focus to the shared preview without opening a second panel", () => {
+ render();
+ const target={closest:(selector:string)=>selector.includes("[data-thumbnail-preview-scope]") ? {} : null};
+ expect(m.button["data-thumbnail-trigger"]).toBe(true);
+ m.button.onPointerEnter({pointerType:"mouse",currentTarget:target});
+ m.button.onFocus({currentTarget:target});
+ expect(m.setOpen).not.toHaveBeenCalled();
+});
+it("leaves the keyframe's focus preview to the region selector",()=>{
+ render();m.button.onFocus({currentTarget:{closest:(selector:string)=>selector==='[data-cue-slot]' ? {} : null}});
+ expect(m.setOpen).not.toHaveBeenCalled();
 });
 it("previews the full original without taking keyboard focus from the draft",()=>{
  m.open=true;const html=render();expect(html.match(/src="\/api\/images\/original.png"/g)).toHaveLength(2);

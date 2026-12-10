@@ -33,6 +33,16 @@ it("keeps source endpoints and substitutes the reviewed candidate in source-time
   expect(d.story).toHaveBeenCalledWith(7, 1);
 });
 
+it("allows a non-integer segment when approved and discloses the provider rounding risk", async () => {
+  material.shots[0].videoTakes[0].durationSec = 11;
+  const step = 5.5;
+  review.frames = review.frames.map((frame, i) => ({ ...frame,
+    sourceTimeSec: i === 2 ? 11 - 1 / 30 : i * step, shotTimeSec: i === 2 ? 11 - 1 / 30 : i * step }));
+  const plan = await prepareFrameReviewVideo(input, d);
+  expect(plan.segmentSeconds).toBeCloseTo(5.5, 3);
+  expect(plan.nonIntegerSegments).toBe(true);
+});
+
 it.each([
   ["unapproved", () => { review.phase = "image_review"; }],
   ["missing candidate", () => { delete review.tasks[0].candidate; }],

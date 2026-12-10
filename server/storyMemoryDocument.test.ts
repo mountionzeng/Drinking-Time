@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import { beforeEach, expect, it, vi } from "vitest";
-import { storyMemoryMarkdown } from "../shared/storyMemoryDocument";
+import { storyMemoryImageContext, storyMemoryMarkdown } from "../shared/storyMemoryDocument";
 import { getStoryById } from "./repositories/stories";
 import { resetMemoryStateForTesting } from "./db";
 import { appRouter } from "./routers";
@@ -24,6 +24,13 @@ vi.mock("./_core/agentChannel", async importOriginal => ({
 }));
 
 const owner = 741;
+it("保留正式纠正，讨论和待核实内容不作为出图指令", () => {
+  const turns = ["更正：桌上是青瓷杯。", "如果以玻璃杯为准，合适吗？", "更正：木杯，待核实。", "本轮试一下，以白杯为准。"]
+    .map((content, timestamp) => ({role:"user", content, timestamp}));
+  const memory = storyMemoryImageContext({}, turns);
+  expect(memory.corrections).toHaveLength(1);
+  expect(memory.corrections[0]).toContain("青瓷杯");
+});
 const caller = appRouter.createCaller({
   user: { id: owner },
   req: { headers: {} },

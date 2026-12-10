@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyCreationNextStepToReceipt } from "../../shared/creationNextStep";
+import { applyCreationNextStepToReceipt, asksForCreationGapReview, creationNextStep } from "../../shared/creationNextStep";
 import { gapsFromSources } from "./creationNextStepContext";
 
 describe("gapsFromSources", () => {
@@ -33,6 +33,26 @@ describe("gapsFromSources", () => {
     const gaps = gapsFromSources({ book, bookPictures: [row, { ...row, moduleId: "boat", choices: [] }] });
     expect(gaps.missingImages).toEqual([{id:"book-shot-3-boat", label:"第 02 镜"}]);
   });
+  it("suggests reviewing candidates and filling only the missing pictures within the same shot", () => {
+    const gaps = gapsFromSources({ book: { missingMusic: 0 }, bookPictures: [{
+      chapterId: 3, moduleId: "wall", choices: [{ id: 10 }], pageUrl: "/first.png",
+      plan: [
+        { number: 1, adopted: true, hasCandidates: true },
+        { number: 2, adopted: false, hasCandidates: true },
+        { number: 3, adopted: false, hasCandidates: false },
+      ],
+    }] });
+    expect(gaps.missingImages.map(row => row.label)).toEqual(["第 01 镜第 3 张"]);
+    const suggestion = creationNextStep({ ...gaps, pursuingStoryFilm: true });
+    expect(suggestion?.question).toContain("第 01 镜第 2 张已有候选待选");
+    expect(suggestion?.options.map(option => option.label)).toEqual(["先挑已有候选", "先补这几张缺图", "自己看着办"]);
+  });
+});
+
+it("recognizes a whole-film check without taking over an individual video preflight", () => {
+  expect(asksForCreationGapReview("这部片子还缺什么？")).toBe(true);
+  expect(asksForCreationGapReview("分析当前故事哪里需要补充")).toBe(true);
+  expect(asksForCreationGapReview("检查第03镜生成视频还缺什么")).toBe(false);
 });
 
 describe("production receipts stay at asking, not ordering", () => {

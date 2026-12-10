@@ -141,6 +141,7 @@ export async function renderTransitionVideoFrame(input: {
   outputPath?: string;
   preserveAspect?: boolean;
   preserveDimensions?: boolean;
+  lastFrameBefore?: boolean;
 }): Promise<{ path: string; atSec: number }> {
   if (!Number.isFinite(input.atSec) || input.atSec < 0) {
     throw new Error("视频端点时间无效");
@@ -166,9 +167,12 @@ export async function renderTransitionVideoFrame(input: {
     throw new Error("视频端点超出当前选中范围");
   }
   const atSec = Math.min(upperBound, Math.max(lowerBound, input.atSec));
+  const tailStart = input.lastFrameBefore && atSec > lowerBound
+    ? Math.max(lowerBound, atSec - 0.5) : undefined;
+  const filter = transitionFrameFilter(input);
   const digest = createHash("sha256")
     .update(
-      `${input.takeId}:${path.basename(sourcePath)}:${input.rangeId ?? "full"}:${atSec.toFixed(3)}${input.preserveDimensions ? ":source-native" : input.preserveAspect ? ":source-aspect" : ""}`
+      `${input.takeId}:${path.basename(sourcePath)}:${input.rangeId ?? "full"}:${atSec.toFixed(3)}${input.preserveDimensions ? ":source-native" : input.preserveAspect ? ":source-aspect" : ""}${tailStart === undefined ? "" : ":before"}`
     )
     .digest("hex")
     .slice(0, 16);
@@ -181,14 +185,13 @@ export async function renderTransitionVideoFrame(input: {
   try {
     await runFfmpeg([
       "-y",
-      "-i",
-      sourcePath,
-      "-ss",
-      atSec.toFixed(3),
+      ...(tailStart === undefined ? ["-i", sourcePath, "-ss", atSec.toFixed(3)]
+        // Restrict decoding to a short interval before reversing its frames.
+        : ["-ss", tailStart.toFixed(3), "-t", (atSec - tailStart).toFixed(3), "-i", sourcePath]),
       "-frames:v",
       "1",
       "-vf",
-      transitionFrameFilter(input),
+      tailStart === undefined ? filter : `reverse,${filter}`,
       temporaryPath,
     ]);
     await fs.promises.rename(temporaryPath, outputPath);

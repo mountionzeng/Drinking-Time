@@ -245,6 +245,9 @@ export default function TopBar({
                   <ComputeBalanceBadge compact enabled={Boolean(user?.id)} />
                 </span>
                 {/* User avatar + logout popover */}
+                {user?.loginMethod === "wechat" && <span className="max-w-32 truncate text-xs text-muted-foreground" title={_ui("当前拾光账号 #{0}", [user.id])}>
+                  {user.name?.trim() || _ui("微信账号")} #{user.id}
+                </span>}
                 <Popover open={userOpen} onOpenChange={setUserOpen}>
                   <PopoverTrigger asChild>
                     <button

@@ -3,7 +3,7 @@ import { TRPCError } from "@trpc/server";
 import sharp from "sharp";
 import { createChatImageEditPlan } from "../../shared/chatImageEditPlan";
 import { isImageObjectRemoval } from "../../shared/imageObjectRemoval";
-import { cloudArtDirection, forestPaletteFeedbackDecision, forestPaletteStatus, forestPaletteConsistencyDecision, isForestToneEdit, isForestGreenMatchEdit, frameRegionReviewSchema, regionInstruction, regionTemporalFrames, regionLabels, isRegionRefinement, isCloudAppearanceEdit, regionReviewDecision, regionInheritanceDecision, regionTargets, reviseRegionScope, type FrameRegionReview, type FrameRegionTask } from "../../shared/frameRegionReview";
+import { cloudArtDirection, forestPaletteFeedbackDecision, forestPaletteStatus, forestPaletteConsistencyDecision, isForestToneEdit, isForestGreenMatchEdit, frameRegionReviewSchema, regionInstruction, regionTemporalFrames, regionLabels, isRegionRefinement, isCloudAppearanceEdit, regionReviewDecision, regionInheritanceDecision, regionTargets, reviseRegionScope, unsupportedRegionTarget, customObjectPrompt, regionTaskKey, regionTaskLabel, type FrameRegionReview, type FrameRegionTask } from "../../shared/frameRegionReview";
 import { prepareCloudShapeQuote } from "./cloudShapeEdit";
 import { prepareFrameReviewVideo } from "./frameReviewVideo";
 import { isFrameReviewVideoRequest } from "../../shared/frameReviewVideo";
@@ -53,6 +53,16 @@ async function execute(input: Input, d: typeof deps) {
   let previous = input.reviewId ? readFrameRegionReviews(body).find(item => item.id === input.reviewId) : undefined;
   if (input.reviewId && (!previous || previous.editorUserId !== input.userId || previous.revision !== input.expectedRevision)) throw conflict();
   if (previous && input.stableShotId && previous.stableShotId !== input.stableShotId) throw conflict();
+  // 点名了四类之外的对象（城墙/人物/灯/天空…）：明说支持范围与替代办法，不装作能识别。
+  if (previous && unsupportedRegionTarget(input.instruction) && !customObjectPrompt(input.instruction))
+    return {
+      handled: true as const,
+      frameReview: previous,
+      reply: say(
+        `这里能圈定：${Object.values(regionLabels).map(label => label.zh).join(" / ")}。其它对象可以改用视觉模型框出范围（会先报价，你确认后才调用）；原图和剪辑线都不会被改动。`,
+        `Supported scopes: ${Object.values(regionLabels).map(label => label.en).join(" / ")}. For other objects, use the vision model to propose a region (quoted first, only after you confirm). The original image and timeline are unchanged.`
+      ),
+    };
   const extracting = isFrameReferenceChat(input.instruction);
   const suppliedFrame = input.sourceFrame;
   if (input.inspectOnly && !suppliedFrame) throw new TRPCError({ code: "BAD_REQUEST", message: "请选择新抽取的帧 / Select a captured frame" });
@@ -437,11 +447,15 @@ async function execute(input: Input, d: typeof deps) {
     const cloud = (cloudUpdated ? review.tasks : confirmedTasks).find(task => task.target === "cloud" && !task.candidate &&
       task.instruction.split(/[。；;\n]/).some(isCloudAppearanceEdit));
     if (cloud && !errors.length && !inheritanceQuestion()) return cloudQuoteReply(cloud);
-    const pending = review.tasks.filter(task => !task.candidate).map(task => regionLabels[task.target][input.language === "en" ? "en" : "zh"]).join("、");
-    return reply(say(`${confirmedTasks.map(task => regionLabels[task.target].zh).join("、")}范围已确认。${review.tasks.some(task => task.candidate) ? "森林改色候选已保存在仓库，请对比原帧。" : ""}${pending ? `尚无新候选：${pending}。涉及付费生成时会另行报价。` : "看完图片后可说“确认图片”。"}原视频未改动。${errors.length ? `\n本地改色未完成：${errors.join("；")}` : ""}`,
+    const pending = review.tasks.filter(task => !task.candidate).map(task => regionTaskLabel(task, input.language === "en" ? "en" : "zh")).join("、");
+    return reply(say(`${confirmedTasks.map(task => regionTaskLabel(task, "zh")).join("、")}范围已确认。${review.tasks.some(task => task.candidate) ? "森林改色候选已保存在仓库，请对比原帧。" : ""}${pending ? `尚无新候选：${pending}。涉及付费生成时会另行报价。` : "看完图片后可说“确认图片”。"}原视频未改动。${errors.length ? `\n本地改色未完成：${errors.join("；")}` : ""}`,
       `Regions confirmed. ${review.tasks.some(task => task.candidate) ? "A forest color candidate is saved in Warehouse; compare it with the source. " : ""}${pending ? `Candidates still needed: ${pending}. Paid generation requires a separate quote. ` : "Say ‘confirm images’ after reviewing. "}The video is unchanged.${errors.length ? `\nLocal edit incomplete: ${errors.join("; ")}` : ""}`) + (inheritanceQuestion() ? `\n${inheritanceQuestion()}` : ""));
   }
   let targets = regionTargets(input.instruction);
+  // 任意物体：内置目标之外的名称不拒绝，抽成提示词交给本地开放词汇模型，
+  // 定位不到由用户在范围预览里判断。
+  const customTarget = targets.length ? null : customObjectPrompt(input.instruction);
+  if (!targets.length && customTarget) targets = ["custom"];
   if (!targets.length && isRegionRefinement(input.instruction) && review.activeTarget) targets = [review.activeTarget];
   if (!targets.length && review.activeTarget === "cloud" && isCloudAppearanceEdit(input.instruction)) targets = ["cloud"];
   if (!targets.length) return reply(say(`第 ${String(review.shotNo).padStart(2, "0")} 镜已抽 ${review.frames.length} 帧，保存在仓库。请一起说要改什么；我会先标范围，等你确认再改图。`,
@@ -471,8 +485,8 @@ async function execute(input: Input, d: typeof deps) {
     return cloudQuoteReply(existingCloud);
   }
   const requested = targets.map(target => {
-    const prior = review.tasks.find(task => task.target === target);
-    const ownInstruction = regionInstruction(input.instruction, target);
+    const prior = review.tasks.find(task => task.target === target && (target !== "custom" || task.customPrompt === customTarget?.prompt));
+    const ownInstruction = target === "custom" ? input.instruction : regionInstruction(input.instruction, target);
     const scope = reviseRegionScope(prior && (!selected || selected === prior.imageId) ? prior : { threshold: .35, area: "all" }, ownInstruction);
     const accumulated = [prior?.imageId === (selected ?? prior?.imageId) ? prior?.instruction : undefined, ownInstruction].filter(Boolean).join("\n");
     const forestTone: FrameRegionTask["forestTone"] = target !== "forest" ? undefined :
@@ -480,7 +494,7 @@ async function execute(input: Input, d: typeof deps) {
         ? "harmonize_green_less_blue" : "harmonize_green") : isForestToneEdit(ownInstruction) ? "reduce_green_flatness" :
       prior?.imageId === (selected ?? prior?.imageId) && prior?.forestTone ? prior.forestTone :
       isForestToneEdit(accumulated) ? "reduce_green_flatness" : undefined;
-    return { target, ...scope, forestTone, greenEdit: target === "forest" && !forestTone && /绿色|变绿|改绿|green/i.test(accumulated), allowedImageIds: regionTemporalFrames(ownInstruction, review.frames), imageId: selected ?? (targets.length === 1 ? prior?.imageId : undefined) };
+    return { target, ...scope, forestTone, ...(target === "custom" ? { customPrompt: customTarget!.prompt } : {}), greenEdit: target === "forest" && !forestTone && /绿色|变绿|改绿|green/i.test(accumulated), allowedImageIds: regionTemporalFrames(ownInstruction, review.frames), imageId: selected ?? (targets.length === 1 ? prior?.imageId : undefined) };
   });
   const sources = [...review.frames, ...(review.sourceImages ?? [])];
   const frames = await Promise.all(sources.filter(frame => requested.some(task => task.imageId ? task.imageId === frame.imageId : task.allowedImageIds.includes(frame.imageId)))
@@ -500,6 +514,7 @@ async function execute(input: Input, d: typeof deps) {
     const overlay = await store(proposal.overlay, `${proposal.target}-overlay`);
     const objects = proposal.objects ? await store(proposal.objects, `${proposal.target}-objects`) : undefined;
     const task: FrameRegionTask = { target: proposal.target, imageId: proposal.imageId, threshold: request.threshold, area: request.area,
+      ...(proposal.target === "custom" ? { customPrompt: request.customPrompt } : {}),
       inheritance: prior?.imageId === proposal.imageId ? prior.inheritance : undefined,
       instruction: [prior?.imageId === proposal.imageId ? prior.instruction : undefined, regionInstruction(input.instruction, proposal.target)].filter(Boolean).join("\n").slice(-8000), sourceSha: hash(frames.find(frame => frame.imageId === proposal.imageId)!.bytes),
       objectMaskUrl: objects?.imageUrl, objectMaskSha: proposal.objects ? hash(proposal.objects) : undefined,
@@ -508,7 +523,7 @@ async function execute(input: Input, d: typeof deps) {
       task.forestTone=request.forestTone; delete task.inheritance;
     }
     if(task.target==='cloud') task.cloudArtDirection=cloudArtDirection(regionInstruction(input.instruction,'cloud'),prior?.imageId===proposal.imageId?prior.cloudArtDirection:undefined);
-    review.tasks = [...review.tasks.filter(item => item.target !== task.target), task];
+    review.tasks = [...review.tasks.filter(item => regionTaskKey(item) !== regionTaskKey(task)), task];
   }
   // A quote freezes its composite base. A later forest edit on that frame must
   // be confirmed and quoted again, rather than silently using the old colors.
@@ -531,7 +546,7 @@ async function execute(input: Input, d: typeof deps) {
   if (!preservesForest && !explicitForestEdit) await prepareInheritance(targetImageId);
   const cloud=review.tasks.find(task=>task.target==="cloud");
   if (targets.length===1 && targets[0]==="cloud" && isCloudAppearanceEdit(input.instruction) && cloud && !inheritanceQuestion()) return cloudQuoteReply(cloud);
-  const summary = targets.length > 1 ? targets.map(target => `${regionLabels[target][input.language === "en" ? "en" : "zh"]}：${regionInstruction(input.instruction, target)}`).join("\n") + "\n" : "";
+  const summary = targets.length > 1 ? targets.map(target => `${regionTaskLabel({ target, customPrompt: customTarget?.prompt }, input.language === "en" ? "en" : "zh")}：${regionInstruction(input.instruction, target)}`).join("\n") + "\n" : "";
   return reply(summary + say("粉色是待确认范围，原图还没有改。范围合适后说“确认范围”。",
     "Pink marks proposed regions; source images are unchanged. Refine them in chat, then say ‘confirm regions’.") + (inheritanceQuestion() ? `\n${inheritanceQuestion()}` : ""));
 }

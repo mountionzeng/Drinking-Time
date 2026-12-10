@@ -27,6 +27,12 @@ export class StoryAudio302Error extends Error {
   }
 }
 
+export function requireStoryAudioService(apiKey = ENV.api302Key, baseUrl = ENV.api302BaseUrl) {
+  if (!apiKey.trim() || !baseUrl.trim()) {
+    throw new StoryAudio302Error("not_charged_failure", "声音生成服务尚未配置。可以先导入本地音频。");
+  }
+}
+
 type AudioFetch = (
   input: string | URL | Request,
   init?: RequestInit
@@ -42,7 +48,7 @@ function positiveInteger(value: string, fallback: number): number {
 function safeModel(value: string, label: string): string {
   const model = value.trim();
   if (!model || model.length > 100 || !/^[\w.+-]+$/i.test(model)) {
-    throw new Error(`${label}配置无效`);
+    throw new StoryAudio302Error("not_charged_failure", `${label}配置无效`);
   }
   return model;
 }
@@ -198,15 +204,14 @@ export async function generateStoryAudio302(input: {
   fetcher?: AudioFetch;
 }): Promise<StoryAudio302Result> {
   const prompt = input.prompt.trim();
-  if (!prompt) throw new Error("声音生成提示不能为空");
+  if (!prompt) throw new StoryAudio302Error("not_charged_failure", "声音生成提示不能为空");
   if (prompt.length > 10_000)
-    throw new Error("声音生成提示不能超过 10000 字符");
+    throw new StoryAudio302Error("not_charged_failure", "声音生成提示不能超过 10000 字符");
   const apiKey = input.apiKey ?? ENV.api302Key;
-  if (!apiKey.trim()) throw new Error("尚未配置 302 API Key");
   const baseUrl = (input.baseUrl ?? ENV.api302BaseUrl)
     .trim()
     .replace(/\/+$/, "");
-  if (!baseUrl) throw new Error("302 API 地址未配置");
+  requireStoryAudioService(apiKey, baseUrl);
 
   const controller = new AbortController();
   const timeout = setTimeout(

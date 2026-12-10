@@ -1,5 +1,5 @@
 import { insertChapter, deleteChapter, saveChapterContent } from "../repositories/chapters";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { fromYuan } from "../../shared/computeMoney";
 import {
   createStory,
@@ -112,12 +112,15 @@ function fakeRemoteImport(storageKeyCharacter: string) {
 }
 
 beforeEach(() => {
+  const apiKey = ENV.api302Key;
+  ENV.api302Key = "mock-audio-service";
   ENV.databaseUrl = "";
   ENV.audio302MusicModel = "music_v1";
   ENV.audio302SoundModel = "eleven_text_to_sound_v2";
   resetMemoryStateForTesting();
   clearVisualEditUndoForTesting();
   clearVisualEditSessionsForTesting();
+  return () => { ENV.api302Key = apiKey; };
 });
 
 describe("scene audio context", () => {
@@ -190,6 +193,51 @@ describe("scene audio context", () => {
 });
 
 describe("story scene audio paid workflow", () => {
+  it("报价带上渲染前信息包：台词、前后镜音乐与全片位置", async () => {
+    const storyId = await seed(973);
+    const { getStoryById } = await import("../db");
+    const { persistPreparedStoryBody } = await import("./storyBodyPersistence");
+    const { getStoryRevision, prepareStoryBody } = await import("./storySync");
+    const story = (await getStoryById(storyId, 973))!;
+    const body = story.body as any;
+    const next = {
+      ...body,
+      shots: body.shots.map((shot: any) =>
+        shot.stableShotId === "shot-b"
+          ? { ...shot, dialogue: "守军一直拒降。", sound: "风声压低" }
+          : { ...shot, sound: "低音单音" }
+      ),
+    };
+    await persistPreparedStoryBody({
+      storyId, userId: 973,
+      expectedRevision: getStoryRevision(body),
+      body: prepareStoryBody(next, getStoryRevision(body) + 1, body),
+    });
+    const quote = await quoteStorySceneAudio({ storyId, userId: 973, kind: "music", targetFrame: 80, now: () => NOW });
+    expect(quote.context.dialogue).toContain("守军一直拒降。");
+    expect(quote.context.filmPosition).toContain("第 2/2 镜");
+    expect(quote.context.previousShotMusic).toContain("低音单音");
+  });
+
+  it("declines unavailable quotes and rejects an old quote before reserving or submitting", async () => {
+    const oldSigningKey = ENV.cookieSecret;
+    ENV.cookieSecret = "stable-signature-for-test";
+    onTestFinished(() => { ENV.cookieSecret = oldSigningKey; });
+    const storyId = await seed(975);
+    const request = { storyId, userId: 975, kind: "music" as const, targetFrame: 0, now: () => NOW };
+    const quote = await quoteStorySceneAudio(request);
+    ENV.api302Key = "  ";
+    await expect(quoteStorySceneAudio(request)).rejects.toThrow("可以先导入本地音频");
+    const reserve = vi.fn();
+    const generate = vi.fn();
+    const result = await generateStorySceneAudio({
+      storyId, userId: 975, operation: { operationId: "unconfigured-music", editorSessionEpoch: "owner-tab" },
+      quoteToken: quote.quoteToken, dependencies: { now: () => NOW, reserve, generate },
+    });
+    expect(result).toMatchObject({ status: "error", message: expect.stringContaining("尚未配置") });
+    expect(reserve).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
+  });
   it("binds actual music provider requests to shared emotion and rejects changed quotes before charging", async () => {
     const { saveCreationEmotion } = await import("./creationEmotion");
     const storyId = await seed(971);

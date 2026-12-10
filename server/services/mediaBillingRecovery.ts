@@ -9,7 +9,7 @@ import {
 import { settleOperation } from "./computeLedger";
 import { computeStaleReleaseEnabled } from "./computeStaleRelease";
 import { refreshShotVideoTask, resolveShotVideoPollTarget } from "./videoGen";
-import { refreshViduTransition } from "./videoTransition302";
+import { refreshBookSegment } from "./bookMotion302";
 
 function recordOf(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -73,7 +73,7 @@ export async function reconcileMediaBilling(afterId = 0): Promise<number> {
           );
           continue;
         }
-        const refreshed = await refreshViduTransition(queryTaskId, {
+        const refreshed = await refreshBookSegment(queryTaskId, {
           baseUrl: target.baseUrl,
           pollPath: target.pollPath,
         });

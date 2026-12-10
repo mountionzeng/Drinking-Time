@@ -5,11 +5,23 @@ import {
   comparisonPair,
   pictureOnlyQuestion,
   pictureFollowup,
+  confirmedStoryboardPlan,
   requestsWrittenStoryboard,
+  requestsWholeStoryboardRewrite,
   trialChatAction,
   trialChoice,
 } from "./storyboardTrial";
 import type { ConversionDraft } from "./bookWorkflow";
+it("binds an explicit go-ahead to the immediately preceding editorial proposal", () => {
+  const plan = {role:"assistant", content:"我想把人物线提前到开场，把候车段拆成两镜。结尾改用两人的合影。"};
+  for (const confirmation of ["OK，你改吧", "按刚才说的改", "好，就按这个方案改。"])
+    expect(confirmedStoryboardPlan(confirmation, plan)).toBe(plan.content);
+  for (const other of ["好的", "你先告诉我怎么改？", "先不改", "你改一下这张图"])
+    expect(confirmedStoryboardPlan(other, plan)).toBeUndefined();
+  for (const previous of [undefined, {...plan,role:"user"}, {...plan,interfaceAction:true}, {...plan,id:"reading-plan:working:abc"},
+    {...plan,content:"第02镜改图报价，需要确认生成吗？"}, {...plan,content:"结尾改成雨天还是晴天？"}])
+    expect(confirmedStoryboardPlan("你改吧", previous)).toBeUndefined();
+});
 it("resolves ordinal shots and continuous ranges across a full reading", () => {
   expect(requestedShots("第03镜至第五镜，再调整第09镜", 10)).toEqual([
     3, 4, 5, 9,
@@ -28,6 +40,19 @@ it("separates reading, revision, comparison and production", () => {
   expect(requestsWrittenStoryboard("把刚才聊的整理成一份全片分镜稿")).toBe(
     true
   );
+});
+it("recognizes a new full version from the current storyboard without capturing shot revisions", () => {
+  const request = "你从新给我出一个版本，我觉得这个故事性不是特别强。";
+  expect(requestsWholeStoryboardRewrite(request, true)).toBe(true);
+  expect(requestsWholeStoryboardRewrite(request)).toBe(false);
+  expect(requestsWholeStoryboardRewrite("整个剧本全部重来。")).toBe(true);
+  expect(requestsWholeStoryboardRewrite("重新出一个故事性更强的版本", true)).toBe(true);
+  expect(requestsWholeStoryboardRewrite("整部影片分镜重做，书页只留出处，每张图写动作和站位。", true)).toBe(true);
+  expect(requestsWholeStoryboardRewrite("第04镜重新出一个版本", true)).toBe(false);
+  expect(requestsWholeStoryboardRewrite("只改结尾，重新给我一版", true)).toBe(false);
+  expect(requestsWholeStoryboardRewrite("不要把全片重写。", true)).toBe(false);
+  expect(requestsWholeStoryboardRewrite("重新生成一个视频版本", true)).toBe(false);
+  expect(requestsWholeStoryboardRewrite("看看之前的新版本", true)).toBe(false);
 });
 it("opens exactly the named review, with no implicit adoption", () => {
   const a = {

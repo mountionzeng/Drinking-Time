@@ -18,9 +18,56 @@ vi.mock("../db", async importOriginal => {
 });
 
 import { renderViaGate, type RenderContext } from "./renderGate";
+import { storyMemoryImageContext } from "../../shared/storyMemoryDocument";
+import { bookMjFramePrompt } from "./bookPicturePrompt";
 
 
 describe("renderViaGate（出图网关）", () => {
+  it("includes the established medium's exclusions in MJ even with inherited exposure, and respects a shot style override", async () => {
+    const body = {artDirection:{phase:"locked",recipe:{version:1,style:["墨线插画"],material:["纸本"],
+      palette:[],composition:[],light:[],negative:["摄影写实"],system:{name:"墨线插画",confirmedAt:1}}}};
+    const source = "手臂伸到桌前";
+    const frame = {body, source, memory:storyMemoryImageContext(body), compact:true, aspectRatio:"1:1",
+      exposure:{imageId:8,levels:[15,34,66] as [number,number,number],shotNo:5}};
+    const prompt = (instruction?:string) => renderViaGate({prompt:source,storyImage:{...frame,instruction}},
+      async (text, compiled) => bookMjFramePrompt(text,false,false,compiled.artNegatives));
+    const ink = await prompt();
+    expect(ink).toContain("15、34、66");
+    expect(ink).toContain("photography, photorealism");
+    expect(ink.match(/--no/g)).toHaveLength(1);
+    expect(await prompt("本镜画风改成写实摄影")).not.toContain("photorealism");
+    expect(bookMjFramePrompt("still --no watermark",true,false,["摄影写实"])).toBe("still --no watermark, photography, photorealism");
+    expect(bookMjFramePrompt("rope --no text",false,false,[],["pipes"])).toMatch(/--no text, lettering,[^\n]*pipes$/u);
+    expect(bookMjFramePrompt("original",true,false,[],["people"])).toBe("original");
+  });
+  it("keeps the story's palette, medium and default light when moving indoors without the earlier shot's lighting or staging", async () => {
+    const body = {artDirection:{phase:"locked",recipe:{version:1,style:["套色木刻"],material:["印纸纤维"],
+      palette:["靛蓝色与青灰色建筑块面"],composition:["俯拍码头"],light:[],negative:[],system:{name:"套色木刻",confirmedAt:1}}},
+      messages:[{role:"user",content:"全片光线改成柔光。",timestamp:2},
+        {role:"user",content:"第 01 镜光线改成橙红逆光。",timestamp:3}]};
+    const source="病房内，几个病人并肩坐着。";
+    const shot={shotNo:2};
+    const memory=storyMemoryImageContext(body,[],shot);
+    const seen=await renderViaGate({prompt:source,storyImage:{body,memory,shot,source,compact:true,
+      descriptionFirst:true,aspectRatio:"4:3",staging:"码头上的人正在撑伞。"}}, async (prompt,compiled)=>({prompt,ratio:compiled.aspectRatio}));
+    expect(seen.ratio).toBe("4:3");
+    for (const expected of [source,"套色木刻","印纸纤维","靛蓝色与青灰色","柔光"]) expect(seen.prompt).toContain(expected);
+    expect(seen.prompt).not.toMatch(/码头|撑伞|建筑块面|橙红逆光/u);
+  });
+  it("keeps the locked medium and story memory when an explicitly reviewed image supplies the composition", async () => {
+    const body = { artDirection: { phase: "locked", recipe: { version: 1, style: ["木刻插画"], material: ["木纹压印"],
+      palette: [], light: [], composition: ["鸟瞰构图"], negative: [], system: { name: "木刻插画", confirmedAt: 1 } } },
+      messages: [{ role: "user", content: "光线改成淡金窗光。", timestamp: 2 }] };
+    const source = "船工侧身握桨，蓝衣袖垂到水面。";
+    const result = await renderViaGate({ prompt: source, storyImage: { body, memory: storyMemoryImageContext(body),
+      source, aspectRatio: "4:3", compact: true, useShotSource: true, staging: "旧镜头中的远处背影。" } },
+    async (prompt, compiled) => ({ prompt, aspectRatio: compiled.aspectRatio }));
+    expect(result.aspectRatio).toBe("4:3");
+    expect(result.prompt).toContain(source);
+    expect(result.prompt).toContain("木纹压印");
+    expect(result.prompt).toContain("淡金窗光");
+    expect(result.prompt).not.toMatch(/鸟瞰构图|旧镜头中的远处背影|单幅静帧，无字画面/u);
+  });
   it("scopes visual corrections to this story and keeps an authored interface layout", async () => {
     let seen = "";
     dbMocks.getRecentEditPreferences.mockClear();
@@ -398,6 +445,19 @@ describe("renderViaGate（出图网关）", () => {
       "相容辅助效果：仅在运动边缘加入方向性拖擦与局部弥散"
     );
     expect(artLine).not.toContain("全画面失焦");
+  });
+
+  it("keeps the authored lamp and the confirmed exposure without replaying an earlier shot's morning lighting", async () => {
+    const prompt = await renderViaGate({prompt:"墙下只有一盏灯。",storyImage:{
+      body:{}, aspectRatio:"1:1",shot:{shotNo:6},compact:true,source:"墙下只有一盏灯。",
+      exposure:{imageId:55,levels:[15,34,66],shotNo:5}, memory:{tone:"",staging:"",corrections:[],decisions:[
+        {kind:"timeOfDay",label:"清晨",value:"清晨",shotNo:2,sourceText:"这镜时间改为清晨"},
+        {kind:"lighting",label:"暖金色光线",value:"暖金色光线",shotNo:2,sourceText:"这一镜沿用暖金色光线"},
+      ]},
+    }}, async value=>value);
+    expect(prompt).toContain("墙下只有一盏灯");
+    expect(prompt).toContain("15、34、66");
+    expect(prompt).not.toMatch(/清晨|暖金色光线/u);
   });
 
   it("render 的返回值原样透传（保留各生成器自己的返回形）", async () => {

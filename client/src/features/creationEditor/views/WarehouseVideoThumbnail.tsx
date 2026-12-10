@@ -4,9 +4,10 @@ import { useUiLanguage } from "@/features/uiLanguage/UiLanguage";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 
 /** Hover plays a contained source preview; selection freezes the displayed source time. */
-export function WarehouseVideoThumbnail({ url, ready, state, durationSec, aspectRatio, label, onSelect }: {
+export function WarehouseVideoThumbnail({ url, ready, state, errorMessage, durationSec, aspectRatio, label, onSelect, onReferenceVideo }: {
   url: string | null; ready: boolean; state?: "rendering" | "failed" | "unknown";
-  durationSec?: number; aspectRatio?: string; label: string; onSelect: (sourceTimeSec: number) => void;
+  errorMessage?: string | null;
+  durationSec?: number; aspectRatio?: string; label: string; onSelect: (sourceTimeSec: number) => void; onReferenceVideo?: () => void;
 }) {
   const { language } = useUiLanguage();
   const en = language === "en";
@@ -64,16 +65,21 @@ export function WarehouseVideoThumbnail({ url, ready, state, durationSec, aspect
   };
   const dimensions = current?.width && current.height ? `${current.width}×${current.height}` : aspectRatio;
   return <Popover open={open} onOpenChange={setOpen}>
-    <PopoverAnchor asChild><button type="button" disabled={!ready || !url} aria-label={label}
+    <PopoverAnchor asChild><button type="button" disabled={!ready || !url} aria-label={state === "failed" && errorMessage ? `${label} · ${errorMessage}` : label}
       onPointerEnter={event => { if (event.pointerType === "mouse") keepOpen(); }} onPointerLeave={closeSoon}
       onFocus={keepOpen} onBlur={closeSoon}
-      onPointerDown={() => freeze(open && previewVideo ? previewVideo : thumb.current)} onClick={() => select(open && previewVideo ? previewVideo : thumb.current)}
+      onPointerDown={() => freeze(open && previewVideo ? previewVideo : thumb.current)} onClick={() => {
+        if (onReferenceVideo) { setOpen(false); onReferenceVideo(); }
+        else select(open && previewVideo ? previewVideo : thumb.current);
+      }}
       className="relative block h-[84px] w-full shrink-0 overflow-hidden rounded bg-muted/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
       {ready && url ? <video ref={thumb} src={url} muted playsInline preload="metadata" className="h-full w-full object-contain" aria-label={label}
         onLoadedMetadata={event => readMetadata(event.currentTarget)} onError={() => setError(true)} />
         : <span role="status" className="flex h-full flex-col items-center justify-center gap-1 text-[10px] text-muted-foreground">
-          {state === "rendering" ? <Loader2 className="size-5 animate-spin motion-reduce:animate-none" /> : <Video className="size-5" />}
-          {state === "rendering" ? (en ? "Generating" : "生成中 / Generating") : state === "failed" ? (en ? "Failed" : "生成失败 / Failed") : (en ? "Checking" : "状态待确认 / Checking")}
+          {state === "failed" && errorMessage
+            ? <span className="line-clamp-5 whitespace-pre-line break-words px-1.5 leading-tight">{errorMessage}</span>
+            : <>{state === "rendering" ? <Loader2 className="size-5 animate-spin motion-reduce:animate-none" /> : <Video className="size-5" />}
+              {state === "rendering" ? (en ? "Generating" : "生成中 / Generating") : state === "failed" ? (en ? "Failed" : "生成失败 / Failed") : (en ? "Checking" : "状态待确认 / Checking")}</>}
         </span>}
       {ready && <span className="pointer-events-none absolute bottom-0 left-0 right-0 flex justify-between gap-1 bg-black/60 px-1 text-[9px] text-white">
         <span>{dimensions}</span><span>{duration != null && Number.isFinite(duration) ? `${duration.toFixed(1)}s` : ""}</span>

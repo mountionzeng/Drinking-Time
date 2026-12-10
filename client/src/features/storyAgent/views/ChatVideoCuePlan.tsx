@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { formatComputeQuote } from "@shared/computeMoney";
+import { renderContextFromStory } from "@shared/renderContextPack";
 import { cueRanges, retimeCues } from "@shared/videoCueTiming";
 import { needsObjectOrigin } from "@shared/videoObjectOrigin";
 import { VideoObjectOrigin } from "./VideoObjectOrigin";
@@ -51,6 +52,15 @@ export function ChatVideoCuePlan(props: Props) {
   const body = utils.storyAgent.storyGet.getData({id:storyId})?.body;
   const source = body && typeof body === "object" && "shots" in body && Array.isArray(body.shots)
     ? body.shots.find(item => item && (item.stableShotId ?? item.shotIdentity) === stableShotId) : undefined;
+  // 报价里显示渲染依据：和图片/音乐/文字入口共用同一份信息包。
+  const renderBasis = body
+    ? renderContextFromStory({
+        body,
+        stableShotId,
+        shotNo: Number(source?.shotNo ?? shot.shotNo),
+        medium: "video",
+      })
+    : null;
   const sourceMs = typeof source?.durationMs === "number" ? source.durationMs : undefined;
   const originalSeconds = (sourceMs ?? shot.durationMs ?? 0) / 1000;
   const key = JSON.stringify(["video-cues-v1", accountId, storyId, stableShotId, request.id]);
@@ -229,6 +239,12 @@ export function ChatVideoCuePlan(props: Props) {
       <VideoObjectOrigin imageId={cleanFrame.imageId} url={cleanFrame.imageUrl} value={boundOrigin} disabled={disabled} onChange={objectOrigin=>change({...draft,objectOrigin})}/></details>}
     {!disabled && <button type="button" className="mr-2 underline" disabled={props.savedText === cueTranscript(draft, anchors)} onClick={saveDraft}>{props.savedText === cueTranscript(draft, anchors) ? "已存入聊天" : "保存方案到聊天"}</button>}
     {quote && <p role="status">共 {quote.totalSeconds} 秒 · {"imageId" in quote.input ? "Vidu Q2 Pro Fast · 1 条候选" : "Vidu Q2 Turbo"} · 720p 方形 · 合计 {formatComputeQuote(quote.totalCny)}。生成后进仓库，等待你决定是否采用。</p>}
+    {quote && renderBasis && renderBasis.pack.lines.length > 0 && (
+      <div role="note" aria-label="渲染依据" className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+        <p className="font-medium">渲染依据</p>
+        {renderBasis.pack.lines.map(line => <p key={line}>{line}</p>)}
+      </div>
+    )}
     {receipt ? <p role="status">Take #{receipt.id} · {receipt.status === "available" ? "候选已入库" : receipt.status === "failed" ? "生成失败，未重试" : "原任务状态：" + receipt.status}</p>
       : attempted ? <p role="status">正在核对同一笔提交。不会重复购买。</p>
       : <button type="button" disabled={working || Boolean(running) || !requestId || !status.isSuccess || !durations.length} onClick={()=>void act()} className="rounded border px-2 py-1 font-medium disabled:opacity-50">

@@ -94,6 +94,21 @@ describe("图片采用只由显式入口产生（U3）", () => {
     expect(events[0].sourceKey).toBe(`image:${image.id}`);
   });
 
+  it("自动预览仅能更新未确认的画面，用户换图仍可生效", async () => {
+    const [a,b] = [await seedImage(1), await seedImage(2)];
+    const place = (imageId: number, automaticPreview = false) => db.promoteStoryImageToCurrent({
+      userId: USER, storyId: STORY, imageId, automaticPreview,
+      metadata: { source: automaticPreview ? "generate_for_mobile_auto_select" : "manual" },
+    });
+    expect(await place(a.id, true)).not.toBeNull();
+    expect(await place(b.id, true)).not.toBeNull();
+    await place(a.id);
+    expect(await place(b.id, true)).toBeNull();
+    expect((await db.getStoryImages(STORY)).map(i=>i.id)).toEqual([a.id]);
+    await place(b.id);
+    expect((await db.getStoryImages(STORY)).map(i=>i.id)).toEqual([b.id]);
+  });
+
   // 这是 U3 的承重约束。同一个函数既被用户点击调用，也被生成后自动置为当前、
   // 恢复 isCurrent、批量迁移调用。不传上下文就必须一条都不记——否则来信会
   // 引用一个用户其实从没挑过的作品。

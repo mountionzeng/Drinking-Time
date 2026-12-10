@@ -1,9 +1,13 @@
+import { CollaborationVideoTrackRows } from "./CollaborationVideoTrackRows";
+import { VideoShotSoundContext } from "../../bookVideo/shotSoundChat";
+import type { CollaborationVideoTrack } from "@shared/collaborationVideoTrack";
 import { TimelinePositionContext, TimelinePositionView } from "../useTimelinePlaybackClock";
 import { isFrameNavigationKey, isFrameNavigationTarget } from "../frameNavigation";
 import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
 import { GripVertical, Loader2, Magnet } from "lucide-react";
 import {
   Fragment,
+  useContext,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -39,7 +43,7 @@ import {
   DEFAULT_TIMELINE_SCALE,
   frameDeltaToPx,
   frameToPx,
-  msToPx,
+  msToPx, pxToFrame,
   type TimelineViewport,
 } from "@shared/timelineViewport";
 import {
@@ -2450,6 +2454,8 @@ const ACTION_LABELS: Record<StoryboardEditAction, string> = {
   delete: "删除中…",
 };
 
+const PEER_CLIP_MIME = "application/x-drinking-time-friend-cut";
+
 /**
  * 完整故事版矩阵里的一整行：行首是标题和两个按钮，右边一格横跨所有镜头列，
  * 装着按时间等比铺开的剪辑时间条。右键菜单和快捷键都收在这一层。
@@ -2457,6 +2463,9 @@ const ACTION_LABELS: Record<StoryboardEditAction, string> = {
 export function StoryboardEditRow({
   timeline,
   viewport: providedViewport,
+  collaborationTracks = [],
+  collaborationSyncFailed = false,
+  collaborationStoryId,
   shots,
   selectedShotNo,
   onSelectShot,
@@ -2468,6 +2477,9 @@ export function StoryboardEditRow({
 }: {
   timeline: StoryboardBoardTimeline;
   viewport?: TimelineViewport;
+  collaborationTracks?: readonly CollaborationVideoTrack[];
+  collaborationSyncFailed?: boolean;
+  collaborationStoryId?: number | null;
   shots: readonly StoryboardEditShot[];
   selectedShotNo: number | null;
   onSelectShot: (shotNo: number | null) => void;
@@ -2481,7 +2493,10 @@ export function StoryboardEditRow({
   onSelectVisualObject?: (object: VisualObjectRef | null) => void;
 }) {
   const _ui = useDesktopUiText();
+  const prepareSound = useContext(VideoShotSoundContext);
   // 生产看板显式传入和标尺、缩放控件同一个 viewport。回退只服务
+  const peerDrag = useRef<Omit<import("@shared/collaborationVideoTrack").AdoptPeerClip, "layer"> | null>(null);
+  const [copyingPeerClip, setCopyingPeerClip] = useState(false);
   // 独立渲染与旧测试夹具，坐标语义仍是像素。
   const viewport =
     providedViewport ??
@@ -3488,6 +3503,10 @@ export function StoryboardEditRow({
     timeline.subtitle?.cues.find(
       cue => cue.id === timeline.subtitle?.selectedCueId
     ) ?? null;
+  function peerDropTarget(target: EventTarget) {
+    if (!peerDrag.current || !(target instanceof Element)) return null;
+    return target.closest<HTMLElement>(peerDrag.current.clipId.startsWith("asset:audio:") ? "[data-storyboard-audio-layer]" : "[data-storyboard-visual-layer]");
+  }
   const showMediaInspector = Boolean(
     selectedSubtitleCue || timeline.audio?.selectedClipId
   );
@@ -3528,7 +3547,32 @@ export function StoryboardEditRow({
           <button type="button" disabled={batchPending} onClick={() => { setBatchSelection(null); setMultiSelect(false); }}>{_ui("取消多选 / Cancel selection")}</button>
         </>}
       </div>}
-      <div className="contents [&_[data-batch-selected=true]]:outline [&_[data-batch-selected=true]]:outline-[3px] [&_[data-batch-selected=true]]:outline-amber-400 [&_[data-batch-selected=true]]:z-30" onPointerDownCapture={event => captureSelection(event, false)} onClickCapture={event => captureSelection(event, true)} onDragStartCapture={event => { if (multiSelect) { event.preventDefault(); event.stopPropagation(); } }}>
+      <div className="contents" onDragOverCapture={e => {
+        if (!e.dataTransfer.types.includes(PEER_CLIP_MIME) || !peerDropTarget(e.target)) return;
+        e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "copy";
+      }} onDropCapture={e => {
+        const drop = peerDrag.current, element = peerDropTarget(e.target);
+        if (!drop || !element || !e.dataTransfer.types.includes(PEER_CLIP_MIME)) return;
+        e.preventDefault(); e.stopPropagation(); peerDrag.current = null;
+        if (!timeline.onAdoptPeerClip || drop.storyId !== collaborationStoryId || timeline.writePending || !isRenderedStorySessionCurrent()) return;
+        const audioKind = element.dataset.storyboardAudioLayer as import("@shared/timelineAudioModel").AudioTrackKind | undefined;
+        const startFrame = drop.clipId.startsWith("asset:") ? pxToFrame(viewport, e.clientX - element.getBoundingClientRect().left) : undefined;
+        setCopyingPeerClip(true);
+        const notice = toast.loading(_ui("正在采用…"));
+        void timeline.onAdoptPeerClip({ ...drop, startFrame, audioKind: audioKind || undefined, layer: Number(element.dataset.storyboardVisualLayer ?? 0) })
+          .then(() => { if (isRenderedStorySessionCurrent()) toast.success(_ui("已放入自己的剪辑轨")); })
+          .catch(error => { if (isRenderedStorySessionCurrent()) toast.error(error instanceof Error ? error.message : _ui("采用失败，请重试。")); })
+          .finally(() => { toast.dismiss(notice); setCopyingPeerClip(false); });
+      }}>
+      <CollaborationVideoTrackRows key={collaborationStoryId} storyId={collaborationStoryId} tracks={collaborationTracks} syncFailed={collaborationSyncFailed} viewport={viewport} columnSpan={columnSpan}
+        onStartCopy={!collaborationStoryId || !timeline.onAdoptPeerClip || timeline.version == null || timeline.writePending || copyingPeerClip ? undefined : (threadId, clip, transfer) => {
+          if (!clip.revision) return;
+          peerDrag.current = { storyId: collaborationStoryId, threadId, clipId: clip.id, revision: clip.revision, expectedVersion: timeline.version! };
+          transfer.setData(PEER_CLIP_MIME, clip.id);
+          transfer.effectAllowed = "copy";
+        }} onEndCopy={() => { peerDrag.current = null; }} />
+      <div className="contents [&_[data-batch-selected=true]]:outline [&_[data-batch-selected=true]]:outline-[3px] [&_[data-batch-selected=true]]:outline-amber-400 [&_[data-batch-selected=true]]:z-30" onPointerDownCapture={event => captureSelection(event, false)} onClickCapture={event => captureSelection(event, true)} onDragStartCapture={event => { if (multiSelect) { event.preventDefault(); event.stopPropagation(); } }}
+>
       {Array.from(
         { length: Math.max(1, visualLayerState.count - 1) },
         (_, index) => visualLayerState.count - 1 - index
@@ -3616,6 +3660,7 @@ export function StoryboardEditRow({
       {timeline.subtitle ? (timeline.subtitle.tracks ?? [{ id: "subtitle", cues: [...timeline.subtitle.cues] }]).map((track, index) => (
         <Fragment key={track.id}>
           <SubtitleRowHeader
+            readOnly={timeline.subtitle?.readOnly}
             label={track.name}
             trackNumber={index + 1}
             versions={index === 0 ? timeline.subtitle!.versions : undefined}
@@ -3650,7 +3695,8 @@ export function StoryboardEditRow({
           onDelete={timeline.audio.onDelete}
           onRequestAdd={() => undefined}
           addControl={
-            timeline.addMedia ? (
+            prepareSound ? <button type="button" className="rounded border px-1.5 py-1 text-xs"
+              onClick={() => prepareSound("all")}>{_ui("生成全片配乐和配音")}</button> : timeline.addMedia ? (
               <AddTimelineMediaMenu
                 {...timeline.addMedia}
                 triggerLabel={_ui("添加声音")}
@@ -3681,6 +3727,7 @@ export function StoryboardEditRow({
           </div>
         </>
       )}
+      </div>
       {timeline.audio &&
       timeline.formalAudioPresent !== true &&
       timeline.audioClips.length > 0 ? (

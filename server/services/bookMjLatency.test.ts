@@ -36,3 +36,9 @@ it("restores a saved receipt follow without inventing a new job id", () => {
   })]);
   expect(second.activeFollows(now + 10 * 60_000 + 1)).toEqual([]);
 });
+it("routes the next automatic order away from a gateway that reports an upstream timeout",()=>{
+  const first = latency(), now = Date.now();
+  first.accepted("legnext:fast-failure","legnext",now);
+  first.observed("legnext:fast-failure",{status:"error",providerConfirmedFailure:true,errorCode:"upstream_timeout"},now+1000);
+  expect(first.preferred(now+1001)).toBe("302");
+});

@@ -168,3 +168,12 @@ it("names bilingual subtitles only for two identified language tracks", () => {
     h.settings.subtitleTracks = original;
   }
 });
+
+it("keeps the downloadable success receipt and calls out a failed mailbox recording", () => {
+  panel().props.onOpenChange(true);
+  h.jobs.set("48:1217", { status: "ok", ...receipt, mailboxRecorded: false });
+  render(); h.effects.forEach(effect => effect());
+  const warning = "成片可下载，但未记入邮箱。请稍后重试导出。";
+  expect(nodes(render()).some(node => node.props?.role === "alert" && node.props.children === warning)).toBe(true);
+  expect(readExportReceipt(window.sessionStorage, exportReceiptKey(48, 1217), 1217)?.mailboxRecorded).toBe(false);
+});

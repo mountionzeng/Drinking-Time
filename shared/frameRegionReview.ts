@@ -3,7 +3,7 @@ import { chatFrameReferenceSchema, explicitReferenceShotNumber, isFrameReference
 import { isFrameReviewVideoRequest } from "./frameReviewVideo";
 import { isImageObjectRemoval } from "./imageObjectRemoval";
 
-export const regionTargetSchema = z.enum(["forest", "plane", "cloud", "city"]);
+export const regionTargetSchema = z.enum(["forest", "plane", "cloud", "city", "wall", "person", "lamp", "sky", "custom"]);
 export type RegionTarget = z.infer<typeof regionTargetSchema>;
 export const regionAreaSchema = z.enum(["all", "left", "right", "top", "bottom"]);
 const imageUrl = z.string().regex(/^(?:\/api\/images\/|https?:\/\/)/);
@@ -35,6 +35,8 @@ export const regionInheritanceSchema = z.object({
 });
 export const frameRegionTaskSchema = z.object({
   target: regionTargetSchema, imageId: z.number().int().positive(), instruction: z.string(),
+  /** target="custom" 时交给本地开放词汇模型的提示词（用户点名的对象）。 */
+  customPrompt: z.string().trim().min(1).max(64).optional(),
   threshold: z.number().min(.15).max(.7), area: regionAreaSchema,
   sourceSha: z.string(), maskSha: z.string(), maskUrl: imageUrl, protectedUrl: imageUrl,
   objectMaskUrl: imageUrl.optional(), objectMaskSha: z.string().optional(),
@@ -71,19 +73,63 @@ export type RegionInheritance = z.infer<typeof regionInheritanceSchema>;
 export const regionLabels: Record<RegionTarget, { zh: string; en: string }> = {
   forest: { zh: "森林", en: "Forest" }, plane: { zh: "飞机", en: "Airplane" },
   cloud: { zh: "云层", en: "Clouds" }, city: { zh: "城市", en: "City" },
+  wall: { zh: "城墙", en: "City wall" }, person: { zh: "人物", en: "Person" },
+  lamp: { zh: "灯", en: "Lamp" }, sky: { zh: "天空", en: "Sky" },
+  custom: { zh: "自定义对象", en: "Custom object" },
 };
 const words: Record<RegionTarget, RegExp> = {
   forest: /森林|树木|树冠|树叶|树|\b(?:forest|trees?|foliage)\b/i,
   plane: /纸飞机|飞机|\b(?:paper airplane|airplane|plane)\b/i,
   cloud: /云层|云朵|云海|云|\bclouds?\b/i,
   city: /城市|建筑|\b(?:city|buildings?)\b/i,
+  wall: /城墙|城门|城楼|\b(?:city wall|wall|gate|gatehouse)\b/i,
+  person: /人物|人脸|人|士兵|战士|骑手|\b(?:person|people|face|soldier|rider)\b/i,
+  lamp: /路灯|灯笼|灯|\b(?:lamp|lantern|light)\b/i,
+  sky: /天空|天|\b(?:sky|skies)\b/i,
+  // 自定义对象不靠关键词，由 customObjectPrompt 抽取；这里用永不匹配的占位。
+  custom: /(?!)/,
 };
 
 /** Routing vocabulary only. Actual pixels come from the vision model and require review. */
+/** 任务的稳定键：内置目标用 target，自定义对象用提示词（同一帧可同时有多个自定义对象）。 */
+export function regionTaskKey(task: { target: RegionTarget; customPrompt?: string }): string {
+  return task.target === "custom" ? `custom:${(task.customPrompt ?? "").trim().toLowerCase()}` : task.target;
+}
+export function regionTaskLabel(task: { target: RegionTarget; customPrompt?: string }, language: "zh" | "en" = "zh"): string {
+  if (task.target === "custom") return task.customPrompt?.trim() || (language === "en" ? "Custom object" : "自定义对象");
+  return regionLabels[task.target][language === "en" ? "en" : "zh"];
+}
+
 export function regionTargets(text: string): RegionTarget[] {
   const clauses = text.split(/[，。；;\n]/);
   return (Object.keys(words) as RegionTarget[]).filter(target => clauses.some(clause =>
     words[target].test(clause) && !/^\s*(?:保护|保留|protect\b|preserve\b)/i.test(clause) && !/(?:不改|不要动|别动|不动|不变|保持原样|保持不变|保留原|unchanged|leave.*alone|don't change|do not change)/i.test(clause)));
+}
+/**
+ * 任意物体（开放词汇）：用户点名的对象不在内置目标里时，抽成提示词交给本地
+ * 开放词汇模型；定位不到由用户在范围预览里判断，绝不因为"不认识"就拒绝。
+ * 常见中文先查小词典翻成英文（模型对英文更稳），查不到就原样交给模型。
+ */
+const customObjectWords: [RegExp, string][] = [
+  [/(旗子|旗帜|旗)/, "flag"], [/马(?![上路边])/, "horse"], [/(木门|城门洞|大门|门)/, "door"],
+  [/(道路|马路|街道|路)/, "road"], [/山(脉)?/, "mountain"], [/桥/, "bridge"], [/(河|湖|水面|水)/, "water"],
+  [/(船|帆船)/, "boat"], [/(马车|推车|车)/, "cart"], [/(房子|房屋|屋子|屋)/, "house"], [/(烟雾|烟)/, "smoke"],
+  [/火(焰)?/, "fire"], [/(鸟|飞鸟)/, "bird"], [/狗/, "dog"], [/猫/, "cat"], [/(枪|刀|武器)/, "weapon"],
+  [/(人群|队伍)/, "crowd"], [/(石狮子|狮子)/, "stone lion"], [/(塔|宝塔)/, "tower"], [/井/, "well"],
+];
+export function customObjectPrompt(text: string): { phrase: string; prompt: string } | null {
+  if (!text.trim()) return null;
+  if (regionTargets(text).length) return null;
+  if (regionReviewDecision(text) || regionInheritanceDecision(text) || isImageObjectRemoval(text)) return null;
+  for (const [pattern, prompt] of customObjectWords) {
+    const match = text.match(pattern);
+    if (match) return { phrase: match[1] ?? match[0], prompt };
+  }
+  const fallback = text.match(/(?:把|将|给)?\s*([^\s，。；、,;:：]{1,8}?)\s*(?:改|调|调整|去|删|去掉|换|变|加|缩小|放大|变暗|变亮|提亮|压暗)/);
+  if (!fallback) return null;
+  // 代词/方位词不是物体：用户没说清对象时先问清楚，不把"这里"当提示词。
+  if (/^(?:这里|那里|这儿|那儿|这个|那个|这块|那块|这边|那边|它|它们|这些|那些|中间|旁边)$/.test(fallback[1])) return null;
+  return { phrase: fallback[1], prompt: fallback[1] };
 }
 export function regionReviewDecision(text: string) {
   const value = text.trim().replace(/[。！!]+$/, "");
@@ -101,6 +147,27 @@ export function regionInheritanceDecision(text: string) {
 export function isRegionRefinement(text: string) {
   return /范围|扩大|缩小|多选|少选|只选|左边|右边|上半|下半|\b(?:region|scope|smaller|larger|left|right|top|bottom)\b/i.test(text);
 }
+/**
+ * 用户点名了一个画面对象/区域，但不在本地支持的四类里（森林/飞机/云层/城市）。
+ * 这种情况要给出明确指引，而不是当作可识别的范围往下走。
+ */
+export function unsupportedRegionTarget(text: string): boolean {
+  if (!text.trim()) return false;
+  if (isFrameReferenceChat(text)) return false;
+  if (regionTargets(text).length > 0) return false;
+  if (regionReviewDecision(text) || regionInheritanceDecision(text)) return false;
+  if (isImageObjectRemoval(text)) return false;
+  const namesObject =
+    /城墙|城门|人物|人脸|脸|士兵|战士|通讯员|伪军|灯|路灯|灯笼|天空|旗帜|人群|街道|道路|担架|马|\b(?:wall|city wall|person|people|face|soldier|lamp|lantern|sky|flag|crowd|street|road|stretcher)\b/i.test(
+      text
+    );
+  const requestsChange =
+    /改|变|调|换|暗|亮|去掉|删除|移|加|缩小|放大|关掉|亮起|点亮|更\b|\b(?:edit|change|make|remove|delete|move|add|brighter|darker|turn off|turn on|light up)\b/i.test(
+      text
+    );
+  return namesObject && requestsChange;
+}
+
 export function isFrameRegionChat(text: string, review?: FrameRegionReview | null) {
   if (isFrameReferenceChat(text)) return true;
   if (!review) return false;

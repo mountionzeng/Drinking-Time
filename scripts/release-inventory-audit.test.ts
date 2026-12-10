@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -52,6 +52,21 @@ it("does not falsely flag equivalent feature commits or an unchanged ancestor", 
 it("requires a decision for a registered worktree whose directory is missing", () => {
   const { repo, source, tree } = fixture(); rmSync(tree, { recursive: true });
   expect(auditReleaseInventory(repo, source)).toMatchObject({ ok: false, worktrees: [{ missing: true, needsReview: true }] });
+});
+it("audits every checkout of a bare repository without treating the shared Git directory as source", () => {
+  const {repo, source} = fixture();
+  const root = path.dirname(repo), bare = path.join(root,"common.git");
+  git(root,"clone","--bare",repo,bare);
+  const main = path.join(root,"main"), other = path.join(root,"candidate");
+  git(bare,"worktree","add","--detach",main,"HEAD");
+  git(bare,"worktree","add","--detach",other,"HEAD");
+  writeFileSync(path.join(other,"view.ts"),"pending editor change");
+  const report = auditReleaseInventory(main,source);
+  expect(report.ok).toBe(false);
+  expect(report.worktrees.map(tree=>tree.path)).toEqual([realpathSync(other)]);
+  expect(report.worktrees[0]).toMatchObject({needsReview:true,differences:[{path:"view.ts"}]});
+  writeFileSync(path.join(other,"view.ts"),"original");
+  expect(auditReleaseInventory(main,source).ok).toBe(true);
 });
 it("seals complete builds and rejects post-test source, tree or artifact drift", () => {
   const { repo, source, tree } = fixture();

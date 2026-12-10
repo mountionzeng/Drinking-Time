@@ -80,9 +80,15 @@ export function needsFilmSubject(message: string): boolean {
   return bareFilm.test(words);
 }
 
+export function competingWorkFormats(text: string): boolean {
+  return /图文|文字版/u.test(text) && /视频|短片|分镜版/u.test(text) &&
+    /和|或|以及|同时|还是|都要|也(?:想|要|做)|再(?:做|生成|来)|各[做来]|[、／/]|[，,]\s*(?:我想|做|生成|图文|视频)/u.test(text);
+}
+
 /** Match a request for a film, including a story to adapt. A film mentioned as context is not the requested output. */
 export function requestsStoryFilm(message: string): boolean {
   const text = filmRequestText(message);
+  if (competingWorkFormats(text) || /还没决定|还没想好|不确定|[#＃]\s*\d+/u.test(text)) return false;
   if (/^(?:如果|假如|要是|听说|据说)|[?？]|第\s*[\d零一二三四五六七八九十]+\s*镜|这(?:张图|一?帧|个镜头)|首尾帧|图生视频|\b(?:frame|shot|clip|thumbnail|subtitles?)\b/iu.test(text)) return false;
   if (englishRequest.test(text)) return !/\b(?:video|film|movie)\s+(?:tutorial|music|script|poster|captions?|subtitles?|cover|soundtrack)\b/iu.test(text);
   const clauses = text.split(/[，,。！!；;\n]/u);

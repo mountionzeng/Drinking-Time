@@ -2,6 +2,15 @@ import { describe, expect, it } from "vitest";
 
 import { mergeStaleStoryBody, prepareStoryBody } from "./storySync";
 
+it("keeps the confirmed identity when a manuscript editor saves a pre-review roster", () => {
+  const confirmed = {name:"云岫", role:"司灯",oneLiner:"铜扣短衣",confirmedAt:30};
+  const server = {characters:[confirmed], shots:[]};
+  for (const characters of [undefined, [], [{name:"云岫",oneLiner:"旧衣"}]]) {
+    expect(prepareStoryBody({characters},3,server).characters).toContainEqual(confirmed);
+    expect(mergeStaleStoryBody(server,{characters},3).characters).toContainEqual(confirmed);
+  }
+});
+
 it("does not accept forged manuscript/video version history from generic browser saves", () => {
   const bookWorkflow = { schemaVersion: 1, versions: [{ author: { userId: 1 } }] };
   const videoWorkflow = { schemaVersion: 1, versions: [{ id: "saved-video" }] };
@@ -10,6 +19,18 @@ it("does not accept forged manuscript/video version history from generic browser
   expect(prepareStoryBody(incoming, 3, server)).toMatchObject({ bookWorkflow, videoWorkflow });
   expect(mergeStaleStoryBody(server, incoming, 3)).toMatchObject({ bookWorkflow, videoWorkflow });
   expect(prepareStoryBody(incoming, 1, { shots: [] }).bookWorkflow).toBeUndefined();
+});
+
+it("keeps aliases and archived profiles authoritative even when an older tab saves its roster", () => {
+  const canonical = {name:"伪军",role:"",oneLiner:"",confirmedAt:30,aliases:["守军"]};
+  const archived = {name:"旧人物",confirmedAt:10,bookArchived:true};
+  const server = {characters:[canonical,archived], shots:[]};
+  const incoming = {characters:[{name:"守军"},{name:"伪军",aliases:[]},{name:"旧人物",bookArchived:false}],shots:[]};
+  for (const result of [prepareStoryBody(incoming,3,server),mergeStaleStoryBody(server,incoming,3)]) {
+    expect(result.characters).not.toContainEqual(expect.objectContaining({name:"守军"}));
+    expect(result.characters).toContainEqual(expect.objectContaining(canonical));
+    expect(result.characters).toContainEqual(expect.objectContaining(archived));
+  }
 });
 
 it("preserves server text history during a stale browser save without accepting forged history", () => {

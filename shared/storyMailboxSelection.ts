@@ -13,4 +13,6 @@ export type MailboxPart = {
   kind: "text" | "image" | "video" | "audio";
   group: string;
   label: string;
+  /** Selecting this key also grants the listed video's bound manuscript. Older clients use key. */
+  storyboardKey?: string;
 };

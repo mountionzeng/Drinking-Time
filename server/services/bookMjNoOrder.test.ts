@@ -52,6 +52,14 @@ it("does not POST to the other gateway when submission is uncertain", async () =
   expect(result).toMatchObject({ status: "error", submissionUncertain: true });
 });
 
+it("keeps a Legnext-only book order on the selected gateway even after definite overload", async () => {
+  bothGateways();
+  submit.mockResolvedValueOnce({ status: "error", errorCode: "overloaded", submissionNotStarted: true });
+  await submitBookMj("a courier on horseback", options, vi.fn(), "legnext");
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(submit.mock.calls[0][0]).toBe("image.legnext-v7-fast");
+});
+
 it("does not buy a second order once a receipt exists", async () => {
   bothGateways();
   submit.mockImplementationOnce(async (_profile, input) => {

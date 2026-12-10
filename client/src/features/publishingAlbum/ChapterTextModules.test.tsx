@@ -2,6 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChapterTextModules } from './ChapterTextModules';
+vi.mock('@/lib/trpc', () => ({ trpc: { useUtils: () => ({}) } }));
 import { replaceTextModule, textModuleOffset, textModulePosition } from './moduleTextEditing';
 vi.stubGlobal('React', React);
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.stubGlobal('React', React); });

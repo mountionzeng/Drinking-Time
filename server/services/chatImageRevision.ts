@@ -44,11 +44,11 @@ export async function readChatImageRevisions(
     Array.isArray(body.storyboardImageTasks) ? body.storyboardImageTasks : []
   ) as Task[];
   const revisions: ChatImageRevision[] = tasks
-    .filter(t => t.meta?.conversationRevision && t.meta.parentImageId)
+    .filter(t => t.meta?.conversationRevision && !t.meta.detached && t.meta.shotNo && t.meta.parentImageId)
     .map(t => ({
       requestId: t.requestId,
       stableShotId: t.shotIdentity,
-      shotNo: Number(t.meta!.shotNo.replace(/^SH/i, "")),
+      shotNo: Number(t.meta!.shotNo!.replace(/^SH/i, "")),
       sourceImageId: t.meta!.parentImageId!,
       editMode: t.meta!.editMode,
       referenceOnly: t.meta!.referenceOnly,

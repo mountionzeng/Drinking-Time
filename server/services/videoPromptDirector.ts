@@ -11,7 +11,15 @@ import type {
   ShotDirectorAnalysis,
 } from "../../shared/shotDirector";
 import { promptShotCode } from "../../shared/shotIdentity";
-import { withVideoVisualFidelity } from "../../shared/videoMotionPolicy";
+import { VIDEO_VISUAL_FIDELITY_CLAUSE_ZH, withVideoVisualFidelity } from "../../shared/videoMotionPolicy";
+import {
+  buildRenderContextPack,
+  renderContextPackText,
+  type RenderContextPackInput,
+  type RenderNeighborContext,
+  type RenderPosition,
+  type RenderShotContext,
+} from "../../shared/renderContextPack";
 import {
   compileVideoPromptEngineering,
   finalizeVideoPromptEngineering,
@@ -22,6 +30,8 @@ import {
   normalizeVideoMaterialProfile,
   type VideoMaterialProfile,
 } from "./videoMaterialProfile";
+import { SHOT_TRANSITION_PROMPT } from "../../shared/shotTransitionLibrary";
+import { CAMERA_SUBJECT_DIRECTION } from "./storyVisualNarrative";
 
 export type VideoPromptShotContext = {
   shotType?: string;
@@ -29,6 +39,8 @@ export type VideoPromptShotContext = {
   cameraHeight?: string;
   lens?: string;
   intent?: string;
+  emotionPacing?: string;
+  location?: string;
   subject?: string;
   action?: string;
   performance?: string;
@@ -84,6 +96,9 @@ export type DirectVideoPromptInput = {
   currentShot?: VideoPromptShotContext;
   previousShot?: VideoPromptShotContext;
   nextShot?: VideoPromptShotContext;
+  /** 渲染依据：全片位置；本镜/前后镜内容取 currentShot/previousShot/nextShot。 */
+  position?: RenderPosition | null;
+  mediumDirections?: string[];
 };
 
 type CompletionResponse = {
@@ -290,7 +305,21 @@ function fallback(
   model = ENV.videoPrompt302Model
 ): VideoPromptDirectorResult {
   return {
-    prompt: engineering.finalPrompt,
+    prompt: [
+      engineering.finalPrompt,
+      renderContextPackText(
+        buildRenderContextPack({
+          shot: (input.currentShot ?? {}) as RenderShotContext,
+          previousShot: (input.previousShot ?? null) as RenderNeighborContext | null,
+          nextShot: (input.nextShot ?? null) as RenderNeighborContext | null,
+          position: input.position,
+          mediumDirections: input.mediumDirections,
+          medium: "video",
+        })
+      ),
+    ]
+      .filter(Boolean)
+      .join("\n"),
     source: "deterministic-fallback",
     model,
     analysis: null,
@@ -306,20 +335,24 @@ function systemPrompt(): string {
     "先逐项盘点画面里实际存在的人物、物体、背景结构、光线、色彩、材质、纹理和笔触，再理解叙事任务，最后设计可拍、可剪、可由图生视频模型执行的运动。",
     "先判断视觉媒介，再讨论运动。必须把当前首帧归类为 oil-painting、watercolor、gouache、ink-wash、printmaking、pastel、charcoal、pencil-drawing、collage、digital-painting、photographic、mixed-media 或 other，并提取承载面、笔触/制痕、颜料或颗粒行为、边缘特征。不要只写 cinematic、painterly 或 textured 这类空泛风格词。",
     "材质连续性是逐帧硬约束：运动过程中必须保留同一种画布或纸张纹理、笔触方向与尺度、颜料厚度/透明度/颗粒沉积和手绘边缘。油画不得变成摄影、塑料感或平滑 CGI；水彩不得变成油画厚涂、空气刷渐变或数字磨皮；版画不得丢失刻线、套色错位和纸张压痕。",
-    "当前首帧与目标尾帧是视觉事实。除非镜头文字明确要求具体变化，否则人物身份、脸、发型、身体、服装，物体数量与位置、空间几何、构图、光线、色彩、材质、表面纹理和笔触都必须保持，不得新增、删除、复制、替换、融化或凭空显露内容。",
-    "若提供人物身份基准图，它是脸、发型和服饰的唯一事实来源；只能把这些身份特征落实到当前镜头，不得照搬基准图的姿势、构图或背景。",
+    VIDEO_VISUAL_FIDELITY_CLAUSE_ZH,
+    "人物身份基准只用于核对源帧已经出现的人物。参考图独有的服饰、配件和背景不进入影片。人物姿态按本镜已确认的动作变化。",
     "当前镜头有目标尾帧时，分析从首帧到尾帧真正发生了什么；不要把两帧之间没有证据的变化编出来。",
-    "若提供当前镜头中间参考帧，它只负责约束中段应保持的人物、物体、构图、材质和动作意图；首帧与尾帧仍是必须抵达的时间边界，不得把中间参考帧误写成新的开场或结尾。",
+    "当前镜头中间参考帧仅供导演判断中段已有元素的动作、构图和材质。实际生成沿用首帧和已指定的尾帧，中间参考独有的元素不进入成片。",
     "editorDraft 中标为“用户当前”或“当前”的动作、表演、环境变化、相机运动、主体运动路径、起始画面、结束状态和衔接是用户确认的硬约束；它们高于“既有视频方案”。若两者冲突，以用户当前要求为准。finalPrompt 必须保留这些要求，不得省略、反转或替换为通用运镜。",
     "promptEngineering 是系统在调用你之前已经生成的镜头工程。它规定叙事节拍、用户硬约束、进入关系、三拍因果动作、摄影机路径和退出关系；你只能结合参考帧把它具体化，不能绕过、弱化或改写用户硬约束。",
-    "动作因果顺序必须是：眼神或注意力触发，呼吸与身体重心启动，肢体接触或发力，之后道具或环境才回应；摄影机由人物或道具动作驱动，并在为下一镜准备好的出口状态收稳。",
+    "有明确动作时，按实际需要交代注意力触发、身体启动、接触或发力、环境回应。按要求保持或移动摄影机。静止和原地停留同样是节拍，允许主体、环境与机位全程保持。",
+    CAMERA_SUBJECT_DIRECTION,
+    "从实际首帧的主体关系开始，有指定尾帧时按尾帧收束。写清相机在跟谁、因哪一个动作或视线开始动、相对主体的方向和距离怎样变化、何时停住。若当前构图已能交代关系，可让人物在固定机位内完成动作。换机位后才可见的人物或空间先在对应源帧落实。",
     "只设计画面中已有主体可以自然完成的动作、环境运动和相机运动，动作必须遵守重力、关节和空间连续性。",
     "必须选择合适的摄影机承载方式：锁定三脚架、云台摇移、短滑轨/车、稳定器跟拍、肩扛或受控手持。手持不是默认装饰；只有叙事需要身体临场感时才使用，并说明晃动幅度、频率、水平线漂移和何时收稳。",
     "把时长拆成起势、中段、收束三个运动节拍，说明人物先做什么、摄影机何时响应、两者是否同向或反向、在什么画面状态停住以便接下一镜。避免全程匀速放大、缩小、漂移或无目的环绕。",
     "若提供前一镜尾帧和后一镜首帧，必须比较主体位置、朝向、视线、运动方向、景别、轴线、空间、明暗、色温、饱和度和材质。",
-    "明确指出跳切、轴线错误、空间断裂或动作无法接续的风险，并选择动作匹配、视线匹配、形状匹配、声音桥、遮挡切或硬切。",
+    "明确指出跳切、轴线错误、空间断裂或动作无法接续的风险。",
+    SHOT_TRANSITION_PROMPT,
+    "按作品情绪走势及作者已定的切换意图区分画内动作与剪辑点。固定机位或原地停留可以承担节拍。明确在相邻两条视频之间发生的切换留在 transitionStrategy，finalPrompt 只写当前一条视频该达到的动作和末端状态，不把另一镜的场景融进当前画面。",
     "不要把台词、字幕、文字、UI、水印或抽象概念画进画面。",
-    "不要编造首帧里看不到的人物、物件或事件。画面与剧本冲突时，以首帧可见事实为准。",
+    "剧本只用来说明如何让已有元素变化。内容冲突时以当前片段的实际源帧为准。",
     "cameraRig、motionTimeline、cameraSubjectCoordination、preservationConstraints 用中文，具体且可执行。",
     "先逐张读取实际提供的画面，核对哪些轮廓属于主体或界面，哪些接缝来自贴片。描述本镜变化如何沿用邻近材质、光向、边缘锐度与接触阴影，保护主体识别度。",
     "finalPrompt 必须是英文，70-140 个词，依次写人物与环境动作节拍、摄影机承载与路径、人物和摄影机配合、结束状态；不要只写 push-in、zoom 或 pan 这种空模板。",
@@ -332,6 +365,14 @@ function userContext(
   input: DirectVideoPromptInput,
   engineering: VideoPromptEngineering
 ): string {
+  const renderContext = buildRenderContextPack({
+    shot: (input.currentShot ?? {}) as RenderShotContext,
+    previousShot: (input.previousShot ?? null) as RenderNeighborContext | null,
+    nextShot: (input.nextShot ?? null) as RenderNeighborContext | null,
+    position: input.position,
+    mediumDirections: input.mediumDirections,
+    medium: "video",
+  } satisfies RenderContextPackInput);
   return JSON.stringify({
     storyTitle: input.storyTitle ?? "",
     shotNo: promptShotCode(input),
@@ -341,6 +382,8 @@ function userContext(
     nextShot: input.nextShot ?? {},
     editorDraft: input.draftPrompt.slice(0, 1200),
     promptEngineering: engineering,
+    // 最终请求文本里必须能看到这一块，缺项就是没接通。
+    renderContext: renderContextPackText(renderContext),
   });
 }
 
@@ -402,7 +445,7 @@ export async function directVideoPrompt(
     }
     if (input.middleImageInput) {
       visualContent.push(
-        { type: "text", text: "当前镜头中间参考帧（约束中段，不是首尾帧）：" },
+        { type: "text", text: "当前镜头中间参考帧（仅供判断已有元素的动作，不提供画面元素）：" },
         {
           type: "image_url",
           image_url: { url: input.middleImageInput, detail: "high" },
@@ -413,7 +456,7 @@ export async function directVideoPrompt(
       visualContent.push(
         {
           type: "text",
-          text: "人物身份基准图（只锁定脸、发型和服饰，不替换当前镜头构图）：",
+          text: "人物身份基准图（只核对源帧已出现的人物身份，不补人物、服饰或配件）：",
         },
         {
           type: "image_url",

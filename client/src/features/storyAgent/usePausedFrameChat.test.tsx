@@ -18,6 +18,7 @@ const m = vi.hoisted(() => ({
     storyScopeEpoch: 1,
     storyLoadEpoch: 1,
     activeSelection: null as SelectionContext | null,
+    pausedFrameUnavailable: null as string | null,
     pausedPreviewFrame: {
       storyId: 7,
       timelineVersion: 16,
@@ -84,13 +85,14 @@ const frame = {
   sourceTimeSec: 3,
   shotTimeSec: 3,
 };
-function setup(selectedImageId?: number, reviewFrame?: Parameters<typeof usePausedFrameChat>[0]["reviewFrame"]) {
+function setup(selectedImageId?: number, reviewFrame?: Parameters<typeof usePausedFrameChat>[0]["reviewFrame"], book = false, text = "这一帧颜色更细腻") {
   let api!: ReturnType<typeof usePausedFrameChat>;
   function Host() {
     api = usePausedFrameChat({
       storyId: 7,
-      enabled: true,
-      text: "这一帧颜色更细腻",
+      enabled: !book,
+      allowWarehouseFrame: book,
+      text,
       selectedImageId,
       proposeFrame: m.propose,
       reviewFrame,
@@ -102,6 +104,51 @@ function setup(selectedImageId?: number, reviewFrame?: Parameters<typeof usePaus
   m.effects.splice(0).forEach(effect => effect());
   return api;
 }
+function panelHtml(api: ReturnType<typeof usePausedFrameChat>) {
+  return renderToStaticMarkup(<>{api.livePanel as any}</>);
+}
+
+it("只暂停、不打字时，聊天框上方就出现当前帧图标", () => {
+  const api = setup(undefined, undefined, false, "");
+  expect(panelHtml(api)).toContain("Reference this frame");
+});
+
+it("投影映射不到当前剪辑时，明确说无法对应，而不是静默不显示", () => {
+  const saved = m.state.pausedPreviewFrame;
+  m.state.pausedPreviewFrame = null as never;
+  m.state.pausedFrameUnavailable = "这一帧无法对应到当前剪辑";
+  try {
+    const api = setup(undefined, undefined, false, "");
+    const html = renderToStaticMarkup(<>{api.livePanel as any}</>);
+    // 测试环境语言是 en，文案走英文分支
+    expect(html).toContain("This frame cannot be mapped to the current cut");
+  } finally {
+    m.state.pausedPreviewFrame = saved;
+  }
+});
+
+it("有选中图片时，当前帧图标仍然显示", () => {
+  const api = setup(100, undefined, false, "");
+  expect(panelHtml(api)).toContain("Reference this frame");
+});
+
+it("点击图标后，不含“这一帧”的指令也带上播放头帧", async () => {
+  const api = setup(undefined, undefined, false, "");
+  m.state.pausedPreviewFrame.timelineFrame = 570;
+  expect(api.pinLive()).toBe(true);
+  await api.handle("把左边城墙改暗一点");
+  expect(m.capture).toHaveBeenCalledOnce();
+  expect(m.capture.mock.calls[0][0].pausedFrame.timelineFrame).toBe(570);
+});
+
+it("明确写第 3 镜时仍按显式目标，不用播放头", async () => {
+  const api = setup(undefined, undefined, false, "");
+  m.state.pausedPreviewFrame.timelineFrame = 570;
+  api.pinLive();
+  expect(await api.handle("把第 3 镜的城墙改暗一点")).toBe(false);
+  expect(m.propose).not.toHaveBeenCalled();
+});
+
 it("names the live playhead time instead of an ambiguous this-frame placeholder", () => {
   const api = setup();
   expect(api.placeholder).toContain("3.00s");
@@ -116,6 +163,7 @@ beforeEach(() => {
   m.state.storyScopeEpoch = 1;
   m.state.storyLoadEpoch = 1;
   m.state.pausedPreviewFrame.timelineFrame = 90;
+  m.state.pausedFrameUnavailable = null;
   m.state.activeSelection = {
     sourceType: "shot", sourceId: "s3", stableShotId: "s3", storyId: 7,
     shotNo: 3, selectedText: "Forest", fullText: "Forest",
@@ -129,7 +177,7 @@ beforeEach(() => {
   });
   m.capture.mockResolvedValue({ frames: [frame], failures: [] });
   m.inspect.mockResolvedValue({ targetSize: { width: 1280, height: 720 }, referenceSize: { width: 1024, height: 1024 }, positionConsistent: false });
-  m.paletteQuote.mockResolvedValue({dimensions:{width:960,height:960},fingerprint:"a".repeat(64),estimatedCny:0.25,model:"AI region analysis + local color correction",readingProvider:"openai-next",readingProviderLabel:"OpenAI Next",readingModel:"gemini-2.5-flash"});
+  m.paletteQuote.mockResolvedValue({dimensions:{width:960,height:960},fingerprint:"a".repeat(64),estimatedCny:0.25,model:"AI region analysis + local color correction",readingProvider:"openai-next",readingProviderLabel:"OpenAI Next",readingModel:"gemini-2.5-flash",renderContext:["台词与旁白：守军一直拒降。","声音与配乐方向：风声压低"]});
   m.paletteRender.mockResolvedValue({status:"ok",imageId:101,candidates:[{imageId:101,imageUrl:"/new.png"}]});
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -209,6 +257,9 @@ it("uses the pinned frame as target and the clicked image only as a color refere
   expect(m.messages[0].frameReferences[0].imageId).toBe(100);
   expect(m.messages.at(-1).content).toContain("960×960");
   expect(m.messages.at(-1).content).toContain("OpenAI Next / gemini-2.5-flash");
+  // 测试环境语言是 en，前缀走英文分支，信息包内容仍是素材原文
+  expect(m.messages.at(-1).content).toContain("Render basis: 台词与旁白：守军一直拒降。");
+  expect(m.messages.at(-1).content).toContain("声音与配乐方向：风声压低");
   expect(m.paletteRender).not.toHaveBeenCalled();
   await api.handle("确认");
   await vi.waitFor(()=>expect(m.paletteRender).toHaveBeenCalledOnce());
@@ -377,8 +428,8 @@ it("replaces a concurrently recovered review instead of duplicating its question
 });
 
 
-it("reuses a warehouse source frame instead of capturing the live timeline", async () => {
-  const api = setup();
+it.each([false,true])("reuses a warehouse source frame instead of capturing the live timeline (book = %s)", async book => {
+  const api = setup(undefined, undefined, book);
   const sourceFrame = { ...frame, takeId: 11, origin: "warehouse-video" as const, timelineFrame: undefined, timelineVersion: undefined, sourceTimeSec: 2.375, shotTimeSec: 2.375 };
   window.dispatchEvent(new CustomEvent(PAUSED_FRAME_SHORTCUT_EVENT, {detail:{kind:"warehouse",source:{storyId:7,takeId:11,sourceTimeSec:2.375},extraction:Promise.resolve(sourceFrame)}}));
   m.state.pausedPreviewFrame.timelineFrame = 900;

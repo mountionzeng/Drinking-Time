@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import { IMAGE_RECEIPT_CANDIDATES_PENDING, IMAGE_RECEIPT_LOOKUP_UNAVAILABLE } from "../../shared/imageOrderAdmission";
 const m = vi.hoisted(() => ({ resume: vi.fn(), gpt: vi.fn(), chapter: null as any }));
 vi.mock("./imageGen", async original => ({ ...await original<typeof import("./imageGen")>(), resume302MidjourneyTask: m.resume, resume302GptImageTask: m.gpt }));
 vi.mock("../repositories/chapters", async original => ({ ...await original<typeof import("../repositories/chapters")>(), getChapter: async (id: number, userId: number) => id === 11 && userId === 122 ? m.chapter : null }));
@@ -24,6 +25,38 @@ async function pending() {
     return { status: "error", error: "仍在生成", providerTaskId: "mj-turbo:paid-task" };
   });
 }
+it("keeps early candidates selectable, then finishes the same receipt after a restart past ten minutes", async () => {
+  vi.useFakeTimers();
+  const receipt="legnext:12345678-1234-1234-1234-123456789abc";
+  const candidates=[0,1,2,3].map(i=>({candidateIndex:i,imageUrl:"/api/images/book-"+i+".png"}));
+  const resume=vi.spyOn(await import("./legnextImage"),"resumeLegnextImage");
+  try {
+    await runModuleImageTask(scope,async hooks=>{
+      await hooks.onProviderTaskAccepted(receipt);
+      return {status:"error",providerTaskId:receipt};
+    });
+    resume.mockResolvedValue({status:"error",partialCandidates:[candidates[1],candidates[3]]});
+    await recoverModuleImageTask(scope);
+    await recoverModuleImageTask(scope);
+    const partial=await readModuleImageTask(scope);
+    expect(partial).toMatchObject({status:"accepted",candidates:[{candidateIndex:1},{candidateIndex:3}]});
+    expect(await getStoryGeneratedImages(scope.storyId,122)).toHaveLength(2);
+    const next=vi.fn();
+    await runModuleImageTask({...scope,requestId:randomUUID()},next);
+    expect(next).not.toHaveBeenCalled();
+    vi.clearAllTimers();
+    vi.setSystemTime(Date.now()+45*60_000);
+    resume.mockResolvedValue({status:"ok",candidates});
+    await resumePersistedBookImageFollows();
+    await vi.advanceTimersByTimeAsync(6500);
+    const done=await readModuleImageTask(scope);
+    expect(done?.status).toBe("succeeded");
+    expect(done?.candidates.map(c=>c.candidateIndex)).toEqual([0,1,2,3]);
+    expect(done?.candidates[1]).toEqual(partial?.candidates[0]);
+    expect(done?.candidates[3]).toEqual(partial?.candidates[1]);
+    expect(await getStoryGeneratedImages(scope.storyId,122)).toHaveLength(4);
+  } finally {vi.clearAllTimers();vi.useRealTimers();}
+});
 it("persists the receipt before polling and refuses a new request after reopening", async () => {
   await pending();
   expect(await readModuleImageTask(scope)).toMatchObject({ status: "accepted", providerTaskId: "mj-turbo:paid-task" });
@@ -131,8 +164,26 @@ it("collects the four 302 candidates in the legacy store after closing the book"
 
 it("retains accepted receipts after a failed recovery, even if the provider omits the receipt", async () => {
   await pending(); m.resume.mockResolvedValue({ status: "error", message: "HTTP 503" });
-  expect(await recoverModuleImageTask(scope)).toMatchObject({ status: "error", providerTaskId: "mj-turbo:paid-task" });
+  expect(await recoverModuleImageTask(scope)).toMatchObject({ status: "error", pending: true, providerTaskId: "mj-turbo:paid-task" });
   expect(await readModuleImageTask(scope)).toMatchObject({ status: "accepted", providerTaskId: "mj-turbo:paid-task" });
+});
+it("persists lookup and download states across reopening, then saves the same order only once", async () => {
+  await pending();
+  const receipt = "mj-turbo:paid-task";
+  m.resume.mockResolvedValueOnce({ status: "error", message: IMAGE_RECEIPT_LOOKUP_UNAVAILABLE })
+    .mockResolvedValueOnce({ status: "error", message: IMAGE_RECEIPT_CANDIDATES_PENDING })
+    .mockResolvedValueOnce({ status: "ok", imageUrl: "/api/images/late-302.png" });
+  for (const message of [IMAGE_RECEIPT_LOOKUP_UNAVAILABLE, IMAGE_RECEIPT_CANDIDATES_PENDING]) {
+    expect(await recoverModuleImageTask(scope)).toMatchObject({ pending: true, error: message });
+    expect(await readModuleImageTask(scope)).toMatchObject({ status: "accepted", providerTaskId: receipt, error: message });
+    const generate = vi.fn();
+    await runModuleImageTask({ ...scope, requestId: randomUUID() }, generate);
+    expect(generate).not.toHaveBeenCalled();
+  }
+  expect(await recoverModuleImageTask(scope)).toMatchObject({ status: "ok" });
+  expect(await recoverModuleImageTask(scope)).toMatchObject({ status: "ok" });
+  expect(m.resume.mock.calls.map(([id]) => id)).toEqual([receipt, receipt, receipt]);
+  expect(await getStoryGeneratedImages(scope.storyId, 122)).toHaveLength(1);
 });
 it("rejects foreign owners and other modules without querying the provider", async () => {
   await pending();

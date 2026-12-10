@@ -750,7 +750,7 @@ describe("generateNextImage（确定性单图出图，U1）", () => {
     });
 
     expect(result.status).toBe("ok");
-    expect(mocks.materializeImageInput).toHaveBeenCalledWith("/api/images/12.png");
+    expect(mocks.materializeImageInput).toHaveBeenCalledWith("/api/images/12.png", 9);
     expect(mocks.directImagePrompt).toHaveBeenCalledOnce();
     expect(mocks.directImagePrompt).toHaveBeenCalledWith(
       expect.objectContaining({

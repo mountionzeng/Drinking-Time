@@ -18,6 +18,7 @@ import {
 } from "../../shared/shotIdentity";
 import { VISUAL_ASSET_IMAGE_SHOT_NO } from "../../shared/visualAssets";
 import { localImageDir } from "./imageGen";
+import { imageChoiceSignals, manualImageChoice } from "../repositories/imageChoices";
 import {
   getImageSignalsForImages,
   getProjectById,
@@ -41,42 +42,6 @@ type AssetProjectionInput = {
    */
   publishingCoverAssetId?: number | null;
 };
-
-type SignalDecision = {
-  action: ImageSignal["action"];
-  createdAt: Date;
-  id: number;
-};
-
-function latestSignalByImage(
-  signals: ImageSignal[]
-): Map<number, SignalDecision> {
-  const latest = new Map<number, SignalDecision>();
-  for (const signal of signals) {
-    if (signal.imageId == null) continue;
-    const previous = latest.get(signal.imageId);
-    if (
-      !previous ||
-      signal.createdAt.getTime() > previous.createdAt.getTime() ||
-      (signal.createdAt.getTime() === previous.createdAt.getTime() &&
-        signal.id > previous.id)
-    ) {
-      latest.set(signal.imageId, {
-        action: signal.action,
-        createdAt: signal.createdAt,
-        id: signal.id,
-      });
-    }
-  }
-  return latest;
-}
-
-function compareSelectedAssets(left: ImageAsset, right: ImageAsset): number {
-  const leftTime = left.selectedAt ? Date.parse(left.selectedAt) : 0;
-  const rightTime = right.selectedAt ? Date.parse(right.selectedAt) : 0;
-  if (leftTime !== rightTime) return rightTime - leftTime;
-  return right.id - left.id;
-}
 
 function compareCreatedAssets(left: ImageAsset, right: ImageAsset): number {
   const timeDiff = Date.parse(right.createdAt) - Date.parse(left.createdAt);
@@ -127,7 +92,7 @@ export function projectImageAssets({
       .map(shotNo => canonicalizeShotNo(shotNo))
       .filter((shotNo): shotNo is string => Boolean(shotNo))
   );
-  const latestSignals = latestSignalByImage(signals);
+  const latestSignals = imageChoiceSignals(signals);
   const validIdentities = new Set(
     validShotIdentities
       .flatMap(identity => shotIdentityMatchKeys(identity))
@@ -174,7 +139,7 @@ export function projectImageAssets({
             ? "shot"
             : "unassigned";
     const status =
-      signal?.action === "swipe_right"
+      signal && manualImageChoice(signal)
         ? "selected"
         : signal?.action === "swipe_left"
           ? "rejected"
@@ -203,11 +168,8 @@ export function projectImageAssets({
       assignment,
       availability: availabilityByImageId.get(image.id) ?? "unknown",
       isPrimary: false,
-      selectionSource: signal?.action === "swipe_right" ? "explicit" : "none",
-      selectedAt:
-        signal?.action === "swipe_right"
-          ? signal.createdAt.toISOString()
-          : null,
+      selectionSource: status === "selected" ? "explicit" : "none",
+      selectedAt: status === "selected" && signal ? signal.createdAt.toISOString() : null,
     };
   });
 
@@ -226,28 +188,31 @@ export function projectImageAssets({
     // 优先级 1：用户显式 swipe_right 选中的图片
     const explicitlySelected = group
       .filter(asset => asset.status === "selected")
-      .sort(compareSelectedAssets);
+      .sort((a, b) => {
+        const left = latestSignals.get(a.id)!;
+        const right = latestSignals.get(b.id)!;
+        return right.createdAt.getTime() - left.createdAt.getTime() || right.id - left.id;
+      });
     const primary = explicitlySelected[0];
     if (primary) {
       primary.isPrimary = true;
       continue;
     }
 
-    // New generated images emit a pending signal and must not become legacy
-    // primaries before the user explicitly selects one.
-    const hasAnySignal = group.some(asset => latestSignals.has(asset.id));
-    if (hasAnySignal) continue;
-
-    // Legacy rows predate explicit selection signals. Keep one compatibility
-    // primary so old stories do not become empty.
+    // A legacy current row can coexist with newer pending candidates.
     const legacyPrimary = group
-      .filter(asset => asset.isCurrent && asset.status !== "rejected")
+      .filter(asset => asset.isCurrent && !latestSignals.has(asset.id))
       .sort(compareCreatedAssets)[0];
     if (legacyPrimary) {
       legacyPrimary.isPrimary = true;
       legacyPrimary.selectionSource = "legacy";
       continue;
     }
+
+    const autoPreview = group.find(asset =>
+      asset.isCurrent && latestSignals.get(asset.id)?.action === "swipe_right");
+    if (autoPreview) autoPreview.isPrimary = true;
+    if (group.some(asset => latestSignals.has(asset.id))) continue;
 
     // Some old rows lost their current flag when a newer version was deleted.
     // With no signals at all, the newest surviving row is the least surprising

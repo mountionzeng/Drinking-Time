@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -25,4 +25,19 @@ it("rejects paths outside chapter storage and oversized bytes", async () => {
   await expect(putChapterMedia("../../secret", Buffer.from("x"))).rejects.toThrow();
   expect(await readChapterMedia("../../secret")).toBeNull();
   await expect(putChapterMedia(key, Buffer.alloc(2 * 1024 * 1024 + 1))).rejects.toThrow("limit");
+});
+it("keeps a local book's media beside its configured data file when launched from another checkout", async () => {
+  vi.stubEnv("CHAPTER_MEDIA_DIR", "");
+  vi.stubEnv("NODE_ENV", "development");
+  vi.stubEnv("LOCAL_PERSIST_PATH", path.join(dir, "local-persist.json"));
+  const bytes = Buffer.from("reference image");
+  const localKey = `chapters/48/${"c".repeat(64)}.jpg`;
+  const original = path.join(dir, "chapter-media", localKey);
+  await mkdir(path.dirname(original), { recursive: true });
+  await writeFile(original, bytes);
+  expect(await readChapterMedia(localKey)).toEqual(bytes);
+  await putChapterMedia(key, bytes);
+  expect(await readFile(path.join(dir,"chapter-media",key))).toEqual(bytes);
+  vi.stubEnv("CHAPTER_MEDIA_DIR", path.join(dir, "independent"));
+  expect(await readChapterMedia(localKey)).toBeNull();
 });

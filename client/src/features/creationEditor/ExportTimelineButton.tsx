@@ -93,6 +93,7 @@ export function ExportButton({ storyId, pendingStoryRequestId }: { storyId: numb
   const receipt = key ? receipts[key] : undefined;
   const showingWarnings = panelOpen && panel.view === "warnings";
   const warnings = getExportWarnings(receipt);
+  const mailboxWarning = t("成片可下载，但未记入邮箱。请稍后重试导出。");
   const ratio = draft.ratio ?? settings?.aspectRatio ?? "9:16";
   const dimensions = VIDEO_TARGET_DIMENSIONS[ratio];
   const scale = draft.resolution / 1080;
@@ -109,7 +110,7 @@ export function ExportButton({ storyId, pendingStoryRequestId }: { storyId: numb
     if (!key || exportStoryId == null || job?.status !== "ok") return;
     const saved: ExportReceipt = {
       storyId: exportStoryId, videoUrl: job.videoUrl, durationSec: job.durationSec,
-      mediaDiagnostics: job.mediaDiagnostics,
+      mediaDiagnostics: job.mediaDiagnostics, mailboxRecorded: job.mailboxRecorded,
     };
     saveExportReceipt(storage(), key, saved);
     setReceipts(current => ({ ...current, [key]: saved }));
@@ -174,6 +175,7 @@ export function ExportButton({ storyId, pendingStoryRequestId }: { storyId: numb
           {job?.status === "ok" ? <div className="rounded-lg border border-border bg-muted/40 p-4">
             <p className="flex items-center gap-2 text-sm font-medium"><Check aria-hidden="true" className="size-4 text-[var(--nayin-accent)]" />{t("成片已生成")}</p>
             <div className="mt-2 flex gap-4 pl-6 text-sm"><ReceiptLinks receipt={{ storyId: input.storyId, ...job }} /></div>
+            {job.mailboxRecorded === false && <p role="alert" className="mt-2 text-sm text-amber-800 dark:text-amber-200">{mailboxWarning}</p>}
             {getExportWarnings(job).length > 0 && <details className="mt-2 text-sm text-muted-foreground">
               <summary className="cursor-pointer">{t("导出提醒")}</summary>
               <ul className="mt-2 grid gap-2">
@@ -251,6 +253,7 @@ export function ExportButton({ storyId, pendingStoryRequestId }: { storyId: numb
     {receipt && <div className="flex flex-wrap items-center justify-end gap-x-2 whitespace-nowrap text-right text-xs" role="status">
       <span className="text-muted-foreground">{t("上次导出")} · {receipt.durationSec}s</span>
       <ReceiptLinks receipt={receipt} />
+      {key && receipt?.mailboxRecorded === false && <p role="alert" className="max-w-64 text-right text-xs text-amber-800 dark:text-amber-200">{mailboxWarning}</p>}
       {key && warnings.length > 0 && <button type="button" title={t("导出提醒")} aria-label={t("导出提醒")}
         className="inline-flex size-4 items-center justify-center rounded text-amber-700 focus-visible:outline-2 dark:text-amber-300"
         onClick={() => setPanel({ key, view: "warnings" })}>

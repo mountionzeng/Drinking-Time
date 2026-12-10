@@ -26,7 +26,8 @@ import {
 } from "./render/adapters/midjourney302";
 import { buildFluxSchnellDraftRequest } from "./render/adapters/fluxSchnellDraft";
 import { STORYBOARD_MASKED_EDIT_PROFILE, LOCAL_IMAGE_PATCH_PROFILE } from "@shared/imageRenderCost";
-import { hasMjReceiptField, providerErrorFromBody, shortProviderReason, type ProviderErrorDetail } from "./providerError";
+import { IMAGE_RECEIPT_CANDIDATES_PENDING, IMAGE_RECEIPT_DOWNLOAD_PENDING, IMAGE_RECEIPT_LOOKUP_UNAVAILABLE } from "@shared/imageOrderAdmission";
+import { hasMjReceiptField, providerErrorFromBody, sanitizeProviderText, shortProviderReason, type ProviderErrorDetail } from "./providerError";
 export { providerErrorFromBody, sanitizeProviderText, shortProviderReason, type ProviderErrorDetail } from "./providerError";
 import { compositeMaskedEditPixels } from "./imageMaskComposite";
 import { prepareLocalImagePatch, compositeLocalImagePatch, localImagePatchPrompt } from "./localImagePatch";
@@ -56,6 +57,7 @@ export type { ImageProvider };
 export interface ImageGenCandidate {
   imageUrl: string;
   imageKey?: string;
+  candidateIndex?: number;
 }
 
 export interface ImageGenResult {
@@ -64,6 +66,8 @@ export interface ImageGenResult {
   imageKey?: string;
   /** Ordered provider candidates when one task returns multiple images. */
   candidates?: ImageGenCandidate[];
+  /** Downloaded candidates from a paid book batch whose remaining slots are still being retrieved. */
+  partialCandidates?: ImageGenCandidate[];
   message?: string;
   /**
    * The provider connection ended before a paid-task receipt was received.
@@ -81,7 +85,7 @@ export interface ImageGenResult {
    * Stable failure code for UI mapping (do not match on message text):
    * - overloaded: upstream said "model is overloaded" and did not accept the task
    * - cooling_down: rejected locally because this provider is cooling down
-   * - timeout_pending: task accepted, still running upstream when we stopped waiting
+   * - timeout_pending: task accepted, status or candidates can still be recovered
    * - uncertain: request may have been accepted; never auto-resubmit
    */
   errorCode?: ImageGenErrorCode;
@@ -96,6 +100,8 @@ export interface ImageGenResult {
 }
 
 export type ImageGenErrorCode =
+  | "reference_unavailable"
+  | "upstream_timeout"
   | "overloaded"
   | "cooling_down"
   | "timeout_pending"
@@ -360,9 +366,12 @@ function build302VisionHeaders(apiKey: string): Record<string, string> {
   };
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+function withTimeout<T>(promise: Promise<T>, ms: number, controller?: AbortController): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("timeout")), ms);
+    const timer = setTimeout(() => {
+      reject(new Error("timeout"));
+      controller?.abort();
+    }, ms);
     promise.then(
       value => {
         clearTimeout(timer);
@@ -374,6 +383,21 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
       }
     );
   });
+}
+
+function readImageGet<T>(
+  fetcher: Fetcher,
+  url: string,
+  timeoutMs: number,
+  read: (response: FetchResponseLike) => Promise<T>,
+  headers?: Record<string, string>,
+) {
+  const controller = new AbortController();
+  return withTimeout(
+    fetcher(url, { method: "GET", headers, signal: controller.signal }).then(read),
+    timeoutMs,
+    controller,
+  ).finally(() => controller.abort());
 }
 
 function makeStorageKey(): string {
@@ -638,10 +662,12 @@ async function readImageInput(
   }
 
   const bytes = new Uint8Array(await response.arrayBuffer());
+  const format = await sharp(bytes).metadata().then(meta => meta.format).catch(() => undefined);
+  const mimeType = format === "jpeg" || format === "webp" || format === "gif" ? `image/${format}` : "image/png";
   return {
     bytes,
-    filename: "source.png",
-    mimeType: "image/png",
+    filename: `source.${imageExtensionFor(mimeType)}`,
+    mimeType,
   };
 }
 
@@ -844,25 +870,28 @@ async function storeImageFromUrl(
   } catch {
     // Preserve existing URL validation and errors for other providers.
   }
-  let imageResponse: FetchResponseLike;
+  const download = () => readImageGet(fetcher, downloadUrl, timeoutMs, async response => ({
+    httpStatus: response.status,
+    bytes: response.ok ? await response.arrayBuffer() : null,
+  }));
+  let image: Awaited<ReturnType<typeof download>>;
   try {
-    imageResponse = await withTimeout(fetcher(downloadUrl, { method: "GET" }), timeoutMs);
+    image = await download();
   } catch (error) {
     if (!isConnectionSetupFailure(error)) throw error;
     // Retry only this asset GET once, never the paid generation submission.
-    imageResponse = await withTimeout(fetcher(downloadUrl, { method: "GET" }), timeoutMs);
+    image = await download();
   }
 
-  if (!imageResponse.ok) {
+  if (!image.bytes) {
     return {
       status: "error",
-      message: `Failed to download generated image: HTTP ${imageResponse.status}`,
+      message: `Failed to download generated image: HTTP ${image.httpStatus}`,
     };
   }
 
-  const imageBuffer = await imageResponse.arrayBuffer();
   try {
-    return await storeImageBytes(imageBuffer, "image/png");
+    return await storeImageBytes(image.bytes, "image/png");
   } catch (error) {
     // 存储代理不可用时（例如把 302 网关当存储用，会返回 503「当前无可用模型」），
     // 回退使用模型返回的原始图片 URL —— 它是公网可直接访问的，
@@ -1531,7 +1560,11 @@ export async function runImageRenderProfile(
       if (profile.id === "image.gpt-image-2.edit" && options.editMaskImageUrl) console.log("[imageGen] using gpt-image masked edit");
       return generate302GptImageEdit(imageUrl, prompt, options, fetcher);
     case "mj": {
-      if (route.mode === "generate") return generate302MidjourneyImage(prompt, options, fetcher, [], route.channel);
+      if (route.mode === "generate") {
+        const reviewedSource = options.bookMjDelivery && options.requireInputImage;
+        if (reviewedSource && !imageUrl) return { status: "error", message: "缺少已核对的本镜原图，本次未提交。" };
+        return generate302MidjourneyImage(prompt, options, fetcher, reviewedSource ? [imageUrl] : [], route.channel);
+      }
       if (route.mode === "revision") {
         return generate302MidjourneyImage(prompt, { ...options, requireInputImage: true, imageWeight: 1.5 }, fetcher, [imageUrl], route.channel);
       }
@@ -1744,6 +1777,10 @@ async function generate302MidjourneyImage(
   }
 }
 
+// Give a slow original-task GET time to finish. Each book recovery tick makes a
+// single lookup, and the existing follow scheduler controls when to check again.
+export const bookMjReceiptLookup = { mjTimeoutMs: 25_000, mjPollIntervalMs: 25_000 };
+
 /** Resume an already accepted 302 MJ task without submitting another paid job. */
 export async function resume302MidjourneyTask(
   taskId: string,
@@ -1767,162 +1804,101 @@ async function poll302MidjourneyTask(
   const providerTaskId = channelReceipt?.[2] ?? taskId;
   const pollIntervalMs =
     options.mjPollIntervalMs ?? parseNumber(ENV.image302MjPollMs, 4_000);
-  const timeoutMs =
-    options.mjTimeoutMs ?? parseNumber(ENV.image302MjTimeoutMs, 180_000);
-  let nextPollDelayMs = Math.min(500, pollIntervalMs);
+  const deadline = startedAt +
+    (options.mjTimeoutMs ?? parseNumber(ENV.image302MjTimeoutMs, 180_000));
+  const pending = (message: string, providerError?: ProviderErrorDetail): ImageGenResult => ({
+    status: "error", message, providerTaskId: taskId, errorCode: "timeout_pending",
+    ...(providerError ? { providerError } : {}),
+  });
+  let taskUrl: URL;
   try {
-    while (Date.now() - startedAt < timeoutMs) {
-      await new Promise(resolve => setTimeout(resolve, nextPollDelayMs));
-      nextPollDelayMs = pollIntervalMs;
+    taskUrl = new URL(`/${channel}/task/${encodeURIComponent(providerTaskId)}/fetch`, normalizeBaseUrl(ENV.api302BaseUrl));
+  } catch {
+    return pending(IMAGE_RECEIPT_LOOKUP_UNAVAILABLE);
+  }
+  let lastRead = pending(IMAGE_RECEIPT_LOOKUP_UNAVAILABLE);
+  let nextPollDelayMs = Math.min(500, pollIntervalMs);
+  while (Date.now() + nextPollDelayMs < deadline) {
+    await new Promise(resolve => setTimeout(resolve, nextPollDelayMs));
+    nextPollDelayMs = pollIntervalMs;
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+    const lookup = await readImageGet(
+      fetcher, taskUrl.toString(), Math.min(TIMEOUT_MS, remainingMs),
+      async response => response.ok
+        ? { body: await response.json() }
+        : { httpStatus: response.status },
+      build302Headers("midjourney"),
+    ).catch(error => {
+      console.warn(`[302 MJ] 回执查询中断: ${sanitizeProviderText(providerErrorMessage(error, "lookup failed"))}`);
+      return null;
+    });
+    if (!lookup || lookup.httpStatus !== undefined) {
+      const httpStatus = lookup?.httpStatus;
+      lastRead = pending(IMAGE_RECEIPT_LOOKUP_UNAVAILABLE, { provider: "302-midjourney", httpStatus });
+      if (httpStatus && ![408, 425, 429].includes(httpStatus) && httpStatus < 500) return lastRead;
+      continue;
+    }
+    const taskJson = lookup.body as {
+      status?: unknown;
+      imageUrl?: unknown;
+      imageUrls?: unknown;
+      failReason?: unknown;
+    } | null | undefined;
+    const status = typeof taskJson?.status === "string" ? taskJson.status.toUpperCase() : "";
 
-      const taskUrl = new URL(
-        `/${channel}/task/${encodeURIComponent(providerTaskId)}/fetch`,
-        `${normalizeBaseUrl(ENV.api302BaseUrl)}/`
-      );
-      let taskResponse: FetchResponseLike;
-      let taskJson: {
-        status?: string;
-        imageUrl?: unknown;
-        imageUrls?: unknown[];
-        failReason?: string;
+    if (taskJson && status === "SUCCESS") {
+      const rawCandidates = Array.isArray(taskJson.imageUrls) && taskJson.imageUrls.length
+        ? taskJson.imageUrls : [taskJson.imageUrl];
+      const imageUrls = Array.from(
+        new Set(
+          rawCandidates
+            .map(candidate => {
+              if (typeof candidate === "string") return candidate.trim();
+              if (!candidate || typeof candidate !== "object") return "";
+              const url = (candidate as { url?: unknown }).url;
+              return typeof url === "string" ? url.trim() : "";
+            })
+            .filter(Boolean)
+        )
+      ).slice(0, 4);
+      if (imageUrls.length === 0) return pending(IMAGE_RECEIPT_CANDIDATES_PENDING);
+
+      const stored = await Promise.all(imageUrls.map(imageUrl =>
+        storeImageFromUrl(imageUrl, fetcher).catch((): ImageGenResult => ({ status: "error" }))
+      ));
+      if (!stored.every(candidate => candidate?.status === "ok" && candidate.imageUrl)) {
+        return pending(IMAGE_RECEIPT_DOWNLOAD_PENDING);
+      }
+
+      const candidates = stored.map(candidate => ({
+        imageUrl: candidate.imageUrl!,
+        ...(candidate.imageKey ? { imageKey: candidate.imageKey } : {}),
+      }));
+      const first = candidates[0]!;
+      recordSuccess("midjourney", channel);
+      return {
+        status: "ok",
+        imageUrl: first.imageUrl,
+        imageKey: first.imageKey,
+        candidates,
       };
-      try {
-        const remainingMs = Math.max(1, timeoutMs - (Date.now() - startedAt));
-        taskResponse = await withTimeout(
-          fetcher(taskUrl.toString(), {
-            method: "GET",
-            headers: build302Headers("midjourney"),
-          }),
-          Math.min(TIMEOUT_MS, remainingMs)
-        );
-
-        if (!taskResponse.ok) {
-          const retryable =
-            taskResponse.status === 408 ||
-            taskResponse.status === 425 ||
-            taskResponse.status === 429 ||
-            taskResponse.status >= 500;
-          if (retryable) {
-            console.warn(
-              `[302 MJ] 轮询暂时失败（HTTP ${taskResponse.status}），继续等待任务 ${taskId}`
-            );
-            continue;
-          }
-          const message = `302 Midjourney task HTTP ${taskResponse.status}`;
-          recordProviderFailure("midjourney", message, channel);
-          return {
-            status: "error",
-            message,
-            providerError: { provider: "302-midjourney", httpStatus: taskResponse.status },
-          };
-        }
-
-        taskJson = (await taskResponse.json()) as {
-          status?: string;
-          imageUrl?: unknown;
-          imageUrls?: unknown[];
-          failReason?: string;
-        };
-      } catch (error) {
-        console.warn(
-          `[302 MJ] 轮询暂时失败，继续等待任务 ${taskId}:`,
-          error instanceof Error ? error.message : error
-        );
-        continue;
-      }
-
-      const status = taskJson.status?.toUpperCase();
-      if (status === "SUCCESS") {
-        const rawCandidates =
-          taskJson.imageUrls && taskJson.imageUrls.length > 0
-            ? taskJson.imageUrls
-            : [taskJson.imageUrl];
-        const imageUrls = Array.from(
-          new Set(
-            rawCandidates
-              .map(candidate => {
-                if (typeof candidate === "string") return candidate.trim();
-                if (!candidate || typeof candidate !== "object") return "";
-                const url = (candidate as { url?: unknown }).url;
-                return typeof url === "string" ? url.trim() : "";
-              })
-              .filter(Boolean)
-          )
-        ).slice(0, 4);
-        if (imageUrls.length === 0) {
-          recordFailure("midjourney", channel);
-          return {
-            status: "error",
-            message: "302 Midjourney returned no image URL",
-          };
-        }
-
-        const stored = await Promise.all(
-          imageUrls.map(async imageUrl => {
-            try {
-              return await storeImageFromUrl(imageUrl, fetcher);
-            } catch (error) {
-              return { status: "error" as const, message: providerErrorMessage(error, "download failed") };
-            }
-          })
-        );
-        const failedIndex = stored.findIndex(
-          candidate => candidate.status !== "ok"
-        );
-        if (failedIndex >= 0) {
-          return {
-            status: "error",
-            message: `图片已生成，下载暂时失败，请恢复原任务。（${stored[failedIndex]?.message ?? "download failed"}）`,
-            providerTaskId: taskId,
-            errorCode: "timeout_pending",
-          };
-        }
-
-        const candidates = stored.map(candidate => ({
-          imageUrl: candidate.imageUrl!,
-          ...(candidate.imageKey ? { imageKey: candidate.imageKey } : {}),
-        }));
-        const first = candidates[0]!;
-        recordSuccess("midjourney", channel);
-        return {
-          status: "ok",
-          imageUrl: first.imageUrl,
-          imageKey: first.imageKey,
-          candidates,
-        };
-      }
-
-      if (status === "FAILURE") {
-        const message = taskJson.failReason || "302 Midjourney task failed";
-        recordProviderFailure("midjourney", message, channel);
-        return {
-          status: "error",
-          providerConfirmedFailure: true,
-          message,
-          providerError: providerErrorFromBody("302-midjourney", taskJson),
-        };
-      }
     }
 
-    const message = IMAGE_TASK_PENDING_MESSAGE;
-    // Not a provider fault: the accepted task may still finish. Does not cool down.
-    recordProviderFailure("midjourney", message, channel);
-    // The task id is a paid receipt; a poll that gave up must still hand it back.
-    return { status: "error", message, providerTaskId: taskId, errorCode: "timeout_pending" };
-  } catch (error) {
-    // undici 的 "fetch failed" 不带目标与原因，cause 里才有（DNS/代理/超时/断连）
-    console.warn(
-      "[302 MJ] 出图请求异常:",
-      error instanceof Error ? error.message : error,
-      error instanceof Error && error.cause
-        ? `cause: ${String(error.cause)}`
-        : ""
-    );
-    const message = providerErrorMessage(
-      error,
-      "302 Midjourney generation failed"
-    );
-    recordProviderFailure("midjourney", message, channel);
-    return { status: "error", message, providerTaskId: taskId };
+    if (taskJson && (status === "FAILURE" || status === "CANCEL")) {
+      const message = sanitizeProviderText(taskJson.failReason) ||
+        (status === "CANCEL" ? "302 Midjourney task cancelled" : "302 Midjourney task failed");
+      if (status === "FAILURE") recordProviderFailure("midjourney", message, channel);
+      return {
+        status: "error",
+        providerConfirmedFailure: true,
+        providerTaskId: taskId,
+        message,
+        providerError: providerErrorFromBody("302-midjourney", taskJson),
+      };
+    }
+    lastRead = pending(["NOT_START", "SUBMITTED", "MODAL", "IN_PROGRESS"].includes(status)
+      ? IMAGE_TASK_PENDING_MESSAGE : IMAGE_RECEIPT_LOOKUP_UNAVAILABLE);
   }
+  return lastRead;
 }

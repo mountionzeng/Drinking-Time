@@ -19,6 +19,13 @@ import {
 import { composeScenePrompt } from "./composeScenePrompt";
 import { deriveInjection } from "./imageInjection";
 import { renderViaGate } from "./renderGate";
+import { getStoryById } from "../repositories/stories";
+import { readStoryImageMemory } from "../repositories/storyMemoryDocument";
+import { storyShotVisualSource } from "../../shared/promptContext";
+import { storyImageAspectRatio } from "../../shared/storyCreativeMemory";
+import { storyImageStyleOverride } from "../../shared/artSystem";
+import { resolveFilmStyleReference } from "./filmStyleReference";
+import { withDeadline } from "./providerDeadline";
 import {
   createGeneratedImage,
   createImageSignal,
@@ -42,6 +49,7 @@ import {
   directImagePrompt,
   type ImageReferencePurpose,
 } from "./imagePromptDirector";
+import { renderContextFromStory } from "../../shared/renderContextPack";
 import {
   PromptLineageValidationError,
   resolveGenerationPromptCompilation,
@@ -539,15 +547,26 @@ async function directPromptFromReference(input: {
   shotNo?: string | null;
   story?: { body: unknown } | null;
 }): Promise<string> {
-  const result = await directImagePrompt({
+  const shotNo = numericShotNo(input.shotNo);
+  // 渲染前现取信息包：同镜其它媒介 + 前后镜头 + 全片位置。
+  const { entry } = renderContextFromStory({
+    body: input.story?.body,
+    shotNo,
+    medium: "image",
+  });
+  const result = await withDeadline(directImagePrompt({
     imageInput: input.imageInput,
     fallbackPrompt: input.fallbackPrompt,
     narrativePrompt: input.narrativePrompt,
     referencePurpose: input.referencePurpose,
-    shotNo: numericShotNo(input.shotNo),
+    shotNo,
     storyTitle: storyTitleOf(input.story),
-  });
-  return result.prompt;
+    shotContext: entry.shotContext,
+    previousShotContext: entry.previousShotContext,
+    nextShotContext: entry.nextShotContext,
+    position: entry.position,
+  }), 6_000, "image prompt direction timed out").catch(() => null);
+  return result?.prompt ?? input.fallbackPrompt;
 }
 
 /**
@@ -628,10 +647,23 @@ export async function generateNextImage(
     storyReferenceImages: lockedAssets ? [] : input.referenceImages,
     artDirection: lockedAssets ? undefined : input.artDirection,
   });
+  const ownedStory = input.storyId == null ? null : await getStoryById(input.storyId, input.userId);
+  const memoryShot = { shotNo: numericShotNo(targetShotNo), shotId: stableShotId };
+  const memory = ownedStory ? await readStoryImageMemory(ownedStory, memoryShot) : undefined;
+  const storyBody = (ownedStory?.body ?? input.story?.body) as Record<string, unknown> | undefined;
+  const compact = Boolean(memory) && (input.imageProvider ?? "midjourney") === "midjourney";
+  const shot = Array.isArray(storyBody?.shots) ? storyBody.shots.find(shot =>
+    canonicalizeShotNo(shot.shotNo) === targetShotNo) : undefined;
+  const aspectRatio = storyImageAspectRatio({
+    decisions: memory?.decisions ?? [], shot: memoryShot, instruction: input.intent,
+    shotSource: typeof shot?.promptDraft === "string" ? shot.promptDraft : undefined, fallback: "3:4",
+  });
   const continuityAsset = referencePlan.editSource;
+  const readReference = (url: string) =>
+    withDeadline(materializeImageInput(url, input.userId), 3_000, "reference reading timed out").catch(() => undefined);
   const continuitySource =
-    continuityAsset && continuityAsset.availability !== "missing"
-      ? await materializeImageInput(continuityAsset.imageUrl)
+    !compact && continuityAsset && continuityAsset.availability !== "missing"
+      ? await readReference(continuityAsset.imageUrl)
       : null;
   const referenceImages = lockedAssets
     ? Object.values(lockedAssets.dimensions).flatMap(dimension =>
@@ -641,31 +673,36 @@ export async function generateNextImage(
   const renderPrompt = [input.prompt, referencePlan.coldStartPrompt]
     .filter(Boolean)
     .join("\n\n");
-  const injection = lockedAssets
+  let injection = lockedAssets
     ? {
         ...(lockedAssets.characterRef
           ? { characterRef: lockedAssets.characterRef, characterWeight: 100 }
           : {}),
         ...(lockedAssets.styleRef ? { styleRef: lockedAssets.styleRef } : {}),
       }
+    : compact
+    ? { characterRef: input.sceneAnalysis?.needsCharacterAnchor === false ? undefined :
+      characterReferenceOf(normalizeStoryArtDirection(storyBody?.artDirection)) }
     : input.story
     ? await deriveInjection(input.story, input.sceneAnalysis)
     : {};
   let directedPrompt = renderPrompt;
+  const canDirect = !lockedAssets && !(memory?.decisions.length || memory?.staging);
+  const directorInput = canDirect && !continuitySource && referenceImages[0] ? await readReference(referenceImages[0]) : undefined;
   const directorReference = continuitySource
     ? {
         imageInput: continuitySource,
         referencePurpose: "current-frame" as const,
       }
-    : referenceImages[0]
+    : directorInput
       ? {
-          imageInput: await materializeImageInput(referenceImages[0]),
+          imageInput: directorInput,
           referencePurpose: injection.characterRef
             ? ("character" as const)
             : ("scene-style" as const),
         }
       : null;
-  if (directorReference && !lockedAssets) {
+  if (directorReference && canDirect) {
     directedPrompt = await directPromptFromReference({
       ...directorReference,
       fallbackPrompt: renderPrompt,
@@ -674,7 +711,6 @@ export async function generateNextImage(
       story: input.story,
     });
   }
-  const storyBody = input.story?.body as Record<string, unknown> | undefined;
   const styleIndex =
     typeof storyBody?.styleIndex === "number"
       ? storyBody.styleIndex
@@ -683,6 +719,13 @@ export async function generateNextImage(
   let genResult: Awaited<ReturnType<typeof generateImage>>;
   let compiledPrompt = directedPrompt;
   try {
+    if (compact && memory && ownedStory && storyBody && !lockedAssets?.styleRef &&
+        !storyImageStyleOverride(storyBody, memory.decisions, memoryShot, input.intent)) {
+      const styleRef = await resolveFilmStyleReference({
+        body: storyBody, storyId: ownedStory.id, userId: input.userId, hasExplicitStyle: false,
+      });
+      if (styleRef) injection = { ...injection, styleRef };
+    }
     genResult = await renderViaGate(
       {
         prompt: directedPrompt,
@@ -694,6 +737,12 @@ export async function generateNextImage(
         referenceImages,
         styleIndex,
         outputPurpose: "story-frame",
+        storyImage: memory && storyBody ? {
+          memory, body: storyBody, shot: memoryShot, aspectRatio, compact,
+          source: storyShotVisualSource(shot) || input.prompt,
+          staging: directedPrompt !== renderPrompt ? directedPrompt : memory.staging,
+          instruction: input.intent,
+        } : undefined,
         lockedVisualAssets: lockedAssets
           ? {
               fingerprint: lockedAssets.fingerprint,
@@ -717,6 +766,7 @@ export async function generateNextImage(
         if (editBase) {
           return editImage(editBase, attemptPrompt, {
             provider: input.imageProvider,
+            ...(memory ? { aspectRatio } : {}),
             ...injection,
             ...(lockedAssets
               ? {
@@ -734,12 +784,12 @@ export async function generateNextImage(
           });
         }
         const midjourneyReferencePrefix =
-          input.imageProvider === "midjourney"
+          !compact && input.imageProvider === "midjourney"
             ? referenceImages.slice(0, 2).join(" ")
             : "";
         return generateImage(
           [midjourneyReferencePrefix, attemptPrompt].filter(Boolean).join("\n"),
-          { provider: input.imageProvider, ...injection }
+          { provider: input.imageProvider, ...(memory ? { aspectRatio } : {}), ...injection }
         );
         };
         if (!lockedAssets || lockedAssets.referenceOnly) return generateAttempt(prompt);

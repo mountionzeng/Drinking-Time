@@ -79,6 +79,31 @@ export function imageEditPlanOutput(plan: ChatImageEditPlan, imageId: number, co
 export function createChatImageEditPlan(
   refs: Array<{ imageId: number; imageUrl: string; label: string }>, instruction: string,
 ): ChatImageEditPlan {
+  const backgroundMatch = instruction.match(
+    /(?:^|[，,。；;\n]|\s)(?:请\s*)?(?:把|将)?\s*(?:第\s*([一二12])\s*张(?:图(?:片)?)?|图\s*([一二12]))\s*(?:的)?背景\s*(?:改|换|调)(?:成|得|到|为)?\s*(?:跟|和|与)\s*(?:第\s*([一二12])\s*张(?:图(?:片)?)?|图\s*([一二12]))\s*(?:的背景)?\s*(?:一样|一致|相同)(?:就行|即可|就好)?[。！!\s]*$/u
+  );
+  if (refs.length === 2 && backgroundMatch) {
+    const [, targetOrder, targetShort, refOrder, refShort] = backgroundMatch;
+    const index = (value: string) => /[一1]/u.test(value) ? 0 : 1;
+    const targetIndex = index(targetOrder || targetShort);
+    const refIndex = index(refOrder || refShort);
+    const prefix = instruction.slice(0, backgroundMatch.index);
+    if (targetIndex !== refIndex && !/改|换|取消|不要|别|对比|比较|讨论|先不|先看|[?？]/u.test(prefix)) {
+      return {
+        status: 'draft',
+        mode: 'compose',
+        changes: `只调整图片 #${refs[targetIndex].imageId} 的背景，使其与图片 #${refs[refIndex].imageId} 的背景一致。`,
+        preserve: '保留底图人物的身份、脸、帽子、服装、姿势、比例和位置，以及前景和画幅。',
+        details: '',
+        images: refs.map((ref, i) => ({
+          ...ref,
+          copies: 1,
+          role: i === targetIndex ? 'target' : 'reference',
+          purpose: i === targetIndex ? '只更换背景。' : '仅提供背景。按参考图中景物的左右方位、远近层次和画面占比重建背景构图，并匹配天色、环境光和材质。',
+        })),
+      };
+    }
+  }
   return {
     status: 'draft', mode: 'separate', changes: instruction,
     preserve: isImageObjectRemoval(instruction) ? '未要求修改的主体与背景保持原样；保留对象的大小、颜色、形状、位置及原有明暗不变。' : '', details: '',

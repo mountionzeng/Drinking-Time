@@ -44,6 +44,7 @@ import {
 } from "./storyAudioImport";
 import {
   generateStoryAudio302,
+  requireStoryAudioService,
   StoryAudio302Error,
   type GeneratedStoryAudioKind,
   type StoryAudio302Result,
@@ -53,6 +54,7 @@ import {
   type TimelineMediaCommandResult,
 } from "./timelineAudioEditing";
 import { findDurableTimelineMediaOperation } from "./timelineMediaOperationLedger";
+import { renderContextFromStory } from "../../shared/renderContextPack";
 
 const OPERATION_TYPE = "audio.scene-generation";
 const QUOTE_TTL_MS = 5 * 60 * 1_000;
@@ -77,6 +79,11 @@ type StoryRecord = Record<string, unknown>;
 
 export type StorySceneAudioContext = {
   creationEmotion?: CreationEmotionSnapshot;
+  /** 渲染前信息包：本镜台词、前后镜音乐衔接、全片位置。 */
+  dialogue?: string;
+  previousShotMusic?: string;
+  nextShotMusic?: string;
+  filmPosition?: string;
   emotionTargets?: string[];
   emotionSequence?: Array<{ startFrame: number; durationFrames: number; emotion: CreationEmotionSnapshot }>;
   stableShotId: string;
@@ -124,6 +131,7 @@ export type StorySceneAudioQuote = {
 };
 
 type SceneAudioProvenance = {
+  bookTarget?: BookModuleTarget;
   creationEmotion?: CreationEmotionSnapshot;
   emotionSequence?: StorySceneAudioContext["emotionSequence"];
   emotionTargets?: string[];
@@ -348,6 +356,10 @@ export function composeStorySceneAudioPrompt(input: {
     `Scene: ${input.context.sceneSummary}.`,
     `On-screen action: ${input.context.actionSummary}.`,
     `Sound direction: ${input.context.soundSummary}.`,
+    input.context.dialogue ? `Dialogue (do not sing or speak it): ${input.context.dialogue}.` : "",
+    input.context.previousShotMusic ? `前一镜音乐衔接：${input.context.previousShotMusic}.` : "",
+    input.context.nextShotMusic ? `后一镜音乐衔接：${input.context.nextShotMusic}.` : "",
+    input.context.filmPosition ? `全片位置：${input.context.filmPosition}.` : "",
     ...(input.kind === "music" ? [compileCreationEmotion(input.context.creationEmotion, "music"),
       ...(input.context.emotionSequence ?? []).map(step =>
         `仅在 ${(step.startFrame / STORY_TIMELINE_FPS).toFixed(1)}–${((step.startFrame + step.durationFrames) / STORY_TIMELINE_FPS).toFixed(1)} 秒使用本镜变化：${compileCreationEmotion(step.emotion, "music")}`)]
@@ -454,6 +466,23 @@ async function currentContext(input: {
     targetFrame: input.targetFrame,
     scope: input.scope,
   });
+  // 渲染前现取信息包：台词、前后镜音乐衔接、全片位置；报价会带上它。
+  const { entry } = renderContextFromStory({
+    body: story.body,
+    stableShotId: context.stableShotId,
+    shotNo: context.shotNo,
+    medium: "music",
+    creationEmotion: context.creationEmotion,
+  });
+  if (entry.shotContext.dialogue) context.dialogue = entry.shotContext.dialogue;
+  if (entry.previousShotContext?.music) context.previousShotMusic = entry.previousShotContext.music;
+  if (entry.nextShotContext?.music) context.nextShotMusic = entry.nextShotContext.music;
+  if (entry.position) {
+    const where = entry.position.index != null && entry.position.total != null
+      ? `第 ${entry.position.index}/${entry.position.total} 镜`
+      : "";
+    context.filmPosition = [where, entry.position.stage ? `阶段：${entry.position.stage}` : ""].filter(Boolean).join(" · ");
+  }
   return context;
 }
 
@@ -522,20 +551,23 @@ export async function quoteStorySceneAudio(input: {
   soundEffectSeconds?: number;
   now?: () => number;
 }): Promise<StorySceneAudioQuote> {
+  requireStoryAudioService();
   const intent = text(input.intent).slice(0, 800);
   const scope = input.scope ?? "shot";
   if (input.bookTarget && scope !== "book") throw new Error("模块音乐必须在书中生成");
   const source = input.bookTarget ? await resolveBookModuleSource({...input,...input.bookTarget}) : null;
   const effect = Boolean(source && input.kind === "sfx");
-  const seconds = input.soundEffectSeconds ?? (effect ? 10 : 30);
+  const seconds = source?.sound ? (source.sound.endFrame - source.sound.startFrame) / STORY_TIMELINE_FPS : input.soundEffectSeconds ?? (effect ? 10 : 30);
   if (input.soundEffectSeconds !== undefined && (!effect || !Number.isInteger(seconds) || seconds < 1 || seconds > 30))
     throw new Error("书稿音效时长须为 1 至 30 秒");
   if (effect && (source?.image || source?.parts?.some(part => part.image))) throw new Error("请选择文字音效提示词");
   const context: StorySceneAudioContext = source ? {
-    stableShotId: `book:${input.bookTarget!.chapterId}:${input.bookTarget!.moduleId}`, shotNo:0,endShotNo:0,startFrame:0,durationFrames:seconds * STORY_TIMELINE_FPS,
-    emotionSummary:source.parts ? "Follow the mood of the selected modules" : "Follow the mood of the selected module",
-    sceneSummary: audioTrackText(await describeBookModule(source), input.kind).slice(0, source.parts ? undefined : 1800),
-    actionSummary:effect ? "Follow the timing in this passage" : source.parts ? "Background music inspired only by the selected modules" : "Background music inspired only by this module",
+    stableShotId: `book:${input.bookTarget!.chapterId}:${input.bookTarget!.moduleId}`, shotNo:0,endShotNo:0,startFrame:source.sound?.startFrame ?? 0,durationFrames:Math.round(seconds * STORY_TIMELINE_FPS),
+    emotionSummary:source.musicContext?.emotion.slice(0, 600) || (source.parts ? "Follow the mood of the selected modules" : "Follow the mood of the selected module"),
+    sceneSummary: source.sound ? [source.sound.title, source.sound.content,
+      `镜内 ${source.sound.startFrame / STORY_TIMELINE_FPS}–${source.sound.endFrame / STORY_TIMELINE_FPS} 秒`].join(" · ") :
+      audioTrackText(await describeBookModule(source), input.kind).slice(0, source.parts ? undefined : 1800),
+    actionSummary:source.musicContext?.action.slice(0, 1000) || (effect ? "Follow the timing in this passage" : source.parts ? "Background music inspired only by the selected modules" : "Background music inspired only by this module"),
     soundSummary:effect ? "Use the sound described in the selected passage, no music or speech" : "Instrumental music, no speech"
   } : await currentContext({ ...input, scope });
   if (source) {
@@ -667,6 +699,7 @@ export async function generateStorySceneAudio(input: {
     context = claims.context;
   } else {
     try {
+      requireStoryAudioService();
       if (claims.bookTarget) {
         const source = await resolveBookModuleSource({...claims.bookTarget,storyId:input.storyId,userId:input.userId});
         if (source.fingerprint !== claims.bookTarget.fingerprint) throw new Error("原模块已修改，请重新确认音乐生成");
@@ -722,6 +755,7 @@ export async function generateStorySceneAudio(input: {
   );
   const provenance: SceneAudioProvenance = {
     kind: "story-scene-audio",
+    ...(claims.bookTarget?.shotSound && { bookTarget: claims.bookTarget }),
     ...(context.creationEmotion ? { creationEmotion: context.creationEmotion } : {}),
     ...(context.emotionSequence ? { emotionSequence: context.emotionSequence } : {}),
     ...(context.emotionTargets ? { emotionTargets: context.emotionTargets } : {}),

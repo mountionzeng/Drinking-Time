@@ -108,6 +108,38 @@ function renderRow(
 }
 
 describe("StoryboardEditRow", () => {
+  it("shows a peer’s changed video on an avatar row aligned to the editor frames", () => {
+    const viewport = createTimelineViewport({ totalMs: 8_000, scale: 30 });
+    const html = renderToStaticMarkup(
+      <StoryboardEditRow timeline={boardTimeline()} shots={shots} viewport={viewport} collaborationSyncFailed collaborationStoryId={121}
+        collaborationTracks={[{ id: "friend", authorName: "林岚", avatarUrl: "data:image/jpeg;base64,AAAA", clips: [{
+          id: "saved-edit", shotNo: 2, startFrame: 60, durationFrames: 90, change: "updated",
+        }] }]} selectedShotNo={null} onSelectShot={vi.fn()} columnSpan={2} />
+    );
+    expect(html).toContain('role="row" aria-label="林岚的协作画面"');
+    expect(html).toContain('src="data:image/jpeg;base64,AAAA" alt="林岚的头像"');
+    expect(html).toContain("协作画面暂时无法同步");
+    expect(html).toMatch(/<button[^>]*aria-label="第 2 镜 · 修改 · 2.00–5.00s"/);
+    expect(html).toMatch(/aria-label="第 2 镜 · 修改 · 2.00–5.00s"[^>]*style="left:60px;width:90px;top:4px"/);
+    expect(html).not.toContain("第 1 镜 · 修改");
+    expect(html).toContain(">V1<");
+    expect(html).toContain(">V2<");
+  });
+
+  it("lets the recipient preview and drag the author's new media from the author row", () => {
+    const html = renderToStaticMarkup(<StoryboardEditRow timeline={boardTimeline({ version: 4, onAdoptPeerClip: vi.fn() })}
+      shots={shots} viewport={createTimelineViewport({ totalMs: 8000, scale: 30 })} collaborationStoryId={121}
+      collaborationTracks={[{ id: "joined", authorName: "林", isStoryAuthor: true, avatarUrl: "/photo.jpg", clips: [], assets: [
+        { id: "asset:image:71", kind: "image", label: "01 · #71", revision: "a".repeat(64) },
+        { id: "asset:audio:72", kind: "audio", label: "窗外", revision: "b".repeat(64) },
+      ] }]} selectedShotNo={null} onSelectShot={vi.fn()} columnSpan={2} />);
+    expect(html).toContain("作者的剪辑");
+    expect(html).toContain("林的头像");
+    expect(html).toContain("新素材");
+    expect(html).toMatch(/<button[^>]+draggable="true"[^>]+title="拖到自己的声音轨"/);
+    expect(html).toContain("/api/collaboration-clips/121/joined?clip=asset%3Aimage%3A71");
+  });
+
   it("keeps subtitle above formal audio lanes and mounts one explicit Add menu", () => {
     const audioState = emptyAudioState();
     audioState.tracks

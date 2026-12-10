@@ -80,3 +80,9 @@ describe("replies", () => {
     expect(reply).toContain("「采用视频 Take 1700」或「采用视频 Take 1701」");
   });
 });
+
+
+it("keeps relighting and colored shadows out of the luminance-only adjustment", () => {
+  expect(parseLuminanceGradeIntent("再亮一点点，光源是一盏灯，是淡黄色的，阴影处偏蓝")).toBeNull();
+  expect(parseLuminanceGradeIntent("提亮一点，阴影处偏蓝")).toBeNull();
+});

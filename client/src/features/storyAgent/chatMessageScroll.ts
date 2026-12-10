@@ -19,6 +19,7 @@ export function scrollToLatestChatTurn(
   const rect = node.getBoundingClientRect();
   const text = node.querySelector('[data-chat-message-text]')?.getBoundingClientRect() ?? rect;
   const result = node.querySelector('[data-chat-result-preview]')?.getBoundingClientRect();
+  const action = node.querySelector('[data-chat-result-action]')?.getBoundingClientRect();
   const previous = messages.at(-2);
   const user = !queuedIsLatest && latest?.role === "assistant" && previous?.role === "user"
     ? nodes.get(previous.id)?.getBoundingClientRect() : undefined;
@@ -27,7 +28,9 @@ export function scrollToLatestChatTurn(
   // A tall preview must not push the user's request and reply text off screen.
   const bottom = result?.bottom ?? (rect.bottom - top <= room ? rect.bottom : text.bottom);
   const offset = result
-    ? (result.bottom - result.top <= room ? result.bottom - viewport.top - scroller.clientHeight + 12 : result.top - viewport.top - 12)
+    ? (result.bottom - result.top <= room || action
+        ? (action?.bottom ?? result.bottom) - viewport.top - scroller.clientHeight + 12
+        : result.top - viewport.top - 12)
     : bottom - top <= room
     ? bottom - viewport.top - scroller.clientHeight + 12
     : text.top - viewport.top - 12;

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { retryArchivedPreview } from "../services/archivedPreviewRetry";
 import { sceneAllowanceSchema } from "../../shared/shotSceneDirection";
 import { analyzeShotScene, confirmShotScene, quoteSceneReading, sceneReadingBasis } from "../services/shotSceneReading";
 import { sampleShotIdsSchema } from "../../shared/artPreview";
@@ -10,6 +11,10 @@ import { planArtPreviews, readArtPreviews, chooseArtPreview, readPreviewArtBasis
 const sceneScope = z.object({ storyId: z.number().int().positive(), stableShotId: z.string().min(1).max(128) });
 const sceneRequest = sceneScope.extend({ ...sceneAllowanceSchema.pick({ imageId: true, localTargets: true }).shape, adjustment: z.string().trim().max(800).optional() });
 export const artSystemsRouter = router({
+  retryArchivedPreview: protectedProcedure.input(z.object({storyId:z.number().int().positive(),failedId:z.string().uuid(),
+    route:z.enum(["302","legnext","gpt"]), adjustment:z.string().trim().max(1500),estimatedCny:z.number().positive(),
+    textOnly:z.literal(true),accepted:z.literal(true)}).strict())
+    .mutation(({input,ctx})=>retryArchivedPreview({...input,userId:ctx.user.id})),
   sceneBasis: protectedProcedure.input(sceneScope).query(({ ctx, input }) => sceneReadingBasis({ ...input, userId: ctx.user.id })),
   sceneQuote: protectedProcedure.input(sceneRequest).query(({ ctx, input }) => quoteSceneReading({ ...input, userId: ctx.user.id })),
   sceneAnalyze: protectedProcedure.input(sceneRequest.extend({ accepted: z.literal(true), key: z.string().length(64), estimatedCny: z.number().finite().nonnegative() }))

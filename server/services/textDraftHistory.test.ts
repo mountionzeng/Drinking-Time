@@ -77,6 +77,16 @@ describe("independent text versions with real Story CAS persistence", () => {
     expect((await getCreationEmotionUsage(request)).map(x => x.status)).toEqual(["older-setting", "older-setting", "current"]);
   });
 
+  it("故事级文字草稿的请求里出现统一信息包标记（和图片/视频/音乐同一份）", async () => {
+    const { saveCreationEmotion } = await import("./creationEmotion");
+    const request = await setup();
+    await saveCreationEmotion({ ...request, expectedRevision: 0, scope: { kind: "story" }, intent: { raw: "温暖怀念" } });
+    await service.generateTextDraft({ ...request, expectedRevision: (await service.getTextDraftHistory(request)).revision, operationToken: "render-context-pack" });
+    const call = JSON.stringify(model.mock.calls.at(-1));
+    expect(call).toContain("【渲染前信息包】");
+    expect(call).toContain("情绪与强度");
+  });
+
   it('normalizes model Markdown into LaTeX before persistence without changing selection-external text', async () => {
     const input = await setup();
     const basis = { title: '人工标题', body: '**旧前文**。原句。$x^2$后文', tags: [] };

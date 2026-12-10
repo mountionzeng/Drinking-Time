@@ -1,9 +1,12 @@
 import { manuscriptReadings, pagesAsSources } from "./manuscriptPageReadings";
+import { storySourceMemory, storySourceReferenceRule, withStoryMemory } from "../../shared/storyMemoryDocument";
+import { castBasis, characterReviewBasis, pictureCastDescription, pictureCastKey, storyCharactersForBook, type BookCharacter, type BookCharacterEdit, type PictureCastTarget } from "../../shared/bookCharacters";
+import { resolveShotAction } from "../../shared/bookShotActions";
 import { beginLiveManuscript } from "./liveManuscript";
-import { namedTrialLabel } from "../../shared/storyboardTrial";
+import { namedTrialLabel, requestsWholeStoryboardRewrite } from "../../shared/storyboardTrial";
 import { editTrialTexts, importedReading, organizeChapterCues, trialEditor, trialImport } from "./storyboardTrial";
 import { routeStoryboardCues } from "../../shared/routeStoryboardCues";
-import { bookProductionChapters, expandShotDescriptions, sceneSetting, shotFormatGuide, storyboardUsesScenes } from "../../shared/bookShotFormat";
+import { bookProductionChapters, expandShotDescriptions, isSeparateStoryboard, sceneSetting, shotFormatGuide, storyboardUsesScenes } from "../../shared/bookShotFormat";
 import { needsFilmSubject } from "../../shared/creativeConversation";
 import { storyboardEmotionBrief } from "../../shared/creationEmotion";
 import { storyEmotion } from "./creationEmotion";
@@ -43,6 +46,12 @@ import {
   mutateBookWorkflow,
 } from "../repositories/bookWorkflow";
 import { quoteStoryboardCompute, runPublishingVideoStoryboardTextCompute } from "./publishingVideoStoryboard";
+import { STORY_VISUAL_NARRATIVE_DIRECTION } from "./storyVisualNarrative";
+import { readBookAdoptedExamples, adoptedWritingContext } from "./bookAdoptedExamples";
+
+function writingSources(body:unknown,request:string,examples:string) {
+  return [storySourceMemory(body,request),examples].filter(Boolean).join("\n\n");
+}
 
 type Owner = { storyId: number; userId: number };
 type ActorInput = Owner & { actor: VersionActor };
@@ -139,8 +148,134 @@ export async function getBookWorkflow(input: Owner) {
   return {
     state,
     drafts,
+    characters: storyCharactersForBook((story.body as Record<string, unknown>)?.characters),
     preferredKind: bookEntry(rows, state).kind,
   };
+}
+
+export async function confirmBookCharacters(input: Owner & { expected: string; people: BookCharacter[]; versionId?: string; picture?: PictureCastTarget; profileOnly?: boolean; pictureEdit?: {name:string;restoreAt?:number} }) {
+  if (input.profileOnly && (!input.versionId || input.picture || input.people.length !== 1)) throw bad("请从当前稿件选择一个人物。");
+  if (input.pictureEdit && (!input.picture || input.profileOnly || input.people.length)) throw bad("请指定要调整人物的画面。");
+  const ids = new Set(input.people.flatMap(p => [p.outfitReference?.imageId, p.identityImageId].filter((id): id is number => Boolean(id))));
+  if (ids.size) {
+    const { loadAuthorizedStoryImage } = await import("../persistence/storyVisualPersistence");
+    for (const imageId of ids) {
+      const image = await loadAuthorizedStoryImage({...input,imageId});
+      if (!image?.imageUrl || image.userId !== input.userId) throw bad("这张人物参考图不属于当前故事。");
+    }
+  }
+  return mutateBookWorkflow(input, ({body,state,rows}) => {
+    const version = state.versions.find(v => v.id === input.versionId && state.current[v.kind] === v.id);
+    if (input.versionId && !version) throw conflict("稿件版本已变化，请重新核对人物。");
+    const target = input.picture;
+    const key = target && pictureCastKey(target.chapterId,target.moduleId);
+    if (target) {
+      const chapter = manuscriptRows(rows,"storyboard").find(c => c.id === target.chapterId);
+      const style = chapter?.blocks.writingStyle ?? [];
+      const texts = writingModuleTexts(chapter?.blocks.body ?? "", style);
+      const modules = style.map((r,i)=>({...r,text:texts[i]}));
+      const cue = resolveShotAction(modules,modules.findIndex(r=>r.id===target.moduleId));
+      if (!cue || cue.output !== "image" || pictureCastDescription(cue.parts,cue.prompt).description !== target.description)
+        throw conflict("这张图的描述已变化，请重新核对人物。");
+    }
+    const roster = storyCharactersForBook(body.characters);
+    const priorSelection = input.profileOnly ? undefined : key ? state.pictureCast?.[key] : version && state.characterReviewedVersions?.[version.kind];
+    if (characterReviewBasis(roster,priorSelection) !== input.expected)
+      throw conflict("人物资料已有更新，请重新核对。");
+    const names = input.people.map(p=>p.name);
+    if (new Set(names).size !== names.length) throw bad("人物称呼重复，请合并后确认。");
+    const alias = roster.find(person => person.aliases?.some(name=>names.includes(name)));
+    if (alias) throw bad("请使用该人物的主称呼「"+alias.name+"」。");
+    const records = Array.isArray(body.characters) ? [...body.characters] : [];
+    for (const person of input.people) {
+      const at = records.findIndex(r=>r?.name?.trim?.() === person.name);
+      const before = records[at];
+      const previous = roster.find(row => row.name === person.name);
+      const confirmedAt = previous?.confirmedAt && previous.role === person.role && previous.oneLiner === person.oneLiner &&
+        (person.outfitReference === undefined || previous.outfitReference?.imageId === person.outfitReference?.imageId) &&
+        (person.identityImageId === undefined || (previous.identityImageId ?? null) === person.identityImageId)
+        ? previous.confirmedAt : Date.now();
+      const next = {...before, ...person, ...(before?.description !== undefined ? {description:person.oneLiner} : {}), confirmedAt};
+      if (before?.bookArchived) delete next.bookArchived;
+      if (at < 0) records.push(next); else records[at] = next;
+    }
+    if (!input.pictureEdit) {
+      body.characters = records;
+      if (state.removedCharacterNames) {
+        const restored = new Set(storyCharactersForBook(records).filter(p=>names.includes(p.name)).flatMap(p=>[p.name,...(p.aliases ?? [])]));
+        state.removedCharacterNames = state.removedCharacterNames.filter(name=>!restored.has(name));
+      }
+      Object.assign(body, withStoryMemory(body));
+    }
+    if (target && key) {
+      const previous = state.pictureCast?.[key];
+      const basis = castBasis(target.description);
+      const excluded = new Set(previous?.excludedNames);
+      let selected: string[] | undefined = names;
+      const edit = input.pictureEdit;
+      if (edit) {
+        selected = previous?.basis === basis ? previous.names?.filter(n=>n!==edit.name) : undefined;
+        if (edit.restoreAt !== undefined) {
+          if (!excluded.delete(edit.name)) throw conflict("这项移除操作已有更新。");
+          selected?.splice(edit.restoreAt,0,edit.name);
+        } else excluded.add(edit.name);
+      } else {
+        if (!names.length) excluded.clear(); // The author confirmed the whole picture has no cast.
+        for (const name of names) excluded.delete(name);
+      }
+      if (selected || excluded.size) (state.pictureCast ??= {})[key] = {basis,...(selected && {names:selected}),...(excluded.size ? {excludedNames:[...excluded]} : {})};
+      else if (state.pictureCast) delete state.pictureCast[key];
+    }
+    if (version && !target && !input.profileOnly) (state.characterReviewedVersions ??= {})[version.kind] = {versionId: version.id, names};
+    return {result:{revision:state.revision + 1, characters:storyCharactersForBook(records), pictureCast:state.pictureCast, characterReviewedVersions:state.characterReviewedVersions}};
+  });
+}
+
+/** Edit the story identity while keeping the original words and artwork intact. */
+export async function editBookCharacter(input: Owner & { expected: number; edit: BookCharacterEdit }) {
+  return mutateBookWorkflow(input, ({body,state}) => {
+    if (state.revision !== input.expected) throw conflict("人物资料已有更新，请重新核对。");
+    const edit = input.edit;
+    const records = Array.isArray(body.characters) ? [...body.characters] : [];
+    const roster = storyCharactersForBook(records);
+    const from = roster.find(p=>p.name===edit.from || p.aliases?.includes(edit.from));
+    if (!from) throw bad("找不到人物「"+edit.from+"」。");
+    const sourceIndex = records.findIndex(p=>p?.name?.trim?.() === from.name && !p.bookArchived);
+    const source = records[sourceIndex];
+    const names = new Set([from.name,...(from.aliases ?? [])]);
+    let kept: string | undefined;
+    if (edit.kind === "remove") {
+      records[sourceIndex] = {...source,bookArchived:true};
+      state.removedCharacterNames = [...new Set([...(state.removedCharacterNames ?? []),...names])];
+    } else {
+      const to = roster.find(p=>p.name===edit.to || p.aliases?.includes(edit.to));
+      if (edit.kind === "merge" && !to) throw bad("找不到要保留的人物「"+edit.to+"」。");
+      if (edit.kind === "rename" && to && to !== from) throw bad("这个称呼已有档案，请选择合并。");
+      if (edit.kind === "rename" && records.some(p=>p?.bookArchived && p.name===edit.to)) throw bad("这个称呼已有已移除的档案。");
+      kept = edit.kind === "merge" ? to!.name : edit.to;
+      const targetIndex = to && to !== from ? records.findIndex(p=>p?.name?.trim?.() === to.name && !p.bookArchived) : sourceIndex;
+      const target = records[targetIndex];
+      const aliases = [...new Set([...(to?.aliases ?? []),...names])].filter(name=>name!==kept);
+      records[targetIndex] = {...source,...target,name:kept,aliases,
+        role:to?.role || from.role,
+        oneLiner:to?.oneLiner || from.oneLiner,
+        ...(target.description !== undefined || source.description !== undefined ? {description:to?.oneLiner || from.oneLiner} : {}),
+        identityImageId:to?.identityImageId ?? from.identityImageId ?? null,
+        outfitReference:to?.outfitReference ?? from.outfitReference ?? null,
+        confirmedAt:to?.confirmedAt ?? from.confirmedAt ?? Date.now()};
+      if (targetIndex !== sourceIndex) records.splice(sourceIndex,1);
+      if (state.removedCharacterNames) state.removedCharacterNames = state.removedCharacterNames.filter(name=>name!==kept && !aliases.includes(name));
+    }
+    const update = (list: string[]) => [...new Set(list.flatMap(name=>names.has(name) ? kept ? [kept] : [] : [name]))];
+    for (const cast of Object.values(state.pictureCast ?? {})) {
+      if (cast.names) cast.names = update(cast.names);
+      if (cast.excludedNames) cast.excludedNames = update(cast.excludedNames).filter(name=>!cast.names?.includes(name));
+    }
+    for (const review of Object.values(state.characterReviewedVersions ?? {})) review.names = update(review.names);
+    body.characters = records;
+    Object.assign(body, withStoryMemory({...body,bookWorkflow:state}));
+    return {result:{revision:state.revision+1,from:from.name,kept}};
+  });
 }
 export async function saveManuscriptVersion(
   input: ActorInput & {
@@ -347,7 +482,8 @@ export function applyConversion(
   source: ManuscriptContent[],
   target: ManuscriptKind,
   value: unknown,
-  showScenes = false
+  showScenes = false,
+  keepAllSourceMedia = true
 ): ManuscriptContent[] {
   const parsed = modelSchema.parse(value),
     originals = conversionSource(source);
@@ -401,7 +537,7 @@ export function applyConversion(
       });
       texts.push(text);
     });
-    if (used.size !== media.length)
+    if (keepAllSourceMedia && used.size !== media.length)
       throw bad("转换遗漏了图片或声音，原稿仍保留");
     const expanded = target === "storyboard"
       ? expandShotDescriptions(texts.join("\n"), style, randomUUID)
@@ -443,21 +579,50 @@ function useScenesForDraft(request: string, conversation: FilmInput["conversatio
   return storyboardUsesScenes(request, conversation, chapters.some(c => c.blocks.storyboardScenes === true));
 }
 
-function conversionPrompt(target: ManuscriptKind, intent: CreationIntent, request: string, conversation: FilmInput["conversation"] | undefined, chapters: ManuscriptContent[], emotion?: ReturnType<typeof storyboardEmotionBrief>) {
+function conversionChapters<T extends { id: number; blocks: { body: string; shotTextOrigin?: { shotId: string } } }>(chapters: T[], input: { request: string; chapterId?: number }) {
+  return bookProductionChapters(chapters, requestsWholeStoryboardRewrite(input.request, true) ? undefined : input.chapterId);
+}
+
+const filmDirection = [
+  "先从作者最新要求和正文识别叙事主体：谁经历了什么、最想让观众看懂什么。材料的载体（书页、扫描件、截图、录音或文档）只说明证据从哪里来。上传材料、引用页码或旧稿的文献镜头都不代表作者想拍材料本身。",
+  "按导演的顺序先做全片节拍再落到逐镜：开场用一个可见的动作、反常或悬念把观众带进现场；接着让行动、受阻、选择和后果推进。每镜交代一条新信息或情绪变化，镜尾为什么切到下一镜。按目标片长分配长短、切点和留白；让快慢、景别和声音为故事服务，避免每镜均匀慢推和旁白复述画面。",
+  "每镜先决定要几张可制作的图。一个画面状态能交代清楚就用一张；动作前后、反应、信息揭示或明确改变视点确实需要不同画面时才用多张。每镜写独立的「时长：X秒」和「时长与节奏：用N张图，说明各图承担的剧情信息」。用现有栏目逐张写独立text模块，标题为「画面描述｜第 N 张：」，从1起连续编号，即使只有一张。每张写一个能独立出图的可见瞬间，写清人物是谁、位置和朝向、当下姿态、关键物件、景别和光线。同一动作的前后图保持轴线、人物左右位置和光向，除非运镜明确交代变化。",
+  "能同框看清的细节放在一张，例如两个人在同一瞬间交接物件。沿叙事顺序逐张核对：观众看完上一张已经知道什么，下一张具体补上哪个动作、反应或结果？已有画面已经交代的内容直接承接。",
+  "独立的「视频：」模块用本镜内的秒数写相机起点和终点、机位与景别、跟谁或停在哪、人物何时动、如何从第几张接到第几张、声音或动作何时引出切点。固定机位也要写清为什么停、等到什么再切。时间、运动和声音只写在视频、台词时间或音效栏，逐图描述只写可见画面。",
+  "把史料里的事件转成现场的空间、动作、阻力、反应或声音。书页、铅字、翻页、读页码、文献影印和图注只留在「出处与创作处理」。只有作者本轮明确要求某件文献出镜，或作者明确把文献本身定为影片主体，才让它进入画面和运镜。史实、由史实支持的视觉复原与创作处理分开写，不虚构具体人物做过的事或说过的话。",
+].join("\n");
+
+function conversionPrompt(target: ManuscriptKind, sourceKind: ManuscriptKind, intent: CreationIntent, request: string, conversation: FilmInput["conversation"] | undefined, chapters: ManuscriptContent[], emotion?: ReturnType<typeof storyboardEmotionBrief>, sources?: string) {
   if (chapters.reduce((sum, c) => sum + c.blocks.body.length, 0) > 100000)
     throw bad("请将超过10万字的内容拆成较短作品再转换");
+  const fullRewrite = target === "storyboard" && requestsWholeStoryboardRewrite(request, sourceKind === "storyboard");
+  const source = conversionSource(chapters).map(chapter => {
+    if (target !== "storyboard") return chapter;
+    const sourceNotes = new Set<string>();
+    const modules = chapter.modules.filter(module => {
+      if (!/^[^\n]+（(?:资料摘录|本机识字|待核对)）：/u.test(module)) return true;
+      sourceNotes.add(module);
+      return false;
+    });
+    return sourceNotes.size ? { ...chapter, modules, 史料依据: [...sourceNotes] } : chapter;
+  });
   return {
     systemPrompt: [
       "你是创作编辑。根据本故事的用途、观众、平台和最新要求改编。原文作为素材，保留事实；助手建议和待确认字段不能当作作者要求。",
+      ...(sources ? [storySourceReferenceRule] : []),
       target === "storyboard"
         ? shotFormatGuide + (useScenesForDraft(request, conversation, chapters)
             ? " 本版已要求分场：使用scene作场标题，场内shot的parent指向所属scene。" : " 本版只按连续镜号写，禁止场号、场标题和scene模块；只输出shot和text，shot的parent为null。") + "说明和素材放在所属shot内。"
         : "文字版用heading1/heading2/text组成章、节和正文。",
+      ...(target === "storyboard" ? [STORY_VISUAL_NARRATIVE_DIRECTION, filmDirection] : []),
+      ...(fullRewrite ? ["作者本轮明确要求整片重写。旧稿用于核对事实、已确认的人物和取舍，重新设计开场、视点、冲突、转折、结尾与各章镜数，保留本轮指定沿用的内容。旧稿素材作为选用项，只将作者指定或本版确有叙事作用的素材引用到新镜头；来源稿和其余素材保留在原处。"] : []),
       "输出JSON {chapters:[{title,modules:[{format,text,parent,media?,dialogue?}]}]}。章节数及顺序与输入一致。parent为本章前序模块的零基下标或null。实际朗读的原句放在独立text模块并标dialogue=true。标题、表演和声画说明均为普通文字。",
       ...(chapters.some(c=>/（(?:资料摘录|本机识字|待核对)）：/u.test(c.blocks.body)) ? ["书页资料用于核对人物与事件。署名和页码留在资料来源里，识字存疑处留待核对。按作者选定的叙述视角写这一刻看见和听见的事。"] : []),
-      "每章source.media里的原媒体必须各引用一次，使用单独text模块的media下标。其他模块只写正文。不得虚构媒体、产品效果或事实，不把配乐建议当作已有成品。",
+      (fullRewrite ? "每章只引用选用的source.media，" : "每章source.media里的原媒体必须各引用一次，") +
+        "使用单独text模块的media下标。其他模块只写正文。不得虚构媒体、产品效果或事实，不把配乐建议当作已有成品。",
     ].join("\n"),
-    context: { target, intent, request, conversation, source: conversionSource(chapters),
+    context: { target, intent, request, conversation, source,
+      ...(sources ? { 本故事MEMORY来源摘录: sources } : {}),
       ...(target === "storyboard" && emotion ? { 作品情绪与声画试排建议: emotion } : {}) },
     maxTokens: 12000,
     failureMode: "throw" as const,
@@ -475,7 +640,8 @@ export async function proposeManuscriptConversion(
     conversation?: Array<{ role: "user" | "assistant"; content: string }>;
     regenerate?: boolean;
     quoteFingerprint?: string;
-  }
+  },
+  prepared?: { readings: Awaited<ReturnType<typeof manuscriptReadings>>; pictures: Awaited<ReturnType<typeof bookPictureLookup>>; examples?:string }
 ) {
   let claimed = false;
   let emotion: ReturnType<typeof storyboardEmotionBrief>;
@@ -511,7 +677,7 @@ export async function proposeManuscriptConversion(
       throw bad("转换记录已达上限，已有草稿保留");
     const live = manuscriptRows(rows, source.kind);
     const chosen = input.regenerate && source.kind === "storyboard" && input.target === "storyboard"
-      ? bookProductionChapters(live, input.chapterId) : live;
+      ? conversionChapters(live, input) : live;
     if (!chosen.length) throw bad("请打开要修改的分镜稿。");
     emotion = manuscriptEmotion(body, chosen);
     const revisedChapters = chosen.length === live.length ? undefined : chosen.map(c => ({ id: c.id, index: live.indexOf(c) }));
@@ -544,20 +710,25 @@ export async function proposeManuscriptConversion(
     const { state } = await getBookWorkflow(input),
       source = state.versions.find(v => v.id === input.sourceId)!;
     const original = draft.revisedChapters?.map(c => source.chapters[c.index]) ?? source.chapters;
-    const resolved = bookPicturesForConversion(original,(await bookPictureLookup(input.userId,input.storyId)).urls);
-    const selected = pagesAsSources(resolved,await manuscriptReadings(input,resolved.map(c=>c.blocks.body)));
+    const pictures = prepared?.pictures ?? await bookPictureLookup(input.userId,input.storyId);
+    const resolved = bookPicturesForConversion(original, pictures.urls);
+    const readings = prepared?.readings ?? await manuscriptReadings(input, resolved.map(c => c.blocks.body));
+    const selected = pagesAsSources(resolved, readings, input.request);
+    const story = await getStoryById(input.storyId, input.userId);
     const showScenes = useScenesForDraft(input.request, input.conversation, selected);
+    const examples=prepared?.examples ?? adoptedWritingContext(await readBookAdoptedExamples(input,input.request));
     live = beginLiveManuscript(input, input.id, input.target, { showScenes });
     const response = await runPublishingVideoStoryboardTextCompute({
       onTextDelta: live.append,
-      ...conversionPrompt(input.target, input.intent, input.request, input.conversation, selected, emotion),
+      ...conversionPrompt(input.target, source.kind, input.intent, input.request, input.conversation, selected, emotion, writingSources(story?.body,input.request,examples)),
       quoteFingerprint: input.quoteFingerprint,
     });
     const chapters = applyConversion(
       selected,
       input.target,
       response.parsed,
-      showScenes
+      showScenes,
+      !(input.target === "storyboard" && requestsWholeStoryboardRewrite(input.request, source.kind === "storyboard"))
     );
     const saved = await mutateBookWorkflow(input, ({ state }) => {
       const current = state.conversions.find(d => d.id === input.id)!;
@@ -660,7 +831,7 @@ function filmSource(rows: Awaited<ReturnType<typeof listChapters>>, state: BookW
   }
   if (active.length) {
     const selected = kind === "storyboard" && (input.target ?? "storyboard") === "storyboard"
-      ? bookProductionChapters(active, input.chapterId) : active;
+      ? conversionChapters(active, input) : active;
     if (!selected.length) throw bad("请打开要修改的分镜稿。");
     return { kind, chapters: active, selected, current, intent, requestedIntent };
   }
@@ -682,20 +853,31 @@ function manuscriptEmotion(body: unknown, chapters: ManuscriptContent[]) {
   return storyboardEmotionBrief(storyEmotion(body, { chapterId, shotId: single?.blocks.shotTextOrigin?.shotId }));
 }
 
+function filmPageReadings(input: Owner, rows: Awaited<ReturnType<typeof listChapters>>, extra: string[]) {
+  const originals = rows.filter(c => !c.blocks.manuscriptArchived && !isSeparateStoryboard(c.blocks)).map(c => c.blocks.body);
+  return manuscriptReadings(input, [...originals, ...extra]);
+}
+
 export async function quoteFilmManuscript(input: Owner & FilmInput) {
   const story = await getStoryById(input.storyId, input.userId);
   if (!story) throw new TRPCError({ code: "NOT_FOUND", message: "故事不存在" });
+  const rows = await listChapters(input.storyId, input.userId, "all");
+  const examples=adoptedWritingContext(await readBookAdoptedExamples(input,input.request));
   if (input.trialBase) {
-    const basis = readingBasis(readBookWorkflow((story.body as Record<string, unknown>)?.bookWorkflow), await listChapters(input.storyId,input.userId,"all"), input.trialBase);
-    const editor=trialEditor(basis.chapters,input.request,input.conversation,basis.parent, manuscriptEmotion(story.body, basis.chapters));
+    const basis = readingBasis(readBookWorkflow((story.body as Record<string, unknown>)?.bookWorkflow), rows, input.trialBase);
+    await filmPageReadings(input, rows, basis.chapters.map(c => c.blocks.body));
+    const latest = await getStoryById(input.storyId, input.userId);
+    const editor=trialEditor(basis.chapters,input.request,input.conversation,basis.parent, manuscriptEmotion(story.body, basis.chapters), writingSources(latest?.body,input.request,examples));
     return editor.freeQuote ?? quoteStoryboardCompute(editor.prompt);
   }
   const pictures=await bookPictureLookup(input.userId,input.storyId);
-  const source = filmSource(await listChapters(input.storyId, input.userId, "all"),
+  const source = filmSource(rows,
     readBookWorkflow((story.body as Record<string, unknown>)?.bookWorkflow), input, await chatImageText(input,pictures),pictures.urls);
   const resolved=bookPicturesForConversion(source.selected,pictures.urls);
-  const selected=pagesAsSources(resolved,await manuscriptReadings(input,resolved.map(c=>c.blocks.body)));
-  return quoteStoryboardCompute(conversionPrompt(input.target ?? "storyboard", source.requestedIntent, input.request, input.conversation, selected, manuscriptEmotion(story.body, source.selected)));
+  const readings = await filmPageReadings(input, rows, resolved.map(c => c.blocks.body));
+  const selected = pagesAsSources(resolved, readings, input.request);
+  const latest = await getStoryById(input.storyId, input.userId);
+  return quoteStoryboardCompute(conversionPrompt(input.target ?? "storyboard", source.kind, source.requestedIntent, input.request, input.conversation, selected, manuscriptEmotion(story.body, source.selected), writingSources(latest?.body,input.request,examples)));
 }
 
 export async function generateFilmManuscript(input: ActorInput & FilmInput & { id: string }) {
@@ -709,11 +891,12 @@ export async function generateFilmManuscript(input: ActorInput & FilmInput & { i
   const pictures=await bookPictureLookup(input.userId,input.storyId);
   const chatText = await chatImageText(input,pictures);
   const active = await listChapters(input.storyId,input.userId,"all");
-  const readings = await manuscriptReadings(input,[...bookPicturesForConversion(active.filter(c=>!c.blocks.manuscriptArchived),pictures.urls).map(c=>c.blocks.body),...chatText.values()]);
+  const examples=adoptedWritingContext(await readBookAdoptedExamples(input,input.request));
+  const readings = await filmPageReadings(input, active, [...bookPicturesForConversion(active.filter(c=>!c.blocks.manuscriptArchived),pictures.urls).map(c=>c.blocks.body),...chatText.values()]);
   const source = await mutateBookWorkflow(input, ({ state, rows, body }) => {
     const { kind, chapters, selected: original, current, requestedIntent, fromChat } = filmSource(rows, state, input, chatText,pictures.urls);
-    const selected=pagesAsSources(bookPicturesForConversion(original,pictures.urls),readings);
-    if (input.quoteFingerprint && quoteStoryboardCompute(conversionPrompt(input.target ?? "storyboard", requestedIntent, input.request, input.conversation, selected, manuscriptEmotion(body, selected))).fingerprint !== input.quoteFingerprint)
+    const selected=pagesAsSources(bookPicturesForConversion(original,pictures.urls),readings,input.request);
+    if (input.quoteFingerprint && quoteStoryboardCompute(conversionPrompt(input.target ?? "storyboard", kind, requestedIntent, input.request, input.conversation, selected, manuscriptEmotion(body, selected), writingSources(body,input.request,examples))).fingerprint !== input.quoteFingerprint)
       throw conflict("分镜内容或报价已变化，请重新查看费用。");
     if (!fromChat && current?.fingerprint === manuscriptFingerprint(chapters)) return { result: current };
     const result = appendVersion(state, {
@@ -723,7 +906,7 @@ export async function generateFilmManuscript(input: ActorInput & FilmInput & { i
     return { result, ...(fromChat ? { replace: { kind, chapters } } : {}) };
   });
   const intent = { ...source.intent, purpose: input.request.trim().slice(0, 1000) || source.intent.purpose };
-  return proposeManuscriptConversion({ ...input, sourceId: source.id, target: input.target ?? "storyboard", intent, regenerate: true });
+  return proposeManuscriptConversion({ ...input, sourceId: source.id, target: input.target ?? "storyboard", intent, regenerate: true }, { readings, pictures, examples });
 }
 export async function editConversionDraft(
   input: Owner & { actor?: VersionActor } & {
@@ -884,7 +1067,7 @@ function readingBasis(
     };
   }
   const chosen = bookProductionChapters(all).filter(
-    c => !c.blocks.shotTextOrigin
+    c => !isSeparateStoryboard(c.blocks)
   );
   if (!chosen.length) throw bad("请先打开一份整片分镜稿。");
   return {
@@ -1009,6 +1192,7 @@ async function writeReadingTrial(
 ) {
   if ((input.target ?? "storyboard") !== "storyboard")
     throw bad("请选择分镜版。");
+  const examples=adoptedWritingContext(await readBookAdoptedExamples(input,input.request));
   const claim = await mutateBookWorkflow<{
     draft: ConversionDraft;
     editor?: ReturnType<typeof trialEditor>;
@@ -1037,7 +1221,8 @@ async function writeReadingTrial(
       input.request,
       input.conversation,
       basis.parent,
-      manuscriptEmotion(body, basis.chapters)
+      manuscriptEmotion(body, basis.chapters),
+      writingSources(body,input.request,examples)
     );
     if (
       !input.quoteFingerprint ||

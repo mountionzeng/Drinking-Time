@@ -3,6 +3,8 @@ import { BOOK_NARRATION_VOICES, type BookNarrationVoiceGender } from "../../shar
 import { estimateStoryNarrationCostMinor } from "../../shared/narrationCost";
 export { estimateStoryNarrationCostMinor } from "../../shared/narrationCost";
 import { formatComputeQuote } from "../../shared/computeMoney";
+import { renderContextFromStory } from "../../shared/renderContextPack";
+import { storyEmotion } from "./creationEmotion";
 /**
  * Paid narration workflow for formal Timeline subtitles (U5).
  *
@@ -87,6 +89,8 @@ type NarrationQuoteClaims = {
 };
 
 export type StoryNarrationQuote = {
+  /** 渲染依据（和其它入口同一份信息包）；朗读文字本身不变。 */
+  renderContext: string[];
   quoteToken: string;
   storyId: number;
   subtitleCueId: string;
@@ -293,6 +297,19 @@ export async function quoteStoryNarration(input: {
   const { cue } = await resolveCue(input);
   const { provider, voice } = providerAndVoice(input);
   const requestedAt = (input.now ?? Date.now)();
+  // 旁白报价也给出渲染依据：本行字幕文字就是「台词与旁白」，其余（声音方向、前后镜、情绪、位置）现取。
+  const cueProvenance = "provenance" in cue ? cue.provenance : null;
+  const shotId = cueProvenance && (cueProvenance.kind === "shot-dialogue" || cueProvenance.kind === "shot-screen-text")
+    ? cueProvenance.stableShotId : null;
+  const quoteStory = await loadOwnedStory({ storyId: input.storyId, userId: input.userId });
+  const quoteBody = quoteStory && typeof quoteStory.body === "object" && quoteStory.body ? quoteStory.body as Record<string, unknown> : {};
+  const { pack: quotePack } = renderContextFromStory({
+    body: quoteBody,
+    stableShotId: shotId,
+    medium: "narration",
+    creationEmotion: storyEmotion(quoteBody, {}),
+  });
+  const renderContext = [`台词与旁白：${cue.text}`, ...quotePack.lines.filter(line => !line.startsWith("台词与旁白："))];
   const claims: NarrationQuoteClaims = {
     bookTarget:input.bookTarget,
     ...(input.voiceGender ? { voiceGender: input.voiceGender } : {}),
@@ -311,6 +328,7 @@ export async function quoteStoryNarration(input: {
     expiresAt: requestedAt + NARRATION_QUOTE_TTL_MS,
   };
   return {
+    renderContext,
     quoteToken: encodeQuote(claims),
     storyId: input.storyId,
     subtitleCueId: cue.id,

@@ -12,13 +12,14 @@ import {
 import { routeStoryboardCues } from "../../shared/routeStoryboardCues";
 import { readShotField, shotFormatGuide } from "../../shared/bookShotFormat";
 import type { storyboardEmotionBrief } from "../../shared/creationEmotion";
-import { justNamesTrial, requestedShots, shotOrdinal, trialInstruction } from "../../shared/storyboardTrial";
+import { confirmedStoryboardPlan, justNamesTrial, requestedShots, shotOrdinal, trialInstruction } from "../../shared/storyboardTrial";
 import {
   validWritingStyle,
   type BookWritingStyle,
 } from "../../shared/bookWritingStyle";
 import { readBookImage } from "../../shared/bookImageBlock";
 import { readBookAudio } from "../../shared/bookAudioBlock";
+import { storySourceReferenceRule } from "../../shared/storyMemoryDocument";
 const invalid = (message: string) =>
   new TRPCError({ code: "BAD_REQUEST", message });
 export const trialImport = z.object({
@@ -189,7 +190,8 @@ export function trialEditor(
   request: string,
   conversation: History,
   parent?: ConversionDraft,
-  emotion?: ReturnType<typeof storyboardEmotionBrief>
+  emotion?: ReturnType<typeof storyboardEmotionBrief>,
+  sources?: string
 ) {
   const byChapter = chapters.map((c, i) => {
     if (
@@ -226,7 +228,18 @@ export function trialEditor(
   });
   const all = byChapter.flat();
   if (!all.length) throw invalid("当前稿件还没有镜头。");
-  let numbers = requestedShots(request, all.length);
+  // A count in “第三镜拆成两镜” describes the result, not a second edit target.
+  const splitCount = /(?:拆成|拆为|分成|分为)\s*[两零一二三四五六七八九十\d]+\s*(?:个)?镜(?:头)?/gu;
+  const instruction = trialInstruction(request);
+  const structural = instruction.split(/[。；;，,\n]/u).filter(part =>
+    !/(?:不(?:用|要|必|需)?|别|不再).{0,12}(?:拆|分成|加|增|插)/u.test(part)).join("\n");
+  const requiresSplit = splitCount.test(structural) || /拆成[^。；\n]{1,60}[两三四五六七八九十\d]镜|拆(?:开|分)?(?:这|该|这个|本)?镜(?:头)?/u.test(structural);
+  const canInsert = requiresSplit || /(?:新增|增加|补|加|插入).{0,6}镜|拆成.{1,35}镜|→.+→/u.test(structural);
+  const scope = request.replace(splitCount, "");
+  // A plan can split an earlier shot and also edit the ending. Keep both addressable.
+  const otherScene = structural.split("\n").some(clause => !/片尾|结尾/u.test(clause) && /拆|分成|分为|加.{0,6}镜|→/u.test(clause));
+  let numbers = requestedShots(canInsert && otherScene ? scope.replace(/片尾|结尾/gu,"") : scope, all.length);
+  if (numbers.length && canInsert && /片尾|结尾/u.test(instruction) && !numbers.includes(all.length)) numbers.push(all.length);
   if (
     !numbers.length &&
     parent?.trial?.changedShots?.length &&
@@ -237,7 +250,6 @@ export function trialEditor(
   const chosen = all
     .map((s, i) => ({ ...s, shot: i + 1 }))
     .filter(s => !numbers.length || numbers.includes(s.shot));
-  const instruction=trialInstruction(request);
   const literal = quotedEdit.exec(request.trim());
   const lockVoice = /(?:保留|照用|沿用)(?:原有|原)?(?:旁白|台词)|(?:旁白|台词)(?:原句)?(?:照旧|保持原样|不变|不改|不要动|不动)|(?:不改|不动)(?:旁白|台词)/u.test(instruction);
   const fields = new Set([...instruction.matchAll(fieldRequest)].flatMap(m=>
@@ -248,6 +260,7 @@ export function trialEditor(
     request,
     conversation,
     basis: parent?.trial?.label ?? "当前分镜",
+    ...(sources ? { 本故事MEMORY来源摘录: sources } : {}),
     ...(emotion ? { 作品情绪与声画试排建议: emotion } : {}),
     notes: parent?.trial?.notes,
     outline: all.map((s, i) => ({ shot: i + 1, title: s.title })),
@@ -266,11 +279,13 @@ export function trialEditor(
     systemPrompt: [
       "你是和作者一起试读分镜的文字编辑。按最新要求在当前实际稿件上试改，结合前面讨论区分作者原话、助手提案与试排值。只改明确要求的内容。保留原话、出处和悬而未决的选择。避免声画组合暗示无依据的人物行动、拍摄日期。",
       shotFormatGuide,
+      ...(sources ? [storySourceReferenceRule] : []),
       '输出 JSON {"changes":[{"shot":镜号,"index":已有模块的index,"text":"该模块的完整新文字"}]}。补写新栏目时省略index，text带栏目名，仅新增朗读原句时标dialogue:true。原图、原声音和未涉及的文字由系统原样保留。只输出实际需要的改动；整片试读若无需再改，changes为空数组。',
+      ...(canInsert ? ['拆镜时第一镜保留原镜身份，用 changes 修改原镜。其余独立新镜放在 insertShots 数组，每项含 afterShot（原稿镜号）、title、paragraphs（逐项 text，可带 dialogue:true）。多个新镜按数组顺序紧接原镜。所有镜号均以改稿前为准。'] : []),
     ].join("\n"),
   };
   function apply(value: unknown) {
-    const { changes } = z
+    const { changes, insertShots } = z
       .object({
         changes: z
           .array(
@@ -282,11 +297,34 @@ export function trialEditor(
             })
           )
           .max(800),
+        insertShots: z.array(trialImport.shape.shots.element.pick({title:true, paragraphs:true})
+          .extend({afterShot:z.number().int().positive()})).max(100).default([]),
       })
       .parse(value);
+    if (requiresSplit && !insertShots.length) throw invalid("试稿缺少要求拆出的独立镜头，原稿保留。");
+    if (insertShots.length && (!canInsert || fields.size)) throw invalid("这次修改没有要求增加独立镜头。");
+    const inserted = new Map<string, Module[]>();
+    const changedIds = new Set<string>();
+    for (const next of insertShots) {
+      const anchor = allowed.get(next.afterShot);
+      if (!anchor) throw invalid("新镜超出了指定镜头，原稿保留。");
+      checkText(next.title);
+      const id = randomUUID();
+      const owner = chapters[anchor.chapter].blocks.writingStyle!.find(row => row.id === anchor.id)!;
+      const key = anchor.chapter + ":" + anchor.id;
+      const rows = inserted.get(key) ?? [];
+      rows.push({row:{id,format:"shot",collapsed:false,parentId:owner.parentId},text:next.title});
+      for (const field of next.paragraphs) {
+        checkText(field.text);
+        if (lockVoice && (field.dialogue || moduleField(field.text) === "voice")) throw invalid("新镜中含有要求保留的旁白，请重新核对。");
+        rows.push({row:{id:randomUUID(),format:"text",parentId:id,collapsed:false,...(field.dialogue && {videoRole:"dialogue" as const})},text:field.text});
+      }
+      inserted.set(key, rows);
+      changedIds.add(key);
+      changedIds.add(anchor.chapter + ":" + id);
+    }
     const replacements = new Map<string, string>(),
-      additions = new Map<string, Module[]>(),
-      touched = new Set<number>();
+      additions = new Map<string, Module[]>();
     for (const change of changes) {
       checkText(change.text);
       const shot = allowed.get(change.shot);
@@ -341,12 +379,12 @@ export function trialEditor(
         });
         additions.set(k, list);
       }
-      touched.add(change.shot);
+      changedIds.add(shot.chapter + ":" + shot.id);
     }
-    if (fields.size && !touched.size)
+    if (fields.size && !changedIds.size)
       throw invalid("返回文字未能对应指定栏目，试稿没有写入。");
     const result = chapters.map((c, i) => {
-      if (!changes.some(change => allowed.get(change.shot)?.chapter === i))
+      if (!byChapter[i].some(shot => changedIds.has(i + ":" + shot.id)))
         return c;
       const doc = readBookShotChapter({ id: i + 1, blocks: c.blocks });
       const modules = bookManuscriptModules(c.blocks).flatMap(
@@ -357,12 +395,17 @@ export function trialEditor(
           return [
             { row: row!, text: replacements.get(i + ":" + j) ?? text },
             ...(end ? (additions.get(i + ":" + shot) ?? []) : []),
+            ...(end ? (inserted.get(i + ":" + shot) ?? []) : []),
           ];
         }
       );
       return pack(c, modules);
     });
-    return { chapters: result, changedShots: [...touched] };
+    const ordered = result.flatMap((ch,i) => ch.blocks.writingStyle!.filter(row => row.format === "shot").map(row => i + ":" + row.id));
+    if (result.every((ch,i) => ch.blocks.body === chapters[i].blocks.body) && conversation.at(-1)?.role === "user" &&
+        confirmedStoryboardPlan(conversation.at(-1)!.content, conversation.at(-2)) === request)
+      throw invalid("返回的正文与原稿相同，没有可供审阅的修改。");
+    return { chapters: result, changedShots: ordered.flatMap((key,i) => changedIds.has(key) ? [i+1] : []) };
   }
   // An explicit, quoted author line needs no inference. Ambiguous edits use the quoted model path.
   let exact:

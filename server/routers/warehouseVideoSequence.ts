@@ -1,3 +1,6 @@
+import { shotFilmRequest } from "../../shared/bookShotFilm";
+import { alternateRequestId, readSequenceRecovery } from "../services/warehouseSequenceRecovery";
+import { shotFilmReceipt,renderPhotoColor } from "../services/bookShotFilm";
 import { z } from "zod";
 import { getStoryById } from "../repositories/stories";
 import { localFeedbackInput, localFeedbackProgress, submitLocalVideoFeedback } from "../services/localVideoFeedback";
@@ -15,6 +18,8 @@ import { replacePrimaryTake } from "../repositories/replacePrimaryTake";
 import { withVisualEditServiceLock } from "../services/visualClipEditing";
 import {
   quoteWarehouseVideoSequence,
+  planBookVideoSelection,
+  reviewBookSequenceMotion,
   submitWarehouseVideoSequence,
   findWarehouseVideoSequence,
 } from "../services/warehouseVideoSequence";
@@ -25,6 +30,24 @@ const reviewPlacementInput = z.object({
   });
 
 export const warehouseVideoSequenceRouter = router({
+  recovery: protectedProcedure.input(z.object({ storyId:z.number().int().positive(), takeId:z.number().int().positive() }))
+    .query(async ({ctx,input})=>{
+      const {parent, meta, cut, segments, canOfferWan, coverageInput} = await readSequenceRecovery(input.storyId,input.takeId,ctx.user.id);
+      const alternateId = alternateRequestId(parent.id);
+      const replacement = cut.sameSceneShot && !cut.fallbackFromTakeId
+        ? await findWarehouseVideoSequence(input.storyId, alternateId, ctx.user.id) : null;
+      return {status:parent.status, requestId:typeof meta.requestId==="string" ? meta.requestId : null,
+        totalCny:typeof meta.estimatedCny==="number" ? meta.estimatedCny : null,
+        fingerprint:typeof meta.fingerprint==="string" ? meta.fingerprint : null,
+        segments:segments.map(({id,index,seconds,cost,state})=>({id,index,seconds,cost,state})),
+        errorMessage:parent.errorMessage, coverageInput, canOfferWan, alternateId, replacementId:replacement?.id ?? null};
+    }),
+  shotFilmPlan: protectedProcedure.input(shotFilmRequest.extend({since:z.number().nonnegative().optional()}))
+    .query(({ctx,input})=>shotFilmReceipt(input,ctx.user.id,input.since ?? 0)),
+  renderPhotoColor: protectedProcedure.input(shotFilmRequest.extend({fingerprint:z.string().length(64)}))
+    .mutation(({ctx,input})=>renderPhotoColor(input,ctx.user.id,input.fingerprint)),
+  reviewMotion: protectedProcedure.input(z.object({storyId:z.number().int().positive(),takeId:z.number().int().positive()}))
+    .query(({ctx,input})=>reviewBookSequenceMotion(input.storyId,input.takeId,ctx.user.id)),
   localFeedback: protectedProcedure.input(localFeedbackInput).mutation(({ctx,input}) => submitLocalVideoFeedback(ctx.user.id,input)),
   cutWordTiming: protectedProcedure.input(wordCutInput).mutation(async ({ctx,input}) => {
     const result = await withVisualEditServiceLock(input.storyId, ctx.user.id, () => cutVideoWord(input, ctx.user.id))
@@ -76,6 +99,10 @@ export const warehouseVideoSequenceRouter = router({
       }
       return {take};
     }),
+  planBookSelection: protectedProcedure.input(z.object({
+    storyId:z.number().int().positive(),imageIds:z.array(z.number().int().positive()).min(2).max(5),
+    stableShotId:z.string().regex(/^book:[1-9]\d*:[a-f0-9]{32}$/u).optional(),
+  })).query(({ctx,input})=>planBookVideoSelection(input.storyId,input.imageIds,ctx.user.id,{stableShotId:input.stableShotId})),
   quote: protectedProcedure
     .input(warehouseVideoSequenceInput)
     .mutation(({ ctx, input }) =>
@@ -86,6 +113,8 @@ export const warehouseVideoSequenceRouter = router({
       warehouseVideoSequenceInput.extend({
         requestId: z.string().uuid(),
         fingerprint: z.string().length(64),
+        onlyUnsentTakeId: z.number().int().positive().optional(),
+        planRoot: z.string().uuid().optional(),
         costConfirmation: z.object({
           accepted: z.literal(true),
           estimatedCny: z.number().nonnegative(),

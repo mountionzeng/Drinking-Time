@@ -68,6 +68,7 @@ describe("controlled native mailbox rollout", () => {
       user: { id: 2 },
     } as TrpcContext);
     expect(await caller.nativeStatus()).toEqual({
+      friendInviteEnabled: false,
       enabled: false,
       bound: false,
     });

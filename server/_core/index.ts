@@ -1,3 +1,4 @@
+import { collaborationClipMediaRoutes } from "./collaborationClipMedia";
 import { storyMailboxNativeRoutes, storyMailboxNativeMediaRoutes } from "./storyMailboxNative";
 import { downloadWarehouseFile } from "./warehouseFileRoute";
 import { storyMemoryFile } from "./storyMemoryFile";
@@ -181,6 +182,7 @@ async function startServer() {
   app.use("/api/shiguang", shiguangDesktopBridgeRoutes());
   app.use("/api/shiguang", storyMailboxNativeRoutes());
   app.use("/api/mailbox-native-media", storyMailboxNativeMediaRoutes());
+  app.use("/api/collaboration-clips", collaborationClipMediaRoutes());
   app.use("/api/shiguang", shiguangComputeBridgeRoutes());
   app.use("/api/shiguang", shiguangBridgeRoutes());
   app.use(
@@ -452,6 +454,7 @@ async function startServer() {
         userId,
         rangeId,
         atSec,
+        ...(req.query.before === "1" && { lastFrameBefore: true, preserveAspect: true }),
       });
       res.setHeader("Content-Type", "image/png");
       res.setHeader("Cache-Control", "private, max-age=3600");

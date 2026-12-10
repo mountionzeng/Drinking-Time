@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   colorTransferReply,
+  bookPairPaletteIntent,
   parseColorTransferIntent,
   parseSmallNumber,
   resolveColorTransferRefs,
@@ -12,6 +13,16 @@ const transfer = (text: string) => {
   const short = (r: (typeof intent)["source"]) => r.kind === "image" ? `#${r.imageId}` : r.kind === "shot" ? `镜${r.shotNo}` : `图${r.index}`;
   return { source: short(intent.source), targets: intent.targets.map(short) };
 };
+
+it("matches the selected book picture to the reference only for a palette-only request", () => {
+  const refs = [{imageId:2},{imageId:1}];
+  const words = "我希望两张图他们的色调都是一致的就好";
+  expect(bookPairPaletteIntent(words,refs)).toMatchObject({kind:"transfer",source:{imageId:1},targets:[{imageId:2}]});
+  expect(bookPairPaletteIntent(words,refs.slice(1))).toMatchObject({kind:"ask"});
+  for (const mixed of ["不要统一色调","两张图的色调一样吗？","调整人物朝向，两张图的色调一致"]) {
+    expect(bookPairPaletteIntent(mixed,refs)).toBeNull();
+  }
+});
 
 describe("parseColorTransferIntent — free local color transfer", () => {
   it.each([

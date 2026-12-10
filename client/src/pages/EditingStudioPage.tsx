@@ -6,6 +6,11 @@ import type { WechatMailboxReceiptValue } from "@/features/storyMailbox/WechatMa
 import { hasPendingStudioDraft } from "@/features/storyAgent/studioDraftState";
 import { useDesktopWritingSession } from "@/features/writingCompanion/desktopWritingSession";
 import { startsCreativeConversation } from "@shared/creativeConversation";
+import type { WorkFormat } from "@shared/workFormatIntent";
+import { resolveBookSourceFocus, type BookSourceCell, type BookSourceFocus } from "@/features/bookVideo/bookSourceField";
+import { defaultManuscriptChapter } from "@/features/publishingAlbum/workingManuscripts";
+import { prepareMountedBook } from "@/features/bookVideo/bookPreparation";
+import { openReading, selectedBookVersion, selectedReading, selectedVideoVersion } from "@/features/publishingDraft/readingTrialSelection";
 import { useStudioAssistant } from "@/features/storyAgent/useStudioAssistant";
 import type { StudioUiContext, StudioUiAction } from "@shared/studioAssistant";
 import { useUiLanguage } from "@/features/uiLanguage/UiLanguage";
@@ -18,6 +23,7 @@ import { useFrameRegionReviewChat } from "@/features/storyAgent/useFrameRegionRe
 import { ReviewedVideoDialog } from "@/features/storyAgent/views/ReviewedVideoDialog";
 import { OPEN_SHOT_WAREHOUSE } from "@/features/creationEditor/warehouseShotMedia";
 import { useWarehouseRenderActivity } from "@/features/creationEditor/useWarehouseRenderActivity";
+import type { WarehouseRenderJob } from "@/features/creationEditor/warehouseRenderActivity";
 import { SHOT_CHAT_FOCUS_EVENT } from "@/features/storyAgent/shotChatFocus";
 import { browserStoryViewStorage, readStoryView, saveStoryView } from "./storyWorkspacePreference";
 import { useImageRevisionChat } from "@/features/storyAgent/useImageRevisionChat";
@@ -43,7 +49,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { toast } from "sonner";
 import TopBar from "@/app/shell/TopBar";
 import MemoryWarehouse from "@/features/memoryWarehouse/MemoryWarehouse";
@@ -61,9 +67,12 @@ import type { StoryPanel } from "@/features/analysis/storyPanels";
 import { CreationEditorProvider } from "@/features/creationEditor/CreationEditorContext";
 import AnimaticPanel from "@/features/creationEditor/views/AnimaticPanel";
 import { VideoVersionHistory } from "@/features/creationEditor/VideoVersionHistory";
-import { BookVideoWorkspace, BookVideoWorkspaceProvider } from "@/features/bookVideo/BookVideoWorkspace";
+import { BookVideoWorkspace, BookVideoWorkspaceProvider, openVideoStoryboardEvent, useBookVideoWorkspace } from "@/features/bookVideo/BookVideoWorkspace";
 import EditingNleWorkspace from "@/features/creationEditor/views/EditingNleWorkspace";
 import MaterialWarehousePanel from "@/features/creationEditor/views/MaterialWarehousePanel";
+import { ThumbnailPreviewScope } from "@/components/ui/thumbnail-preview";
+import {filmShotFocusEvent,visibleFilmShot,type FilmShotFocus} from "@/features/publishingAlbum/bookFilmFocus";
+import { useBookWarehouse } from "@/features/creationEditor/bookWarehouse";
 import PromptTablePanel from "@/features/creationEditor/views/PromptTablePanel";
 import {
   parseLocalEditingChatCommand,
@@ -141,7 +150,37 @@ function StoryPanelWorkspace({
   }
 }
 
+function useSharedVideoStoryboard(hasBookStoryboard: boolean) {
+  const video = useBookVideoWorkspace();
+  if (!hasBookStoryboard || !video) return false;
+  return video.view === "plan" ? !video.reviewRequested : video.viewingVideoSnapshot;
+}
+
+function StudioStoryboardChat({ hasBookStoryboard, ...props }: ComponentProps<typeof StoryAgentChat> & { hasBookStoryboard: boolean }) {
+  const inBookStoryboard = useSharedVideoStoryboard(hasBookStoryboard);
+  return <StoryAgentChat {...props} workspaceContext={inBookStoryboard ? "book" : props.workspaceContext} />;
+}
+
+function StudioWarehouse({ storyId, accountId, workspace, hasBookStoryboard, ...props }: ComponentProps<typeof MaterialWarehousePanel> & {
+  storyId: number;
+  accountId?: number;
+  workspace: StudioWorkspace;
+  hasBookStoryboard: boolean;
+}) {
+  const videoStoryboard = useSharedVideoStoryboard(hasBookStoryboard);
+  const filmBook=Boolean(props.focus?.bookShot);
+  const bookWarehouse = useBookWarehouse(storyId, workspace === "publishing" || videoStoryboard || filmBook ? accountId : undefined, videoStoryboard || filmBook);
+  return <MaterialWarehousePanel {...props}
+    key={`${storyId}:${bookWarehouse?.edition ?? (workspace === "editing" ? "video" : "default")}`}
+    bookWarehouse={bookWarehouse}
+    videoActions={workspace === "editing" && !videoStoryboard}
+    insertIntoLayout={workspace === "images"}
+  />;
+}
+
 function EditingStudioBody({
+  onEditBookSource,
+  onSelectWorkFormat,
   accountMemoriesOpen,
   onAccountMemoriesOpenChange,
   workspace,
@@ -151,6 +190,8 @@ function EditingStudioBody({
   onMaterialVisibleChange,
   pendingStoryRequestId,
 }: {
+  onSelectWorkFormat: (format: WorkFormat, storyId: number) => Promise<boolean>;
+  onEditBookSource: (cell: BookSourceCell) => Promise<BookSourceFocus | undefined>;
   accountMemoriesOpen: boolean;
   onAccountMemoriesOpenChange: (open: boolean) => void;
   workspace: StudioWorkspace;
@@ -172,17 +213,43 @@ function EditingStudioBody({
     setConfirmedIntent,
   } = useStoryAgentActions();
   const [chatCollapsed, setChatCollapsed] = useState(false);
-  type WarehouseFocus = { storyId: number; groupId: string | null; tab?: "images" | "videos" | "music" };
+  type WarehouseFocus = { storyId: number; bookShot?:FilmShotFocus; groupId: string | null; takeId?: number; tab?: "images" | "videos" | "music"; bookPicture?:WarehouseRenderJob["bookPicture"] };
   const [previewFocus, setPreviewFocus] = useState<WarehouseFocus>();
   const [requestedFocus, setRequestedFocus] = useState<WarehouseFocus>();
+  const [filmFocus,setFilmFocus]=useState<WarehouseFocus>();
+  useEffect(()=>{
+    setFilmFocus(undefined);
+    const focus=(event:Event)=>{
+      const target=(event as CustomEvent<FilmShotFocus>).detail;
+      if(target?.storyId!==activeStoryId) return;
+      setFilmFocus(current=>!target.open && current?.bookShot?.chapterId===target.chapterId && current.bookShot.moduleId===target.moduleId ? current :
+        {storyId:target.storyId,groupId:null,bookShot:target});
+      setRequestedFocus(undefined);
+      if(target.open) onMaterialVisibleChange(true);
+    };
+    window.addEventListener(filmShotFocusEvent,focus);
+    return ()=>window.removeEventListener(filmShotFocusEvent,focus);
+  },[activeStoryId,workspace]);
   const followPreview = useCallback((storyId: number, groupId: string | null) => {
+    if(groupId) setFilmFocus(undefined);
     setPreviewFocus({ storyId, groupId });
-    setRequestedFocus(undefined);
+    setRequestedFocus(current => current?.storyId === storyId && current.takeId ? current : undefined);
   }, []);
   useEffect(() => {
     if (!materialVisible) setRequestedFocus(undefined);
   }, [materialVisible]);
-  const warehouseFocus = requestedFocus?.storyId === activeStoryId ? requestedFocus : previewFocus;
+  useEffect(()=>{
+    if(!materialVisible || !activeStoryId || requestedFocus || previewFocus?.groupId || filmFocus?.storyId===activeStoryId) return;
+    const target=visibleFilmShot(activeStoryId);
+    if(target) setFilmFocus({storyId:activeStoryId,groupId:null,bookShot:target});
+  },[materialVisible,activeStoryId]);
+  const warehouseFocus = requestedFocus?.storyId === activeStoryId ? requestedFocus : filmFocus?.storyId===activeStoryId ? filmFocus : previewFocus;
+  const openTimelineTake = (storyId: number, takeId: number) => {
+    if (activeStoryId !== storyId) return;
+    setRequestedFocus({storyId,groupId:null,tab:"videos",takeId});
+    onWorkspaceChange("editing");
+    onMaterialVisibleChange(true);
+  };
   useEffect(() => {
     const open = (event: Event) => {
       const detail = (event as CustomEvent<{ storyId: number; stableShotId?: string; groupId?: string }>).detail;
@@ -205,12 +272,33 @@ function EditingStudioBody({
     window.addEventListener(SHOT_CHAT_FOCUS_EVENT, open);
     return () => window.removeEventListener(SHOT_CHAT_FOCUS_EVENT, open);
   }, [activeStoryId]);
+  useEffect(() => {
+    const open = (event: Event) => {
+      const detail = (event as CustomEvent<{ storyId?: number; focusComposer?: boolean }>).detail;
+      if (detail?.storyId === activeStoryId && detail.focusComposer) setChatCollapsed(false);
+    };
+    window.addEventListener("dt:open-creation-chat", open);
+    return () => window.removeEventListener("dt:open-creation-chat", open);
+  }, [activeStoryId]);
   const [videoStartHost, setVideoStartHost] = useState<HTMLDivElement | null>(null);
   const [createRequest, setCreateRequest] = useState<StudioCreateRequest | null>(null);
   const { user: creationUser } = useAuth();
+  const chaptersEnabled = trpc.chapters.enabled.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  const checkBookStoryboard = Boolean(activeStoryId && activeStoryId > 0 && chaptersEnabled.data?.enabled);
+  const bookStoryboard = trpc.chapters.list.useQuery({ storyId: activeStoryId ?? 0, kind: "storyboard" }, {
+    enabled: checkBookStoryboard,
+  });
+  const manuscriptVersions = trpc.bookWorkflow.get.useQuery({ storyId: activeStoryId ?? 0 }, {
+    enabled: checkBookStoryboard && workspace === "editing" && !bookStoryboard.data?.length,
+  });
+  const entryParams = new URLSearchParams(window.location.search);
+  const emptyStoryboard = !storyShotCount && entryParams.get("storyId") === String(activeStoryId) && entryParams.get("view") === "video";
+  const hasBookStoryboard = checkBookStoryboard && Boolean(emptyStoryboard || bookStoryboard.data?.length ||
+    manuscriptVersions.data?.state.versions.some(version => version.kind === "storyboard") ||
+    manuscriptVersions.data?.state.conversions.some(draft => draft.target === "storyboard" && draft.status === "review" && draft.chapters?.length));
   const renderJobs = useWarehouseRenderActivity(creationUser?.id, activeStoryId, job => {
-    if (job.storyId !== activeStoryId) return;
-    setRequestedFocus({ storyId: job.storyId, groupId: job.shotId ?? null,
+    if (job.storyId !== activeStoryId || job.bookPicture && workspace !== "publishing" || requestedFocus?.takeId) return;
+    setRequestedFocus({ storyId: job.storyId, groupId: job.shotId ?? null, bookPicture:job.bookPicture,
       tab: job.shotId ? undefined : job.kind === "audio" ? "music" : job.kind === "video" ? "videos" : "images" });
     onMaterialVisibleChange(true);
   });
@@ -327,8 +415,8 @@ function EditingStudioBody({
     const explicitChapterInbox = (initialEntry || (previousStoryId === activeStoryId && needsRestore)) &&
       entry.get("chapterInbox") === "1";
     if (initialEntry && !explicitChapterInbox && Number(entry.get("storyId")) === activeStoryId &&
-      /^[1-9]\d*$/u.test(entry.get("chapterId") ?? "")) {
-      onWorkspaceChange("publishing");
+      (/^[1-9]\d*$/u.test(entry.get("chapterId") ?? "") || entry.get("view") === "video")) {
+      onWorkspaceChange(entry.get("view") === "video" ? "editing" : "publishing");
       return;
     }
     const savedView = activeStoryId !== null && !explicitChapterInbox
@@ -470,12 +558,13 @@ function EditingStudioBody({
 
   return (
     <BookVideoWorkspaceProvider key={`${creationUser?.id}:${activeStoryId}`} storyId={activeStoryId} userId={creationUser?.id}
+      onEditSource={onEditBookSource}
       onOpen={() => onWorkspaceChange("editing")} onDiscuss={() => setChatCollapsed(false)}>
     <CreationEditorProvider activeStoryId={activeStoryId}>
       <StoryActivityTracker storyId={activeStoryId} userId={creationUser?.id ?? null} enabled={!accountMemoriesOpen} />
       <DesktopMemorySpace open={accountMemoriesOpen} onOpenChange={onAccountMemoriesOpenChange} onOpenWriting={() => onWorkspaceChange("publishing")} />
       <MemoryWarehouse onOpenWriting={() => onWorkspaceChange("publishing")} />
-      <div data-story-activity={activeStoryId} className="flex h-full min-h-0">
+      <ThumbnailPreviewScope key={activeStoryId} data-story-activity={activeStoryId} className="flex h-full min-h-0">
         {/* 左：聊聊创作对话（与工作区同一折叠交互） */}
         <div
           data-tour="chat-column"
@@ -507,12 +596,15 @@ function EditingStudioBody({
             aria-hidden={chatCollapsed}
           >
             {activeStoryId !== null ? (
-              <StoryAgentChat
+              <StudioStoryboardChat
+                onSelectWorkFormat={onSelectWorkFormat}
+                hasBookStoryboard={workspace === "editing" && hasBookStoryboard}
                 videoStartHost={workspace === "editing" ? setVideoStartHost : undefined}
                 showCreationActions
                 showHeader={false}
                 workspaceContext={workspace === "publishing" || workspace === "images" ? "book" : "video"}
                 interactionMode={interactionMode}
+                onPlaceTimelineTake={openTimelineTake}
                 onOpenPublishingWorkspace={() =>
                   onWorkspaceChange("publishing")
                 }
@@ -526,34 +618,35 @@ function EditingStudioBody({
 
         {/* 右：文字稿、五个故事面板与剪辑台共享同一 Story。 */}
         <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="min-h-0 flex-1 overflow-hidden">
-          {/* 切换栏目只隐藏工作区，保留未保存正文和模块编辑会话。 */}
-          <div
-            id={
-              workspace === "images"
-                ? "studio-images-workspace"
-                : "publishing-draft-workspace"
-            }
-            className="h-full"
-            hidden={workspace !== "publishing" && workspace !== "images"}
-          >
-            <PublishingDraftWorkspace
-              createRequest={createRequest?.kind !== "music" ? createRequest : null}
-              onCreateRequestHandled={() => setCreateRequest(null)}
-              active={workspace === "publishing" || workspace === "images"}
-              view={workspace === "images" ? "images" : "text"}
-              onOpenWriting={() => onWorkspaceChange("publishing")}
-              onOpenImages={() => onWorkspaceChange("images")}
-              onContinueToVideo={() => {
-                // 成片生成完成后直接落到可连续播放的剪辑台。
-                onWorkspaceChange("editing");
-              }}
-            />
-          </div>
-          {activeStoryId !== null && <BookVideoWorkspace
-            active={workspace === "editing"}
-            preferEditing={Boolean(videoEditorHandoffTarget || createRequest?.kind === "music")}
-            toolbar={<>
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <BookVideoWorkspace
+            active={workspace === "editing" && activeStoryId !== null}
+            editionScope={activeStoryId && creationUser ? { storyId: activeStoryId, accountId: creationUser.id } : undefined}
+            hasBookStoryboard={hasBookStoryboard}
+            book={showingStoryboard => {
+              const active = showingStoryboard || workspace === "publishing" || workspace === "images";
+              return <div
+                id={workspace === "images" ? "studio-images-workspace" : "publishing-draft-workspace"}
+                className="min-h-0 flex-1"
+                hidden={!active}
+              >
+                <PublishingDraftWorkspace
+                  createRequest={createRequest?.kind !== "music" ? createRequest : null}
+                  onCreateRequestHandled={() => setCreateRequest(null)}
+                  active={active}
+                  view={workspace === "images" ? "images" : "text"}
+                  storyboardOnly={showingStoryboard}
+                  onOpenWriting={() => onWorkspaceChange("publishing")}
+                  onOpenImages={() => onWorkspaceChange("images")}
+                  onContinueToVideo={() => {
+                    window.dispatchEvent(new CustomEvent("dt:creation-flow-focus", { detail: { storyId: activeStoryId, target: "editing" } }));
+                    onWorkspaceChange("editing");
+                  }}
+                />
+              </div>;
+            }}
+            preferEditing={Boolean(videoEditorHandoffTarget || createRequest?.kind === "music" || warehouseFocus?.takeId)}
+            toolbar={activeStoryId !== null && <>
               <VideoVersionHistory key={activeStoryId} storyId={activeStoryId} disabled={pendingStoryRequestId !== null} />
               <ExportButton storyId={activeStoryId} pendingStoryRequestId={pendingStoryRequestId} />
             </>}
@@ -568,7 +661,7 @@ function EditingStudioBody({
               videoEditorHandoffTarget={videoEditorHandoffTarget}
               onVideoEditorHandoffHandled={() => setVideoEditorHandoffTarget(null)}
             />}
-          />}
+          />
           {workspace === "publishing" ||
           workspace === "images" || (workspace === "editing" && activeStoryId !== null) ? null : activeStoryId !== null ? (
             <div
@@ -599,9 +692,11 @@ function EditingStudioBody({
           )}
           </div>
           {materialVisible && pendingStoryRequestId === null && (
-            activeStoryId !== null ? <MaterialWarehousePanel key={activeStoryId}
-              variant="drawer" videoActions={workspace === "editing"} insertIntoLayout={workspace === "images"}
-              focus={workspace === "editing" && warehouseFocus?.storyId === activeStoryId ? warehouseFocus : undefined}
+            activeStoryId !== null ? <StudioWarehouse
+              storyId={activeStoryId} accountId={creationUser?.id} workspace={workspace}
+              hasBookStoryboard={workspace === "editing" && hasBookStoryboard}
+              variant="drawer"
+              focus={(workspace === "editing" || workspace === "publishing" && (warehouseFocus?.bookPicture || warehouseFocus?.bookShot)) && warehouseFocus?.storyId === activeStoryId ? warehouseFocus : undefined}
               renderJobs={renderJobs}
               onClose={() => onMaterialVisibleChange(false)} />
             : <section id="editing-material-warehouse" aria-label={_ui("素材仓库抽屉")} className="flex min-h-32 items-center justify-between gap-3 border-t p-4 text-sm text-muted-foreground">
@@ -610,7 +705,7 @@ function EditingStudioBody({
               </section>
           )}
         </div>
-      </div>
+      </ThumbnailPreviewScope>
       <Dialog
         open={pendingStoryAction !== null}
         onOpenChange={open => !open && setPendingStoryAction(null)}
@@ -745,11 +840,25 @@ export default function EditingStudioPage() {
     setMailboxMemoryEntryId(current => open ? id : current === id ? null : current);
   }, []);
   const pendingMailboxVersion=useRef<string|null>(null);
+  useEffect(() => {
+    if (!activeStoryId) return;
+    const url = new URL(window.location.href);
+    const channel = url.searchParams.get("invite");
+    if (Number(url.searchParams.get("storyId")) !== activeStoryId || (channel !== "wechat" && channel !== "web")) return;
+    setMailboxSection("invite-" + channel);
+    setMailboxOpen(true);
+    url.searchParams.delete("invite");
+    window.history.replaceState(window.history.state, "", url);
+  }, [activeStoryId]);
   useEffect(()=>{
-    const open=(event:Event)=>{event.preventDefault();setMailboxSection((event as CustomEvent).detail?.section??null);setMailboxOpen(true);};
+    const open=(event:Event)=>{
+      const detail=(event as CustomEvent).detail;
+      if(detail?.storyId && detail.storyId!==activeStoryId)return;
+      event.preventDefault();setMailboxSection(detail?.section??null);setMailboxOpen(true);
+    };
     window.addEventListener(OPEN_STORY_MAILBOX,open);
     return ()=>window.removeEventListener(OPEN_STORY_MAILBOX,open);
-  },[]);
+  },[activeStoryId]);
   useEffect(()=>{
     if(pendingStoryRequestId===null&&pendingMailboxVersion.current){
       const versionId=pendingMailboxVersion.current;pendingMailboxVersion.current=null;
@@ -763,10 +872,73 @@ export default function EditingStudioPage() {
     )
   );
   const [workspace, setWorkspace] = useState<StudioWorkspace>(() => new URLSearchParams(window.location.search).get("chapterInbox") === "1" ? "images" : "publishing");
+  const navigation = useRef(0);
   const changeWorkspace = useCallback((next: StudioWorkspace) => {
+    navigation.current++;
+    const url = new URL(location.href);
+    if (next !== "editing" && url.searchParams.get("storyId") === String(activeStoryId) && url.searchParams.get("view") === "video") {
+      url.searchParams.delete("view");
+      window.history.replaceState(window.history.state, "", url);
+    }
     saveStoryView(browserStoryViewStorage(), user?.id, activeStoryId, "workspace", next);
     setWorkspace(next);
   }, [user?.id, activeStoryId]);
+  async function selectWorkFormat(format: WorkFormat, storyId: number, cell?: BookSourceCell, resumeVideo = false) {
+    const scope = storySpineStore.getState();
+    if (scope.activeStoryId !== storyId || !scope.accountId) return false;
+    const request = ++navigation.current;
+    const accountId = scope.accountId;
+    const sourceEdition = () => [selectedBookVersion(accountId, storyId), selectedReading(accountId, storyId), selectedVideoVersion(accountId, storyId)];
+    const startingEdition = cell && sourceEdition();
+    const current = () => {
+      const now = storySpineStore.getState();
+      return request === navigation.current && now.storyScopeEpoch === scope.storyScopeEpoch &&
+        now.accountId === accountId && now.activeStoryId === storyId &&
+        (!startingEdition || sourceEdition().every((id, i) => id === startingEdition[i]));
+    };
+    const kind = format === "video" ? "storyboard" : "text";
+    let focus: BookSourceFocus | undefined;
+    const enabled = await utils.chapters.enabled.fetch();
+    if (!current()) return false;
+    if (enabled.enabled) {
+      await prepareMountedBook(storyId, scope.accountId);
+      if (!current()) return false;
+      const version = selectedBookVersion(scope.accountId, storyId);
+      const [chapters, history] = await Promise.all([
+        utils.chapters.list.fetch({ storyId, kind }, cell ? { staleTime: 0 } : undefined),
+        version ? utils.bookWorkflow.get.fetch({ storyId }) : undefined,
+      ]);
+      if (!current()) return false;
+      const url = new URL(location.href);
+      const openId = url.searchParams.get("storyId") === String(storyId) ? Number(url.searchParams.get("chapterId")) : 0;
+      const chapter = cell ? chapters.find(row => row.id === cell.chapterId) :
+        chapters.find(row => row.id === openId) ?? defaultManuscriptChapter(chapters);
+      if (cell) {
+        focus = chapter && resolveBookSourceFocus(chapter, cell);
+        if (!focus) throw new Error(_ui("该镜头的来源已变化，请重新打开分镜稿。"));
+      }
+      const keepVersion = !cell && history?.state.versions.some(row => row.id === version && row.kind === kind);
+      const reading = !cell && kind === "storyboard" ? selectedReading(scope.accountId, storyId) : "";
+      url.searchParams.set("storyId", String(storyId));
+      if (chapter) url.searchParams.set("chapterId", String(chapter.id));
+      else url.searchParams.delete("chapterId");
+      if (format === "video") url.searchParams.set("view", "video");
+      else url.searchParams.delete("view");
+      window.history.replaceState(window.history.state, "", url);
+      try { sessionStorage.setItem(`book-manuscript:${scope.accountId}:${storyId}`, kind); } catch { /* URL still identifies the chapter. */ }
+      const keepVideo = format === "video" && !cell && (keepVersion || !version);
+      openReading(scope.accountId, storyId, reading, keepVersion ? version : "", keepVideo ? selectedVideoVersion(scope.accountId, storyId) : "");
+      window.dispatchEvent(new CustomEvent("dt:select-manuscript", {detail: {
+        storyId, accountId: scope.accountId, kind, openChapterId: chapter?.id ?? null,
+      }}));
+    }
+    if (format === "video" && !(resumeVideo && selectedVideoVersion(scope.accountId, storyId)))
+      window.dispatchEvent(new CustomEvent(openVideoStoryboardEvent, { detail: storyId }));
+    const next = format === "video" ? "editing" : "publishing";
+    saveStoryView(browserStoryViewStorage(), scope.accountId, storyId, "workspace", next);
+    setWorkspace(next);
+    return focus ?? true;
+  }
   const interactionMode = resolveStudioInteractionMode(
     workspace,
     confirmedIntent
@@ -1003,7 +1175,18 @@ export default function EditingStudioPage() {
                 : `studio-${option.id}-workspace`,
           testId: `topbar-${option.id}-workspace-toggle`,
           tourAnchor: `workspace-${option.id}`,
-          onToggle: () => {
+          onToggle: async () => {
+
+            if (option.id === "editing" && (workspace === "publishing" || workspace === "images") && activeStoryId && activeStoryId > 0) {
+              void selectWorkFormat("video", activeStoryId, undefined, true).catch(error => toast.error(error instanceof Error ? error.message : _ui("操作未完成，原稿已保留")));
+              return;
+            }
+            if (workspace === "editing" && activeStoryId && activeStoryId > 0) {
+              const ticket = ++navigation.current;
+              try { await prepareMountedBook(activeStoryId, user?.id ?? null); }
+              catch (error) { toast.error(error instanceof Error ? error.message : _ui("操作未完成，原稿已保留")); return; }
+              if (ticket !== navigation.current || storySpineStore.getState().activeStoryId !== activeStoryId) return;
+            }
             changeWorkspace(option.id);
           },
 
@@ -1048,6 +1231,14 @@ export default function EditingStudioPage() {
           interactionMode={interactionMode}
         >
           <EditingStudioBody
+            onSelectWorkFormat={async (format, storyId) => Boolean(await selectWorkFormat(format, storyId))}
+            onEditBookSource={async cell => {
+              if (!activeStoryId) return;
+              try {
+                const result = await selectWorkFormat("video", activeStoryId, cell);
+                if (typeof result === "object") return result;
+              } catch (error) { toast.error(error instanceof Error ? error.message : _ui("操作未完成，原稿已保留")); }
+            }}
             accountMemoriesOpen={accountMemoriesOpen}
             onAccountMemoriesOpenChange={setAccountMemoriesOpen}
             workspace={workspace}

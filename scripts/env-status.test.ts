@@ -226,6 +226,12 @@ describe("buildReport", () => {
     });
     expect(report).toContain("端口 3000（PID 7）");
   });
+  it("reports a listener on the editor port even when it belongs to a separate checkout", () => {
+    const report = buildReport({worktrees:twoWorktrees,
+      listeners:[{...listener(7,3000,null),cwd:"/separate/editor"}]});
+    expect(report).toContain("PID 7 端口 3000  cwd=/separate/editor");
+    expect(report).not.toContain("没有任何 dev server");
+  });
 });
 
 describe("findEnvironmentViolations", () => {

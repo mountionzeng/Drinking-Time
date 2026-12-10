@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { eq, desc, count, sql } from "drizzle-orm";
+import { and, eq, desc, count, isNotNull, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { ENV } from "../_core/env";
 import * as s from "../../drizzle/schema";
@@ -25,6 +25,7 @@ import {
   discardMailboxVideos,
 } from "../services/storyMailboxVideo";
 import { validateMailboxReferences } from "../services/storyMailboxReferences";
+import { joinedWebFriendInvites } from "./storyMailboxJoinedInvites";
 
 export const mailboxHandoffEnabled = () =>
   process.env.WECHAT_MAILBOX_ENABLED === "true";
@@ -120,20 +121,83 @@ export async function mailboxWechatBinding(
     : memoryState.storyMailboxWechatBindings.filter(r => r.userId === userId);
   return row;
 }
-export async function createMailboxHandoff(
-  userId: number,
-  input: {
+type HandoffInput = {
     storyId: number;
     selection?: MailboxSelection;
     fingerprint: string;
     requestId: string;
-  }
+};
+
+async function verifiedInviteSubject(userId: number, db: MailboxSql | null) {
+  const rows = db
+    ? await db.select({ subject: s.accountIdentities.subject }).from(s.accountIdentities)
+        .where(and(eq(s.accountIdentities.userId, userId), eq(s.accountIdentities.provider, "wechat"), isNotNull(s.accountIdentities.verifiedAt)))
+    : memoryState.accountIdentities.filter(row => row.userId === userId && row.provider === "wechat" && row.verifiedAt);
+  return rows.length === 1 && /^shiguang:[a-f0-9]{64}$/.test(rows[0].subject) ? rows[0].subject : null;
+}
+
+type FriendInviteMode = "view" | "edit";
+export function webFriendProof(row: Pick<s.StoryMailboxHandoff, "id" | "shareHash">) {
+  return handoffMac(`web-friend-invitation:${row.id}:${row.shareHash}`);
+}
+
+function friendInviteSummary(row: s.StoryMailboxHandoff) {
+  if (!row.snapshot.webFriendInvite || !row.shareHash) throw unavailable();
+  return { id: row.id, title: row.snapshot.title, mode: row.snapshot.shareCollaboration ? "edit" as const : "view" as const,
+    path: `/collaborate/${row.id}/${webFriendProof(row)}`, createdAt: row.createdAt.toISOString() };
+}
+
+export async function prepareWechatFriendInvite(userId: number, input: HandoffInput & { mode: FriendInviteMode }) {
+  if (!mailboxHandoffCanCreate(userId)) throw unavailable();
+  const { mode, ...scope } = input;
+  const { id } = await storeHandoff(userId, scope, mode);
+  const row = await getMailboxHandoff(id);
+  if (!row || row.userId !== userId) throw unavailable();
+  return friendInviteSummary(row);
+}
+
+export async function storyFriendInvites(userId: number, storyId: number) {
+  if (!mailboxHandoffEnabled()) return [];
+  const db = await getDb();
+  if (!db) return memoryState.storyMailboxHandoffs.filter(r => r.userId === userId && r.sourceStoryId === storyId && r.snapshot.webFriendInvite && r.shareHash)
+    .slice().reverse().map(friendInviteSummary);
+  const table = s.storyMailboxHandoffs;
+  const rows = await db.select({ id: table.id, shareHash: table.shareHash, createdAt: table.createdAt,
+    title: sql<string>`JSON_UNQUOTE(JSON_EXTRACT(${table.snapshot}, '$.title'))`,
+    mode: sql<FriendInviteMode>`IF(JSON_EXTRACT(${table.snapshot}, '$.shareCollaboration') = true, 'edit', 'view')`,
+  }).from(table).where(and(eq(table.userId, userId), eq(table.sourceStoryId, storyId), isNotNull(table.shareHash),
+    sql`JSON_EXTRACT(${table.snapshot}, '$.webFriendInvite') = true`)).orderBy(desc(table.createdAt));
+  return rows.map(row => ({ id: row.id, title: row.title, mode: row.mode, createdAt: row.createdAt.toISOString(),
+    path: `/collaborate/${row.id}/${webFriendProof(row)}` }));
+}
+
+export async function revokeFriendInvite(userId: number, storyId: number, id: string) {
+  await transaction(userId, async db => {
+    const row = await getMailboxHandoff(id, db);
+    if (!row || row.userId !== userId || row.sourceStoryId !== storyId || !row.snapshot.webFriendInvite) throw unavailable();
+    const snapshot = { ...row.snapshot };
+    delete snapshot.shareCollaboration;
+    delete snapshot.filmShareGeneration;
+    if (db) await db.update(s.storyMailboxHandoffs).set({ shareHash: null, snapshot }).where(eq(s.storyMailboxHandoffs.id, id));
+    else Object.assign(row, { shareHash: null, snapshot });
+  });
+}
+
+export function createMailboxHandoff(userId: number, input: HandoffInput) {
+  return storeHandoff(userId, input);
+}
+
+async function storeHandoff(
+  userId: number,
+  input: HandoffInput,
+  friendInvite?: FriendInviteMode
 ) {
   const staged: string[] = [],
     videoStaged: string[] = [];
   try {
     return await transaction(userId, async sql => {
-      const requestHash = mailboxDigest({ userId, ...input });
+      const author = friendInvite ? await verifiedInviteSubject(userId, sql) : null;
+      const requestHash = mailboxDigest({ userId, ...input, ...(friendInvite ? { friendInvite } : {}) });
       const old = await getMailboxHandoff(input.requestId, sql);
       if (old) {
         if (old.userId !== userId || old.requestHash !== requestHash)
@@ -188,18 +252,18 @@ export async function createMailboxHandoff(
         id,
         userId,
         sourceStoryId: input.storyId,
-        codeHash: handoffMac(`code:${code}`),
+        codeHash: friendInvite ? handoffMac(`friend-invite:${id}`) : handoffMac(`code:${code}`),
         requestHash,
-        recipientSubject: null,
-        snapshot,
-        shareHash: null,
+        recipientSubject: author,
+        snapshot: friendInvite ? { ...snapshot, webFriendInvite: true, ...(friendInvite === "edit" ? { shareCollaboration: true } : {}) } : snapshot,
+        shareHash: friendInvite ? randomBytes(32).toString("hex") : null,
         createdAt: now,
         expiresAt: new Date(now.getTime() + 120000),
-        confirmedAt: null,
+        confirmedAt: friendInvite ? now : null,
       };
       if (sql) await sql.insert(s.storyMailboxHandoffs).values(row);
       else memoryState.storyMailboxHandoffs.push(row);
-      return { id, code, expiresAt: row.expiresAt, confirmed: false };
+      return { id, code, expiresAt: row.expiresAt, confirmed: Boolean(row.confirmedAt) };
     });
   } catch (error) {
     await discardMailboxAudio(staged);
@@ -280,7 +344,8 @@ export async function listNativeMailbox(subject: string) {
           title: r.snapshot.title,
           createdAt: r.createdAt,
         }));
-  return rows.map(r => ({
+  const joined = await joinedWebFriendInvites(subject);
+  return [...rows, ...joined].sort((a, b) => +b.createdAt - +a.createdAt).slice(0, 200).map(r => ({
     id: r.id,
     title: r.title,
     createdAt: r.createdAt.toISOString(),
@@ -292,21 +357,19 @@ export async function readNativeMailbox(
   token?: string
 ) {
   const row = await getMailboxHandoff(id);
-  if (
-    !row?.confirmedAt ||
-    (row.recipientSubject !== subject &&
-      (!token ||
-        !row.shareHash ||
-        handoffMac(`compare:${shareTokenFor(row)}`) !==
-          handoffMac(`compare:${token}`)))
-  )
-    throw unavailable();
+  if (!row?.confirmedAt) throw unavailable();
+  if (row.recipientSubject !== subject) {
+    if (token) {
+      if (!row.shareHash || handoffMac(`compare:${shareTokenFor(row)}`) !== handoffMac(`compare:${token}`)) throw unavailable();
+    } else if (!row.snapshot.webFriendInvite || !(await joinedWebFriendInvites(subject, id)).length) throw unavailable();
+  }
   return { row, mine: row.recipientSubject === subject };
 }
 export async function shareNativeMailbox(
   subject: string,
   id: string,
-  revoke = false
+  revoke = false,
+  collaboration = false
 ) {
   const initial = await getMailboxHandoff(id);
   if (!initial) throw unavailable();
@@ -316,10 +379,17 @@ export async function shareNativeMailbox(
       throw unavailable();
     // Reopening the share sheet keeps existing friend links valid. Explicit revoke
     // clears the generation; a later share gets a fresh, independently signed token.
+    const previousMode = row.snapshot.shareCollaboration === true;
+    const nextMode = !revoke && collaboration;
+    const snapshot = { ...row.snapshot };
+    if (revoke) delete snapshot.filmShareGeneration;
+    if (nextMode) snapshot.shareCollaboration = true;
+    else delete snapshot.shareCollaboration;
     const patch = {
+      snapshot,
       shareHash: revoke
         ? null
-        : (row.shareHash ??
+        : ((previousMode === nextMode ? row.shareHash : null) ??
           handoffMac(`generation:${randomBytes(32).toString("hex")}`)),
     };
     const token = patch.shareHash ? shareTokenFor({ ...row, ...patch }) : null;
@@ -330,5 +400,21 @@ export async function shareNativeMailbox(
         .where(eq(s.storyMailboxHandoffs.id, id));
     else Object.assign(row, patch);
     return { token };
+  });
+}
+
+/** A movie card has its own permission and never enables story or editing access. */
+export async function beginNativeMailboxFilmShare(subject: string, id: string) {
+  const existing = await getMailboxHandoff(id);
+  if (!existing?.confirmedAt || existing.recipientSubject !== subject) throw unavailable();
+  return transaction(existing.userId, async sql => {
+    const row = await getMailboxHandoff(id, sql);
+    if (!row?.confirmedAt || row.recipientSubject !== subject) throw unavailable();
+    if (row.snapshot.filmShareGeneration) return row.snapshot.filmShareGeneration;
+    const generation = randomBytes(32).toString("hex");
+    const snapshot = { ...row.snapshot, filmShareGeneration: generation };
+    if (sql) await sql.update(s.storyMailboxHandoffs).set({ snapshot }).where(eq(s.storyMailboxHandoffs.id, id));
+    else row.snapshot = snapshot;
+    return generation;
   });
 }

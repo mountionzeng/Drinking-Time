@@ -64,6 +64,16 @@ describe("following the latest chat turn", () => {
     s.run(new Map(), [reply]);
     expect(s.scroller.scrollTo).not.toHaveBeenCalled();
   });
+  it("keeps the confirmation action visible when the result is taller than the chat pane", () => {
+    const s = surface();
+    const a = s.element(1500, 600, 60);
+    const result = s.element(1560, 520);
+    const action = s.element(2010, 40);
+    a.querySelector = ((selector: string) => selector === '[data-chat-result-preview]' ? result
+      : selector === '[data-chat-result-action]' ? action : null) as typeof a.querySelector;
+    s.run(new Map([["a",a]]), [reply]);
+    expect(s.visible(action)).toBe(true);
+  });
   it("shows a finished comparison directly, ahead of other pending region previews", () => {
     const s = surface(); const a = s.element(1500, 1600, 60); const result = s.element(1700, 180);
     const getText = a.querySelector.bind(a);

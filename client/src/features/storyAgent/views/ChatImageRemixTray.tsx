@@ -5,6 +5,7 @@ import { Images, Loader2, Sparkles, X } from "lucide-react";
 import { chatImageRefRole } from "../chatImageRefs";
 import type { ChatImageRemixController } from "../useChatImageRemix";
 import { writeStoryImageDragPayload } from "../storyImageDrag";
+import { BookImageNextStep } from "@/features/publishingAlbum/BookImageNextStep";
 
 /**
  * 对话框里的图生图托盘：选中的参考图 → 待确认的改图卡 → 生成出来的新图。
@@ -13,21 +14,24 @@ import { writeStoryImageDragPayload } from "../storyImageDrag";
  * 才能一直看得见；生成出来的新图也停在这里，直接拖去时间轴或镜头设计表。
  */
 export default function ChatImageRemixTray({
-  remix, onReference,
+  remix, onReference, book, storyId,
 }: {
   onReference?: (id: number, shot?: string) => void;
   remix: ChatImageRemixController;
+  book?: boolean;
+  storyId?:number;
 }) {
   const _ui = useDesktopUiText();
   const { refs, status, draft, result, error } = remix;
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    if (status !== "generating") return;
+    if (status !== "generating" || draft?.target?.bookPicture) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [status]);
+  }, [status,draft?.target?.bookPicture]);
   const elapsed = Math.max(0, Math.floor((now - (remix.startedAt ?? now)) / 1000));
+  if (status === "generating" && draft?.target?.bookPicture && refs.length === 0) return null;
   if (refs.length === 0 && !draft && !result && !error && status !== "generating") return null;
 
   const resultImage = result && (
@@ -63,7 +67,9 @@ export default function ChatImageRemixTray({
                   type="button"
                   onClick={() => remix.promoteRef(ref.imageId)}
                   className="block h-full w-full"
-                  aria-label={_ui("把 {0} 设为底图", [ref.label])}
+                  aria-pressed={index === 0}
+                  data-thumbnail-trigger={book || undefined}
+                  aria-label={book ? _ui("编辑图片 #{0}", [ref.imageId]) : _ui("把 {0} 设为底图", [ref.label])}
                 >
                   <img
                     src={ref.imageUrl}
@@ -71,8 +77,8 @@ export default function ChatImageRemixTray({
                     className="h-full w-full object-cover"
                   />
                 </button>
-                <span className="absolute bottom-0.5 left-0.5 rounded bg-black/65 px-1 text-[8px] font-mono text-white">
-                  {index === 0 ? _ui("图1底") : _ui("图{0}", [index + 1])}
+                <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-black/75 px-0.5 text-center text-[10px] leading-tight text-white">
+                  {book ? <>{refs.length>1 && <>{_ui(index===0 ? "正在改" : "参考图")}<br/></>}<span>#{ref.imageId}</span></> : index === 0 ? _ui("图1底") : _ui("图{0}", [index + 1])}
                 </span>
                 <button
                   type="button"
@@ -86,7 +92,9 @@ export default function ChatImageRemixTray({
             ))}
           </div>
           <p className="mt-0.5 truncate text-[9.5px] text-muted-foreground">
-            {_ui("引用")}{" "}{refs.length} {_ui("张 · 图1 是底图（画幅和构图从它来）· 说清楚从每张取什么")}</p>
+            {book && refs.length===1 ? _ui("写下修改要求，或回复“下一张”“做视频”。") :
+              book && refs.length===2 ? _ui("正在改 #{0}，参考 #{1}。点图可切换，回复“统一色调”即可调色。",[refs[0].imageId,refs[1].imageId]) :
+              <>{_ui("引用")}{" "}{refs.length} {_ui("张 · 图1 是底图（画幅和构图从它来）· 说清楚从每张取什么")}</>}</p>
         </>
       ) : null}
 
@@ -131,7 +139,7 @@ export default function ChatImageRemixTray({
         </article>
       ) : null}
 
-      {status === "generating" ? (
+      {status === "generating" && !draft?.target?.bookPicture ? (
         <div role="status" aria-live="polite" className="mt-1.5 space-y-1 text-[11px] text-muted-foreground" data-testid="chat-remix-progress">
           <p>{remix.recoveryQuoteId ? "原任务已受理，正在按任务号取回；不会重复购买。" : `已锁定 ${draft?.refs.map(ref => `#${ref.imageId}`).join("、") ?? "原图"}；正在提交修改要求。`}</p>
           <p className="flex items-center gap-1"><Loader2 className="h-3 w-3 animate-spin" />等待图片服务返回 · {Math.floor(elapsed / 60)}分{elapsed % 60}秒</p>
@@ -154,7 +162,8 @@ export default function ChatImageRemixTray({
             <p className="mt-0.5 truncate text-[10.5px] text-foreground/80">
               {result.instruction}
             </p>
-            <p className="mt-0.5 text-[9.5px] text-muted-foreground">继续输入即可修改此图；尚未替换剪辑。</p>
+            {book && storyId ? <BookImageNextStep storyId={storyId} images={[result]} /> :
+              <p className="mt-0.5 text-[9.5px] text-muted-foreground">继续输入即可修改此图；尚未替换剪辑。</p>}
             <p className="mt-0.5 text-[9.5px] text-muted-foreground">实际扣费：尚无结算回执</p>
           </div>
           <button

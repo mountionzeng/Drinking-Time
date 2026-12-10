@@ -1,5 +1,18 @@
 import { pictureDirections } from "../../shared/stillVisualDescription";
+import { bookExposureDirection, overridesBookExposure, type BookExposure } from "../../shared/bookExposure";
+import { frameSetting, frameSpaceGuidance } from "../../shared/bookFrameBlocking";
 import { pictureSourcePages } from "../../shared/pictureSourcePages";
+import { activeArtSystemRecipe, storyImageStyleOverride } from "../../shared/artSystem";
+import { normalizeStoryArtDirection } from "../../shared/artDirection";
+import {
+  applyInheritedDecisionsToPrompt,
+  imageCreativeDecisions,
+  inheritedCharacterIdentity,
+  sameShot,
+  type ShotMemoryRef,
+} from "../../shared/storyCreativeMemory";
+import type { storyMemoryImageContext } from "../../shared/storyMemoryDocument";
+import { withDeadline } from "./providerDeadline";
 import { renderSourceDirection, SourceFrameReadError } from "./sourceFrameReading";
 import { compileCreationEmotion, type CreationEmotionSnapshot } from "../../shared/creationEmotion";
 /**
@@ -29,6 +42,7 @@ import {
 
 export type ImageOutputPurpose =
   | "story-frame"
+  | "book-illustration"
   | "publishing-cover"
   | "publishing-album"
   | "image-edit";
@@ -46,6 +60,21 @@ export type LockedVisualAssetPromptContract = {
 
 /** 渲染上下文：prompt 只承载内容事实；美术与交互意图通过独立字段传入。 */
 export type RenderContext = {
+  storyImage?: {
+    exposure?: BookExposure;
+    body: Record<string, unknown>;
+    memory: ReturnType<typeof storyMemoryImageContext>;
+    shot?: ShotMemoryRef;
+    source: string;
+    staging?: string;
+    instruction?: string;
+    aspectRatio: string;
+    compact: boolean;
+    descriptionFirst?: boolean;
+    pictureDescription?: string;
+    useShotSource?: boolean;
+    confirmedCast?: string[];
+  };
   creationEmotion?: CreationEmotionSnapshot;
   emotionArtForm?: "texture";
   prompt: string;
@@ -64,6 +93,9 @@ export type RenderContext = {
   storyId?: number;
   /** 当前故事已经确认的原创视觉配方。存在时优先于流派库。 */
   artDirection?: ArtRecipeDNA;
+  /** Visual language recorded on the chosen manuscript illustration, when available. */
+  referenceArtLanguage?: string;
+  conciseBookIllustration?: boolean;
   /** 用户选择的风格索引（存在 story body 里）。 */
   styleIndex?: number;
   /** 本轮需要持续遵守的、用户可见且可编辑的要求。 */
@@ -335,6 +367,14 @@ function cleanInstructions(ctx: RenderContext): string[] {
 
 function productConstraintBlock(ctx: RenderContext): string[] {
   const blocks: string[] = [];
+  if (ctx.outputPurpose === "book-illustration") {
+    blocks.push(ctx.prompt.trim()
+      ? "【书稿插画】从正文选一个能看出人物处境或心情转折的瞬间。用原文里的动作、物件和人物距离安排画面重心，以线条、明暗和留白表现这个瞬间。一张图只画一个时刻，所有候选围绕同一件事。"
+      : "【书稿插画】依照所选图片里的主体、物件和用户要求组织一幅完整画面，保留可辨认的造型和材质。");
+    if (ctx.referenceImages?.length) blocks.push(ctx.referencePolicy === "preserve-composition"
+      ? "第一张是上一版结果，其余是原始素材。按本轮要求修改，保留已确认的内容。"
+      : "参考图按书稿顺序提供。承接与本段有关的造型、笔触、配色和纸面质感，人物的动作和场景取自正文。尊重作者明确指定的取舍。");
+  }
   if (ctx.outputPurpose === "publishing-cover") {
     blocks.push(
       "【封面产品约束】生成无文字的完整单幅画面，不做海报排版。安全边距只用于防止裁掉关键细节，不要求主体居中；竖幅是画布比例，不代表主体必须竖直狭长。根据故事关系安排横向展开、偏置重心、环境尺度或局部裁切，需要叠字的位置由环境、材质或光线自然形成安静区域。用户或参考图已指定的构图优先。禁止可读文字、伪文字、数字、Logo、水印、界面、边框、分栏或装饰画框。所有可能承载字符的表面——钟面、日历、书页、报纸、招牌、包装、屏幕和界面——都必须避开；若它是已确认的故事事实，则只保留无字、被遮挡或不可读的材质表面。",
@@ -394,7 +434,126 @@ function productConstraintBlock(ctx: RenderContext): string[] {
 }
 
 /** 编译最终提示词；所有静态图片入口必须直接或通过 renderViaGate 使用它。 */
-export type CompiledImagePrompt = { prompt: string; colorDesign?: ColorDesign };
+export type CompiledImagePrompt = { prompt: string; colorDesign?: ColorDesign; aspectRatio?: string; artNegatives?: string[] };
+
+const shotTime = /清晨|早晨|晨光|黎明|正午|下午|黄昏|傍晚|暮色|天色已暗|天黑|夜[晚里间色]|夜幕|\b(?:dawn|morning|noon|afternoon|dusk|night|twilight|sunset)\b/iu;
+const shotLight = /日光|月光|天色|暮色|灯光|逆光|暖光|冷光|光线|阴影|树影|\b(?:light(?:ing)?|shadow|backlit)\b/iu;
+const monochrome = /黑白|单色|灰度|\b(?:black.and.white|monochrome|grayscale)\b/iu;
+
+function visualPhrases(text: string, limit: number) {
+  return pictureDirections(text).picture
+    .replace(/https?:\/\/[^\s、；，）]+|--[a-z][\w-]*(?:\s+(?!--)\S+)?/giu, "")
+    .split(/(?<=[。！？.!?；;])\s*|\n+/u)
+    .map(clause => clause.trim())
+    .filter(clause => clause && !/^(?:#+|MEMORY\.md|以下|本轮画面要求|先检查|这一帧按|继承自此前|当前镜头决定|美术体系只|只绘制当前|明确要求|避免|不要|不得|不编造|keep the current|follow the|use each|do not|never |source observations|DIRECTOR INTENT|WHY THIS FRAME)/iu.test(clause))
+    .join(" ")
+    .replace(/([。！？；])\s+(?=\S)/gu, "$1")
+    .slice(0, limit)
+    .trim();
+}
+
+function compileStoryImage(ctx: RenderContext, budget: number): CompiledImagePrompt {
+  const frame = ctx.storyImage!;
+  const memory = frame.memory;
+  const corrections = [...memory.corrections, frame.instruction ?? ""];
+  const replacements = corrections.flatMap(line => [...line.matchAll(
+    /(?:不是([^，,。；]{1,30})[，,]?\s*而是|(?:把|将)([^，,。；]{1,30}?)(?:改成|换成|改为|替换为))([^，,。；\n]{1,40})/gu
+  )]).map(([, contrary, replaced, value]) => [(contrary ?? replaced).trim(), value.trim()] as const);
+  const corrected = (text: string) => replacements.reduce((value, [before, after]) =>
+    before && after ? value.replaceAll(before, after) : value, text);
+  const original = corrected(frame.source || ctx.prompt);
+  const currentPicture = corrected(frame.pictureDescription ?? (frame.descriptionFirst ? ctx.prompt : ""));
+  const setting = frameSetting(currentPicture);
+  const space = currentPicture && frameSpaceGuidance(currentPicture, setting);
+  const applicable = memory.decisions.filter(decision => {
+    if (decision.kind !== "lighting" && decision.kind !== "timeOfDay") return true;
+    if (sameShot(decision, frame.shot ?? {})) return true;
+    if (frame.exposure) {
+      // Per-shot lighting must not travel past a newer exposure reference.
+      return !decision.shotId && decision.shotNo == null && /全片|整部|全书|所有镜头/u.test(decision.sourceText);
+    }
+    return !setting || (!decision.shotId && decision.shotNo == null);
+  });
+  const decisions = imageCreativeDecisions(applicable, frame.shot, frame.instruction);
+  const supplied = [frame.instruction, original].filter(Boolean).join("\n");
+  const exposure=frame.exposure && !overridesBookExposure(supplied)
+    ? bookExposureDirection(frame.exposure) : undefined;
+  const mono = monochrome.test(supplied);
+  const inherited = decisions.flatMap(decision => {
+    let value = decision.value;
+    if (decision.kind === "character" && frame.confirmedCast !== undefined) return [];
+    if (decision.kind === "aspectRatio") return [];
+    if (decision.kind === "timeOfDay" && shotTime.test(supplied) && !supplied.includes(value)) return [];
+    if (decision.kind === "lighting") {
+      if (shotTime.test(supplied) || shotLight.test(supplied) || mono) return [];
+      value = value.replace(/^(?:沿用|保持|用)(?:已采用图的|已采用画面的)?/u, "");
+    }
+    if (decision.kind === "character" && !(decision.shotNo != null && decision.shotNo === frame.shot?.shotNo)) {
+      if (decision.value === decision.sourceText) {
+        const roster = Array.isArray(frame.body.characters) ? frame.body.characters as { name?: string; role?: string }[] : [];
+        value = value.split("；").filter(character => {
+          const name = character.split("，", 1)[0];
+          const role = roster.find(entry => entry.name === name)?.role;
+          return supplied.includes(name) || Boolean(role && roster.filter(entry => entry.role === role).length === 1 && supplied.includes(role));
+        }).join("；");
+      } else {
+        value = inheritedCharacterIdentity(value);
+        const identity = value.replace(/^(?:一名|一个|一位|一对|两名|两位)\s*/u, "");
+        if (!identity || !supplied.includes(identity)) return [];
+      }
+      if (!value) return [];
+    }
+    if (decision.kind === "artStyle" && (mono || /^保留独立/u.test(value))) return [];
+    if (decision.kind === "format") value = value.replace(/^(?:竖屏|横屏)(?=短片|视频)/u, "");
+    return [{ ...decision, value, label: value }];
+  });
+  const storyRecipe = activeArtSystemRecipe(frame.body) ?? normalizeStoryArtDirection(frame.body.artDirection).recipe;
+  const recipe = storyRecipe ?? ctx.artDirection;
+  const overriddenStyle = storyImageStyleOverride(frame.body, memory.decisions, frame.shot, frame.instruction);
+  const tone = /^(?:安静|平静|温柔|克制|紧张|冷峻|明快|庄重|忧郁|朴素|肃穆|atmospheric|quiet|somber|tense|playful|serene)$/iu.test(memory.tone) ? memory.tone : "";
+  const applied = applyInheritedDecisionsToPrompt("", inherited)
+    .replace(/^继承自此前镜头（本镜改口除外）：/u, "");
+  const paletteText = recipe?.palette.join("；").replace(/原采用画面的|已采用画面的/gu, "") ?? "";
+  // A swatch can specify a colour by naming the object it was sampled from.
+  // The object itself belongs to the source image, not to the new setting.
+  const palette = setting ? paletteText.replace(/(色)(?:的)?(建筑|城墙|外墙|屋顶|天空|街道|石墙)(?:块面)?/gu,
+    (sample, color: string, object: string) => original.includes(object) ? sample : color) : paletteText;
+  const shotPalette = frame.exposure || shotLight.test(supplied) || shotTime.test(supplied)
+    ? palette.replace(/(?:^|(?<=[、；，]))[^、；，]{0,16}(?:光线|暖光|冷光|金光)(?:[、，]|$)/gu, "")
+    : palette;
+  const stylePhrases = recipe && !overriddenStyle ? [
+    visualPhrases(recipe.style.join("；"), 170),
+    !mono && visualPhrases(shotPalette, 135),
+    !frame.exposure && !mono && !shotLight.test(supplied) && !shotTime.test(supplied) &&
+      !inherited.some(item => item.kind === "lighting") && visualPhrases(recipe.light.join("；")
+        .replace(/^沿用原片/u, "").replace(/[，,]不改变[^。；]*/gu, ""), 105),
+    !setting && !space && !frame.useShotSource && !frame.staging && visualPhrases(recipe.composition.join("；"), 105),
+    visualPhrases(recipe.material.join("；"), 135),
+    !frame.exposure && !(setting && recipe.style.length && recipe.material.length) && !mono && !shotTime.test(supplied) && !shotLight.test(supplied) &&
+      visualPhrases(storyRecipe?.system?.englishPrompt ?? "", 150),
+  ] : [];
+  const correctionPhrases = memory.corrections.slice().reverse().map(line =>
+    visualPhrases(corrected(line.replace(/^.*?不是[^。；]{1,45}而是/u, ""))
+      .replace(/^(?:请)?(?:纠正|更正)[：:\s]*/u, ""), 125));
+  const staging = frame.useShotSource || setting ? "" : frame.staging || memory.staging;
+  const emotion = ctx.creationEmotion?.layers.flatMap(layer =>
+    layer.intent ? [layer.intent.mediumDirections.art || layer.intent.raw] : []).join("；");
+  const essentials = [
+    visualPhrases(applied, 220),
+    ...stylePhrases,
+    visualPhrases(emotion || tone, 130),
+    ctx.lockedVisualAssets && visualPhrases(ctx.lockedVisualAssets.promptContract, 180),
+    !frame.useShotSource && "单幅静帧，无字画面",
+  ].filter(Boolean).join("\n");
+  const instruction = visualPhrases(frame.instruction ?? "", 300);
+  const correctionsText = [...new Set(correctionPhrases.filter(Boolean))].join(" ").slice(0, 240);
+  const cast = frame.confirmedCast && visualPhrases(corrected(frame.confirmedCast.join("；")), 260);
+  const authored = [instruction, exposure, cast, correctionsText].filter(Boolean).join("\n");
+  const source = [space, visualPhrases(original, Math.max(300, budget - essentials.length - authored.length - (space || "").length - 5))].filter(Boolean).join("\n");
+  const scene = visualPhrases(corrected(staging), Math.min(320, Math.max(0, budget - source.length - authored.length - essentials.length - 4)));
+  return { aspectRatio: frame.aspectRatio, artNegatives: overriddenStyle ? undefined : recipe?.negative,
+    prompt: [...new Set((frame.descriptionFirst ? [source, authored, scene, essentials] : [authored, source, scene, essentials]).filter(Boolean))].join("\n").slice(0, budget).trim() };
+}
 
 function withoutPreviousColorSection(prompt: string): string {
   let inColorSection = false;
@@ -420,6 +579,13 @@ export async function compileImagePrompt(ctx: RenderContext, reservedChars = 0):
     ].filter(Boolean).join("\n");
     if (prompt.length > (promptMaxLengthFor(ctx) - reservedChars)) throw new Error("保留原图的要求过长，请缩短后再生成；本次未提交图片任务。");
     return { prompt };
+  }
+  if (ctx.storyImage?.compact) {
+    return compileStoryImage(ctx, Math.min(MJ_INSTRUCTION_BUDGET, promptMaxLengthFor(ctx) - reservedChars));
+  }
+  if (ctx.storyImage) {
+    const visual = compileStoryImage(ctx, MJ_INSTRUCTION_BUDGET).prompt;
+    ctx = { ...ctx, prompt: [visual, ctx.prompt].filter(Boolean).join("\n") };
   }
   if (ctx.preservePrompt) {
     return { prompt: ctx.prompt.trim().slice(0, (promptMaxLengthFor(ctx) - reservedChars)) };
@@ -509,13 +675,33 @@ export async function compileImagePrompt(ctx: RenderContext, reservedChars = 0):
           currentEmotion: ctx.emotion,
           storyText: ctx.prompt,
         }),
-        purpose: ctx.outputPurpose ?? "story-frame",
+        purpose: ctx.outputPurpose === "book-illustration" ? "story-frame" : ctx.outputPurpose ?? "story-frame",
       });
       additions.push(...semanticArtBlocks(selection));
+      if (!selection.main && ctx.outputPurpose === "book-illustration" && ctx.referenceArtLanguage) {
+        essentialArt = `【参考图美术语言】${ctx.referenceArtLanguage}`;
+        additions.push(essentialArt);
+      }
       dominant = dominant ?? selection.main?.colorDesign;
-      language = selection.main?.providerFragments.join("；") ?? "";
+      language = selection.main?.providerFragments.join("；") ?? ctx.referenceArtLanguage ?? "";
       if (selection.auxiliary?.colorDesign) supplements.push(selection.auxiliary.colorDesign);
     }
+  }
+
+  if (ctx.conciseBookIllustration && ctx.outputPurpose === "book-illustration") {
+    const mood = ctx.creationEmotion?.layers.flatMap(layer => [layer.intent?.raw, layer.intent?.mediumDirections.art]).filter(Boolean).join("；") || textSignals.emotion;
+    const technique = language.replace(/书法性轮廓/gu, "粗细有变化的墨线轮廓");
+    const prompt = [
+      ...instructions,
+      ctx.prompt.trim(),
+      "One illustrated moment. Show the gesture that reveals the change of feeling, with the objects used in that gesture. Make it the sharpest edge in the composition. Quiet surrounding shapes, plain unmarked surfaces.",
+      mood, technique,
+      ...matchedDna.slice(0,1).flatMap(dna => [...dna.material,...dna.light,...dna.composition].slice(0,3)),
+      !technique ? "Choose a specific hand-worked illustration medium, palette and framing that make this emotional turn visible." : "",
+      ctx.referencePolicy === "preserve-composition" ? "Retain the composition of the first reference." : "",
+    ].filter(Boolean).join("\n");
+    if (prompt.length > promptMaxLengthFor(ctx) - reservedChars) throw new Error("正文与美术要求过长，请选中要画的段落再生成");
+    return { prompt };
   }
 
   let colorDesign: ColorDesign | undefined;
@@ -766,13 +952,18 @@ export async function renderViaGate<R>(
     if (ctx.prompt.trim() && !clean.trim()) throw new Error("请补充这张图里能看到的人物、物体或场景。");
     ctx = { ...ctx, prompt: clean, userInstructions: ctx.userInstructions?.map(stillProviderText).filter(Boolean) };
   }
-  const observations = await renderSourceDirection(ctx.referenceImages ?? [], ctx.sourceOwnerId);
+  let observations = "";
+  if (!ctx.storyImage?.compact) {
+    const read = renderSourceDirection(ctx.referenceImages ?? [], ctx.sourceOwnerId, ctx.outputPurpose === "book-illustration" ? "illustration" : "edit");
+    if (!ctx.storyImage) observations = await read;
+    else observations = await withDeadline(read, 3_000, "source observations timed out").catch(() => "");
+  }
   // A signed-off visual director edit already incorporates the source analysis verbatim.
-  const suffix = observations && !ctx.referenceEditPrompt ? "\n" + observations : "";
-  if (suffix.length >= promptMaxLengthFor(ctx) || (ctx.preservePrompt && ctx.prompt.trim().length + suffix.length > promptMaxLengthFor(ctx)))
+  const suffix = observations && !ctx.referenceEditPrompt && !ctx.conciseBookIllustration ? "\n" + observations : "";
+  if (!ctx.storyImage && (suffix.length >= promptMaxLengthFor(ctx) || (ctx.preservePrompt && ctx.prompt.trim().length + suffix.length > promptMaxLengthFor(ctx))))
     throw Error("画面依据和要求超过当前模型容量，请精简要求后再生成。");
   const compiled = await compileImagePrompt(ctx, suffix.length);
   const assembled = compiled.prompt + suffix;
   const prompt = ctx.outputPurpose === "story-frame" ? stillProviderText(assembled) : assembled;
-  return render(prompt, { ...compiled, prompt });
+  return render(prompt, { ...compiled, prompt, ...(ctx.storyImage ? { aspectRatio: ctx.storyImage.aspectRatio } : {}) });
 }

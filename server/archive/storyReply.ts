@@ -1,6 +1,7 @@
 import { ComputeAccessError } from "../services/computeRequestAccess";
 import { creativeChatDirection } from "../../shared/creativeConversation";
-import { CREATIVE_EXPLORATION_RULE } from "../../shared/creativeExploration";
+import { initialVisualIntentReply, visualIntentChoiceReply, visualIntentChatDirection } from "../services/visualWorkIntent";
+import { CREATIVE_EXPLORATION_RULE, leaveRepeatedQuestionUnasked } from "../../shared/creativeExploration";
 import { type Message } from "../_core/llm";
 import { storyMemoryReferenceRule } from "../../shared/storyMemoryDocument";
 import { INHERITED_STORY_REFERENCE_RULE } from "../../shared/storyContextShare";
@@ -231,6 +232,12 @@ export async function replyFromStoryAgent(params: {
     params.allowStoryTitleSuggestion ?? userTurnNumber === 1;
 
   const cleanedHistory = historyBeforeCurrentMessage(params.history, params.message);
+  if (!params.photoUrl && !params.inlineImageContent) {
+    const emptyBrief = !cleanedHistory.length && !summary && !params.confirmedIntent && !params.storyMemory && !params.referenceContext &&
+      !params.storyCards?.length && !existingCardCount && !similarCards.length && !currentShots.length && params.interactionMode !== "publishing";
+    const reply = visualIntentChoiceReply(params.message, cleanedHistory) ?? (emptyBrief && initialVisualIntentReply(params.message));
+    if (reply) return { configured: true, modelLabel: "作品用途", reply, card: null, read: null, toolCalls: [], suggestImage: false };
+  }
   if (!hasStoryAgentCompute()) {
     return {
       configured: false,
@@ -248,7 +255,7 @@ export async function replyFromStoryAgent(params: {
     };
   }
 
-  const conversationDirection = creativeChatDirection(params.message);
+  const conversationDirection = [creativeChatDirection(params.message), visualIntentChatDirection(params.message, cleanedHistory)].join("\n");
 
   if (params.interactionMode === "publishing") {
     const platform = params.confirmedIntent?.platform?.trim();
@@ -294,7 +301,7 @@ export async function replyFromStoryAgent(params: {
       return {
         configured: true,
         modelLabel,
-        reply: extractReplyText(text) || "嗯。你最不想被改掉的那句话是什么？",
+        reply: leaveRepeatedQuestionUnasked(extractReplyText(text) || "嗯。你最不想被改掉的那句话是什么？", cleanedHistory),
         card: null,
         read: null,
         toolCalls: [],
@@ -469,7 +476,7 @@ export async function replyFromStoryAgent(params: {
   }
 
   // 用户看到的「回话」：第一步已经拿到，温柔解包成干净的一段话（剥代码块 / 取 reply 字段）。
-  const reply = extractReplyText(text);
+  const reply = leaveRepeatedQuestionUnasked(extractReplyText(text), cleanedHistory);
 
   const finishExtraction = async (): Promise<StoryAgentChatResult> => {
     // ── B 改造 · 第二步：后台抽取（非致命）──

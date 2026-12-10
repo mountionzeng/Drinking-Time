@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { matchesSavedPictureSource } from "./savedPictureSource";
+import { matchesSavedPictureSource, revisePictureDescription } from "./savedPictureSource";
+import { shotOutputSource } from "@shared/bookShotActions";
 import {readBookShotChapter} from "@shared/bookShotDocument";
 
 const style = [
@@ -10,6 +11,40 @@ const style = [
 const picture = "画面：米白色的书页。";
 const base = {body: ["书页", picture, "音乐：风声"].join("\n"), writingStyle: style};
 const selection = { id: "picture", text: picture, prompt: "米白色的书页。", selectionId: "picture" };
+
+it("edits the original picture span in a legacy mixed module, retaining its page source and identical words in video and dialogue", () => {
+  const text = "视频：桥下有船。\n画面｜第 2 张：见第268页，桥下有船。\n台词：桥下有船。";
+  const rows = style.slice(0,2).map((s,i)=>({...s,text:i ? text : "渡口"}));
+  const source = shotOutputSource(rows,0,"image",true)!;
+  const selected = {id:"picture",text,prompt:source.prompt,selectionId:"shot",shotOwner:"shot"};
+  expect(source.pictureFields!.map(f=>f.value)).toEqual(["桥下有船。"]);
+  const edit = revisePictureDescription(rows,selected,source.pictureFields!,["桥下停着一艘竹筏。"]);
+  expect(edit.rows[1].text).toBe("视频：桥下有船。\n画面｜第 2 张：见第268页，桥下停着一艘竹筏。\n台词：桥下有船。");
+  expect(edit.selection.prompt).toBe("桥下停着一艘竹筏。");
+  expect(()=>revisePictureDescription(edit.rows,selected,source.pictureFields!,["过期修改"])).toThrow("已变化");
+});
+
+it("preserves split headings and paragraph IDs on save and retry", () => {
+  const rows = [style[0],style[1],{...style[2],id:"a"},{...style[2],id:"b"}].map((s,i)=>({...s,text:["渡口","画面｜第 2 张","岸边的树。","船头的灯。"][i]}));
+  const read = shotOutputSource(rows,1,"image",true)!;
+  const selected = {id:"a",text:rows[2].text,parts:read.parts,prompt:read.prompt,selectionId:"picture",shotOwner:"shot"};
+  const edit = revisePictureDescription(rows,selected,read.pictureFields!,["岸边的树。","船头的灯熄灭。"]);
+  expect(edit.rows.slice(0,3)).toEqual(rows.slice(0,3));
+  expect(edit.selection.parts?.map(p=>p.id)).toEqual(["a","b"]);
+  expect(revisePictureDescription(edit.rows,edit.selection,edit.selection.pictureFields!,["岸边的树。","船头的灯熄灭。"]).rows.every((r,i)=>r===edit.rows[i])).toBe(true);
+});
+
+it("merges two paragraphs in one description without consuming the next picture or losing its ID", () => {
+  const rows = ["渡口","画面｜第 1 张","岸边的树。","船头的灯。","画面｜第 2 张：船进港。"].map((text,i)=>({
+    ...style[i ? 1 : 0],id:["shot","picture","a","b","next"][i],text,
+  }));
+  const image = shotOutputSource(rows,1,"image",true)!;
+  const selected = {id:"a",text:rows[2].text,parts:image.parts,prompt:image.prompt,selectionId:"picture",shotOwner:"shot"};
+  const edit = revisePictureDescription(rows,selected,image.pictureFields!,["船灯照亮岸边的树。",""]);
+  expect(edit.selection.prompt).toBe("船灯照亮岸边的树。");
+  expect(edit.rows.map(r=>r.id)).toEqual(rows.map(r=>r.id));
+  expect(edit.rows.at(-1)).toEqual(rows.at(-1));
+});
 
 it("requires the source shot's saved setting to match even when the destination text did not change",()=>{
   const raw = "画面：同一条步道。";

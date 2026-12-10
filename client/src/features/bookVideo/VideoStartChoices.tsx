@@ -30,10 +30,8 @@ export function VideoStartChoices({ storyId, material, cues, candidates, shotLab
   const [chosenSamples, setChosenSamples] = useState<string[] | null>(null);
   const [working, setWorking] = useState(false);
   const [message, setMessage] = useState("");
-  const [readyShots, setReadyShots] = useState<Record<string, boolean>>({});
   const [readings, setReadings] = useState<Record<string, SceneAllowance | undefined>>({});
-  const markReady = useCallback((id: string, ready: boolean, allowance?: SceneAllowance) => {
-    setReadyShots(old => old[id] === ready ? old : { ...old, [id]: ready });
+  const markReady = useCallback((id: string, _ready: boolean, allowance?: SceneAllowance) => {
     setReadings(old => old[id]?.key === allowance?.key ? old : { ...old, [id]: allowance });
   }, []);
   const lock = useRef(false);
@@ -113,7 +111,7 @@ export function VideoStartChoices({ storyId, material, cues, candidates, shotLab
             onChange={e => setApprovedCoverId(e.target.checked ? (basis.data.styleCopyImageId ?? cover!.id) : null)} />
           <span>允许本轮发送画风参考 #{basis.data.styleCopyImageId ?? cover?.id} 的缩图到 OSS 或 302，供 MJ 取图。查看报价时发送，持有链接的人也可查看缩图。</span>
         </label>}
-        <button className={button} disabled={working || !samples.length || !basis.data || samples.some(s => !readyShots[s.stableShotId]) ||
+        <button className={button} disabled={working || !samples.length || !basis.data ||
           Boolean(basis.data.styleUnreadable) ||
           (basis.data.needsCoverCopy && approvedCoverId !== (basis.data.styleCopyImageId ?? cover?.id))} onClick={() => void sample()}>{working ? "正在处理…" : samples.length ? `查看 ${samples.length} 镜 · ${samples.length * 4} 张试图报价` : "先选试图镜头"}</button>
         <div>查看本镜素材</div>

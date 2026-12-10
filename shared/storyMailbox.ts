@@ -26,6 +26,7 @@ export type MailboxMemoryVersion = {
 export type MailboxEntry = {
   id: string;
   threadId: string;
+  collaboration?: true;
   kind: "sent" | "updated" | "received";
   authorName: string;
   mine: boolean;

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { artRecipePrompt, normalizeStoryArtDirection, type StoryArtRecipe, type StoryArtDirection } from "./artDirection";
 import type { ArtSystemCommand } from "./artSystemChat";
+import { imageCreativeDecisions, type CreativeDecision, type ShotMemoryRef } from "./storyCreativeMemory";
 const lines = z.array(z.string().trim().min(1).max(400)).max(12);
 export const artSystemDraftSchema = z.object({
   name: z.string().trim().min(1).max(100), style: lines, palette: lines, light: lines,
@@ -15,6 +16,17 @@ export function activeArtSystemRecipe(body: Record<string, unknown>): StoryArtRe
   return [direction.recipe, ...direction.recipeVersions]
     .filter((recipe): recipe is StoryArtRecipe => Boolean(recipe?.system?.confirmedAt))
     .sort((a, b) => b.version - a.version)[0];
+}
+export function storyImageStyleOverride(
+  body: Record<string, unknown>,
+  decisions: readonly CreativeDecision[],
+  shot?: ShotMemoryRef,
+  instruction?: string
+) {
+  const recipe = activeArtSystemRecipe(body) ?? normalizeStoryArtDirection(body.artDirection).recipe;
+  const style = imageCreativeDecisions(decisions, shot, instruction).find(decision => decision.kind === "artStyle")?.value;
+  return style && recipe && style !== recipe.system?.name && !recipe.style.includes(style) &&
+    !style.startsWith("保留独立") ? style : undefined;
 }
 export function artSystemPrompt(body: Record<string, unknown>) {
   const recipe = activeArtSystemRecipe(body);

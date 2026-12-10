@@ -18,11 +18,13 @@ import type { Message } from "../_core/llm";
 import { storyMemoryReferenceRule } from "../../shared/storyMemoryDocument";
 import { bookWritingRequest } from "../../shared/bookWritingConversation";
 import { bookWritingMessages, readBookDraftReply } from "./bookWritingConversation";
+import { adoptedWritingContext, readBookAdoptedExamples } from "./bookAdoptedExamples";
 import { invokeAgent } from "../_core/agentChannel";
 import { parseJsonLoose } from "../_core/llmJson";
 import { stripAssistantReasoning } from "../../shared/assistantReplyText";
 import { creativeChatDirection } from "../../shared/creativeConversation";
-import { CREATIVE_EXPLORATION_RULE } from "../../shared/creativeExploration";
+import { visualIntentChatDirection, visualIntentChoiceReply } from "./visualWorkIntent";
+import { CREATIVE_EXPLORATION_RULE, leaveRepeatedQuestionUnasked } from "../../shared/creativeExploration";
 import { BOOK_TEXT_FORMAT_RULE, generatedBookText } from "../../shared/bookTextFormat";
 import { WRITING_EXPLORATION_CONTEXT } from "./writingTechniqueLibrary";
 import {
@@ -341,6 +343,7 @@ export async function replyAsWritingCompanion(
     storyTitle?: string | null;
     uiContext?: StudioUiContext;
     storyMemory?: string;
+    storyOwner?: {storyId:number;userId:number};
   },
   invoke: WritingCompanionInvoke = (messages, maxTokens) =>
     invokeAgent(
@@ -352,10 +355,19 @@ export async function replyAsWritingCompanion(
         : undefined
     )
 ): Promise<{ reply: string; modelLabel: string; rewriteText?: string; bookDraft?: string }> {
+  const choiceReply = visualIntentChoiceReply(input.message, input.history);
+  if (choiceReply) return { reply: choiceReply, modelLabel: "作品用途" };
   const memoryMessages: Message[] = input.storyMemory ? [
     { role: "system", content: storyMemoryReferenceRule },
     { role: "user", content: input.storyMemory },
   ] : [];
+  if(input.storyOwner) {
+    const line=input.writingContext.module?.line;
+    const chapterId=line?.source==="chapter" ? Number(line.position.chapterId) : undefined;
+    const samples=await readBookAdoptedExamples({...input.storyOwner,...(chapterId && Number.isSafeInteger(chapterId) ?
+      {chapterId,moduleId:line!.position.blockId} : {})},[input.message,line?.excerpt,input.writingContext.draft.slice(-500)].filter(Boolean).join("\n"));
+    if(samples.length) memoryMessages.push({role:"user",content:adoptedWritingContext(samples)});
+  }
   const kind = input.writingContext.fullDraft && !input.writingContext.selection &&
     !input.writingContext.module?.selection && !input.writingContext.module?.bookPassage && bookWritingRequest(input.message);
   if (kind) {
@@ -396,6 +408,7 @@ export async function replyAsWritingCompanion(
             CREATIVE_EXPLORATION_RULE,
             WRITING_INTENT_AND_SOURCE,
             creativeChatDirection(input.message),
+            visualIntentChatDirection(input.message, input.history),
             line ? LINE_CONTEXT_GUIDANCE : "只有用户询问时才建议。围绕他的问题，给出一到三条简短、具体、容易执行的建议。文字可以给一版简短改写，保留原意，不编造经历、对白或动机。",
             "结合模块位置、尺寸、裁切、文字样式和本页画面考虑留白、对齐、清晰度与图文遮挡，保持极简，不无故增加装饰。",
             LAYOUT_NUMBERS_PRIVATE_RULE,
@@ -486,7 +499,7 @@ export async function replyAsWritingCompanion(
     }
     const reply = plainReply(text);
     if (!reply) throw new Error("模型没有返回有效回答");
-    return { reply, modelLabel };
+    return { reply: leaveRepeatedQuestionUnasked(reply, input.history), modelLabel };
   }
   const opening = input.writingContext.openingQuestion?.trim();
   const hasSelection = Boolean(selectedText(input.writingContext));
@@ -496,6 +509,7 @@ export async function replyAsWritingCompanion(
       content: [
         COMPANION_RULES,
         creativeChatDirection(input.message),
+        visualIntentChatDirection(input.message, input.history),
         studioContextDescription(input.uiContext),
         "",
         ...(input.writingContext.fullDraft
@@ -545,7 +559,8 @@ export async function replyAsWritingCompanion(
   const { text, modelLabel } = await invoke(messages, COMPANION_MAX_TOKENS);
   const reply = plainReply(text);
   if (!reply) throw new Error("模型没有返回有效回答");
-  return { reply, modelLabel };
+  const asked = opening ? [...input.history, { role: "assistant", content: opening }] : input.history;
+  return { reply: leaveRepeatedQuestionUnasked(reply, asked), modelLabel };
 }
 
 export type WritingCompanionExchange = {

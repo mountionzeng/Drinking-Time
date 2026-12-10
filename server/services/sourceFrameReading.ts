@@ -59,14 +59,20 @@ export function frameReadingSummary(frame:FrameReading) {
     (positions.length?"复核"+positions.join("、")+"，区分材质接缝与有意保留的轮廓":"未检测到横贯大片画面的直线突变，保留局部轮廓")+"。"+direction;
 }
 
-export async function renderSourceDirection(urls:readonly string[],userId?:number) {
+export async function renderSourceDirection(urls:readonly string[],userId?:number, purpose: "illustration" | "edit" = "edit") {
   const facts:string[]=[];
   for (const url of new Set(urls)) {
     const frame=await inspectSourceFrame(url,userId);
+    if (purpose === "illustration") {
+      facts.push(`ref${facts.length+1} ${frame.width}x${frame.height}, quadrant light levels (TL/TR/BL/BR) ${frame.tones.join("/")}`);
+      continue;
+    }
     const lines=frame.boundaries.map(b=>(b.axis==="row"?"y":"x")+"="+b.position+"%").join(",");
     facts.push("ref"+(facts.length+1)+" "+frame.width+"x"+frame.height+" luma(TL/TR/BL/BR)="+frame.tones.join("/")+(lines ? " broad transitions "+lines+(frame.boundaries.every(b=>b.position<16 || b.position>84)
       ? " (check perimeter material joins; retain subject outlines)" : " (check for designed interior contours before changing any edge)")
       : "; no broad linear transition detected; retain the native edge treatment"));
   }
-  return facts.length ? "Source observations: "+facts.join("; ")+". Inspect joins in the supplied images. In the requested edit region match nearby material, texture, bounce light and contact shadows. Preserve intentional silhouettes, lettering and controls. Use each reference only for its assigned role." : "";
+  if (!facts.length) return "";
+  if (purpose === "illustration") return "Source observations: " + facts.join("; ") + ".";
+  return "Source observations: "+facts.join("; ")+". Inspect joins in the supplied images. In the requested edit region match nearby material, texture, bounce light and contact shadows. Preserve intentional silhouettes, lettering and controls. Use each reference only for its assigned role.";
 }

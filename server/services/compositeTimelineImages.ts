@@ -7,6 +7,7 @@ import { renderExportImage } from "./videoExportImage";
 import { runFfmpegCommand } from "./timelineMediaExport";
 
 export type CompositeImageInterval = {
+  stableShotId?: string;
   imageId: number;
   startFrame: number;
   endFrame: number;

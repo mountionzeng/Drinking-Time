@@ -10,8 +10,13 @@ export type BookModuleActions = {
   modules: { id: string; text: string }[];
   convert(id: string, kind: "image" | "music"): void;
   merge(ids: string[]): void;
+  linkIllustration?(blockId:string,url:string,paragraphId:string):Promise<void>;
   composeImage?(instruction?: string, ids?: string[]): Promise<void>;
-  resumeImageComposition?(task: import('@shared/bookModuleImageTask').BookModuleImageTask): Promise<void>;
+  applyPicturePlan?(descriptions: string[], mode: "split" | "append", target: { moduleId?: string; shotNo?: number }): Promise<void>;
+  preparePreviousTailPlan?(shotNo: number, previousShotNo: number): Promise<string | undefined>;
+  selectVideoFrame?(shotNo: number, sourceKey: string, ordinal: string): Promise<string | undefined>;
+  editPicture?(source: import("./BookFrameChip").BookPictureChatSource): void;
+  resumeImageComposition?(task: import('@shared/bookModuleImageTask').BookModuleImageTask, openParameters?: boolean): Promise<void>;
   captureRewrite?(module: LayoutModuleContext): BookRewriteTarget | undefined;
   chapterDocument?: { body: string; blocks: import('./chapterBlockTree').WritingBlock[]; chapterId: string };
   locateSentenceEdit?(edit: SentenceEdit): BookRewriteTarget | undefined;

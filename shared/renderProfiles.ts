@@ -24,6 +24,7 @@ import { estimateViduQ2TransitionCny } from "./videoRenderCost";
 import { BOOK_COMPOSITION_MODEL, compositionQuote, type CompositionSource } from "./bookImageComposition";
 import { COMPUTE_UNITS_PER_YUAN } from "./computeMoney";
 import type { StartEndVideoResolution } from "./startEndVideo";
+import { bookMotionCost, bookMotionModels, bookMotionProfiles, type BookMotionProfile } from "./bookMotionModels";
 
 export const RENDER_PROFILE_IDS = [
   "image.mj-302",
@@ -47,6 +48,7 @@ export const RENDER_PROFILE_IDS = [
   "video.vidu-q2-pro-fast",
   "video.mj-video",
   "video.302-configured",
+  ...bookMotionProfiles,
   "video.vidu-q2-turbo-start-end",
 ] as const;
 
@@ -148,6 +150,14 @@ const compositionPrice: RenderPrice = {
     return compositionQuote(input.composition.sources, input.composition.instructions, input.composition.revision);
   },
 };
+
+function bookMotionRenderProfile(id: BookMotionProfile): RenderProfile {
+  const config = bookMotionModels[id];
+  return { id, media:"video", operation:"video", adapter:"shot-video", label:config.label, provider:"302",
+    model:config.model, endpoint:config.endpoint, fixedParams:{resolution:"480p",pollPath:config.pollPath},
+    allowedParams:["durationSec","sourceImage","prompt"], maxPromptChars:2000, overLimit:"reject", outputCount:1, enabled:true,
+    price:{source:"shared/bookMotionModels.ts#bookMotionCost",estimateCny:input=>bookMotionCost(id,input.durationSec ?? 5)} };
+}
 
 const PROFILES: Record<RenderProfileId, RenderProfile> = {
   "image.mj-302": {
@@ -305,6 +315,8 @@ const PROFILES: Record<RenderProfileId, RenderProfile> = {
     price: localColorTransferPrice, maxPromptChars: null, overLimit: "reject", outputCount: 1, enabled: true,
     note: "对话里「按图X的颜色改图Y」专用。本机计算：不发网络请求、不预占、不扣费、不进消费账本；失败直接报给用户，不改走 MJ / GPT-image。",
   },
+  "video.seedance-pro-fast": bookMotionRenderProfile("video.seedance-pro-fast"),
+  "video.wan-fast": bookMotionRenderProfile("video.wan-fast"),
   "video.vidu-q2-pro-fast": {
     id: "video.vidu-q2-pro-fast", media: "video", operation: "video", adapter: "shot-video",
     label: "302 Vidu Q2 Pro Fast 单图视频（经济档）", provider: "302", model: "viduq2-pro-fast", endpoint: "/vidu/ent/v2/img2video",

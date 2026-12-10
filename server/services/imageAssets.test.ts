@@ -66,6 +66,23 @@ describe("canonicalizeShotNo", () => {
 });
 
 describe("projectImageAssets", () => {
+  it("保留手选图和淘汰决定，重渲染结果仍可手动采用", () => {
+    const automatic = (imageId: number, second: number) => ({
+      ...signal(second, imageId, "swipe_right", second),
+      metadata: { source: "generate_for_mobile_auto_select" },
+    });
+    const images = [image(1, "7"), image(2, "7", { isCurrent: true })];
+    const project = (signals: ImageSignal[]) =>
+      projectImageAssets({ images, signals, validShotNos: ["7"] });
+    const history = [signal(1, 1, "swipe_right", 1), automatic(2, 2),
+      signal(3, 1, "edit_start", 3), automatic(1, 4)];
+    expect(project(history).find(a => a.isPrimary)?.id).toBe(1);
+    expect(project(history).find(a => a.id === 2)).toMatchObject({status:"pending",selectionSource:"none"});
+    expect(project([automatic(2, 2)]).find(a => a.isPrimary)).toMatchObject({id:2,status:"pending",selectionSource:"none"});
+    expect(project([...history, signal(5, 2, "swipe_right", 5)]).find(a => a.isPrimary)?.id).toBe(2);
+    expect(project([signal(1, 2, "swipe_left", 1), automatic(2, 2)]).find(a => a.id === 2)?.status).toBe("rejected");
+  });
+
   it("最近一次明确收下的图片是唯一主图，更新但未确认的版本保持 pending", () => {
     const assets = projectImageAssets({
       images: [
@@ -105,6 +122,15 @@ describe("projectImageAssets", () => {
       isPrimary: false,
       selectionSource: "none",
     });
+  });
+
+  it("同一秒内重新采用旧图，按采用事件顺序恢复该图", () => {
+    const assets = projectImageAssets({
+      images:[image(1, "2"), image(2, "2")],
+      signals:[signal(7, 1, "swipe_right", 1), signal(6, 2, "swipe_right", 1)],
+      validShotNos:["2"],
+    });
+    expect(assets.find(a=>a.isPrimary)?.id).toBe(1);
   });
 
   it("完全没有选择信号时才用 isCurrent 兼容旧主图", () => {

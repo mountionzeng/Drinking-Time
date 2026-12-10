@@ -85,6 +85,9 @@ export type BookWorkflowState = {
   versions: ManuscriptVersion[];
   current: Partial<Record<ManuscriptKind, string>>;
   conversions: ConversionDraft[];
+  characterReviewedVersions?: Partial<Record<ManuscriptKind, { versionId: string; names: string[] }>>;
+  pictureCast?: Record<string, import("./bookCharacters").PictureCast>;
+  removedCharacterNames?: string[];
 };
 export const emptyBookWorkflow = (): BookWorkflowState => ({
   schemaVersion: 1,

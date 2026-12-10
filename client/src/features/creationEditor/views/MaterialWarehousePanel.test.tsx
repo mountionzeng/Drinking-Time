@@ -1,5 +1,8 @@
 vi.mock('@/lib/trpc', () => ({ trpc: {
+  useQueries: () => [],
   useUtils: () => ({}),
+  bookMedia: { compositionHistory: { useQuery: () => ({data:[]}) } },
+  bookVideo: { renderPlacements: { useQuery: () => ({data:undefined}) }, confirmRender: { useMutation: () => ({}) } },
   creationAgent: { chatFrameReferences: { useMutation: () => ({ mutateAsync: vi.fn() }) } },
   storyAgent: { chatImageRevisions: { useQuery: () => ({ data: [] }) }, warehouseImageAttempts: { useQuery: () => ({ data: [] }) } },
   timelineMedia: { audioAssetLibrary: { useQuery: () => ({ data: [] }) } },
@@ -8,23 +11,50 @@ import React from 'react';
 import type { WarehouseRenderJob } from '../warehouseRenderActivity';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const mock = vi.hoisted(() => ({ select: vi.fn(), images: undefined as Array<{id:number;storyId:number;imageUrl:string;createdAt?:string}> | undefined }));
+const mock = vi.hoisted(() => ({ videos:undefined as unknown[] | undefined, select: vi.fn(), images: undefined as Array<{id:number;storyId:number;imageUrl:string;createdAt?:string}> | undefined }));
+const timeline = vi.hoisted(() => ({
+  rows: [] as Array<{ item: { stableShotId: string }; startFrame: number; endFrame: number }>,
+  overlays: [] as Array<{ endFrame: number }>,
+  shots: [] as unknown[],
+  pending: false,
+  insert: vi.fn(),
+  reuse: vi.fn(),
+  discard: vi.fn(),
+  commitUndo: vi.fn(),
+  focus: vi.fn(),
+}));
 vi.mock('@/features/storyAgent/StoryAgentContext', () => ({ useStoryAgentActions: () => ({ setActiveSelection: mock.select }) }));
+vi.mock('@/features/storyAgent/timelineFeedbackLocation', () => ({ focusTimelineVideoAt: timeline.focus }));
 vi.mock('../CreationEditorContext', () => ({ useCreationEditor: () => ({
   activeStoryId: 7, shots: [], selectedShot: null, selectedShotNo: null,
-  materialState: { storyId: 7, shots: [], warehouseImages: mock.images ?? [{ id: 19, storyId: 7, imageUrl: '/api/images/test.png', prompt: '虚构测试图' }] },
+  materialState: { storyId: 7, shots: timeline.shots, unassignedVideoTakes:mock.videos, warehouseImages: mock.images ?? [{ id: 19, storyId: 7, imageUrl: '/api/images/test.png', prompt: '虚构测试图' }] },
+  timelineLayoutRows: timeline.rows, timelineOverlays: timeline.overlays, timelineWritePending: timeline.pending,
+  insertTimelineShotAt: timeline.insert, reuseVideoTake: timeline.reuse, discardPersistedShot: timeline.discard,
+  commitInsertedTimelineShotUndo: timeline.commitUndo,
 }) }));
 import MaterialWarehousePanel from './MaterialWarehousePanel';
 import { chatImageRefsStore } from '@/features/storyAgent/chatImageRefsStore';
 
-beforeEach(() => { mock.images = undefined; vi.stubGlobal('React', React); chatImageRefsStore.getState().scopeToStory(7); chatImageRefsStore.getState().clear(); mock.select.mockClear(); });
+beforeEach(() => { mock.images = undefined; mock.videos = undefined; vi.stubGlobal('React', React); chatImageRefsStore.getState().scopeToStory(7); chatImageRefsStore.getState().clear(); mock.select.mockClear(); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); chatImageRefsStore.getState().clear(); });
+
+beforeEach(() => {
+  timeline.rows = [];
+  timeline.overlays = [];
+  timeline.shots = [];
+  timeline.pending = false;
+  timeline.insert.mockReset().mockResolvedValue({ stableShotId: 'new-clip' });
+  timeline.reuse.mockReset().mockResolvedValue({ takeId: 1702 });
+  timeline.discard.mockReset().mockResolvedValue(undefined);
+  timeline.commitUndo.mockReset();
+  timeline.focus.mockReset().mockReturnValue(true);
+});
 
 function draw(videoActions: boolean, insertIntoLayout = false) {
   const close = vi.fn();
   let select: (() => void) | undefined;
   let preview: (() => void) | undefined;
-  let hover: ((event: {pointerType:string}) => void) | undefined;
+  let hover: ((event: { pointerType: string; currentTarget: { isConnected: boolean } }) => void) | undefined;
   let edit: ((event: {preventDefault: () => void}) => void) | undefined;
   const create = React.createElement;
   vi.spyOn(React, 'createElement').mockImplementation(((type: any, props: any, ...children: any[]) => {
@@ -34,8 +64,27 @@ function draw(videoActions: boolean, insertIntoLayout = false) {
     return create(type, props, ...children);
   }) as typeof React.createElement);
   const html = renderToStaticMarkup(<MaterialWarehousePanel variant="drawer" videoActions={videoActions} insertIntoLayout={insertIntoLayout} onClose={close} />);
-  return { html, close, select: () => select!(), edit: () => edit!({preventDefault: vi.fn()}), preview: () => preview!(), hover: () => hover!({pointerType:"mouse"}) };
+  return { html, close, select: () => select!(), edit: () => edit!({preventDefault: vi.fn()}), preview: () => preview!(),
+    hover: () => hover!({ pointerType: "mouse", currentTarget: { isConnected: false } }) };
 }
+
+it("shows the pending book render under its picture and gives existing candidates their archive time",()=>{
+  const chapter={id:21,blocks:{body:"车站\n画面：屋里。",writingStyle:[
+    {id:"shot",format:"shot" as const,parentId:null,collapsed:false,lineCount:1},
+    {id:"cue",format:"text" as const,parentId:"shot",collapsed:false,lineCount:1}]}};
+  mock.images=[{id:19,storyId:7,imageUrl:"/19.png",createdAt:"2026-12-02T07:14:57Z"}];
+  const book={edition:"working",trial:false,loading:false,chapters:[chapter],liveChapters:[chapter],
+    livePictures:[{chapterId:21,moduleId:"shot",title:"车站",revision:2,videoShotId:undefined,timelineVersion:undefined,
+      durationFrames:undefined,picture:"屋里。",pageUrl:"",currentUrl:"",hasVideo:false,placements:[],
+      plan:[{number:1,moduleId:"cue",url:undefined,adopted:false,hasCandidates:true}],
+      choices:[{id:19,url:"/19.png",name:"#19",status:"candidate" as const,sourceModuleIds:["cue"]}]}]};
+  const job={id:"mine",kind:"image" as const,state:"rendering" as const,storyId:7,startedAt:1,bookPicture:{chapterId:21,moduleId:"cue"}};
+  const html=renderToStaticMarkup(<MaterialWarehousePanel variant="drawer" videoActions={false} bookWarehouse={book}
+    renderJobs={[job,{...job,id:"other-picture",bookPicture:{chapterId:21,moduleId:"other"}},{...job,id:"other-story",storyId:8}]}/>);
+  expect(html.match(/data-render-state="rendering"/g)).toHaveLength(1);
+  expect(html).toContain("第 1 张 · 生成中");
+  expect(html).toContain("入库时间");
+});
 
 it('keeps dated failures in history while showing saved images, current failures and pending jobs', () => {
   const midnight = new Date().setHours(0, 0, 0, 0);
@@ -114,6 +163,8 @@ it('requests insertion into the current layout using only story and image identi
   const dispatchEvent = vi.fn((event: Event) => { event.preventDefault(); return false; });
   vi.stubGlobal('window', { dispatchEvent });
   const view = draw(false, true);
+  expect(view.html).toContain('data-testid="image-ref-toggle-19"');
+  expect(view.html).toContain("加入对话");
   view.select();
   const event = dispatchEvent.mock.calls[0][0] as CustomEvent;
   expect(event.type).toBe('dt:insert-warehouse-image');
@@ -132,4 +183,90 @@ it('hover previews without inserting or replacing the thumbnail grid', () => {
   expect(view.html).not.toContain('grid-cols-');
   expect(view.html).not.toContain('← 全部图片');
   expect(chatImageRefsStore.getState().refs).toEqual([]);
+});
+
+it("puts the completed take first and exposes it as a draggable video in the placement flow", () => {
+  mock.videos=[{id:1700,storyId:7,stableShotId:"book:21:example",status:"available",videoUrl:"/1700.mp4",durationSec:8,createdAt:"2026-12-02"},
+    {id:1701,storyId:7,stableShotId:"another-shot",status:"available",videoUrl:"/1701.mp4",createdAt:"2026-12-03"}];
+  const html=renderToStaticMarkup(<MaterialWarehousePanel variant="drawer" videoActions focus={{groupId:null,tab:"videos",takeId:1700}}/>);
+  expect(html.indexOf('aria-label="Take 1700"')).toBeGreaterThan(-1);
+  expect(html.indexOf('aria-label="Take 1700"')).toBeLessThan(html.indexOf('aria-label="Take 1701"'));
+  expect(html).toContain('aria-label="Take 1700" draggable="true"');
+  const instruction = '把高亮的视频拖到下方视频轨的目标位置。放下后可以播放或修剪片段。';
+  expect(html).toContain('role="status" aria-label="放入剪辑线的下一步"');
+  expect(html).toContain(instruction);
+  expect(html).toContain('right:16px;top:84px');
+  expect(html.indexOf(instruction)).toBeLessThan(html.indexOf('aria-label="Take 1700"'));
+});
+
+it("gives placement feedback when the requested video cannot be dragged", () => {
+  mock.videos = [{id:1700,storyId:7,stableShotId:"book:21:example",status:"failed",videoUrl:null}];
+  const drawer = (takeId?: number) => renderToStaticMarkup(
+    <MaterialWarehousePanel variant="drawer" focus={{groupId:null,tab:"videos",takeId}}/>
+  );
+  expect(drawer(1700)).toContain("这条视频暂时无法拖入剪辑线。可以回到聊聊查看生成回执。");
+  expect(drawer(1701)).toContain("仓库里暂时找不到这条视频。可以回到聊聊查看生成回执。");
+  expect(drawer()).not.toContain("放入剪辑线的下一步");
+});
+
+function drawPlacement() {
+  mock.videos = [{ id: 1700, storyId: 7, stableShotId: 'source', status: 'available', videoUrl: '/1700.mp4', durationSec: 8 }];
+  const buttons = new Map<string, () => void | Promise<void>>();
+  const close = vi.fn();
+  const create = React.createElement;
+  vi.spyOn(React, 'createElement').mockImplementation(((type: any, props: any, ...children: any[]) => {
+    if (type === 'button' && typeof children[0] === 'string') buttons.set(children[0], props.onClick);
+    return create(type, props, ...children);
+  }) as typeof React.createElement);
+  const html = renderToStaticMarkup(
+    <MaterialWarehousePanel variant="drawer" videoActions focus={{ groupId: null, tab: 'videos', takeId: 1700 }} onClose={close} />
+  );
+  return { buttons, html, close };
+}
+
+it('appends the focused take after the last visual clip and records one undo', async () => {
+  timeline.rows = [{ item: { stableShotId: 'existing' }, startFrame: 0, endFrame: 90 }];
+  timeline.overlays = [{ endFrame: 120 }];
+  const { buttons } = drawPlacement();
+  const append = buttons.get('加到视频轨末尾')!;
+  await Promise.all([append(), append()]);
+  expect(timeline.commitUndo).toHaveBeenCalledWith('new-clip');
+  expect(timeline.insert).toHaveBeenCalledTimes(1);
+  expect(timeline.insert).toHaveBeenCalledWith({ timelineFrame: 120, visualLayer: 0 });
+  expect(timeline.reuse).toHaveBeenCalledTimes(1);
+  expect(timeline.reuse).toHaveBeenCalledWith({
+    sourceTakeId: 1700, targetStableShotId: 'new-clip', plannedDurationSec: 8,
+  });
+  expect(timeline.discard).not.toHaveBeenCalled();
+});
+
+it('disables appending while a timeline write is pending', () => {
+  timeline.rows = [{ item: { stableShotId: 'existing' }, startFrame: 0, endFrame: 90 }];
+  timeline.pending = true;
+  const { html } = drawPlacement();
+  expect(html).toMatch(/<button[^>]*disabled=""[^>]*>加到视频轨末尾<\/button>/);
+});
+
+it('cleans up the inserted shot if applying the take fails', async () => {
+  timeline.rows = [{ item: { stableShotId: 'existing' }, startFrame: 0, endFrame: 90 }];
+  timeline.reuse.mockRejectedValueOnce(new Error('could not apply take'));
+  await drawPlacement().buttons.get('加到视频轨末尾')!();
+  expect(timeline.discard).toHaveBeenCalledTimes(1);
+  expect(timeline.discard).toHaveBeenCalledWith('new-clip');
+  expect(timeline.commitUndo).not.toHaveBeenCalled();
+});
+
+it('offers to jump to the existing clip when the focused take has already been placed', () => {
+  timeline.rows = [{ item: { stableShotId: 'existing' }, startFrame: 120, endFrame: 360 }];
+  timeline.shots = [{
+    stableShotId: 'existing', shotNo: 1, imageVersions: [], videoTakes: [], timelineItem: { included: true },
+    currentVideo: { id: 1702, videoUrl: '/1700.mp4', parameterSnapshot: { reusedFromTakeId: 1700 } },
+  }];
+  const { html, buttons, close } = drawPlacement();
+  expect(html).toContain('已放入剪辑线');
+  expect(html).not.toContain('加到视频轨末尾');
+  buttons.get('定位片段')!();
+  expect(timeline.focus).toHaveBeenCalledTimes(1);
+  expect(timeline.focus).toHaveBeenCalledWith(7, 4000);
+  expect(close).toHaveBeenCalledOnce();
 });

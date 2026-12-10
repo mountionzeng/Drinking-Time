@@ -20,6 +20,33 @@ it("does not present a failed render as a playable video", () => {
   expect(html).toContain("Failed"); expect(html).toContain('disabled=""'); expect(html).not.toContain("<video");
 });
 
+it("shows the actual failure on the card even without a playable URL", () => {
+  vi.stubGlobal("React", React);
+  const reason = "第 1 张输入图未通过 Vidu 审核（AuditSubmitIllegal）";
+  const html = renderToStaticMarkup(<WarehouseVideoThumbnail url={null} label="视频" ready={false} state="failed"
+    errorMessage={reason} onSelect={() => {}} />);
+  expect(html).toContain(`>${reason}</span>`);
+  expect(html).toContain('disabled=""');
+});
+
+it("references the full take from its icon and keeps frame reference on the expanded preview", () => {
+  vi.stubGlobal("React", React);
+  const whole = vi.fn(), frame = vi.fn();
+  const actions = new Map<string, () => void>();
+  const create = React.createElement;
+  const spy = vi.spyOn(React, "createElement").mockImplementation(((type: any, props: any, ...children: any[]) => {
+    if (type === "button") actions.set(props["aria-label"], props.onClick);
+    return create(type, props, ...children);
+  }) as typeof React.createElement);
+  try {
+    renderToStaticMarkup(<WarehouseVideoThumbnail url="/test.mp4" label="选中视频" ready onSelect={frame} onReferenceVideo={whole}/>);
+    actions.get("选中视频")!();
+    expect(whole).toHaveBeenCalledTimes(1);
+    expect(frame).not.toHaveBeenCalled();
+    expect([...actions.keys()]).toContain("引用视频当前帧 / Reference current frame");
+  } finally { spy.mockRestore(); }
+});
+
 it("freezes the clicked source time before the click handler and never renders image operations", () => {
   vi.stubGlobal("React", React);
   const select = vi.fn(); const media = { currentTime: 2.375, readyState: 4, pause: vi.fn() };

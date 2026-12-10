@@ -1,3 +1,6 @@
+import { useBookVideoWorkspace } from "@/features/bookVideo/BookVideoWorkspace";
+import { bookSourceCell } from "@/features/bookVideo/bookSourceField";
+import { useCollaborationVideoTracks } from "@/features/storyMailbox/useCollaborationVideoTracks";
 import { useStoryboardPlaybackFollow } from "./useStoryboardPlaybackFollow";
 import { videoSubmitNoticeKey } from "./videoSubmitNotice";
 import { useVideoSubmitNotices } from "./useVideoSubmitNotices";
@@ -91,6 +94,7 @@ import {
   videoTakeAffordance,
   videoTakeErrorMessage,
   videoTakeFailureLabel,
+  clipPosterUrl,
   videoTakeFrameUrl,
   videoTakeProgress,
 } from "@/features/creationEditor/videoAssetViewModel";
@@ -342,6 +346,7 @@ export function StoryboardReviewBoard({
   imageProviderStatus = null,
   defaultViewMode = "simple",
   embeddedEditorMode = false,
+  editionSource,
   presentation = "editing",
   headerAction,
   inheritedPublishingCover = null,
@@ -525,6 +530,7 @@ export function StoryboardReviewBoard({
   imageProviderStatus?: ImageProviderStatus | null;
   defaultViewMode?: "full" | "simple";
   embeddedEditorMode?: boolean;
+  editionSource?: "working" | "manuscript" | "video";
   presentation?: "manuscript" | "editing";
   headerAction?: ReactNode;
   inheritedPublishingCover?: { imageUrl: string } | null;
@@ -538,6 +544,7 @@ export function StoryboardReviewBoard({
   onConfirmCandidate?: (candidate: ShotPendingCandidate) => Promise<void>;
   onRejectCandidate?: (candidate: ShotPendingCandidate) => Promise<void>;
 }) {
+  const sharedVideo = useBookVideoWorkspace();
   const _ui = useDesktopUiText();
   const [previewMedia, setPreviewMedia] =
     useState<StoryboardMediaPreview | null>(null);
@@ -1655,6 +1662,7 @@ export function StoryboardReviewBoard({
     };
   };
 
+  const { tracks: collaborationTracks, syncFailed: collaborationSyncFailed } = useCollaborationVideoTracks(storyId, Boolean(shouldShow && boardTimeline && (presentation === "manuscript" || viewMode === "full")));
   const matrixShotColumnWidth = embeddedEditorMode ? 196 : 248;
   const [boardAvailableWidth, setBoardAvailableWidth] = useState(720);
   useLayoutEffect(() => {
@@ -1751,7 +1759,17 @@ export function StoryboardReviewBoard({
     matrixShotColumnWidth,
     renderCompactShots,
   ]);
-  const selectMatrixShot = (shotNo: number | null) => {
+  function openShot(shotNo: number | null) {
+    if (editionSource && boardTimeline && shotNo != null) {
+      const timing = storyboardTimingRows.find(row => row.shotNo === shotNo);
+      if (timing) {
+        boardTimeline.onTogglePlay(false);
+        boardTimeline.onSeek(timing.startMs);
+      }
+    }
+    onSelectShot?.(shotNo);
+  }
+  const selectMatrixShot = (shotNo: number | null, fromTimeline = false) => {
     if (shotNo == null) {
       setCompactExpandedShotNo(null);
       onSelectShot?.(null);
@@ -1768,7 +1786,8 @@ export function StoryboardReviewBoard({
       setCompactShots(true);
       setCompactExpandedShotNo(shotNo);
     }
-    onSelectShot?.(shotNo);
+    if (fromTimeline) onSelectShot?.(shotNo);
+    else openShot(shotNo);
   };
 
   const showImageHoverPreview = (
@@ -3280,7 +3299,7 @@ export function StoryboardReviewBoard({
         </div>
       </div>
 
-      {!imageProviderStatus?.ready ? (
+      {!editionSource && !imageProviderStatus?.ready ? (
         <div
           className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[10px] text-amber-900 dark:text-amber-200"
           role="status"
@@ -3295,7 +3314,7 @@ export function StoryboardReviewBoard({
 
       <VideoSubmitNotices storyId={storyId} shots={creationShots} notices={videoSubmitNotices} onDismiss={key => recordVideoSubmitNotice(key, null)} />
       <StoryboardManuscriptSection visible={presentation === "manuscript"} timeline={boardTimeline}
-        timelineDurationMs={storyboardTimelineDurationMs} timingGestureBlocked={Boolean(shotTimingPreview)}
+        timelineDurationMs={storyboardTimelineDurationMs} collaborationTracks={collaborationTracks} collaborationSyncFailed={collaborationSyncFailed} timingGestureBlocked={Boolean(shotTimingPreview)}
         shots={storyboardEditShots} selectedShotNo={selectedShotNo} selectMatrixShot={selectMatrixShot}
         shotActions={storyboardEditShotActions} updateShotTimingPreview={updateShotTimingPreview}
         entries={matrixShotEntries.entries} timings={storyboardTimingRows} onSelectShot={onSelectShot}
@@ -3331,7 +3350,7 @@ export function StoryboardReviewBoard({
               setImageFrameDropTargetId(null);
               setVideoTakeDropTargetId(null);
             }}
-            onSelectShot={onSelectShot}
+            onSelectShot={openShot}
             onAddShotToTimeline={onAddShotToTimeline}
             onInsertShotAfter={onInsertShotAfter ? insertShotAfter : undefined}
             onDeleteShot={onDeleteShot ? deleteShot : undefined}
@@ -3412,7 +3431,7 @@ export function StoryboardReviewBoard({
                   const index = originalIndex;
                   const creationShot = creationShotByNo.get(shot.shotNo);
                   const title = shortText(
-                    shot.dialogue,
+                    editionSource ? (shot.scriptText?.split("\n")[0] || shot.subject) : shot.dialogue,
                     shortText(shot.action, shortText(shot.subject, "关键镜头"))
                   );
                   const shotLabel = displayShotCode(shot);
@@ -3593,9 +3612,10 @@ export function StoryboardReviewBoard({
                   <StoryboardEditRow
                     timeline={boardTimeline}
                     viewport={storyboardViewport}
+                    collaborationStoryId={storyId} collaborationTracks={collaborationTracks} collaborationSyncFailed={collaborationSyncFailed}
                     shots={storyboardEditShots}
                     selectedShotNo={selectedShotNo}
-                    onSelectShot={selectMatrixShot}
+                    onSelectShot={no => selectMatrixShot(no, true)}
                     columnSpan={matrixColumnSpan}
                     shotActions={storyboardEditShotActions}
                     onShotTimingPreviewChange={updateShotTimingPreview}
@@ -3696,9 +3716,8 @@ export function StoryboardReviewBoard({
                     continuityDialog.shotLabel === displayShotCode(shot);
                   const timelineVisualClips =
                     creationShot?.timelineItem?.visualClips ?? [];
-                  const shotFrameImages = creationShot
-                    ? storyboardShotFrameImages(creationShot)
-                    : [];
+                  const bookFrames = editionSource === "working" || editionSource === "manuscript";
+                  const shotFrameImages = bookFrames ? creationShot?.imageVersions ?? [] : creationShot ? storyboardShotFrameImages(creationShot) : [];
                   const frameImages =
                     shotFrameImages.length > 0
                       ? shotFrameImages
@@ -4056,7 +4075,7 @@ export function StoryboardReviewBoard({
                               </ContextMenu.Root>
                             );
                           }
-                          const role = creationShot
+                          const role = creationShot && !bookFrames
                             ? storyboardFrameRoleForImage(
                                 creationShot.generationParams,
                                 frameImages,
@@ -4199,7 +4218,7 @@ export function StoryboardReviewBoard({
                                     data-storyboard-media-selected={
                                       imageSelected
                                     }
-                                    title={_ui("{0} · 图片 #{1} · {2} · 双击编辑 · 可右键设置角色，可拖到其他镜头", [_ui(frameRole), frame.id, imageSelected ? _ui("已选中") : _ui("点击选中并放大")])}
+                                    title={editionSource ? _ui("查看 {0} {1}", [displayShotCode(shot), _ui(frameRole)]) : _ui("{0} · 图片 #{1} · {2} · 双击编辑 · 可右键设置角色，可拖到其他镜头", [_ui(frameRole), frame.id, imageSelected ? _ui("已选中") : _ui("点击选中并放大")])}
                                   >
                                     <img
                                       src={frame.imageUrl}
@@ -4357,7 +4376,7 @@ export function StoryboardReviewBoard({
                           );
                         })}
                         {timelineVisualClips.map((clip, clipIndex) => {
-                          const poster = `/api/video-frames/${clip.takeId}?atSec=${clip.sourceStartSec.toFixed(3)}&rangeId=${clip.rangeId}`;
+                          const poster = clipPosterUrl(clip) ?? creationShot?.imageUrl;
                           const removalKey = `clip-${clip.id}`;
                           const isRemoving = removingVideoKey === removalKey;
                           const sourceTake = creationShot?.videoTakes?.find(
@@ -5056,6 +5075,10 @@ export function StoryboardReviewBoard({
                               }
                             )
                           : "还没有可渲染的镜头记录";
+                        const source = embeddedEditorMode && (!editionSource || editionSource === "working") && sharedVideo?.editSource && bookSourceCell(shot.publishingVideo, row.field);
+                        const editSource = source ? (text: string) => sharedVideo?.editSource?.(
+                          source.field === "picture" ? { ...source, picture: { text, sourceModuleIds: shot.publishingVideo?.sourceModuleIds ?? [] } } : source
+                        ) : undefined;
                         if (row.field === "dialogue") {
                           return (
                             <StoryboardVoiceCell
@@ -5063,7 +5086,8 @@ export function StoryboardReviewBoard({
                               shot={shot}
                               shotLabel={shotLabel}
                               selected={selected}
-                              editable={Boolean(onUpdateShotField)}
+                              editable={Boolean(onUpdateShotField || editSource)}
+                              onEditSource={source ? field => sharedVideo?.editSource?.({...source, field: field === "sound" ? "sound" : "voice"}) : undefined}
                               generationError={voiceGenerationErrors[`${storyId}:${stableShotId}`]}
                               generating={Boolean(
                                 stableShotId &&
@@ -5084,6 +5108,7 @@ export function StoryboardReviewBoard({
                         }
                         return (
                           <StoryboardMatrixFieldCell
+                            onEditSource={editSource}
                             key={
                               "matrix-" +
                               row.field +
@@ -5099,7 +5124,7 @@ export function StoryboardReviewBoard({
                             shotLabel={shotLabel}
                             selected={selected}
                             dropTarget={dropTarget}
-                            editable={Boolean(onUpdateShotField)}
+                            editable={Boolean(onUpdateShotField || editSource)}
                             onFocus={() => onSelectShot?.(shot.shotNo)}
                             onInputValue={value => {
                               const key = storyShotInsertIdentity(shot, index);

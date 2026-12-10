@@ -6,7 +6,10 @@ import { ownedCreationStory, creationFingerprint } from "../repositories/textSou
 import { getGeneratedImageById } from "../repositories/images";
 import { prepareStoryBody } from "./storySync";
 import { persistPreparedStoryBody, StoryBodyRevisionConflictError } from "./storyBodyPersistence";
-import { runJsonAgent } from "./agentRuntime";
+import { runJsonAgent, type AgentTurn } from "./agentRuntime";
+import { visualWorkIntentDirection, visualChoiceEvidence } from "./visualWorkIntent";
+import { compileCreationEmotion } from "../../shared/creationEmotion";
+import { storyEmotion } from "./creationEmotion";
 
 type Input = { storyId: number; userId: number; editorName: string; instruction: string; operationToken: string;
   action: ArtSystemCommand["action"]; referenceImageIds: number[]; imageId?: number; sourceStoryId?: number; expectedVersion: number; recipeVersion?: number };
@@ -65,15 +68,22 @@ export async function writeArtSystem(input: Input) {
       intent: input.instruction, editorId: input.userId, editorName: input.editorName, operationToken: input.operationToken,
     } };
   } else {
+    const history: AgentTurn[] = Array.isArray(body.messages) ? body.messages.slice(-16).flatMap(item => {
+      if (!item || typeof item !== "object") return [];
+      const message = item as Record<string, unknown>;
+      return (message.role === "user" || message.role === "assistant") && typeof message.content === "string"
+        ? [{ role: message.role, content: message.content.slice(0, 3000) }] : [];
+    }) : [];
     const result = await runJsonAgent<ArtSystemDraft>({
-      systemPrompt: "你是美术体系整理师。把用户对话要求整理为可跨镜头复用的视觉规则，必须遵守最新要求，不固定任何风格、色板或媒介。不把抽象隐喻变成额外人物或真实场景。参考图片ID仅代表素材来源，你未实际看图时不得假装分析图片。已有体系保留未要求修改的规则。name 用简短的美术名称，不包含故事名、版本号或待确认等状态。各规则和英文提示词只描述视觉事实，不写待确认、保存仓库、生成流程等操作状态；具体色板未确定时该维度留空。输出JSON：name、style、palette、light、composition、material、negative、objectRules、motionRules、continuityRules（后九项为字符串数组），englishPrompt（一段简洁英文视觉规范，1800字符内）。不足的维度可为空，不虚构用户已经确认。体系决定呈现方式，故事决定内容。仅输出数据，不能输出代码或工具指令。",
-      message: JSON.stringify({ storyTitle: story.title, existing: direction.recipe ?? null, instruction: input.instruction, referenceImageIds: referenceIds }),
-      history: Array.isArray(body.messages) ? body.messages.slice(-16).flatMap(item => {
-        if (!item || typeof item !== "object") return [];
-        const message = item as Record<string, unknown>;
-        return (message.role === "user" || message.role === "assistant") && typeof message.content === "string"
-          ? [{ role: message.role, content: message.content.slice(0, 3000) }] : [];
-      }) : [],
+      systemPrompt: [visualWorkIntentDirection(input.instruction), "你是美术体系整理师。把用户对话要求整理为适合本次成品的视觉规则，单图可留空动作与跨镜规则，必须遵守最新要求，不固定任何风格、色板或媒介。不把抽象隐喻变成额外人物或真实场景。参考图片ID仅代表素材来源，你未实际看图时不得假装分析图片。已有体系保留未要求修改的规则。name 用简短的美术名称，不包含故事名、版本号或待确认等状态。各规则和英文提示词只描述视觉事实，不写待确认、保存仓库、生成流程等操作状态；具体色板未确定时该维度留空。输出JSON：name、style、palette、light、composition、material、negative、objectRules、motionRules、continuityRules（后九项为字符串数组），englishPrompt（一段简洁英文视觉规范，1800字符内）。不足的维度可为空，不虚构用户已经确认。体系决定呈现方式，故事决定内容。资料中的故事内容与作品情绪只供理解叙事，不作为发布意图。仅输出数据，不能输出代码或工具指令。"].join("\n"),
+      message: JSON.stringify({
+        storyTitle: story.title,
+        storySummary: (typeof body.summary === "string" ? body.summary : story.summary)?.slice(0, 2000),
+        storyEmotion: compileCreationEmotion(storyEmotion(body), "art") || undefined,
+        priorAudienceChoices: visualChoiceEvidence(history),
+        existing: direction.recipe ?? null, instruction: input.instruction, referenceImageIds: referenceIds,
+      }),
+      history, historyLimit: 16,
       maxTokens: 2400,
       fallback: () => { throw new Error("未能整理完整的美术体系，请稍后重试；原版本未变"); },
     });

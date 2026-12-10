@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { unsupportedRegionTarget, customObjectPrompt, regionTaskKey, regionTaskLabel } from "./frameRegionReview";
 import { isForestGreenMatchEdit, cloudArtDirection, forestPaletteFeedbackDecision, forestPaletteStatus, isFrameRegionReviewImage, isFrameRegionChat, latestFrameRegionReview, regionReviewDecision, regionInheritanceDecision, regionTargets, regionInstruction, forestPaletteConsistencyDecision, reviseRegionScope, type FrameRegionReview } from "./frameRegionReview";
 import { isFrameReferenceChat, referenceFrameOffsets } from "./chatFrameReference";
 
@@ -132,4 +133,57 @@ it("keeps selected source derivatives and candidates in the existing region conv
   for (const id of [1, 2, 3, 4]) expect(isFrameRegionReviewImage(review, id)).toBe(true);
   expect(isFrameRegionReviewImage(review, 99)).toBe(false);
   expect(isFrameRegionReviewImage(undefined, 2)).toBe(false);
+});
+
+describe("未支持的区域对象", () => {
+  it("点名本地还不支持的对象时给出明确指引", () => {
+    expect(unsupportedRegionTarget("把左边的马改暗一点")).toBe(true);
+    expect(unsupportedRegionTarget("把旗帜调亮")).toBe(true);
+    expect(unsupportedRegionTarget("把担架去掉")).toBe(true);
+  });
+  it("四类范围、确认和抽帧指令不受影响", () => {
+    expect(unsupportedRegionTarget("只改森林的颜色")).toBe(false);
+    expect(unsupportedRegionTarget("确认森林范围")).toBe(false);
+    expect(unsupportedRegionTarget("第03镜抽5帧")).toBe(false);
+    expect(unsupportedRegionTarget("把左边城墙和森林一起改暗")).toBe(false);
+  });
+});
+
+describe("城墙/人物/灯/天空作为本地可识别目标", () => {
+  it("点名这些对象时解析成对应目标", () => {
+    expect(regionTargets("把左边城墙改暗一点")).toContain("wall");
+    expect(regionTargets("人物调亮")).toContain("person");
+    expect(regionTargets("路灯关掉")).toContain("lamp");
+    expect(regionTargets("天空改成傍晚")).toContain("sky");
+  });
+  it("不再把它们当成未支持对象", () => {
+    expect(unsupportedRegionTarget("把左边城墙改暗一点")).toBe(false);
+    expect(unsupportedRegionTarget("把人物调亮")).toBe(false);
+  });
+});
+
+describe("任意物体（开放词汇）", () => {
+  it("把用户点名的物体抽成英文提示词", () => {
+    expect(customObjectPrompt("把左边的旗子改暗一点")).toEqual({ phrase: "旗子", prompt: "flag" });
+    expect(customObjectPrompt("马太亮了，调暗一点")).toEqual({ phrase: "马", prompt: "horse" });
+    expect(customObjectPrompt("把那扇木门换成红色")).toEqual({ phrase: "木门", prompt: "door" });
+  });
+  it("已支持的目标优先走既有流程，不重复抽", () => {
+    expect(customObjectPrompt("把左边城墙改暗一点")).toBeNull();
+    expect(customObjectPrompt("森林改绿色")).toBeNull();
+  });
+  it("词典认识的先翻成英文；完全不认识的词原样交给模型", () => {
+    expect(customObjectPrompt("把石狮子改暗一点")).toEqual({ phrase: "石狮子", prompt: "stone lion" });
+    expect(customObjectPrompt("把碾子改暗一点")).toEqual({ phrase: "碾子", prompt: "碾子" });
+  });
+});
+
+describe("自定义对象的任务键与标签", () => {
+  it("不同提示词互不覆盖，标签用用户点名的词", () => {
+    expect(regionTaskKey({ target: "custom", customPrompt: "horse" })).toBe("custom:horse");
+    expect(regionTaskKey({ target: "custom", customPrompt: "horse" })).toBe(regionTaskKey({ target: "custom", customPrompt: " horse " }));
+    expect(regionTaskKey({ target: "forest" })).toBe("forest");
+    expect(regionTaskLabel({ target: "custom", customPrompt: "horse" }, "zh")).toBe("horse");
+    expect(regionTaskLabel({ target: "wall" }, "zh")).toBe("城墙");
+  });
 });

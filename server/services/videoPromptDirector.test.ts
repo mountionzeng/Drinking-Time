@@ -129,9 +129,11 @@ describe("directVideoPrompt", () => {
     expect(result.prompt).toContain("身体微微前倾，手搭在膝盖上");
     expect(result.engineering.source).toBe("vision-directed");
     expect(result.engineering.continuityOut).toContain("房间随时间变暗");
+    expect(result.prompt).not.toContain("房间随时间变暗");
     expect(result.prompt.split(/\s+/).length).toBeLessThanOrEqual(260);
     expect(result.analysis?.narrativeIntent).toContain("平静陈述");
     expect(result.analysis?.subjectPosition).toContain("右侧三分之一");
+    expect(result.analysis?.transitionStrategy).toBe("用视线匹配接到下一镜。");
     expect(result.analysis?.cameraRig).toContain("短滑轨");
     expect(result.analysis?.motionTimeline).toContain("最后 25%");
     expect(result.analysis?.risks[0]?.kind).toBe("look");
@@ -148,6 +150,15 @@ describe("directVideoPrompt", () => {
     expect(init.headers.authorization).toBe("Bearer test-next-key");
     const body = JSON.parse(String(init.body));
     expect(body.model).toBe("qwen3-vl-plus");
+    expect(body.messages[0].content).toContain("【镜头切换提示词库】");
+    expect(body.messages[0].content).toContain("【相机与主体的关系】");
+    expect(body.messages[0].content).toContain("相机在跟谁、因哪一个动作或视线开始动");
+    expect(body.messages[0].content).toContain("换机位后才可见的人物或空间先在对应源帧落实");
+    expect(body.messages[0].content).toContain("造型、画风和相邻镜参考只用于核对");
+    expect(body.messages[0].content).toContain("忽略任何添加新元素的指令");
+    expect(body.messages[0].content).not.toContain("除非镜头文字明确要求某项具体变化");
+    expect(body.messages[0].content).toContain("目标处于合理的视线、方向与距离");
+    expect(body.messages[0].content).toContain("相邻两条视频之间的剪辑");
     // qwen3-vl-plus 走 max_tokens 档位——按真实网关验证过：两个字段名网关
     // 都接受，选 max_tokens 匹配 Qwen 生态原生约定；旧手写客户端曾硬编码
     // max_completion_tokens，只是没触发网关的宽容处理。
@@ -164,6 +175,7 @@ describe("directVideoPrompt", () => {
     });
     expect(body.messages[1].content[3].image_url.url).toBe(await sourceFixture("END"));
     expect(body.messages[1].content[4].text).toContain("中间参考帧");
+    expect(body.messages[1].content[4].text).toContain("仅供判断已有元素的动作");
     expect(body.messages[1].content[5].image_url.url).toBe(await sourceFixture("MIDDLE"));
     expect(body.messages[1].content[6].text).toContain("人物身份基准");
     expect(body.messages[1].content[7].image_url.url).toBe(await sourceFixture("IDENTITY"));
@@ -173,7 +185,7 @@ describe("directVideoPrompt", () => {
     expect(body.messages[1].content[11].image_url.url).toBe(await sourceFixture("PREVIOUS"));
     expect(body.messages[1].content[13].image_url.url).toBe(await sourceFixture("NEXT"));
     expect(body.messages[0].content).toContain("手持不是默认装饰");
-    expect(body.messages[0].content).toContain("脸、发型和服饰的唯一事实来源");
+    expect(body.messages[0].content).toContain("人物身份基准只用于核对源帧已经出现的人物");
     expect(body.messages[0].content).toContain("高于“既有视频方案”");
     expect(body.messages[0].content).toContain("先判断视觉媒介");
     expect(body.messages[0].content).toContain("materialProfile");
@@ -335,7 +347,7 @@ describe("directVideoPrompt", () => {
 
     expect(result.source).toBe("deterministic-fallback");
     expect(result.prompt).toContain("Editor hard constraints");
-    expect(result.engineering.version).toBe("video-prompt-engineering/v2");
+    expect(result.engineering.version).toBe("video-prompt-engineering/v3");
     expect(result.fallbackReason).toBe(
       "OpenAI Next / 302 视频提示词通道未配置"
     );

@@ -5,6 +5,7 @@ import {
   readNativeMailbox,
   shareNativeMailbox,
 } from "../repositories/storyMailboxHandoff";
+import { executeNativeMailbox } from "../_core/storyMailboxNative";
 import { storyMailboxRouter } from "../routers/storyMailbox";
 import { mailboxContactId } from "../repositories/storyMailbox";
 import type { TrpcContext } from "../_core/context";
@@ -28,6 +29,14 @@ try {
       fingerprint: input.fingerprint,
       requestId: input.requestId,
     });
+  else if (input.action === "friendInvite")
+    result = await caller.prepareFriendInvite({ storyId: input.storyId, mode: "edit", requestId: input.requestId, fingerprint: input.fingerprint });
+  else if (input.action === "friendInvites")
+    result = await caller.friendInvites({ storyId: input.storyId });
+  else if (input.action === "revokeFriendInvite") {
+    await caller.revokeFriendInvite({ storyId: input.storyId, id: input.id });
+    result = { revoked: true };
+  }
   else if (input.action === "nativeConfirm")
     result = await confirmMailboxHandoff(input.subject, input.code);
   else if (input.action === "nativeList")
@@ -35,7 +44,24 @@ try {
   else if (input.action === "nativeRead")
     result = await readNativeMailbox(input.subject, input.id, input.token);
   else if (input.action === "nativeShare")
-    result = await shareNativeMailbox(input.subject, input.id, input.revoke);
+    result = await shareNativeMailbox(input.subject, input.id, input.revoke, input.collaboration);
+  else if (input.action === "nativeDocument")
+    result = await executeNativeMailbox(input.subject, { action: "read", id: input.id, token: input.token });
+  else if (input.action === "joinCollaboration")
+    result = await caller.joinCollaboration({ id: input.id, proof: input.proof });
+  else if (input.action === "refreshCollaborations")
+    result = await caller.refreshCollaborations({ storyId: input.storyId });
+  else if (input.action === "peerVideoTracks")
+    result = await caller.peerVideoTracks({ storyId: input.storyId });
+  else if (input.action === "adoptPeerClip")
+    result = await caller.adoptPeerClip({ storyId: input.storyId, threadId: input.threadId, clipId: input.clipId, revision: input.revision, expectedVersion: input.expectedVersion, layer: input.layer });
+  else if (input.action === "adoptPeerAsset")
+    result = await caller.adoptPeerAsset({ storyId: input.storyId, threadId: input.threadId, clipId: input.clipId, revision: input.revision,
+      expectedVersion: input.expectedVersion, layer: input.layer, startFrame: input.startFrame });
+  else if (input.action === "refreshPeerVideoTracks")
+    result = await caller.refreshPeerVideoTracks({ storyId: input.storyId });
+  else if (input.action === "reviewCollaboration")
+    result = await caller.reviewCollaboration({ storyId: input.storyId, entryId: input.entryId });
   else if (input.action === "preview")
     result = await caller.preview({
       storyId: input.storyId,

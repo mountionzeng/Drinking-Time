@@ -107,6 +107,7 @@ export type ImageRevision = { storyId: number; stableShotId: string; shotNo: num
 export interface ChatMessage {
   /** Navigation and mailbox operations are not manuscript content. */
   interfaceAction?: true;
+  bookRenderPhase?: "preparing" | "accepted" | "unknown" | "failed" | "succeeded";
   bookRewrite?: import('@shared/bookRewrite').BookRewriteProposal;
   bookChatDraft?: import('zod').infer<typeof bookChatDraftSchema>;
   bookDocument?: import('zod').infer<typeof savedBookDocumentSchema>;
@@ -227,6 +228,8 @@ export interface StoryShot {
   scriptText?: string;
   /** Immutable lineage for shots confirmed from a publishing-version preview. */
   publishingVideo?: {
+    draftShotId?: string;
+    sourceModuleIds?: string[];
     referenceImageIds?: number[];
     referenceImageId?: number;
     continuityImageId?: number;
@@ -602,6 +605,9 @@ export function normalizeChatMessages(
           typeof obj.timestamp === "number" ? obj.timestamp : Date.now() + i,
       };
       if (obj.interfaceAction === true) message.interfaceAction = true;
+      if (obj.bookRenderPhase === "preparing" || obj.bookRenderPhase === "accepted" ||
+          obj.bookRenderPhase === "unknown" || obj.bookRenderPhase === "failed" || obj.bookRenderPhase === "succeeded")
+        message.bookRenderPhase = obj.bookRenderPhase;
       if (photoUrl) {
         message.photoUrl = photoUrl;
       }

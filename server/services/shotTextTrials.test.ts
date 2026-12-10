@@ -72,8 +72,8 @@ it("stores attributed documents verbatim, quotes independent source-only writing
     title: "舞台",
     body: {
       shots: [
-        { shotNo: 1, stableShotId: "s1" },
-        { shotNo: 2, stableShotId: "s2" },
+        { shotNo: 1, stableShotId: "s1", action: "靠门的人欠身听完" },
+        { shotNo: 2, stableShotId: "s2", action: "门外两人抬着担架" },
       ],
     },
   });
@@ -124,6 +124,15 @@ it("stores attributed documents verbatim, quotes independent source-only writing
   expect(infer).toHaveBeenCalledTimes(1);
   const args = infer.mock.calls[0][0];
   expect(args.messages.at(-1).content).toBe(request);
+  expect(args.messages[0].content).toContain("前一拍给到哪个动作、台词或停顿才结束");
+  expect(args.messages[0].content).toContain("【镜头切换提示词库】");
+  expect(args.messages[0].content).toContain("下一画面第一眼就能认出新重点");
+  expect(args.messages[0].content).toContain("哪个动作、视线、话尾、停顿或已有声音触发机位改变或切换");
+  expect(args.messages[0].content).toContain("台词、音乐和音效的实际落点写在声音说明");
+  expect(JSON.parse(args.messages[1].content).本镜和相邻镜的已存说明).toMatchObject({
+    currentShot: { action: "靠门的人欠身听完" },
+    nextShot: { action: "门外两人抬着担架" },
+  });
   expect(JSON.stringify(args.messages)).toContain("原书 p.7");
   expect(JSON.stringify(args.messages)).not.toContain("逐字保留");
   expect(await trialList(scope)).toEqual(
@@ -400,9 +409,10 @@ it("quotes an alternate channel for the original request only after pricing, pre
   expect(infer).toHaveBeenCalledTimes(3);
 });
 
-it("freezes two preceding author wishes for a short opening, excluding other shots and external scripts", async () => {
+it("freezes preceding author wishes and the latest cut correction, excluding other shots and external scripts", async () => {
   const first = "长辈希望先认出两个人。";
   const second = "我在意的是，观众能看清两人之间的距离。";
+  const correction = "第01镜屋里听完就切，慢的是门外那一眼。";
   const ownerId = 12;
   const story = await createStory({
     userId: ownerId,
@@ -411,6 +421,8 @@ it("freezes two preceding author wishes for a short opening, excluding other sho
       messages: [
         { id: "a", who: "u", text: first },
         { id: "b", role: "user", content: second },
+        { id: "cut", role: "user", content: correction },
+        { id: "question", role: "user", content: "第01镜是要切回屋里吗？" },
         {
           id: "other",
           who: "u",
@@ -433,6 +445,7 @@ it("freezes two preceding author wishes for a short opening, excluding other sho
   expect(row.conversationIntent).toEqual([
     { messageId: "a", text: first },
     { messageId: "b", text: second },
+    { messageId: "cut", text: correction },
   ]);
   const target = { ...scope, shotId: row.shotId, id: row.id };
   const quote = await trialQuote(target);
