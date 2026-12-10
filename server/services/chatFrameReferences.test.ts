@@ -59,6 +59,9 @@ describe("warehouse-only video references", () => {
     expect(deps.createImage.mock.calls.every(([image]) => image.isCurrent === false)).toBe(true);
     const retry = await extractChatFrameReferences(input, deps);
     expect(retry.frames).toHaveLength(3); expect(images).toHaveLength(3);
+    expect(retry.frames.every(f => typeof f.caption === "string" && f.caption.length > 0)).toBe(true);
+    expect(new Set(retry.frames.map(f => f.caption)).size).toBe(3);
+    expect(retry.frames[0].caption).not.toBe(retry.frames[1].caption);
     expect(deps.capture).toHaveBeenCalledTimes(4);
     const frame = retry.frames[0];
     const paused = await extractChatFrameReferences({ ...input, pausedFrame: {
@@ -107,4 +110,42 @@ it("rejects foreign, unavailable and out-of-bounds warehouse references", () => 
     expect(() => planWarehouseVideoFrame(state, {...source,...patch})).toThrow();
   state.shots[0].videoTakes[0] = {...state.shots[0].videoTakes[0],status:"failed"};
   expect(() => planWarehouseVideoFrame(state, source)).toThrow();
+});
+
+it("attaches distinct subtitle-matched captions to frames extracted at different timestamps", async () => {
+  resetTimelineFrameExtractionLimitsForTesting();
+  const state = fixture();
+  state.timeline.extensions = {
+    subtitleTracks: {
+      tracks: [
+        {
+          id: "subtitle",
+          name: "字幕",
+          cues: [
+            { id: "c1", trackId: "subtitle", startFrame: 600, durationFrames: 120, text: "新二团和满城守军对峙", provenance: { kind: "manual" } },
+            { id: "c2", trackId: "subtitle", startFrame: 880, durationFrames: 120, text: "前辈把勇气用在了停火上", provenance: { kind: "manual" } },
+          ],
+        },
+      ],
+    },
+  };
+  const png = await sharp({ create: { width: 24, height: 16, channels: 3, background: "white" } }).png().toBuffer();
+  const saved: any[] = [];
+  const deps = {
+    getMaterial: vi.fn().mockResolvedValue(state),
+    listImages: vi.fn(async () => saved),
+    readImage: vi.fn(async () => png),
+    createImage: vi.fn(async (data: any) => { const img = { ...data, id: 200 + saved.length }; saved.push(img); return img; }),
+    capture: vi.fn().mockResolvedValue({ path: "capture" }),
+    readFile: vi.fn().mockResolvedValue(png),
+    preflight: vi.fn().mockResolvedValue(undefined),
+    storeLimited: vi.fn(async ({ store }: any) => store()),
+    storeBytes: vi.fn(async (_bytes: any, _mime: any, options: any) => ({ status: "ok" as const, imageUrl: `/api/images/${options.storageKey.split("/").pop()}`, imageKey: options.storageKey })),
+  };
+  const result = await extractChatFrameReferences(input, deps);
+  expect(result.frames).toHaveLength(3);
+  expect(result.frames[0].caption).toContain("新二团和满城守军对峙");
+  expect(result.frames[2].caption).toContain("前辈把勇气用在了停火上");
+  expect(result.frames[0].caption).not.toBe(result.frames[1].caption);
+  expect(result.frames[1].caption).not.toBe(result.frames[2].caption);
 });

@@ -15,6 +15,7 @@ export const chatFrameReferenceSchema = z.object({
   timelineFrame: z.number().int().nonnegative().optional(),
   sourceTimeSec: z.number().finite().nonnegative(),
   shotTimeSec: z.number().finite().nonnegative(),
+  caption: z.string().trim().min(1).max(200).optional(),
 });
 export type ChatFrameReference = z.infer<typeof chatFrameReferenceSchema>;
 

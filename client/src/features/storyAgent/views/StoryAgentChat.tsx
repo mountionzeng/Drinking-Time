@@ -28,7 +28,9 @@ import { chatPictureParts, pictureRegionLabel, pictureRegionNote, withoutPicture
 import { InlineChatComposer, type InlineChatComposerHandle } from "./InlineChatComposer";
 import { useBookImageDrag } from "./bookImageDrag";
 import { ShotImageNames, resolveShotImageMentions } from "./shotImageNames";
-import { composerImages } from "./imageGenerationDraft";
+import { composerImages, type ComposerImage } from "./imageGenerationDraft";
+import { getRememberedFrameSeekDetail, seekChatReference } from "@/features/creationEditor/frameNavigation";
+import { TIMELINE_FPS } from "@shared/timelineViewport";
 import { ChatImageReferenceChip } from "./ChatImageReferenceChip";
 import { ChatPhotoPreview } from "./ChatPhotoPreview";
 import { StoryPictureReply } from "./StoryPictureReply";
@@ -794,17 +796,22 @@ export default function StoryAgentChat({
   useEffect(() => { scanInFlight.current = null; setScanStatus(""); }, [accountId, activeStoryId, scopeEpoch]);
   const pictureReader = trpc.useUtils().storyAgent.visualUnderstanding.pictureRegion;
   const inlineInputRef = useRef<InlineChatComposerHandle>(null);
+  const [extractedComposerImages, setExtractedComposerImages] = useState<ComposerImage[]>([]);
+  useEffect(() => { setExtractedComposerImages([]); }, [accountId, activeStoryId, scopeEpoch]);
   const bookLibrary = trpc.storyAgent.storyMaterialState.useQuery({storyId:activeStoryId ?? 0},{
     enabled:workspaceContext==="book" && !!activeStoryId && creationEditor?.materialState?.storyId!==activeStoryId,
   });
   const inlineMaterial = creationEditor?.materialState?.storyId===activeStoryId ? creationEditor?.materialState : workspaceContext==="book" ? bookLibrary.data : undefined;
   const inlineImages = useMemo(() => {
     const images = inlineMaterial && inlineMaterial.storyId===activeStoryId ? composerImages(inlineMaterial,language).filter(i=>i.imageId) : [];
+    for (const extracted of extractedComposerImages) {
+      if (extracted.imageId && !images.some(i => i.imageId === extracted.imageId)) images.unshift(extracted);
+    }
     if (workspaceContext==="book" && chatImageRefsStore.getState().storyId===activeStoryId) {
       for (const ref of remix.refs) if (!images.some(i=>i.imageId===ref.imageId)) images.push({...ref,key:"image:"+ref.imageId});
     }
     return images;
-  },[inlineMaterial,activeStoryId,workspaceContext,remix.refs,language]);
+  },[inlineMaterial,extractedComposerImages,activeStoryId,workspaceContext,remix.refs,language]);
   useEffect(()=>{
     if (workspaceContext!=="book" || !activeStoryId) return;
     const pick=(event:Event)=>{
@@ -861,11 +868,32 @@ export default function StoryAgentChat({
       : undefined;
   const reviewPausedFrame = useFrameRegionReviewChat();
   // 视频页的「剪辑与预览」在投影（分镜版/历史版本）下 workspaceContext 会是 book，
-  // 但那一刻用户在剪视频：暂停帧引用同样要可用。
-  const pausedFrameEnabled = workspaceContext === "video" || videoWorkspace?.view === "editing";
+  // 但那一刻用户在剪视频：暂停帧引用与多图内联意图整理同样要可用。
+  const inVideoEditor = workspaceContext === "video" || videoWorkspace?.view === "editing";
+  const pausedFrameEnabled = inVideoEditor;
   const pausedFrameChat = usePausedFrameChat({ storyId: activeStoryId, enabled: pausedFrameEnabled, allowWarehouseFrame: workspaceContext === "book", text: input, selectedImageId: activeSelection?.imageId, selectedImageUrl: selectedImage?.imageUrl, proposeFrame: contentEdits.proposeFrame,
     reviewFrame: (frame, text, options) => reviewPausedFrame(frame.storyId, text, { stableShotId: frame.stableShotId, imageId: frame.imageId }, frame, options),
     onFrameReady: frame => { setClosedShotHistory(`${frame.storyId}:${frame.stableShotId}`); readingHistory.current = false; },
+    onInsertFrameChip: inVideoEditor ? (frame, snapshot) => {
+      const sec = (snapshot?.displaySeconds ?? (frame.timelineFrame ?? 0) / TIMELINE_FPS).toFixed(2);
+      const label = `${labelForShot(frame.shotNo, frame.stableShotId)} · ${sec}s`;
+      const composerImage: ComposerImage = {
+        key: `image:${frame.imageId}`,
+        imageId: frame.imageId,
+        imageUrl: frame.imageUrl,
+        label,
+      };
+      setExtractedComposerImages(prev => [composerImage, ...prev.filter(item => item.imageId !== frame.imageId)]);
+      if (!inlineImagesRef.current.some(item => item.imageId === frame.imageId)) {
+        inlineImagesRef.current = [composerImage, ...inlineImagesRef.current];
+      }
+      const inserted = Boolean(inlineInputRef.current?.insert(composerImage));
+      if (inserted) {
+        setClosedShotHistory(`${frame.storyId}:${frame.stableShotId}`);
+        readingHistory.current = false;
+      }
+      return inserted;
+    } : undefined,
     focusComposer: focusInput });
   useEffect(() => {
     if (
@@ -1842,7 +1870,8 @@ export default function StoryAgentChat({
         onOpenPublishingWorkspace();return;
       }
     }
-    const inlineBook = workspaceContext==="book" && hasInlineChatImages(submittedInput);
+    const inlineBook = workspaceContext==="book" && hasInlineChatImages(submittedInput) &&
+      !(videoWorkspace?.view === "editing" && !/放(?:入|进|回|在|到).{0,6}(?:书稿|正文|文章)|采用这张|就用这张/u.test(submittedInput));
     const tray = chatImageRefsStore.getState();
     const implicitPrintTargets = workspaceContext === "book" && tray.storyId === activeStoryId &&
       !warehouseQuote && !pausedFrameChat.hasManualFrame && !composition ? tray.refs.map(ref=>ref.imageId) : [];
@@ -3027,16 +3056,16 @@ export default function StoryAgentChat({
       catch (error) { toast.info(error instanceof Error ? error.message : "请先选择图片"); return; }
     }
     let reviewReply: string | null = null;
-    if (workspaceContext === "video" && activeStoryId && activeSelection?.storyId === activeStoryId &&
+    if (inVideoEditor && activeStoryId && activeSelection?.storyId === activeStoryId &&
         activeSelection.imageId && activeSelection.stableShotId && hasInlineChatImages(entered)) {
       const review = latestFrameRegionReview(messages, activeStoryId, "", activeSelection.stableShotId);
       reviewReply = selectedRegionReply(entered, activeSelection.imageId, review);
     }
-    const text = reviewReply ?? (workspaceContext === "video" && activeSelection?.storyId === activeStoryId
+    const text = reviewReply ?? (inVideoEditor && activeSelection?.storyId === activeStoryId
       ? continueInlineImageEdit(entered, activeSelection.imageId, inlineImages, Boolean(activeSelection.selection) || usesPausedFrame(entered) || isFrameReferenceChat(entered) || Boolean(regionReviewDecision(entered)) || Boolean(regionInheritanceDecision(entered)))
       : entered);
     if (text || pendingMedia.length) followCurrentConversation();
-    if (workspaceContext === "video" && !beats && hasInlineChatImages(text)) {
+    if (inVideoEditor && !beats && hasInlineChatImages(text)) {
       if (isReplying || voice.isBusy || isImportingMedia || creationFlow.busy || remix.status === "generating") { toast.info("正在处理上一条，图片和文字已保留"); return; }
       if (pendingMedia.length) { toast.info("请先发送或移除待上传附件，再发送仓库图片引用"); return; }
       try {
@@ -3051,6 +3080,32 @@ export default function StoryAgentChat({
           const needsRemovalDetails = !regionDraft && isImageObjectRemoval(withoutPictureRegionNotes(draft.instruction));
           if (draft.refs.length > 1 || needsRemovalDetails) {
             const selectionQuote = target ? { sourceType: 'shot' as const, sourceId: target.stableShotId, storyId: activeStoryId!, stableShotId: target.stableShotId, shotNo: target.shotNo, selectedText: text } : undefined;
+            const resolvedPlan = draft.plan ?? createChatImageEditPlan(draft.refs, draft.instruction);
+            const planFrameReferences = resolvedPlan.images.map((image, idx) => {
+              const remembered = getRememberedFrameSeekDetail(image.imageId);
+              const shot = creationEditor?.shots.find(s =>
+                (remembered?.stableShotId && (s.stableShotId ?? s.shotIdentity) === remembered.stableShotId) ||
+                s.imageId === image.imageId
+              );
+              const stableShotId = remembered?.stableShotId ?? shot?.stableShotId ?? shot?.shotIdentity ?? target?.stableShotId ?? `image-${image.imageId}`;
+              const shotNo = shot?.shotNo ?? target?.shotNo ?? idx + 1;
+              const timelineFrame = remembered?.timelineFrame ?? (remembered?.atMs != null ? Math.round((remembered.atMs * TIMELINE_FPS) / 1000) : 0);
+              const shotTimeSec = remembered?.shotTimeSec ?? timelineFrame / TIMELINE_FPS;
+              const caption = image.purpose.trim() || image.label || `图片 #${image.imageId}`;
+              return {
+                storyId: activeStoryId!,
+                stableShotId,
+                shotNo,
+                imageId: image.imageId,
+                imageUrl: image.imageUrl,
+                origin: "paused-preview" as const,
+                timelineVersion: creationEditor?.materialState?.timeline.version ?? 0,
+                timelineFrame,
+                sourceTimeSec: shotTimeSec,
+                shotTimeSec,
+                caption,
+              };
+            });
             remix.cancel();
             remixMessage.current = null;
             contentEdits.dismiss(); splitChat.dismiss();
@@ -3059,7 +3114,8 @@ export default function StoryAgentChat({
               { id: crypto.randomUUID(), role: 'assistant', content: needsRemovalDetails
                 ? '已记录删除要求，旧粉色范围不用于这次改图。请在下方明确删哪个、留哪个（位置、大小或颜色），核对张数和预计费用后点击“确认并生成”。结果保留为候选。'
                 : '请核对每张图的用途、输出张数、修改和保留要求。缩略图可放大查看；预计费用在下方，点击“确认并生成”后开始改图。', timestamp: Date.now() + 1,
-                imageEditPlan: draft.plan ?? createChatImageEditPlan(draft.refs, draft.instruction), selectionQuote },
+                frameReferences: planFrameReferences,
+                imageEditPlan: resolvedPlan, selectionQuote },
             ]);
             setInput('');
             resizeAndFocusInput(); return;
@@ -3910,8 +3966,8 @@ export default function StoryAgentChat({
       : writingSnapshot.layoutMemory ? _ui("正在聊当前排版") : writingSnapshot.selection
         ? `${_ui("已选中：")}${writingSnapshot.draft.slice(writingSnapshot.selection.start, writingSnapshot.selection.end)}`
         : _ui(writingSnapshot?.chapterId ? "上下文：当前书稿" : "已定位：全文")
-    : workspaceContext === "video" ? videoContext || _ui("当前视频 · 可以直接说音乐小一点、旁白音量或淡入淡出") : activeSelection ? _ui("正在聊你选中的内容") : _ui("想聊什么？");
-  const staticVideoContext = workspaceContext === "video" && !composition && !discussingBookVideo && !writingSnapshot && !activeSelection?.selection ? videoContext : undefined;
+    : inVideoEditor ? videoContext || _ui("当前视频 · 可以直接说音乐小一点、旁白音量或淡入淡出") : activeSelection ? _ui("正在聊你选中的内容") : _ui("想聊什么？");
+  const staticVideoContext = inVideoEditor && !composition && !discussingBookVideo && !writingSnapshot && !activeSelection?.selection ? videoContext : undefined;
   const companionMessages = [
     videoProgress,
     creationFlow.busy ? _ui("正在处理创作指令…") : generatingCount > 0 ? _ui("正在生成…") : "",
@@ -4424,7 +4480,8 @@ export default function StoryAgentChat({
                       const image = part.imageId && inlineImages.find(image => image.imageId === part.imageId);
                       const pick = image && workspaceContext === "book" ? () => selectBookCandidate({imageId:part.imageId!,imageUrl:image.imageUrl}) : undefined;
                       if (image && m.id.startsWith('saved-photos:')) return <ChatPhotoPreview key={index} src={image.imageUrl} imageId={part.imageId} name={`#${part.imageId}`} saved onReference={pick ?? (workspaceContext === "video" ? () => referenceChatImage(part.imageId!, m.selectionQuote?.stableShotId) : undefined)} />;
-                      return image ? <ChatImageReferenceChip key={`${m.id}:${index}`} imageId={part.imageId!} imageUrl={image.imageUrl} note={part.note} movable={workspaceContext==="book" && m.role==="user"} onReference={pick ?? (workspaceContext === "video" ? () => referenceChatImage(part.imageId!, undefined, part.note) : undefined)} /> : part.imageId ? `图片 #${part.imageId}` : workspaceContext === "video" && m.id.startsWith("saved-photos:") ? part.text.replace(/点放大镜看原图|点缩略图(?:可看原图|看大图)/g, "悬停放大，拖框可选区域").replace("Select a photo to see it full size.", "Hover to enlarge and drag to select an area.") : part.text;
+                      const videoPick = inVideoEditor ? () => { seekChatReference({ imageId: part.imageId! }); void referenceChatImage(part.imageId!, undefined, part.note); } : undefined;
+                      return image ? <ChatImageReferenceChip key={`${m.id}:${index}`} imageId={part.imageId!} imageUrl={image.imageUrl} note={part.note} movable={workspaceContext==="book" && m.role==="user"} onReference={videoPick ?? pick} /> : part.imageId ? `图片 #${part.imageId}` : workspaceContext === "video" && m.id.startsWith("saved-photos:") ? part.text.replace(/点放大镜看原图|点缩略图(?:可看原图|看大图)/g, "悬停放大，拖框可选区域").replace("Select a photo to see it full size.", "Hover to enlarge and drag to select an area.") : part.text;
                     }) : m.role === 'assistant' && m.bookRewrite ? <BookFormattedText text={displayAssistantName(stripAssistantReasoning(m.content))} /> : tokenizeChatMessageText(
                       m.role === "assistant"
                         ? displayAssistantName(stripAssistantReasoning(m.content))
@@ -4579,7 +4636,7 @@ export default function StoryAgentChat({
                     storySpineStore.getState().setMessages(current => current.some(message => message.id === request.quoteId) ? current : [...current,...quoteMessages]);
                     followCurrentConversation();
                   }} />}
-                {workspaceContext === "video" && m.id === inlineQuoteMessage?.id && (
+                {inVideoEditor && m.id === inlineQuoteMessage?.id && (
                   remix.status === "confirming" ? <div className="mt-2 flex gap-2">
                     <button type="button" className="rounded bg-primary px-2 py-1 text-xs text-primary-foreground" onClick={() => void remix.confirm(m.id)}>确认并生成</button>
                     {inlineQuoteRequest && m.selectionQuote?.stableShotId && <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => {
@@ -5272,7 +5329,7 @@ export default function StoryAgentChat({
             {mediaQuestion.videoUrl && <video src={mediaQuestion.videoUrl} controls preload="metadata" className="mt-2 max-h-48 w-full rounded" />}
             <p className="mt-2 text-muted-foreground">{_ui(mediaQuestion.kind === "placement" ? "回复“放入”或“先保留”即可。" : "回复“确认”开始，或回复“取消”。")}</p>
           </article>}
-          {pausedFrameChat.livePanel}
+          {!selectedChatShot && pausedFrameChat.livePanel}
           {!selectedChatShot && pausedFrameChat.panel}
           {scanStatus && <p role="status" className="text-xs text-muted-foreground">{scanStatus}</p>}
           {feedbackPreview && <p role="status" data-testid="timeline-feedback-location" className="text-[11px] text-muted-foreground">

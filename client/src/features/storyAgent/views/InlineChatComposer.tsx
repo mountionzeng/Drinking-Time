@@ -6,6 +6,7 @@ import { useUiLanguage } from '@/features/uiLanguage/UiLanguage';
 import { readImagePrompt, type ComposerImage } from './imageGenerationDraft';
 import type { WarehouseSelectedImage } from '../../creationEditor/views/WarehouseImageSelection';
 import { ChatImageReferenceChip } from './ChatImageReferenceChip';
+import { getRememberedFrameSeekDetail } from '@/features/creationEditor/frameNavigation';
 
 export type InlineChatComposerHandle = { insert: (image: ComposerImage, note?: string) => boolean;
   movePicture: (text:string, offset:number, imageId:number) => boolean;
@@ -186,10 +187,13 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
       contentEditable={!disabled} suppressContentEditableWarning data-placeholder={placeholder} data-testid={filmDraft ? "film-plan-composer" : "inline-chat-composer"}
       className="inline-chat-composer min-w-[9em] flex-1 min-h-8 max-h-40 overflow-y-auto px-1 py-1 text-xs leading-6 whitespace-pre-wrap break-words outline-none empty:before:content-[attr(data-placeholder)] empty:before:text-muted-foreground"
       onClick={event => {
-        // Clicking an image chip jumps the editor playhead to where that image sits.
+        // Clicking an image/frame chip jumps the editor playhead to where that frame or image sits.
         const chip = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-ref-key]') : null;
         const id = Number(chip?.dataset.refKey?.replace('image:', ''));
-        if (chip && Number.isFinite(id)) window.dispatchEvent(new CustomEvent('dt:chat-chip-seek', { detail: { imageId: id } }));
+        if (chip && Number.isFinite(id)) {
+          const detail = getRememberedFrameSeekDetail(id) ?? { imageId: id };
+          window.dispatchEvent(new CustomEvent('dt:chat-chip-seek', { detail }));
+        }
       }}
       onInput={changed} onKeyUp={remember} onMouseUp={remember} onBlur={remember}
       onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; changed(); }}

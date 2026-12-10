@@ -136,7 +136,7 @@ export function resolveIndividualDirections(plan: ChatImageEditPlan): ChatImageE
     let request = plan.changes.slice(marker.index! + marker[0].length, markers[i+1]?.index)
       .trim().replace(/^(?:我希望这张图|这张图我希望)(?=更|是|改|调|变|增加|减少)/, "")
       .replace(/三围(?=的?视角)/g, "三维").replace(/^是(?:一个)?三维的?视角/, "三维视角");
-    if (!request || (!requestsVisualChange(request) && !/(?:改|调|抽象|放大|缩小|增[加大]|减[少小]|扩大|降低|压低|提[高亮]|换成|变成|更[亮暗暖冷绿]|视角|移到|变[大小]|加上|画成)/.test(request)) ||
+    if (!request || (!requestsVisualChange(request) && !/(?:改|调|抽象|放大|缩小|增[加大]|减[少小]|扩大|降低|压低|提[高亮]|换成|变成|更[亮暗暖冷绿柔和清晰自然生动]|视角|移到|往[左右上下]移|变[大小]|加上|画成|(?:亮|暗|暖|冷|柔和|清晰|自然|生动|淡|深|浓|轻|重)一?点)/.test(request)) ||
         /^(?:[，。\s]*)(?:仅供|参考|参照|借鉴|不用|保留原图)/.test(request)) return plan;
     if (i > 0) request = request.replace(/(?:上|前)一?张(?:图)?(?=一样|一[样致]|的(?:风格|画风|配色)|同样)/g, "图 #"+plan.images[i-1].imageId+" ");
     instructions.push(request);

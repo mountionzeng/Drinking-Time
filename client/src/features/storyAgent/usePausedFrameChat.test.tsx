@@ -461,3 +461,43 @@ it("attaches the main preview source without starting a review before the user s
   expect(review).not.toHaveBeenCalled();
   expect(m.messages).toHaveLength(0);
 });
+
+it("allows inserting multiple paused-frame chips into the composer sequentially when onInsertFrameChip is provided", async () => {
+  const insertedFrames: Array<{ imageId: number; timelineFrame?: number }> = [];
+  const frame2 = { ...frame, imageId: 101, shotNo: 4, stableShotId: "s4", timelineFrame: 450, shotTimeSec: 1.5, sourceTimeSec: 1.5 };
+  m.capture
+    .mockResolvedValueOnce({ frames: [frame], failures: [] })
+    .mockResolvedValueOnce({ frames: [frame2], failures: [] });
+  let api!: ReturnType<typeof usePausedFrameChat>;
+  function Host() {
+    api = usePausedFrameChat({
+      storyId: 7,
+      enabled: true,
+      text: "",
+      proposeFrame: m.propose,
+      focusComposer: m.focus,
+      onInsertFrameChip: f => {
+        insertedFrames.push({ imageId: f.imageId, timelineFrame: f.timelineFrame });
+        return true;
+      },
+    });
+    return null;
+  }
+  renderToStaticMarkup(<Host />);
+  m.effects.splice(0).forEach(effect => effect());
+
+  m.state.pausedPreviewFrame.timelineFrame = 90;
+  expect(api.pinLive()).toBe(true);
+  await vi.waitFor(() => expect(insertedFrames).toHaveLength(1));
+
+  // Moving playhead to a second frame and pinning again must ALSO succeed (not blocked by a single pinned state).
+  m.state.pausedPreviewFrame.timelineFrame = 450;
+  expect(api.pinLive()).toBe(true);
+  await vi.waitFor(() => expect(insertedFrames).toHaveLength(2));
+  expect(insertedFrames).toEqual([
+    { imageId: 100, timelineFrame: 90 },
+    { imageId: 101, timelineFrame: 450 },
+  ]);
+  // livePanel stays available so the user can add another icon
+  expect(renderToStaticMarkup(<>{api.livePanel as any}</>)).toContain("Reference this frame");
+});

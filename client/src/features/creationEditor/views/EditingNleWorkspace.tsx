@@ -2,7 +2,13 @@ import { readStoryboardMediaBase64 } from "@/features/storyAgent/storyboardLocal
 import { useAdoptPeerClip } from "@/features/storyMailbox/useCollaborationVideoTracks";
 import { createPortal } from "react-dom";
 import { VideoStartChoices } from "@/features/bookVideo/VideoStartChoices";
-import { isFrameNavigationKey, isFrameNavigationTarget, PAUSED_FRAME_SHORTCUT_EVENT } from "../frameNavigation";
+import {
+  isFrameNavigationKey,
+  isFrameNavigationTarget,
+  PAUSED_FRAME_SHORTCUT_EVENT,
+  resolveChatChipSeekMs,
+  type ChatChipSeekDetail,
+} from "../frameNavigation";
 import { shotConversationSelection } from "@/features/storyAgent/shotConversation";
 import { focusShotChat } from "@/features/storyAgent/shotChatFocus";
 import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
@@ -1201,33 +1207,28 @@ export default function EditingNleWorkspace({
     if (edition || playbackClock.isPlaying) return;
     setSpinePlayheadMs(Math.max(0, Math.round(playbackClock.playheadMs)));
   }, [edition, setSpinePlayheadMs, playbackClock.isPlaying, playbackClock.playheadMs]);
-  // A chat image chip jumps the playhead to where that image sits on the timeline:
-  // an independent image clip first, otherwise the shot that uses it.
+  // A chat image chip or frame reference card jumps the playhead to that frame
+  // (or image clip / shot) on the active timeline board (live cut or read-only edition).
   useEffect(() => {
-    if (edition) return;
+    if (suspended) return;
     const onChipSeek = (event: Event) => {
-      const imageId = (event as CustomEvent<{ imageId?: number }>).detail?.imageId;
-      if (!imageId) return;
-      let atMs: number | null = null;
-      for (const row of buildTimelineLayout(timelineItems)) {
-        const clip = (row.item.imageClips ?? []).find(item => item.imageId === imageId);
-        if (clip) {
-          atMs = (timelineImageClipStartFrame(clip, row.startFrame) * 1000) / STORY_TIMELINE_FPS;
-          break;
-        }
-      }
-      if (atMs == null) {
-        const shot = shots.find(item => item.imageId === imageId);
-        const timing = shot && timings.find(row => row.stableShotId === creationTimelineShotId(shot));
-        if (timing) atMs = timing.startMs;
-      }
+      const detail = (event as CustomEvent<ChatChipSeekDetail>).detail;
+      const atMs = resolveChatChipSeekMs(detail, {
+        edition: Boolean(edition),
+        timelineItems,
+        shots,
+        timings,
+        fps: STORY_TIMELINE_FPS,
+        totalMs: boardTimelineTotalMs,
+        shotIdOf: shot => creationTimelineShotId(shot as typeof shots[number]),
+      });
       if (atMs == null) return;
       playbackClock.setPlaying(false);
       playbackClock.seek(atMs);
     };
     window.addEventListener("dt:chat-chip-seek", onChipSeek);
     return () => window.removeEventListener("dt:chat-chip-seek", onChipSeek);
-  }, [edition, timelineItems, shots, timings, playbackClock.seek, playbackClock.setPlaying]);
+  }, [suspended, edition, timelineItems, shots, timings, boardTimelineTotalMs, playbackClock.seek, playbackClock.setPlaying]);
   const setPausedPreviewFrame = useStorySpine(state => state.setPausedPreviewFrame);
   const setPausedFrameUnavailable = useStorySpine(state => state.setPausedFrameUnavailable);
   const pausedTimelineVersion = creationEditor.materialState?.timeline.version;
