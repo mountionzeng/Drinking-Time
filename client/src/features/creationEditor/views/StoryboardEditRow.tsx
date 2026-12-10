@@ -1618,6 +1618,7 @@ function StoryboardEditTrack({
                   event.currentTarget
                 );
                 timeline.onSeek(atMs);
+                timeline.onSelectImageClipForChat?.({ clipId: clip.id, ownerStableShotId: shot.stableShotId });
               }}
               onKeyDown={event => {
                 if (

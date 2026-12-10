@@ -1623,6 +1623,31 @@ export default function EditingNleWorkspace({
     [selectImageForChat]
   );
 
+  const selectTimelineImageClipForChat = useCallback(
+    (input: { clipId: string; ownerStableShotId: string }) => {
+      const owner = shots.find(
+        shot => creationTimelineShotId(shot) === input.ownerStableShotId
+      );
+      const clip = owner?.timelineItem?.imageClips?.find(
+        item => item.id === input.clipId
+      );
+      if (!owner || !clip) return;
+      selectImageForChat(
+        imageClipEditorTargetForTimelineImage({
+          shot: owner,
+          stableShotId: input.ownerStableShotId,
+          imageId: clip.imageId,
+          imageUrl: clip.imageUrl,
+          label: `${shotLabel(owner)} · 时间线图片`,
+          clipTransform: clip.transform,
+          clipId: clip.id,
+        }),
+        { preservePlayhead: true }
+      );
+    },
+    [shots, selectImageForChat]
+  );
+
   const buildCurrentFrameEditorTarget = useCallback(
     (
       result: ExtractedTimelineFrameResult,
@@ -2212,6 +2237,7 @@ export default function EditingNleWorkspace({
       onPasteVisualObject: pasteVisualObject,
       isVisualObjectCommandAvailable,
       onVisualObjectCommand: executeVisualObjectCommand,
+      onSelectImageClipForChat: selectTimelineImageClipForChat,
       onDeleteSelectedVisualObjects: deleteSelectedVisualObjects,
       onPlaceExternalVisual: placeExternalVisual,
       writePending: timelineWritePending,
@@ -2530,6 +2556,7 @@ export default function EditingNleWorkspace({
       activeStoryId,
       editingStorySessionKey,
       executeVisualObjectCommand,
+      selectTimelineImageClipForChat,
       deleteSelectedVisualObjects,
       isEditingStorySessionCurrent,
       isVisualObjectCommandAvailable,

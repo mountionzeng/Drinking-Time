@@ -43,4 +43,13 @@ describe("video editor regression guards", () => {
     // editions have no activeStoryId, so the insert event must fall back to the edition's story
     expect(src("creationEditor/views/EditingNleWorkspace.tsx")).toContain("storyId: activeStoryId ?? edition?.storyId ?? null");
   });
+
+  it("clicking an image clip on the timeline routes to the chat chip", () => {
+    const edit = src("creationEditor/views/StoryboardEditRow.tsx");
+    const layer = src("creationEditor/views/StoryboardVisualLayerRow.tsx");
+    const ws = src("creationEditor/views/EditingNleWorkspace.tsx");
+    expect(edit).toContain("timeline.onSelectImageClipForChat?.(");
+    expect(layer).toContain("timeline.onSelectImageClipForChat?.(");
+    expect(ws).toContain("onSelectImageClipForChat: selectTimelineImageClipForChat");
+  });
 });
