@@ -2875,6 +2875,10 @@ export default function EditingNleWorkspace({
             onRequestTimelinePlaying={isPlaying =>
               playbackClock.setPlaying(isPlaying)
             }
+            onRequestTimelineSeek={playheadMs => {
+              playbackClock.setPlaying(false);
+              playbackClock.seek(playheadMs);
+            }}
             keyboardShortcutZoneRef={keyboardShortcutZoneRef}
             onEditImage={
               !edition && previewWholeImageEditTarget

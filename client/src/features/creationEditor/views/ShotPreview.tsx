@@ -84,6 +84,7 @@ export default function ShotPreview({
   formalSubtitlePresent = false,
   muteVisualSourceAudio = false,
   onRequestTimelinePlaying,
+  onRequestTimelineSeek,
   keyboardShortcutZoneRef,
   onEditImage,
   onSelectImageForChat,
@@ -123,6 +124,7 @@ export default function ShotPreview({
   /** True when Web Audio owns all video/source sound for this Story. */
   muteVisualSourceAudio?: boolean;
   onRequestTimelinePlaying: (isPlaying: boolean) => void;
+  onRequestTimelineSeek?: (playheadMs: number) => void;
   keyboardShortcutZoneRef: { current: boolean };
   onEditImage?: () => void;
   onSelectImageForChat?: () => void;
@@ -288,8 +290,10 @@ export default function ShotPreview({
     }
     videoRef.current = node;
   }, []);
+  const programmaticSeekAtRef = useRef(0);
   const seekPreviewVideo = useCallback((video: HTMLVideoElement, time: number) => {
     if (holdWhilePlaying.current && heldFrame.current) holdOutgoingVideo(video, heldFrame.current);
+    programmaticSeekAtRef.current = Date.now();
     video.currentTime = time;
   }, []);
   const revealDecodedFrame = (video: HTMLVideoElement) => {
@@ -1009,7 +1013,26 @@ export default function ShotPreview({
                     playsInline
                     preload="auto"
                     onLoadedData={event => revealDecodedFrame(event.currentTarget)}
-                    onSeeked={event => revealDecodedFrame(event.currentTarget)}
+                    onSeeked={event => {
+                      revealDecodedFrame(event.currentTarget);
+                      if (!timelinePlaying && onRequestTimelineSeek && timing) {
+                        const now = Date.now();
+                        const userInitiated =
+                          now - programmaticSeekAtRef.current > 250 ||
+                          (previewControlInteractionAtRef.current != null &&
+                            now - previewControlInteractionAtRef.current < 2500);
+                        if (userInitiated && Math.abs(event.currentTarget.currentTime - targetVideoTimeSeconds) > 0.04) {
+                          const sourceDeltaSec = reverse
+                            ? sourceEndSeconds - event.currentTarget.currentTime
+                            : event.currentTarget.currentTime - sourceStartSeconds;
+                          const nextOffsetMs = Math.max(
+                            0,
+                            Math.round((Math.max(0, sourceDeltaSec) / Math.max(0.05, playbackRate)) * 1000)
+                          );
+                          onRequestTimelineSeek(Math.min(timing.endMs, timing.startMs + nextOffsetMs));
+                        }
+                      }
+                    }}
                     onError={() => { if (heldFrame.current) heldFrame.current.hidden = true; }}
                     onPointerDown={() => {
                       previewControlInteractionAtRef.current = Date.now();
@@ -1041,6 +1064,7 @@ export default function ShotPreview({
                         : targetVideoTimeSeconds;
                       const time = Math.min(targetTime, maximumTime);
                       if (Math.abs(event.currentTarget.currentTime - time) > 0.004) {
+                        programmaticSeekAtRef.current = Date.now();
                         event.currentTarget.currentTime = time;
                       }
                       if (timelinePlaying && !shouldHoldLastFrame && !reverse) {
