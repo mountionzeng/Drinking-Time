@@ -18,7 +18,7 @@ export function resolveVideoEdition(input: {
     const saved = versions.find(row => row.id === videoId);
     if (videoId !== "current" && !saved) return "missing";
     const source = saved ? saved.manuscriptSource : liveSource;
-    if (!source || (!reading && source.id === bookId)) return videoId;
+    if (!source || (!reading && (!bookId || source.id === bookId))) return videoId;
   }
   if (reading) return "manuscript";
   if (!bookId) return input.workingMatches ? "current" : "manuscript";

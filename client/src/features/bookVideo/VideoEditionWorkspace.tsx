@@ -1,12 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectTrigger,
-} from "@/components/ui/select";
+import { Check, ChevronDown, Plus } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { useCreationEditor } from "../creationEditor/CreationEditorContext";
 import { VideoWorkflowControls } from "../creationEditor/VideoWorkflowControls";
@@ -30,6 +23,7 @@ import { resolveVideoEdition } from "./videoEdition";
 import { shotSoundSelection } from "@shared/bookShotSound";
 import { ShotSoundOrder } from "./ShotSoundOrder";
 import { sendShotSoundChat, VideoShotSoundContext } from "./shotSoundChat";
+import { buildVersionMenu } from "./versionMenu";
 
 export function VideoEditionWorkspace({
   storyId,
@@ -75,7 +69,42 @@ export function VideoEditionWorkspace({
   const { shots } = useCreationEditor();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [showHidden, setShowHidden] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [createDraft, setCreateDraft] = useState("");
+  const [renamingTarget, setRenamingTarget] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const menuContainerRef = useRef<HTMLDivElement>(null);
+  const renameVersion = trpc.videoWorkflow.rename.useMutation();
+  const setVersionHidden = trpc.videoWorkflow.setHidden.useMutation();
+  const createVersion = trpc.videoWorkflow.create.useMutation();
   const request = useRef(0);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        menuContainerRef.current &&
+        !menuContainerRef.current.contains(event.target as Node)
+      ) {
+        setMenuOpen(false);
+        setCreating(false);
+        setRenamingTarget(null);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !renamingTarget && !creating) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen, renamingTarget, creating]);
   useEffect(
     () => () => {
       ++request.current;
@@ -128,23 +157,106 @@ export function VideoEditionWorkspace({
     onPreviewChange(!current || !ready);
     return () => onPreviewChange(false);
   }, [current, ready, onPreviewChange]);
-  const liveLabel =
-    ui("当前剪辑") +
-    (source
-      ? " · " + ui("分镜版 V{0}", [source.number])
-      : hasBook && !workingMatches
-        ? " · " + ui("来源未记录")
-        : "");
-  const versionLabel = (v: (typeof saved)[number]) =>
-    ui("视频版 V{0}", [v.number]) +
-    (v.manuscriptSource
-      ? " · " + ui("分镜版 V{0}", [v.manuscriptSource.number])
-      : " · " + ui("来源未记录"));
-  const manuscriptLabel = manuscript
-    ? ui("分镜版 V{0}", [manuscript.number])
-    : readingDraft
-      ? readingDraft.trial?.label || ui("分镜试稿")
-      : workingChoice?.label ?? ui("分镜版 · 当前工作稿");
+  const selectValue =
+    edition !== "manuscript"
+      ? edition
+      : reading
+        ? "trial"
+        : bookId
+          ? "book/" + bookId
+          : workingChoice?.value ?? "book/";
+  const storyboardBooks = useMemo(
+    () => books.filter(v => v.kind === "storyboard"),
+    [books]
+  );
+  const versionMenu = useMemo(
+    () =>
+      buildVersionMenu({
+        ui,
+        currentValue: selectValue,
+        saved,
+        chapters: hasBook ? chapterChoices : [],
+        bookSnapshots: hasBook ? storyboardBooks : [],
+        currentName: video.data?.state.currentName,
+        customNames: video.data?.state.customNames,
+        hiddenTargets: video.data?.state.hiddenTargets,
+        showHistory,
+      }),
+    [
+      ui,
+      selectValue,
+      saved,
+      hasBook,
+      chapterChoices,
+      storyboardBooks,
+      video.data?.state.currentName,
+      video.data?.state.customNames,
+      video.data?.state.hiddenTargets,
+      showHistory,
+    ]
+  );
+  const activeLabel = !ready
+    ? ui("版本")
+    : edition === "missing"
+      ? ui("选择版本")
+      : readingDraft
+        ? readingDraft.trial?.label || ui("试稿")
+        : versionMenu.labelFor(selectValue, ui("当前版本"));
+
+  function startRename(target: string) {
+    setRenamingTarget(target);
+    setRenameDraft(versionMenu.labelFor(target, ""));
+    setError("");
+  }
+
+  async function commitRename() {
+    if (!renamingTarget) return;
+    setError("");
+    try {
+      await renameVersion.mutateAsync({
+        storyId,
+        target: renamingTarget,
+        name: renameDraft,
+      });
+      await video.refetch();
+      setRenamingTarget(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : ui("版本重命名失败"));
+    }
+  }
+
+  async function toggleHidden(target: string, hidden: boolean) {
+    setError("");
+    try {
+      await setVersionHidden.mutateAsync({ storyId, target, hidden });
+      await video.refetch();
+      if (hidden && selectValue === target) {
+        selectVideo("current");
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : ui("更新版本显示失败"));
+    }
+  }
+
+  async function commitCreate() {
+    const name = createDraft.trim();
+    if (!name) return;
+    setError("");
+    try {
+      await createVersion.mutateAsync({
+        storyId,
+        id: crypto.randomUUID(),
+        name,
+      });
+      await video.refetch();
+      selectVideo("current");
+      setCreateDraft("");
+      setCreating(false);
+      setMenuOpen(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : ui("新建版本失败"));
+    }
+  }
 
   function selectVideo(id: string) {
     const ref =
@@ -221,70 +333,249 @@ export function VideoEditionWorkspace({
       if (ticket === request.current) setBusy(false);
     }
   }
-  const picker = (
-    <Select
-      value={
-        edition !== "manuscript"
-          ? edition
-          : reading
-            ? "trial"
-            : bookId ? "book/" + bookId : workingChoice?.value ?? "book/"
-      }
-      disabled={!ready || busy}
-      onValueChange={value => void choose(value)}
-    >
-      <SelectTrigger
-        size="sm"
-        aria-label={ui("切换视频版本")}
-        className="max-w-full"
+  const hiddenItems = versionMenu.manageable.filter(item => item.hidden);
+  const visibleItems = [
+    versionMenu.current,
+    ...versionMenu.visibleSaved,
+    ...versionMenu.visibleChapters,
+  ];
+  const renderMenuRow = (item: (typeof visibleItems)[number]) => {
+    const isSelected = selectValue === item.value;
+    const isEditing = renamingTarget === item.value;
+    return (
+      <li
+        key={item.value}
+        className={`flex items-center gap-1.5 rounded-md px-2 py-1.5 ${
+          isSelected ? "bg-muted/80 font-medium" : "hover:bg-muted/50"
+        }`}
       >
-        <span className="truncate">
-          {!ready
-            ? ui("视频版本")
-            : edition === "missing"
-              ? ui("选择版本")
-              : current
-                ? liveLabel
-                : selected
-                  ? versionLabel(selected)
-                  : manuscriptLabel}
-        </span>
-      </SelectTrigger>
-      <SelectContent align="start" className="max-h-[min(65dvh,28rem)]">
-        <SelectGroup>
-          <SelectLabel>{ui("视频版本")}</SelectLabel>
-          <SelectItem value="current">{liveLabel}</SelectItem>
-          {[...saved]
-            .sort((a, b) => b.number - a.number)
-            .map(v => (
-              <SelectItem key={v.id} value={v.id}>
-                {versionLabel(v)}
-              </SelectItem>
-            ))}
-        </SelectGroup>
-        {hasBook && (
-          <SelectGroup>
-            <SelectLabel>{ui("分镜稿")}</SelectLabel>
-            {chapterChoices.length ? chapterChoices.map(choice => (
-              <SelectItem key={choice.value} value={choice.value}>{choice.label}</SelectItem>
-            )) : <SelectItem value="book/">{ui("分镜版 · 当前工作稿")}</SelectItem>}
-            {books
-              .filter(v => v.kind === "storyboard")
-              .sort((a, b) => b.number - a.number)
-              .map(v => (
-                <SelectItem key={v.id} value={"book/" + v.id}>
-                  {ui("分镜版 V{0}", [v.number])}
-                </SelectItem>
-              ))}
-            {readingDraft && (
-              <SelectItem value="trial" disabled>
-                {readingDraft.trial?.label || ui("分镜试稿")}
-              </SelectItem>
+        {isEditing ? (
+          <form
+            className="flex min-w-0 flex-1 items-center gap-1"
+            onSubmit={event => {
+              event.preventDefault();
+              void commitRename();
+            }}
+          >
+            <input
+              type="text"
+              autoFocus
+              maxLength={80}
+              aria-label={ui("编辑版本名称")}
+              className="h-7 min-w-0 flex-1 rounded border bg-background px-2 text-xs focus:outline-none focus:ring-2 focus:ring-[var(--nayin-accent)]"
+              value={renameDraft}
+              placeholder={ui("输入版本名称")}
+              disabled={renameVersion.isPending}
+              onChange={event => setRenameDraft(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setRenamingTarget(null);
+                }
+              }}
+            />
+            <button
+              type="submit"
+              disabled={renameVersion.isPending}
+              className="h-7 shrink-0 rounded border px-2 text-[11px] hover:bg-muted disabled:opacity-40"
+            >
+              {ui("保存")}
+            </button>
+          </form>
+        ) : (
+          <>
+            <button
+              type="button"
+              role="option"
+              aria-selected={isSelected}
+              onClick={() => {
+                setMenuOpen(false);
+                void choose(item.value);
+              }}
+              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+            >
+              <span className="inline-flex w-3.5 shrink-0 items-center justify-center">
+                {isSelected && <Check className="h-3.5 w-3.5 text-[var(--nayin-accent)]" />}
+              </span>
+              <span
+                className={`truncate ${
+                  item.hidden ? "text-muted-foreground line-through" : ""
+                }`}
+              >
+                {item.label}
+              </span>
+            </button>
+            <button
+              type="button"
+              aria-label={ui("重命名 {0}", [item.label])}
+              onClick={() => startRename(item.value)}
+              className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-background hover:text-foreground"
+            >
+              {ui("改名")}
+            </button>
+            {item.canHide && (
+              <button
+                type="button"
+                disabled={setVersionHidden.isPending}
+                onClick={() => void toggleHidden(item.value, !item.hidden)}
+                className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-background hover:text-foreground disabled:opacity-40"
+              >
+                {item.hidden ? ui("恢复") : ui("隐藏")}
+              </button>
             )}
-          </SelectGroup>
+          </>
         )}
-      </SelectContent>
-    </Select>
+      </li>
+    );
+  };
+  const picker = (
+    <div ref={menuContainerRef} className="relative min-w-0">
+      <button
+        type="button"
+        disabled={!ready || busy}
+        aria-label={ui("切换视频版本")}
+        aria-expanded={menuOpen}
+        aria-haspopup="dialog"
+        onClick={() => {
+          setMenuOpen(open => !open);
+          setCreating(false);
+          setRenamingTarget(null);
+        }}
+        className="inline-flex h-8 max-w-[14rem] items-center gap-1.5 rounded-md border bg-background px-2.5 text-xs font-medium shadow-xs hover:bg-muted/60 disabled:opacity-40"
+      >
+        <span className="truncate">{activeLabel}</span>
+        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+      </button>
+      {menuOpen && ready && (
+        <div
+          role="dialog"
+          aria-label={ui("版本管理")}
+          className="absolute left-0 top-10 z-40 w-80 space-y-2 rounded-lg border bg-background p-2.5 text-xs shadow-lg"
+        >
+          {creating ? (
+            <form
+              className="space-y-1.5 rounded-md border bg-muted/30 p-2"
+              onSubmit={event => {
+                event.preventDefault();
+                void commitCreate();
+              }}
+            >
+              <input
+                type="text"
+                autoFocus
+                maxLength={80}
+                aria-label={ui("新版本名称")}
+                className="h-7 w-full rounded border bg-background px-2 text-xs focus:outline-none focus:ring-2 focus:ring-[var(--nayin-accent)]"
+                value={createDraft}
+                placeholder={ui("输入新版本名称，如：满城 · 新版")}
+                disabled={createVersion.isPending}
+                onChange={event => setCreateDraft(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setCreating(false);
+                  }
+                }}
+              />
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-muted-foreground">
+                  {ui("当前版本会自动存档，素材库共享")}
+                </span>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={createVersion.isPending}
+                    onClick={() => setCreating(false)}
+                    className="rounded px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted"
+                  >
+                    {ui("取消")}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={createVersion.isPending || !createDraft.trim()}
+                    className="rounded bg-[var(--nayin-accent)] px-2.5 py-0.5 text-[11px] font-medium text-primary-foreground disabled:opacity-40"
+                  >
+                    {ui("创建")}
+                  </button>
+                </div>
+              </div>
+            </form>
+          ) : (
+            <button
+              type="button"
+              aria-label={ui("新建版本")}
+              onClick={() => {
+                setCreating(true);
+                setRenamingTarget(null);
+                setCreateDraft("");
+              }}
+              className="flex w-full items-center justify-center gap-1 rounded-md border border-dashed py-1.5 text-xs font-medium text-foreground hover:bg-muted/60"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{ui("新建版本")}</span>
+            </button>
+          )}
+          <ul role="listbox" className="max-h-60 space-y-0.5 overflow-auto">
+            {visibleItems.map(renderMenuRow)}
+            {readingDraft && (
+              <li className="px-2 py-1 text-muted-foreground">
+                {readingDraft.trial?.label || ui("试稿")}
+              </li>
+            )}
+          </ul>
+          {hiddenItems.length > 0 && (
+            <div className="border-t pt-1.5">
+              <button
+                type="button"
+                onClick={() => setShowHidden(open => !open)}
+                className="flex w-full items-center justify-between rounded px-2 py-1 text-[11px] text-muted-foreground hover:bg-muted/50"
+              >
+                <span>{ui("已隐藏 ({0})", [hiddenItems.length])}</span>
+                <span>{showHidden ? ui("收起") : ui("展开")}</span>
+              </button>
+              {showHidden && (
+                <ul className="mt-1 max-h-36 space-y-0.5 overflow-auto">
+                  {hiddenItems.map(renderMenuRow)}
+                </ul>
+              )}
+            </div>
+          )}
+          {hasBook && versionMenu.historyCount > 0 && (
+            <div className="border-t pt-1.5">
+              <button
+                type="button"
+                onClick={() => setShowHistory(open => !open)}
+                className="flex w-full items-center justify-between rounded px-2 py-1 text-[11px] text-muted-foreground hover:bg-muted/50"
+              >
+                <span>{ui("历史快照 ({0})", [versionMenu.historyCount])}</span>
+                <span>{showHistory ? ui("收起") : ui("展开")}</span>
+              </button>
+              {showHistory && (
+                <ul className="mt-1 max-h-40 space-y-0.5 overflow-auto">
+                  {versionMenu.allHistory.map(item => (
+                    <li key={item.value}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          void choose(item.value);
+                        }}
+                        className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-[11px] text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+                      >
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          <p className="border-t pt-1.5 text-[11px] text-muted-foreground">
+            {ui("各版本独立编号，图像、视频、音乐素材跨版本共享。")}
+          </p>
+        </div>
+      )}
+    </div>
   );
 
   const pages = readingDraft?.chapters ?? manuscript?.chapters;

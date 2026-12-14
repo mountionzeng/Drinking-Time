@@ -1,3 +1,14 @@
+import { useState } from "react";
+import {
+  CheckCircle2,
+  ChevronRight,
+  Circle,
+  Clock,
+  Film,
+  Image as ImageIcon,
+  Loader2,
+  X,
+} from "lucide-react";
 import { shotConversationImages } from "../shotConversation";
 import {
   openShotWarehouse,
@@ -8,6 +19,7 @@ import { useUiText } from "@/features/uiLanguage/UiLanguage";
 import { shotChangeHistory, type ShotChange } from "@shared/shotChangeHistory";
 import { displayShotCode } from "@shared/shotIdentity";
 import type { StoryboardFieldVersions } from "@shared/storyboardFieldVersions";
+import type { ShotProgressSummary } from "../shotProgressSummary";
 import type { ChatMessage } from "../types";
 import type { VideoTakeAsset } from "@shared/videoAsset";
 
@@ -34,9 +46,19 @@ export function ShotChatInspector({
   messages,
   imageUrl,
   onSelectImage,
+  onClose,
   selectedImageId,
   archiveImages = [],
   relatedImageIds = [],
+  progress,
+  hasActiveTodo,
+  busy = false,
+  onJumpToShotTime,
+  onStartKeyframePlan,
+  onOpenImageProducer,
+  onPlaceImageOnTimeline,
+  onStartVideoBridge,
+  onPrefillChatPrompt,
 }: {
   storyId: number;
   shot: Shot;
@@ -60,7 +82,18 @@ export function ShotChatInspector({
     stableShotId: string;
     shotNo: number;
   }) => void;
+  onClose?: () => void;
+  progress?: ShotProgressSummary | null;
+  hasActiveTodo?: boolean;
+  busy?: boolean;
+  onJumpToShotTime?: () => void;
+  onStartKeyframePlan?: () => void;
+  onOpenImageProducer?: (refImage?: { imageId: number; imageUrl: string }) => void;
+  onPlaceImageOnTimeline?: (image: { imageId: number; imageUrl: string }) => void;
+  onStartVideoBridge?: () => void;
+  onPrefillChatPrompt?: (text: string) => void;
 }) {
+  const [showAudioTools, setShowAudioTools] = useState(false);
   const ui = useUiText();
   const revisions = trpc.storyAgent.chatImageRevisions.useQuery(
     { storyId },
@@ -190,31 +223,420 @@ export function ShotChatInspector({
           />
         )}
         <div className="min-w-0 flex-1">
-          <strong className="text-xs">{ui("第 {0} 镜 · 记录", [label])}</strong>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <strong className="text-xs">
+              {progress
+                ? `${ui("第 {0} 镜", [label])} · ${progress.trackLabel}`
+                : ui("第 {0} 镜 · 记录", [label])}
+            </strong>
+            {progress?.startSec != null && progress.endSec != null && (
+              onJumpToShotTime ? (
+                <button
+                  type="button"
+                  onClick={onJumpToShotTime}
+                  title="定位到这一镜的时间点"
+                  className="inline-flex items-center gap-0.5 rounded bg-background/85 px-1.5 py-0.5 font-mono text-[10px] text-foreground/80 ring-1 ring-border/70 hover:bg-background"
+                >
+                  <Clock className="h-2.5 w-2.5" />
+                  {progress.startSec}s–{progress.endSec}s
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-0.5 rounded bg-background/85 px-1.5 py-0.5 font-mono text-[10px] text-foreground/80 ring-1 ring-border/70">
+                  <Clock className="h-2.5 w-2.5" />
+                  {progress.startSec}s–{progress.endSec}s
+                </span>
+              )
+            )}
+          </div>
           <p className="truncate text-[11px] text-muted-foreground">
             {shot.subject}
           </p>
         </div>
-      </div>
-      <div className="mt-2 flex flex-col items-start gap-1 text-xs">
-        <button
-          type="button"
-          disabled={!stableShotId}
-          className="py-1 text-left underline underline-offset-4 focus-visible:outline focus-visible:outline-2 disabled:opacity-50"
-          onClick={() => openShotWarehouse(storyId, stableShotId)}
-        >
-          {ui("在仓库查看本镜图片 · {0} 张 / Warehouse", [allImages.size])}
-        </button>
-        {unassigned.length > 0 && (
+        {onClose && (
           <button
             type="button"
-            className="py-1 text-left text-muted-foreground underline underline-offset-4 focus-visible:outline focus-visible:outline-2"
-            onClick={() => openShotWarehouse(storyId, UNASSIGNED_MEDIA)}
+            onClick={onClose}
+            aria-label={ui("收起")}
+            title={ui("收起")}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background/80 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition hover:bg-background hover:text-foreground focus-visible:outline focus-visible:outline-2"
           >
-            {ui("在仓库查看未归类图片 · {0} 张 / Warehouse", [unassigned.length])}
+            <X className="size-3" aria-hidden="true" />
+            <span>{ui("收起")}</span>
           </button>
         )}
       </div>
+
+      {progress && (
+        <div
+          data-testid="shot-live-progress"
+          className="mt-2 space-y-2 rounded-md border border-border/60 bg-background/80 p-2 text-[11px]"
+        >
+          {/* Interactive 4-Step Shot Production Todo */}
+          <div data-testid="shot-todo-steps" className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+              <span>本镜制作清单 · 点击任意一步直接开做</span>
+            </div>
+
+            {/* Step 1: Visual / Multi-keyframe planning */}
+            {(() => {
+              const done = progress.keyframes.plannedCount > 0 || Boolean(hasActiveTodo);
+              return (
+                <button
+                  type="button"
+                  data-testid="shot-todo-step-1"
+                  disabled={busy || !onStartKeyframePlan}
+                  onClick={() => onStartKeyframePlan?.()}
+                  className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-background px-2 py-1.5 text-left transition hover:border-[var(--nayin-accent)] hover:bg-muted/40 disabled:opacity-50"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    {done ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                    ) : (
+                      <Circle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="font-medium text-foreground">
+                        1. 确定画面与关键帧
+                      </p>
+                      <p className="truncate text-[10px] text-muted-foreground">
+                        {done
+                          ? `已规划 ${progress.keyframes.plannedCount} 张关键帧（已在下方展开）`
+                          : "点击自动拆分本镜需要几张图，并同步时间点"}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-[var(--nayin-accent)]">
+                    {done ? "查看" : "进入规划"}
+                    <ChevronRight className="h-3 w-3" />
+                  </span>
+                </button>
+              );
+            })()}
+
+            {/* Step 2: Produce / edit images and place onto timeline */}
+            {(() => {
+              const placed = progress.keyframes.placedCount > 0;
+              const imageCount = progress.warehouseMedia.filter(
+                m => m.kind === "image"
+              ).length;
+              return (
+                <button
+                  type="button"
+                  data-testid="shot-todo-step-2"
+                  disabled={busy || !onOpenImageProducer}
+                  onClick={() => onOpenImageProducer?.()}
+                  className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-background px-2 py-1.5 text-left transition hover:border-[var(--nayin-accent)] hover:bg-muted/40 disabled:opacity-50"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    {placed ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                    ) : (
+                      <Circle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="font-medium text-foreground">
+                        2. 制作 / 改图并放上剪辑栏
+                      </p>
+                      <p className="truncate text-[10px] text-muted-foreground">
+                        {placed
+                          ? `剪辑栏已放 ${progress.keyframes.placedCount}/${Math.max(1, progress.keyframes.plannedCount)} 张关键帧，可随时改图`
+                          : imageCount > 0
+                            ? `已有 ${imageCount} 张关联图，可直接点开生图/改图界面或下方点「上轨」`
+                            : "点击直接打开生图/改图界面（可拖入外部参考图）"}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-[var(--nayin-accent)]">
+                    去生图/改图
+                    <ChevronRight className="h-3 w-3" />
+                  </span>
+                </button>
+              );
+            })()}
+
+            {/* Step 3: Bridge keyframes into video */}
+            {(() => {
+              const adopted = progress.video.status === "adopted";
+              const rendering = progress.video.status === "rendering";
+              const canBridge = progress.keyframes.bridgeableGapCount > 0;
+              return (
+                <button
+                  type="button"
+                  data-testid="shot-todo-step-3"
+                  disabled={busy || !onStartVideoBridge}
+                  onClick={() => onStartVideoBridge?.()}
+                  className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-background px-2 py-1.5 text-left transition hover:border-[var(--nayin-accent)] hover:bg-muted/40 disabled:opacity-50"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    {adopted ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                    ) : rendering ? (
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-amber-600" />
+                    ) : (
+                      <Circle className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="font-medium text-foreground">
+                        3. 把关键帧连成视频
+                      </p>
+                      <p className="truncate text-[10px] text-muted-foreground">
+                        {adopted
+                          ? progress.video.summary
+                          : rendering
+                            ? progress.video.summary
+                            : canBridge
+                              ? `已放好前后图（${progress.keyframes.bridgeableGapCount} 段），点此生成视频方案`
+                              : progress.video.status === "candidates_ready"
+                                ? `${progress.video.summary}（点此去仓库采用）`
+                                : "先放好前后 2 张关键帧，再把中间空白连成视频"}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-[var(--nayin-accent)]">
+                    {canBridge
+                      ? "连成视频"
+                      : progress.video.status === "candidates_ready"
+                        ? "去采用"
+                        : "去准备"}
+                    <ChevronRight className="h-3 w-3" />
+                  </span>
+                </button>
+              );
+            })()}
+
+            {/* Step 4: Dialogue / narration / music */}
+            {(() => {
+              const allReady =
+                progress.tracks.hasDialogue &&
+                progress.tracks.hasNarration &&
+                progress.tracks.hasMusic;
+              return (
+                <div className="space-y-1">
+                  <button
+                    type="button"
+                    data-testid="shot-todo-step-4"
+                    aria-expanded={showAudioTools}
+                    onClick={() => setShowAudioTools(v => !v)}
+                    className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-background px-2 py-1.5 text-left transition hover:border-[var(--nayin-accent)] hover:bg-muted/40"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {allReady ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                      ) : (
+                        <Circle className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" />
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-medium text-foreground">
+                          4. 核对台词 · 旁白 · 配乐
+                        </p>
+                        <p className="truncate text-[10px] text-muted-foreground">
+                          {progress.tracks.hasDialogue ? "✓ 台词" : "缺台词"} ·{" "}
+                          {progress.tracks.hasNarration ? "✓ 旁白" : "缺旁白"} ·{" "}
+                          {progress.tracks.hasMusic ? "✓ 配乐" : "缺配乐"}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-[var(--nayin-accent)]">
+                      {showAudioTools ? "收起" : "去调整"}
+                      <ChevronRight className="h-3 w-3" />
+                    </span>
+                  </button>
+                  {showAudioTools && (
+                    <div
+                      data-testid="shot-todo-step-4-actions"
+                      className="flex flex-wrap items-center gap-1.5 rounded bg-muted/40 px-2 py-1.5"
+                    >
+                      {onPrefillChatPrompt && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onPrefillChatPrompt(
+                                `把第 ${label} 镜的台词与字幕改成：`
+                              )
+                            }
+                            className="rounded border border-border bg-background px-2 py-0.5 text-[10px] text-foreground hover:bg-muted"
+                          >
+                            改台词/字幕
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onPrefillChatPrompt(
+                                `调整第 ${label} 镜的旁白语气或配乐氛围：`
+                              )
+                            }
+                            className="rounded border border-border bg-background px-2 py-0.5 text-[10px] text-foreground hover:bg-muted"
+                          >
+                            调旁白/配乐
+                          </button>
+                        </>
+                      )}
+                      {onJumpToShotTime && (
+                        <button
+                          type="button"
+                          onClick={onJumpToShotTime}
+                          className="rounded border border-border bg-background px-2 py-0.5 text-[10px] text-foreground hover:bg-muted"
+                        >
+                          定位到本镜预览
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Actionable Inline Warehouse Strip */}
+          {progress.warehouseMedia.length > 0 && (
+            <div
+              data-testid="shot-inline-warehouse"
+              className="space-y-1.5 border-t border-border/50 pt-1.5"
+            >
+              <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                <span>
+                  本镜仓库素材（{progress.totalWarehouseCount} 项 · 点图引用）
+                </span>
+                <button
+                  type="button"
+                  disabled={!stableShotId}
+                  onClick={() => openShotWarehouse(storyId, stableShotId)}
+                  className="shrink-0 font-medium text-[var(--nayin-accent)] underline underline-offset-2 hover:brightness-95 disabled:opacity-40"
+                >
+                  在仓库展开全部
+                </button>
+              </div>
+              <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                {progress.warehouseMedia.map(item => (
+                  <div
+                    key={item.key}
+                    className={`flex shrink-0 flex-col gap-1 rounded border bg-background p-1 ${
+                      item.inUse
+                        ? "border-emerald-500 ring-1 ring-emerald-500/40"
+                        : "border-border"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      disabled={!stableShotId}
+                      onClick={() => {
+                        if (item.kind === "image" && onSelectImage) {
+                          onSelectImage({
+                            imageId: item.id,
+                            imageUrl: item.url,
+                            stableShotId,
+                            shotNo: shot.shotNo,
+                          });
+                        } else if (stableShotId) {
+                          openShotWarehouse(storyId, stableShotId);
+                        }
+                      }}
+                      title={
+                        item.kind === "image"
+                          ? `点击将 ${item.label} 引入对话框参考`
+                          : `点击在仓库查看 ${item.label}`
+                      }
+                      className="group relative block overflow-hidden rounded-sm text-left disabled:opacity-60"
+                    >
+                      {item.kind === "image" ? (
+                        <img
+                          src={item.url}
+                          alt={item.label}
+                          loading="lazy"
+                          className="h-12 w-12 rounded-sm object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-12 w-12 flex-col items-center justify-center rounded-sm bg-muted/70 text-[9px] text-foreground">
+                          <Film className="h-3.5 w-3.5 text-muted-foreground" />
+                          <span>#{item.id}</span>
+                        </div>
+                      )}
+                      {item.inUse ? (
+                        <span className="pointer-events-none absolute left-0.5 top-0.5 rounded bg-emerald-600 px-1 text-[9px] font-medium text-white">
+                          使用中
+                        </span>
+                      ) : (
+                        <span className="pointer-events-none absolute bottom-0.5 right-0.5 rounded bg-black/60 px-1 text-[9px] text-white">
+                          {item.kind === "image" ? (
+                            <ImageIcon className="inline h-2.5 w-2.5" />
+                          ) : (
+                            "视频"
+                          )}
+                        </span>
+                      )}
+                    </button>
+                    {item.kind === "image" ? (
+                      <div className="flex items-center gap-0.5 text-[9px]">
+                        {onOpenImageProducer && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              onOpenImageProducer({
+                                imageId: item.id,
+                                imageUrl: item.url,
+                              })
+                            }
+                            className="flex-1 rounded border border-border px-1 py-0.5 text-foreground hover:bg-muted disabled:opacity-40"
+                          >
+                            改图
+                          </button>
+                        )}
+                        {onPlaceImageOnTimeline && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              onPlaceImageOnTimeline({
+                                imageId: item.id,
+                                imageUrl: item.url,
+                              })
+                            }
+                            className="flex-1 rounded bg-[var(--nayin-accent)] px-1 py-0.5 font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
+                          >
+                            上轨
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!stableShotId}
+                        onClick={() => openShotWarehouse(storyId, stableShotId)}
+                        className="rounded border border-border px-1 py-0.5 text-[9px] text-muted-foreground hover:bg-muted disabled:opacity-40"
+                      >
+                        在仓库查看
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {!progress && (
+        <div className="mt-2 flex flex-col items-start gap-1 text-xs">
+          <button
+            type="button"
+            disabled={!stableShotId}
+            className="py-1 text-left underline underline-offset-4 focus-visible:outline focus-visible:outline-2 disabled:opacity-50"
+            onClick={() => openShotWarehouse(storyId, stableShotId)}
+          >
+            {ui("在仓库查看本镜图片 · {0} 张 / Warehouse", [allImages.size])}
+          </button>
+          {unassigned.length > 0 && (
+            <button
+              type="button"
+              className="py-1 text-left text-muted-foreground underline underline-offset-4 focus-visible:outline focus-visible:outline-2"
+              onClick={() => openShotWarehouse(storyId, UNASSIGNED_MEDIA)}
+            >
+              {ui("在仓库查看未归类图片 · {0} 张 / Warehouse", [unassigned.length])}
+            </button>
+          )}
+        </div>
+      )}
       <div className="mt-2">
         <details className="text-[11px]">
           <summary className="cursor-pointer py-1">

@@ -61,8 +61,6 @@ import {
   SkipForward,
   Copy,
   ClipboardPaste,
-  Minimize2,
-  Maximize2,
 } from "lucide-react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import type {
@@ -3179,12 +3177,18 @@ export function StoryboardReviewBoard({
       }}
       onDrop={stopStoryboardDragScroll}
     >
-      <div className="creation-board-panel-header shrink-0 justify-between">
-        <div className="creation-board-panel-title">
+      <div className="creation-board-panel-header shrink-0 justify-between gap-1 overflow-x-auto px-1.5">
+        <div
+          className={
+            presentation === "editing" && shots.length > 0 && viewMode === "full"
+              ? "hidden"
+              : "creation-board-panel-title"
+          }
+        >
           <Clapperboard className="creation-board-panel-icon" />
           <span className="creation-board-panel-title-text">{_ui("故事版看板")}</span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1">
           {headerAction}
           {inheritedPublishingCover ? (
             <span
@@ -3199,7 +3203,7 @@ export function StoryboardReviewBoard({
               />
               {_ui("继承文字稿封面")}</span>
           ) : null}
-          {!headerAction ? (
+          {!headerAction && !(presentation === "editing" && shots.length > 0 && viewMode === "full") ? (
             <span className="creation-board-panel-status">
               {isGeneratingScript
                 ? _ui("生成故事版中")
@@ -3210,7 +3214,7 @@ export function StoryboardReviewBoard({
           ) : null}
           {activeRenderShotNos.length > 0 ? (
             <span
-              className="creation-board-panel-status"
+              className="creation-board-panel-status shrink-0 whitespace-nowrap"
               aria-label={_ui("渲染线状态")}
             >
               {_ui("渲染线")}{" "}{activeRenderShotNos.length}/
@@ -3218,48 +3222,40 @@ export function StoryboardReviewBoard({
             </span>
           ) : null}
           {boardTimeline && shots.length > 0 && viewMode === "full" ? (
-            <StoryboardEditTransport timeline={boardTimeline} />
+            <StoryboardEditTransport
+              timeline={boardTimeline}
+              totalMs={
+                presentation === "editing"
+                  ? storyboardViewport.totalMs
+                  : undefined
+              }
+            />
           ) : null}
           {presentation === "editing" && shots.length > 0 && viewMode === "full" ? (
-            <button
-              type="button"
-              aria-pressed={compactShots}
-              aria-label={
-                compactShots ? _ui("恢复所有镜头完整宽度") : _ui("缩小所有镜头")
-              }
-              data-testid="storyboard-compact-shots-toggle"
-              onClick={() => {
-                setCompactShots(current => {
-                  if (current) setCompactExpandedShotNo(null);
-                  return !current;
-                });
+            <StoryboardTimelineZoomBar
+              inline
+              viewport={storyboardViewport}
+              scale={timelineScale}
+              onScaleChange={next => {
+                setTimelineScale(next);
+                setCompactShots(false);
+                setSimplifiedDisplay(false);
+                if (next === 0 && boardScrollRef.current) boardScrollRef.current.scrollLeft = 0;
               }}
-              className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-sm border px-2 text-[10px] font-medium text-muted-foreground transition hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--nayin-accent)]/35"
-              style={{ borderColor: "var(--panel-border)" }}
-              title={
-                compactShots
-                  ? _ui("恢复所有镜头的完整宽度")
-                  : _ui("缩小所有镜头；点击某镜可单独展开")
-              }
-            >
-              {compactShots ? (
-                <Maximize2 className="h-3 w-3" />
-              ) : (
-                <Minimize2 className="h-3 w-3" />
-              )}
-              {compactShots ? _ui("恢复") : _ui("缩小")}
-            </button>
+              simplified={simplifiedDisplay}
+              onSimplifiedChange={setSimplifiedDisplay}
+            />
           ) : null}
           {presentation === "editing" && shots.length > 0 ? (
             <span
-              className="inline-flex rounded-sm bg-muted/45 p-0.5 text-[10px]"
+              className="inline-flex shrink-0 whitespace-nowrap rounded-sm bg-muted/45 p-0.5 text-[10px]"
               aria-label={_ui("故事版看板视图")}
             >
               <button
                 type="button"
                 aria-pressed={viewMode === "full"}
                 onClick={() => setViewMode("full")}
-                className="rounded-sm px-2 py-0.5"
+                className="whitespace-nowrap rounded-sm px-1.5 py-0.5"
                 style={{
                   background:
                     viewMode === "full" ? "var(--nayin-accent)" : "transparent",
@@ -3274,7 +3270,7 @@ export function StoryboardReviewBoard({
                 type="button"
                 aria-pressed={viewMode === "simple"}
                 onClick={() => setViewMode("simple")}
-                className="rounded-sm px-2 py-0.5"
+                className="whitespace-nowrap rounded-sm px-1.5 py-0.5"
                 style={{
                   background:
                     viewMode === "simple"
@@ -3358,18 +3354,20 @@ export function StoryboardReviewBoard({
           />
         ) : shots.length > 0 ? (
           <div className="flex h-full min-h-0 flex-col">
-            <StoryboardTimelineZoomBar
-              viewport={storyboardViewport}
-              scale={timelineScale}
-              onScaleChange={next => {
-                setTimelineScale(next);
-                setCompactShots(false);
-                setSimplifiedDisplay(false);
-                if (next === 0 && boardScrollRef.current) boardScrollRef.current.scrollLeft = 0;
-              }}
-              simplified={simplifiedDisplay}
-              onSimplifiedChange={setSimplifiedDisplay}
-            />
+            {presentation !== "editing" ? (
+              <StoryboardTimelineZoomBar
+                viewport={storyboardViewport}
+                scale={timelineScale}
+                onScaleChange={next => {
+                  setTimelineScale(next);
+                  setCompactShots(false);
+                  setSimplifiedDisplay(false);
+                  if (next === 0 && boardScrollRef.current) boardScrollRef.current.scrollLeft = 0;
+                }}
+                simplified={simplifiedDisplay}
+                onSimplifiedChange={setSimplifiedDisplay}
+              />
+            ) : null}
             <div
               ref={boardScrollRef}
               tabIndex={-1}
@@ -3618,7 +3616,7 @@ export function StoryboardReviewBoard({
 
                 <div
                   role="rowheader"
-                  className="sticky left-0 z-20 flex items-start border-b border-r px-2 py-2 text-[9px] font-semibold text-muted-foreground"
+                  className="sticky left-0 z-20 flex items-start overflow-hidden border-b border-r px-1.5 py-2 text-[9px] font-semibold text-muted-foreground"
                   style={{
                     borderColor:
                       "color-mix(in srgb, var(--panel-border) 62%, transparent)",
@@ -4970,15 +4968,15 @@ export function StoryboardReviewBoard({
                   <Fragment key={row.field}>
                     <div
                       role="rowheader"
-                      className="sticky left-0 z-20 border-b border-r px-2 py-2 text-[9px] font-semibold text-muted-foreground"
+                      className="sticky left-0 z-20 overflow-hidden border-b border-r px-1 py-2 text-[9px] font-semibold text-muted-foreground"
                       style={{
                         borderColor:
                           "color-mix(in srgb, var(--panel-border) 62%, transparent)",
                         background: "var(--background)",
                       }}
                     >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="block">{_ui(row.label)}</span>
+                      <div className="flex flex-col items-start gap-1">
+                        <span className="block break-all">{_ui(row.label)}</span>
                         {isStoryboardVersionedField(row.field) ? (
                           <StoryboardFieldVersionSelect
                             label={_ui(row.label)}
@@ -5367,7 +5365,7 @@ export function StoryboardReviewBoard({
 
                 <div
                   role="rowheader"
-                  className="sticky left-0 z-20 border-b border-r px-2 py-2 text-[9px] font-semibold text-muted-foreground"
+                  className="sticky left-0 z-20 overflow-hidden border-b border-r px-1 py-2 text-[9px] font-semibold text-muted-foreground"
                   style={{
                     borderColor:
                       "color-mix(in srgb, var(--panel-border) 62%, transparent)",

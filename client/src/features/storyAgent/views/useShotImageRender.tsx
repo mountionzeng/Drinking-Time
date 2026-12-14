@@ -48,6 +48,7 @@ export function useShotImageRender(
   const { language } = useUiLanguage();
   const inspectVisual = trpc.storyAgent.visualUnderstanding.inspect.useMutation();
   const recovery = trpc.storyAgent.recoverStoryboardImage.useMutation();
+  const importMaterial = trpc.creationAgent.importStoryMaterial.useMutation();
   const utils = trpc.useUtils();
   const [pendingRequestId, setPendingRequestId] = useState<string | null>(null);
   const activeRecoveries = useRef(new Map<string, { controller: AbortController; promise: Promise<RecoveryOutcome> }>());
@@ -261,7 +262,37 @@ export function useShotImageRender(
     const needsStyleConsent = !!filmStyle?.image && needsProviderImageCopy(filmStyle.image.imageUrl);
     const editable = !isRevision && provider === "midjourney" && (needsStyleConsent ||
       (!input.skipCostConfirmation && !(storyId && hasMediaChatSession(storyId))));
-    const edited = editable ? await composeImage({ label, instruction, references, material: material!, estimatedCny, language }) : null;
+    const edited = editable ? await composeImage({
+      label,
+      instruction,
+      references,
+      material: material!,
+      estimatedCny,
+      language,
+      onImportImage: storyId ? async file => {
+        const res = await importMaterial.mutateAsync({
+          storyId,
+          fileName: file.fileName,
+          mimeType: file.mimeType,
+          fileBase64: file.fileBase64,
+          targetStableShotId: shot.stableShotId ?? shot.shotIdentity ?? null,
+          note: `${label} 外部导入参考图：${file.fileName}`,
+        });
+        if (res.status !== "ok" || res.kind !== "image") {
+          throw new Error(res.status === "error" ? res.error : "外部图片导入失败");
+        }
+        await Promise.allSettled([
+          utils.storyAgent.storyMaterialState.invalidate({ storyId }),
+          utils.storyAgent.storyImages.invalidate({ storyId }),
+        ]);
+        return {
+          imageId: res.imageId,
+          imageUrl: res.imageUrl,
+          label: `本镜导入 · #${res.imageId}`,
+          normalizedForModels: res.normalizedForModels,
+        };
+      } : undefined,
+    }) : null;
     if (editable && !edited) return { status: "cancelled" as const, message: "已取消，未提交生成" };
     if (edited) { instruction = edited.instruction; references = edited.references; }
     // 报价里显示渲染依据：和视频/音乐/文字入口共用同一份信息包。

@@ -21,6 +21,9 @@ import { generatedSubtitleSpans } from "../../shared/generatedSubtitles";
 import type { VisualEditOperationRef } from "../../shared/visualEditReceipt";
 import type { VisualEditReceipt } from "../../shared/visualEditReceipt";
 import {
+  SCREEN_TEXT_TRACK_ID,
+  SUBTITLE_TRACK_ID,
+  allSubtitleCues,
   deleteSubtitleCue,
   editSubtitleText,
   initializeSubtitleCues,
@@ -34,6 +37,7 @@ import {
   type SubtitleCue,
   type SubtitleMergeDirection,
   type SubtitlePlannerResult,
+  type SubtitleTrack,
   type TimelineSubtitleState,
 } from "../../shared/timelineSubtitleModel";
 import { normalizeAudioState } from "../../shared/timelineAudioModel";
@@ -83,18 +87,30 @@ function staleBindingIdsFromTextChange(
   before: TimelineSubtitleState,
   after: TimelineSubtitleState
 ): string[] {
+  const beforeCues = before.tracks.flatMap(track => track.cues);
+  const afterCues = after.tracks.flatMap(track => track.cues);
   const beforeById = new Map<string, SubtitleCue>(
-    (before.tracks.flatMap(track => track.cues)).map(cue => [cue.id, cue])
+    beforeCues.map(cue => [cue.id, cue])
   );
-  const ids: string[] = [];
-  for (const cue of after.tracks.flatMap(track => track.cues)) {
+  const afterById = new Map<string, SubtitleCue>(
+    afterCues.map(cue => [cue.id, cue])
+  );
+  const ids = new Set<string>();
+  for (const cue of afterCues) {
     if (!cue.speechBindingId) continue;
     const prior = beforeById.get(cue.id);
-    if (!prior || cue.textRevision > prior.textRevision) {
-      ids.push(cue.speechBindingId);
+    if (!prior || cue.textRevision > prior.textRevision || cue.text !== prior.text) {
+      ids.add(cue.speechBindingId);
     }
   }
-  return ids;
+  for (const prior of beforeCues) {
+    if (!prior.speechBindingId) continue;
+    const next = afterById.get(prior.id);
+    if (!next || next.text !== prior.text) {
+      ids.add(prior.speechBindingId);
+    }
+  }
+  return [...ids];
 }
 
 function subtitleStateFromExtensions(
@@ -368,6 +384,248 @@ async function runSubtitleCommand(
 
 // ── Public commands ──────────────────────────────────────────────────────
 
+const SCREEN_TEXT_PLACEMENT = {
+  left: 0.1,
+  top: 0.15,
+  width: 0.8,
+  fontSize: 0.045,
+} as const;
+
+type LoadedChapterRows = {
+  version: number;
+  rows: Array<{ id: string; text: string; format: string; parentId: string | null; videoRole?: string; pictureBeat?: any }>;
+};
+
+async function resolveAuthoritativeSubtitleTracks(params: {
+  aggregate: NonNullable<Awaited<ReturnType<typeof loadOwnedStoryVisualAggregate>>>;
+  timeline: OwnedStoryTimelineEnvelope;
+  userId: number;
+  preferredChapterId?: number;
+  ids: { next: () => string };
+}): Promise<TimelineSubtitleState> {
+  const { aggregate, timeline, userId, preferredChapterId, ids } = params;
+  const body = aggregate.story.body as {
+    shots?: Array<{
+      stableShotId?: string;
+      dialogue?: string;
+      scriptText?: string;
+      publishingVideo?: { draftShotId?: string };
+    }>;
+    _revision?: number;
+  } | null;
+
+  const shotById = new Map<
+    string,
+    { stableShotId: string; dialogue?: string; scriptText?: string; publishingVideo?: { draftShotId?: string } }
+  >();
+  for (const raw of Array.isArray(body?.shots) ? body.shots : []) {
+    if (raw && typeof raw === "object" && typeof raw.stableShotId === "string") {
+      shotById.set(raw.stableShotId, { ...raw, stableShotId: raw.stableShotId });
+    }
+  }
+
+  const projected = projectStoryTimelineDocument(aggregate.story, timeline);
+  const activeRows = buildTimelineLayout(
+    projected.items.filter(item => item.included !== false)
+  );
+
+  const chapterIds = new Set<number>();
+  if (preferredChapterId && Number.isInteger(preferredChapterId) && preferredChapterId > 0) {
+    chapterIds.add(preferredChapterId);
+  }
+  for (const row of activeRows) {
+    const draftShotId = shotById.get(row.item.stableShotId)?.publishingVideo?.draftShotId;
+    const match = typeof draftShotId === "string" ? /^book-shot-(\d+)-(.+)$/.exec(draftShotId) : null;
+    if (match) chapterIds.add(Number(match[1]));
+  }
+
+  const chaptersById = new Map<number, LoadedChapterRows>();
+  if (chapterIds.size > 0) {
+    const loaded = await Promise.all(
+      [...chapterIds].map(async cid => ({ cid, chapter: await getChapter(cid, userId) }))
+    );
+    for (const { cid, chapter } of loaded) {
+      if (!chapter || chapter.storyId !== aggregate.story.id || chapter.blocks.manuscriptArchived) {
+        continue;
+      }
+      const texts = writingModuleTexts(chapter.blocks.body, chapter.blocks.writingStyle);
+      const rows = (chapter.blocks.writingStyle ?? []).map((r, i) => ({
+        ...r,
+        text: texts[i] ?? "",
+      }));
+      chaptersById.set(cid, { version: chapter.version, rows });
+    }
+  }
+
+  const dialogueCues: SubtitleCue[] = [];
+  const screenTextCues: SubtitleCue[] = [];
+  const standaloneScreenShots: Parameters<typeof generatedScreenTextTrack>[0]["shots"] = [];
+  const standaloneSpans: Parameters<typeof generatedScreenTextTrack>[0]["spans"] = [];
+
+  for (const row of activeRows) {
+    const shot = shotById.get(row.item.stableShotId);
+    const draftShotId = shot?.publishingVideo?.draftShotId;
+    const bookMatch =
+      typeof draftShotId === "string"
+        ? /^book-shot-(\d+)-(.+)$/.exec(draftShotId)
+        : null;
+    const chapter = bookMatch ? chaptersById.get(Number(bookMatch[1])) : undefined;
+    const ownerId = bookMatch?.[2];
+
+    if (chapter && ownerId) {
+      const shotIdx = chapter.rows.findIndex(r => r.id === ownerId);
+      if (shotIdx >= 0) {
+        const mainSource = shotOutputSource(chapter.rows, shotIdx, "subtitle");
+        if (mainSource && mainSource.prompt.trim()) {
+          if (mainSource.label === "屏幕文字") {
+            const spans = shotCaptionSpans(
+              mainSource.prompt,
+              mainSource.label,
+              row.durationFrames
+            );
+            for (const span of spans) {
+              screenTextCues.push({
+                id: ids.next(),
+                startFrame: row.startFrame + span.startFrame,
+                durationFrames: span.durationFrames,
+                text: span.text,
+                provenance: {
+                  kind: "shot-screen-text",
+                  stableShotId: row.item.stableShotId,
+                },
+                sourceTextRevision: chapter.version,
+                textRevision: 1,
+                textEdited: false,
+                timingEdited: false,
+              });
+            }
+          } else {
+            const spans = shotCaptionSpans(
+              mainSource.prompt,
+              mainSource.label,
+              row.durationFrames
+            );
+            for (const span of spans) {
+              dialogueCues.push({
+                id: ids.next(),
+                startFrame: row.startFrame + span.startFrame,
+                durationFrames: span.durationFrames,
+                text: span.text,
+                provenance: {
+                  kind: "shot-dialogue",
+                  stableShotId: row.item.stableShotId,
+                },
+                sourceTextRevision: chapter.version,
+                textRevision: 1,
+                textEdited: false,
+                timingEdited: false,
+              });
+            }
+          }
+        }
+        const seenScreenModules = new Set<string>();
+        if (mainSource?.label === "屏幕文字") {
+          seenScreenModules.add(mainSource.moduleId);
+        }
+        for (let idx = 0; idx < chapter.rows.length; idx++) {
+          const child = chapter.rows[idx];
+          if (child.parentId !== ownerId) continue;
+          const childSource = shotOutputSource(chapter.rows, idx, "subtitle");
+          if (
+            !childSource ||
+            childSource.label !== "屏幕文字" ||
+            seenScreenModules.has(childSource.moduleId) ||
+            !childSource.prompt.trim()
+          ) {
+            continue;
+          }
+          seenScreenModules.add(childSource.moduleId);
+          const spans = shotCaptionSpans(
+            childSource.prompt,
+            childSource.label,
+            row.durationFrames
+          );
+          for (const span of spans) {
+            screenTextCues.push({
+              id: ids.next(),
+              startFrame: row.startFrame + span.startFrame,
+              durationFrames: span.durationFrames,
+              text: span.text,
+              provenance: {
+                kind: "shot-screen-text",
+                stableShotId: row.item.stableShotId,
+              },
+              sourceTextRevision: chapter.version,
+              textRevision: 1,
+              textEdited: false,
+              timingEdited: false,
+            });
+          }
+        }
+        continue;
+      }
+    }
+
+    const dialogue = shot?.dialogue?.trim();
+    if (dialogue) {
+      for (const span of generatedSubtitleSpans(
+        dialogue,
+        row.startFrame,
+        row.durationFrames
+      )) {
+        dialogueCues.push({
+          id: ids.next(),
+          startFrame: span.startFrame,
+          durationFrames: span.durationFrames,
+          text: span.text,
+          provenance: {
+            kind: "shot-dialogue",
+            stableShotId: row.item.stableShotId,
+          },
+          sourceTextRevision: body?._revision ?? 0,
+          textRevision: 1,
+          textEdited: false,
+          timingEdited: false,
+        });
+      }
+    }
+    if (shot) {
+      standaloneScreenShots.push(shot);
+      standaloneSpans.push({
+        stableShotId: row.item.stableShotId,
+        startFrame: row.startFrame,
+        durationFrames: row.durationFrames,
+      });
+    }
+  }
+
+  const standaloneScreen = generatedScreenTextTrack({
+    shots: standaloneScreenShots,
+    spans: standaloneSpans,
+    revision: body?._revision ?? 0,
+    nextId: ids.next,
+  });
+  if (standaloneScreen) {
+    screenTextCues.push(...standaloneScreen.cues);
+  }
+
+  const tracks: SubtitleTrack[] = [
+    {
+      id: SUBTITLE_TRACK_ID,
+      cues: dialogueCues.sort((a, b) => a.startFrame - b.startFrame),
+    },
+  ];
+  if (screenTextCues.length > 0) {
+    tracks.push({
+      id: SCREEN_TEXT_TRACK_ID,
+      name: "Screen text",
+      placement: { ...SCREEN_TEXT_PLACEMENT },
+      cues: screenTextCues.sort((a, b) => a.startFrame - b.startFrame),
+    });
+  }
+  return { tracks };
+}
+
 /** Initial captions are part of confirming a generated storyboard, never a page-load write. */
 export function initializeGeneratedSubtitlesForStory(input: {
   storyId: number;
@@ -402,54 +660,96 @@ export function initializeGeneratedSubtitlesForStory(input: {
       ) {
         return { status: "ok", state, changed: false };
       }
-      const body = aggregate.story.body as {
-        shots?: unknown;
-        _revision?: number;
-      } | null;
-      const screenShots: Parameters<typeof generatedScreenTextTrack>[0]["shots"] = [];
-      const shots = new Map<string, string>();
-      for (const raw of Array.isArray(body?.shots) ? body.shots : []) {
-        if (!raw || typeof raw !== "object") continue;
-        const shot = raw as { stableShotId?: string; dialogue?: string; scriptText?: string; publishingVideo?: unknown };
-        if (typeof shot.stableShotId === "string") screenShots.push({ ...shot, stableShotId: shot.stableShotId });
-        if (
-          typeof shot.stableShotId === "string" &&
-          typeof shot.dialogue === "string"
-        )
-          shots.set(shot.stableShotId, shot.dialogue);
+      if (allSubtitleCues(state).length > 0) {
+        return { status: "ok", state, changed: false };
       }
-      const projected = projectStoryTimelineDocument(aggregate.story, timeline);
-      const initialized = initializeSubtitleCues(state, {
-        candidates: buildTimelineLayout(
-          projected.items.filter(item => item.included !== false)
-        ).flatMap(row => {
-          const text = shots.get(row.item.stableShotId)?.trim();
-          return text
-            ? generatedSubtitleSpans(
-                text,
-                row.startFrame,
-                row.durationFrames
-              ).map(span => ({
-                id: ids.next(),
-                ...span,
-                provenance: {
-                  kind: "shot-dialogue" as const,
-                  stableShotId: row.item.stableShotId,
-                },
-                sourceTextRevision: body?._revision ?? 0,
-              }))
-            : [];
-        }),
+      const next = await resolveAuthoritativeSubtitleTracks({
+        aggregate,
+        timeline,
+        userId: input.userId,
+        ids,
       });
-      if (initialized.status !== "ok") return initialized;
-      const screen = generatedScreenTextTrack({ shots: screenShots, revision: body?._revision ?? 0, nextId: ids.next,
-        spans: buildTimelineLayout(projected.items.filter(item => item.included !== false)).map(row => ({
-          stableShotId: row.item.stableShotId, startFrame: row.startFrame, durationFrames: row.durationFrames,
-        })),
-      });
-      return screen ? { status: "ok", changed: true, state: { tracks: [...initialized.state.tracks, screen] } } : initialized;
+      if (allSubtitleCues(next).length === 0) {
+        return { status: "ok", state, changed: false };
+      }
+      return { status: "ok", changed: true, state: next };
     },
     { initializeMissingTimeline: true, preserveExistingTrack: true }
+  );
+}
+
+/**
+ * Single authoritative subtitle sync command from active timeline shots
+ * (prefers book-shot manuscript sources when linked, falling back to story shots).
+ */
+export function syncSubtitlesFromSourceForStory(input: {
+  storyId: number;
+  userId: number;
+  operation: VisualEditOperationRef;
+  chapterId?: number;
+  mode?: "initialize" | "replace";
+}): Promise<TimelineMediaCommandResult> {
+  const mode = input.mode ?? "initialize";
+  return runSubtitleCommand(
+    {
+      storyId: input.storyId,
+      userId: input.userId,
+      operation: input.operation,
+      commandPayload: {
+        kind: "sync-from-source",
+        chapterId: input.chapterId ?? null,
+        mode,
+      },
+    },
+    async (state, ids, timeline) => {
+      const aggregate = await loadOwnedStoryVisualAggregate(input);
+      if (!aggregate) {
+        return { status: "error", message: "故事不存在或无权操作" };
+      }
+      if (
+        !Object.hasOwn(timeline.extensions, SUBTITLE_SLICE_KEY) &&
+        projectLegacyTimelineMedia(
+          aggregate.story.body
+        ).subtitleState.tracks.some(track => track.cues.length)
+      ) {
+        return { status: "ok", state, changed: false };
+      }
+      if (mode === "initialize" && allSubtitleCues(state).length > 0) {
+        return { status: "ok", state, changed: false };
+      }
+      const next = await resolveAuthoritativeSubtitleTracks({
+        aggregate,
+        timeline,
+        userId: input.userId,
+        preferredChapterId: input.chapterId,
+        ids,
+      });
+      if (mode === "initialize" && allSubtitleCues(next).length === 0) {
+        return { status: "ok", state, changed: false };
+      }
+      const serializeCues = (s: TimelineSubtitleState) =>
+        s.tracks.map(t => ({
+          id: t.id,
+          cues: t.cues.map(c => ({
+            startFrame: c.startFrame,
+            durationFrames: c.durationFrames,
+            text: c.text,
+            provenance: c.provenance,
+          })),
+        }));
+      if (
+        mode === "replace" &&
+        JSON.stringify(serializeCues(state)) ===
+          JSON.stringify(serializeCues(next))
+      ) {
+        return { status: "ok", state, changed: false };
+      }
+      return { status: "ok", changed: true, state: next };
+    },
+    {
+      initializeMissingTimeline: true,
+      markBoundNarrationStale: mode === "replace",
+    }
   );
 }
 
@@ -467,7 +767,7 @@ export function bookShotSubtitlesForStory(input:{storyId:number;userId:number;ch
       const row=target && buildTimelineLayout(projectStoryTimelineDocument(aggregate.story,timeline).items.filter(i=>i.included!==false)).find(r=>r.item.stableShotId===target);
       if (!target || !row) return {status:"error",message:"本镜还没有放入剪辑线。可先下载本镜字幕，或从书页将这版分镜放入视频。"};
       if (!Object.hasOwn(timeline.extensions,"subtitleTracks") && projectLegacyTimelineMedia(aggregate.story.body).subtitleState.tracks.some(t=>t.cues.length)) return {status:"error",message:"剪辑线已在使用导入的字幕，可下载本镜字幕进行比较。"};
-      const trackId=source.label==="屏幕文字" ? "screen-text" : state.tracks.find(t=>t.id!=="screen-text")?.id ?? "subtitles";
+      const trackId=source.label==="屏幕文字" ? SCREEN_TEXT_TRACK_ID : state.tracks.find(t=>t.id!==SCREEN_TEXT_TRACK_ID)?.id ?? SUBTITLE_TRACK_ID;
       const provenance={kind:source.label==="屏幕文字" ? "shot-screen-text" as const : "shot-dialogue" as const,stableShotId:target};
       const spans=shotCaptionSpans(source.prompt,source.label,row.durationFrames);
       if (!spans.length) return {status:"error",message:"开口时间超过剪辑镜头时长，请先调整时间。"};
@@ -478,7 +778,12 @@ export function bookShotSubtitlesForStory(input:{storyId:number;userId:number;ch
       }
       const cues=spans.map(span=>({...span,id:ids.next(),startFrame:row.startFrame+span.startFrame,provenance,sourceTextRevision:chapter.version,textRevision:1,textEdited:false,timingEdited:false}));
       const other=state.tracks.find(t=>t.id===trackId);
-      const track={...other,id:trackId,cues:[...(other?.cues ?? []),...cues].sort((a,b)=>a.startFrame-b.startFrame)};
+      const track={
+        ...other,
+        id:trackId,
+        ...(trackId===SCREEN_TEXT_TRACK_ID ? { name: other?.name ?? "Screen text", placement: other?.placement ?? { ...SCREEN_TEXT_PLACEMENT } } : {}),
+        cues:[...(other?.cues ?? []),...cues].sort((a,b)=>a.startFrame-b.startFrame),
+      };
       return {status:"ok",changed:true,state:{tracks:other ? state.tracks.map(t=>t.id===trackId?track:t) : [...state.tracks,track]}};
     },{initializeMissingTimeline:true});
 }

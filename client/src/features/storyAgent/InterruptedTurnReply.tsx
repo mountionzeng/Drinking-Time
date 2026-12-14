@@ -62,7 +62,7 @@ export function InterruptedTurnReply({
       )}
       <button
         type="button"
-        className="text-xs underline"
+        className="text-xs underline disabled:cursor-not-allowed disabled:opacity-40"
         disabled={!canRestore}
         onClick={restore}
       >

@@ -69,7 +69,7 @@ export function BookVideoWorkspaceProvider({
   const editSource = useMemo(() => onEditSource && ((cell: BookSourceCell) => {
     void onEditSource(cell).then(focus => { if (focus) setSourceFocus(focus); });
   }), [onEditSource]);
-  const [view, updateView] = useState<VideoView>(readStoryView(browserStoryViewStorage(), userId, storyId, "video") ?? "plan");
+  const [view, updateView] = useState<VideoView>(readStoryView(browserStoryViewStorage(), userId, storyId, "video") ?? "editing");
   const [reviewRequested, setReviewRequested] = useState(false);
   const setView = useCallback((next: VideoView, openCurrent = false) => {
     if (openCurrent) cutSelection.current = null;
@@ -158,15 +158,15 @@ export function BookVideoWorkspace({
     if (preferEditing) workspace.setView("editing", true);
   }, [preferEditing, workspace.setView]);
   const header = (picker: ReactNode, actions?: ReactNode) => (
-        <div className="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2"><div
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2">
+          <div className="flex min-w-0 items-center gap-2"><div
             className="inline-flex shrink-0 gap-1 rounded-md bg-muted/40 p-0.5"
             aria-label={_ui("视频工作区视图")}
           >
             {(
               [
-                ["plan", hasBookStoryboard && !workspace.reviewRequested ? "分镜表" : "分镜稿"],
                 ["editing", "剪辑与预览"],
+                ["plan", hasBookStoryboard && !workspace.reviewRequested ? "分镜表" : "分镜稿"],
               ] as const
             ).map(([view, label]) => (
               <button
@@ -195,7 +195,7 @@ export function BookVideoWorkspace({
             )}
           </div>{picker}</div>
           <div
-            className="flex min-w-0 flex-wrap items-start justify-end gap-3"
+            className="flex shrink-0 items-center justify-end gap-2"
             aria-label={_ui("视频导出操作")}
           >
             {actions}

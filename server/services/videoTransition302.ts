@@ -235,24 +235,33 @@ export async function uploadFileTo302(
     input.fileName
   );
   const deadline = requestDeadline(options.timeoutMs ?? 30_000);
+  const retryDelaysMs = [600, 1200];
   try {
-    const response = await fetcher(endpoint(UPLOAD_PATH).toString(), {
-      method: "POST",
-      headers: bearerHeaders(),
-      body: form,
-      signal: deadline.signal,
-    });
-    const json = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new Error(
+    let lastError: Error | null = null;
+    for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+      const response = await fetcher(endpoint(UPLOAD_PATH).toString(), {
+        method: "POST",
+        headers: bearerHeaders(),
+        body: form,
+        signal: deadline.signal,
+      });
+      const json = await response.json().catch(() => ({}));
+      if (response.ok) {
+        const url = jsonRecord(json).data;
+        if (typeof url !== "string" || !url.trim()) {
+          throw new Error("302 图片上传成功，但没有返回可用 URL");
+        }
+        return url.trim();
+      }
+      lastError = new Error(
         failureMessage(json, `302 图片上传失败 HTTP ${response.status}`)
       );
+      if (![502, 503, 504].includes(response.status) || attempt === retryDelaysMs.length) {
+        throw lastError;
+      }
+      await new Promise(resolve => setTimeout(resolve, retryDelaysMs[attempt]));
     }
-    const url = jsonRecord(json).data;
-    if (typeof url !== "string" || !url.trim()) {
-      throw new Error("302 图片上传成功，但没有返回可用 URL");
-    }
-    return url.trim();
+    throw lastError ?? new Error("302 图片上传失败");
   } finally {
     deadline.clear();
   }

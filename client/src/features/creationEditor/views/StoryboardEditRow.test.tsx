@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  STORYBOARD_TRACK_HEADER_WIDTH,
   commitVisualClipDrag,
   createStoryboardAsyncSessionGuard,
   StoryboardEditRow,
@@ -13,6 +14,8 @@ import {
   type StoryboardBoardTimeline,
   type StoryboardEditShot,
 } from "./StoryboardEditRow";
+import { StoryboardVisualLayerHeader } from "./StoryboardVisualLayerRow";
+import { TrackHeaderRailProvider } from "./StoryboardHeaderRailContext";
 import { createTimelineViewport } from "@shared/timelineViewport";
 import { emptyAudioState } from "@shared/timelineAudioModel";
 
@@ -587,6 +590,50 @@ describe("StoryboardEditRow", () => {
     expect(upperShotMarkup).toContain("/api/video-frames/56?atSec=0.500");
     expect(upperShotMarkup).toContain("/api/video-frames/56?atSec=1.500");
     expect(upperShotMarkup).toContain('data-pointer-clip-move="true"');
+    // 上层镜头与主轨 V1 统一样式：方角 2px、带底色与底部标签条、无多余青色边框。
+    expect(upperShotMarkup).toContain("rounded-[2px]");
+    expect(upperShotMarkup).toContain("bg-emerald-500/25");
+    expect(upperShotMarkup).toContain("bg-gradient-to-t from-black/70");
+    expect(upperShotMarkup).not.toContain("border-cyan-400");
+  });
+
+  it("reveals trim handles and grip on selected upper-layer shots just like V1", () => {
+    const html = renderToStaticMarkup(
+      <StoryboardEditRow
+        timeline={boardTimeline({
+          onTrimTimelineEdge: vi.fn(),
+          onMoveVisualClip: vi.fn(),
+          previewGroupMove: () => ({
+            kind: "ok",
+            stableShotIds: ["sh-01"],
+            boundaryStableShotId: null,
+          }),
+          onMoveTimelineGroup: vi.fn(),
+        })}
+        shots={[
+          {
+            ...shots[0],
+            timelineItem: {
+              stableShotId: "sh-01",
+              included: true,
+              position: 0,
+              plannedDurationMs: 2_000,
+              timelineStartFrame: 0,
+              durationFrames: 60,
+              visualLayer: 1,
+              transform: DEFAULT_TIMELINE_TRANSFORM,
+            },
+          },
+          shots[1],
+        ]}
+        selectedShotNo={1}
+        onSelectShot={vi.fn()}
+        columnSpan={2}
+      />
+    );
+    expect(html).toContain('data-testid="storyboard-edit-trim-start-sh-01"');
+    expect(html).toContain('data-testid="storyboard-edit-trim-sh-01"');
+    expect(html).toContain('data-testid="storyboard-edit-group-grip-sh-01"');
   });
 
   it("keeps the row header clean without duplicate split and extract icons", () => {
@@ -679,7 +726,7 @@ describe("StoryboardEditRow", () => {
     expect(movableFrame).toContain('data-pointer-clip-move="true"');
     expect(movableFrame).toContain("touch-none");
     expect(movableFrame).toContain("cursor-grab");
-    expect(movableFrame).toContain("h-7");
+    expect(movableFrame).toContain("h-8");
     expect(html).toContain('src="/frame-99.webp"');
     expect(html).toContain("left:16px");
     expect(html.indexOf('data-testid="storyboard-visual-header-2"')).toBeLessThan(html.indexOf('data-testid="storyboard-visual-header-1"'));
@@ -701,14 +748,15 @@ describe("StoryboardEditRow", () => {
     const element = (html: string, testId: string) =>
       html.match(new RegExp(`<div(?=[^>]*data-testid="${testId}")[^>]*>`))?.[0];
     const compact = renderAtScale(16);
-    expect(element(compact, "storyboard-extracted-frame-1")).toContain("top:0.125rem");
-    expect(element(compact, "storyboard-extracted-frame-2")).toContain("top:2.125rem");
-    expect(element(compact, "storyboard-extracted-frame-3")).toContain("top:4.125rem");
-    expect(element(compact, "storyboard-extracted-frame-4")).toContain("top:0.125rem");
-    expect(element(compact, "storyboard-visual-layer-track-2")).toContain("height:6.25rem");
+    expect(element(compact, "storyboard-extracted-frame-1")).toContain("top:0.25rem");
+    expect(element(compact, "storyboard-extracted-frame-1")).toContain("rounded-[2px]");
+    expect(element(compact, "storyboard-extracted-frame-2")).toContain("top:2.5rem");
+    expect(element(compact, "storyboard-extracted-frame-3")).toContain("top:4.75rem");
+    expect(element(compact, "storyboard-extracted-frame-4")).toContain("top:0.25rem");
+    expect(element(compact, "storyboard-visual-layer-track-2")).toContain("height:7.25rem");
     const expanded = renderAtScale(64);
-    expect(element(expanded, "storyboard-extracted-frame-3")).toContain("top:0.125rem");
-    expect(element(expanded, "storyboard-visual-layer-track-2")).toContain("height:4.25rem");
+    expect(element(expanded, "storyboard-extracted-frame-3")).toContain("top:0.25rem");
+    expect(element(expanded, "storyboard-visual-layer-track-2")).toContain("height:5rem");
   });
 
   it("raises the playhead image above nearby one-frame thumbnails", () => {
@@ -843,8 +891,9 @@ describe("StoryboardEditRow", () => {
 
     expect(legacyFrame).toBeDefined();
     expect(legacyFrame).toContain("cursor-pointer");
-    expect(legacyFrame).toContain("top:0.125rem");
-    expect(legacyFrame).toContain("h-7");
+    expect(legacyFrame).toContain("top:0.25rem");
+    expect(legacyFrame).toContain("h-8");
+    expect(legacyFrame).toContain("rounded-[2px]");
     expect(legacyFrame).not.toContain("cursor-grab");
     expect(legacyFrame).not.toContain("touch-none");
     expect(legacyFrame).not.toContain("data-pointer-clip-move");
@@ -919,7 +968,7 @@ describe("StoryboardEditRow", () => {
     expect(html.match(/cursor-grab/g)?.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("renders higher layers above lower layers and keeps an empty upper layer available", () => {
+  it("renders higher layers above lower layers without a standing empty layer on top", () => {
     const html = renderToStaticMarkup(
       <StoryboardEditRow
         timeline={boardTimeline()}
@@ -961,8 +1010,11 @@ describe("StoryboardEditRow", () => {
         columnSpan={2}
       />
     );
-    expect(html).toContain('data-testid="storyboard-visual-layer-track-5"');
-    expect(html.indexOf("视觉层 5")).toBeLessThan(html.indexOf("视觉层 4"));
+    expect(html).toContain('data-testid="storyboard-visual-layer-track-4"');
+    // 不再常驻空白投放层：最高有素材的 V4 就是顶层，新建区只在拖动时出现。
+    expect(html).not.toContain('data-testid="storyboard-visual-layer-track-5"');
+    expect(html).not.toContain('data-testid="storyboard-new-visual-layer-drop"');
+    expect(html.indexOf("视觉层 4")).toBeLessThan(html.indexOf("视觉层 3"));
     expect(html.indexOf("视觉层 4")).toBeLessThan(html.indexOf("视觉层 2"));
     expect(html.indexOf('data-testid="storyboard-visual-header-2"')).toBeLessThan(html.indexOf('data-testid="storyboard-visual-header-1"'));
     expect(html.match(/data-testid="storyboard-top-playhead"/g)).toHaveLength(
@@ -988,21 +1040,112 @@ describe("StoryboardEditRow", () => {
   });
 
   /**
-   * 最高那一层空白投放层是算出来的，删了会立刻按同样规则长回来。按钮必须显示为
-   * 禁用，而不是点下去提示「图层已更新」但界面纹丝不动。
+   * 画面轨至少保留两条。已经只剩两条时，删轨按钮保持红色可见并给出明确提示，
+   * 不会静默无反应。
    */
-  it("disables delete on the derived blank drop layer and keeps it on real layers", () => {
+  it("shows delete explanation on the minimum second layer", () => {
     const html = renderRow(
+      boardTimeline({
+        visualLayerState: { count: 2, explicitCount: 1, hidden: [] },
+        onManageVisualLayer: vi.fn(),
+      })
+    );
+    expect(html).toContain("至少保留两条画面轨，这条删不掉");
+    expect(html).not.toContain("最高的空白投放层始终保留");
+    expect(html).toContain('data-testid="storyboard-visual-header-delete-2"');
+    expect(html).toContain('data-testid="storyboard-visual-header-delete-1"');
+  });
+
+  it("renders an insert gap between video tracks and above the top one, but not without a layer manager", () => {
+    const withManager = renderRow(
       boardTimeline({
         visualLayerState: { count: 3, explicitCount: 1, hidden: [] },
         onManageVisualLayer: vi.fn(),
       })
     );
-    expect(html).toContain("最高的空白投放层始终保留，删不掉");
-    const topDelete = html.slice(
-      html.indexOf('aria-label="删除视觉层 3"') - 400
+    // 最上方、V3/V2 之间、V2 与主轨之间各一条插入缝。
+    expect(withManager.match(/storyboard-visual-layer-gap-/g)).toHaveLength(3);
+    expect(withManager).toContain('aria-label="在此插入画面轨"');
+    expect(renderRow(boardTimeline({}))).not.toContain(
+      "storyboard-visual-layer-gap-"
     );
-    expect(topDelete.slice(0, 400)).toContain("disabled");
+  });
+
+  it("keeps V1 and V2+ tracks the same compact height without vertical dead space", () => {
+    const html = renderRow(
+      boardTimeline({
+        visualLayerState: { count: 2, explicitCount: 1, hidden: [] },
+      })
+    );
+    const v1Track = html.match(/<div[^>]*data-testid="storyboard-edit-track"[^>]*>/)?.[0];
+    const v2Track = html.match(/<div[^>]*data-testid="storyboard-visual-layer-track-2"[^>]*>/)?.[0];
+    expect(v1Track).toContain("h-11");
+    expect(v2Track).toContain("h-11");
+    expect(v2Track).not.toContain("overflow-hidden");
+  });
+
+  it("renders a new-layer drop zone only while dragging visual media", () => {
+    const idleHtml = renderRow(
+      boardTimeline({
+        visualLayerState: { count: 2, explicitCount: 1, hidden: [] },
+      })
+    );
+    expect(idleHtml).not.toContain('data-testid="storyboard-new-visual-layer-drop"');
+
+    const draggingHtml = renderToStaticMarkup(
+      <StoryboardEditRow
+        timeline={boardTimeline({
+          visualLayerState: { count: 2, explicitCount: 1, hidden: [] },
+          onMoveVisualClip: vi.fn(),
+        })}
+        shots={shots}
+        selectedShotNo={null}
+        onSelectShot={vi.fn()}
+        columnSpan={2}
+        visualDragActive
+      />
+    );
+    expect(draggingHtml).toContain('data-testid="storyboard-new-visual-layer-drop"');
+    expect(draggingHtml).toContain('data-storyboard-visual-layer="2"');
+    expect(draggingHtml).toContain("拖到这里新建画面轨");
+  });
+
+  it("collapses the left track header column to a compact icon rail and expands as an overlay", () => {
+    expect(STORYBOARD_TRACK_HEADER_WIDTH).toBe(48);
+
+    const collapsedHtml = renderRow(
+      boardTimeline({
+        visualLayerState: { count: 2, explicitCount: 1, hidden: [] },
+        onManageVisualLayer: vi.fn(),
+      })
+    );
+    expect(collapsedHtml).toContain('data-storyboard-header-rail="true"');
+    expect(collapsedHtml).toContain('data-header-expanded="false"');
+    expect(collapsedHtml).toContain('data-testid="storyboard-visual-header-1"');
+    expect(collapsedHtml).toContain('data-testid="storyboard-visual-header-2"');
+    expect(collapsedHtml).toContain(">V1<");
+    expect(collapsedHtml).toContain(">V2<");
+
+    const expandedHtml = renderToStaticMarkup(
+      <TrackHeaderRailProvider defaultExpanded>
+        <StoryboardVisualLayerHeader
+          visualLayer={0}
+          hidden={false}
+          onToggleHidden={vi.fn()}
+          onAddAbove={vi.fn()}
+          onAddBelow={vi.fn()}
+          onMoveUp={vi.fn()}
+          onMoveDown={vi.fn()}
+          canMoveUp
+          canMoveDown={false}
+          canDelete={false}
+          onDelete={vi.fn()}
+          onDropLayer={vi.fn()}
+        />
+      </TrackHeaderRailProvider>
+    );
+    expect(expandedHtml).toContain('data-header-expanded="true"');
+    expect(expandedHtml).toContain("w-[176px]");
   });
 
   it("renders a legacy overlay only once even when several visual layers exist", () => {

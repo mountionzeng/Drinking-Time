@@ -232,4 +232,57 @@ describe("AudioTrackRow", () => {
       header.indexOf('data-testid="audio-library-generate-music"')
     ).toBeLessThan(header.indexOf('role="cell"'));
   });
+
+  it("renders multiple layered music tracks with add-track, mute, remove, and per-track asset insert controls", () => {
+    const secondMusicTrack: AudioTrack = {
+      id: "music-2",
+      label: "音乐 2",
+      kind: "music",
+      muted: false,
+      defaultGain: 0.7,
+      clips: [],
+    };
+    const html = renderToStaticMarkup(
+      <AudioTrackSection
+        storyId={12}
+        audioState={{ tracks: [track, secondMusicTrack] }}
+        viewport={viewport}
+        playheadMs={0}
+        selectedClipId={null}
+        pending={false}
+        error={null}
+        onSelectClip={vi.fn()}
+        onMove={vi.fn()}
+        onTrim={vi.fn()}
+        onDelete={vi.fn()}
+        onRequestAdd={vi.fn()}
+        onAddMusicTrack={vi.fn()}
+        onRemoveMusicTrack={vi.fn()}
+        onSetTrackMuted={vi.fn()}
+        audioAssets={[
+          {
+            id: 41,
+            displayName: "铺底配乐.mp3",
+            mediaKind: "music",
+            durationFrames: 900,
+            createdAt: "2026-12-11T00:00:00.000Z",
+            referenced: false,
+            audioUrl: "/api/story-audio-asset/12/41",
+          },
+        ]}
+        onInsertAsset={vi.fn()}
+      />
+    );
+    expect(html).toContain('data-testid="audio-add-music-track"');
+    expect(html).toContain('data-testid="storyboard-audio-track-music"');
+    expect(html).toContain('data-testid="storyboard-audio-track-music-2"');
+    expect(html).toContain("音乐 1");
+    expect(html).toContain("音乐 2");
+    expect(html).toContain('data-testid="audio-track-mute-music"');
+    expect(html).toContain('data-testid="audio-track-mute-music-2"');
+    expect(html).not.toContain('data-testid="audio-remove-track-music"');
+    expect(html).toContain('data-testid="audio-remove-track-music-2"');
+    expect(html).toContain('data-testid="audio-asset-insert-41-music"');
+    expect(html).toContain('data-testid="audio-asset-insert-41-music-2"');
+  });
 });

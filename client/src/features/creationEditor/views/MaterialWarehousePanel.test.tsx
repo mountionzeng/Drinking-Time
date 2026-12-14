@@ -111,6 +111,26 @@ it('keeps dated failures in history while showing saved images, current failures
   expect(html).not.toContain('其他作品');
 });
 
+it('collapses all failed render jobs in video editing warehouse so succeeded media stay first', () => {
+  const midnight = new Date().setHours(0, 0, 0, 0);
+  const jobs: WarehouseRenderJob[] = [
+    { id: 'f1', kind: 'image', storyId: 7, startedAt: midnight + 1000, state: 'failed', error: '今日失败1' },
+    { id: 'f2', kind: 'video', storyId: 7, startedAt: midnight + 2000, state: 'failed', error: '今日失败2' },
+    { id: 'r1', kind: 'image', storyId: 7, startedAt: midnight + 3000, state: 'rendering' },
+  ];
+  const html = renderToStaticMarkup(<MaterialWarehousePanel variant="drawer" videoActions={true} renderJobs={jobs} />);
+  const history = html.match(/<details\b[^>]*>[\s\S]*?<\/details>/)?.[0];
+  expect(history).toBeDefined();
+  expect(history).not.toMatch(/<details[^>]*\bopen\b/);
+  expect(history).toContain('以往的生成失败记录（2）');
+  expect(history).toContain('今日失败1');
+  expect(history).toContain('今日失败2');
+  const current = html.replace(history!, '');
+  expect(current).not.toContain('今日失败1');
+  expect(current).not.toContain('今日失败2');
+  expect(current).toContain('data-render-state="rendering"');
+});
+
 it('puts newest images at the left, with missing dates last and stable ties', () => {
   mock.images = [
     {id:19,storyId:7,imageUrl:'/old.png',createdAt:'2026-11-10T00:00:00Z'},

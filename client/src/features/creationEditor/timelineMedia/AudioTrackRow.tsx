@@ -1,4 +1,5 @@
 import { TimelinePositionContext, TimelinePositionView, timelinePlaybackFrame } from "../useTimelinePlaybackClock";
+import { useTrackHeaderRail } from "../views/StoryboardHeaderRailContext";
 import { TimelineClipMenu } from "../views/TimelineClipMenu";
 import { formatStoryboardTimestamp } from "@/features/storyAgent/storyboardTiming";
 import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
@@ -8,10 +9,11 @@ import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage"
  * This component never constructs the next Timeline document or owns assets.
  */
 import { startTransition, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { FolderOpen, Layers, Music2 } from "lucide-react";
+import { FolderOpen, Layers, Music2, Plus, Trash2, Volume2, VolumeX } from "lucide-react";
 import { VideoMediaVersionSelect, type VideoMediaVersionBinding } from "./VideoMediaVersionSelect";
 import {
   audioClipEndFrame,
+  audioTrackId,
   type AudioClip,
   type AudioTrack,
   type TimelineAudioState,
@@ -97,11 +99,31 @@ export type AudioTrackBinding = AudioTrackRowCallbacks & {
   }) => Promise<void> | void;
   onDiscardNarrationCandidate?: (candidateAssetId: number) => Promise<boolean>;
   audioAssets?: TimelineAudioAssetLibraryItem[];
+  onRequestDeleteTrack?: (input: {
+    trackNumber: number;
+    kind: AudioTrack["kind"];
+    label: string;
+    clipIds: string[];
+    onDismissEmpty?: () => void;
+  }) => void;
   onInsertAsset?: (
-    asset: TimelineAudioAssetLibraryItem
+    asset: TimelineAudioAssetLibraryItem,
+    targetTrackId?: string
   ) => Promise<void> | void;
   onDiscardAsset?: (assetId: number) => Promise<boolean>;
   onRequestGenerateMusic?: () => void;
+  onAddMusicTrack?: () => Promise<void> | void;
+  onRemoveMusicTrack?: (trackId: string) => Promise<void> | void;
+  onSetTrackMuted?: (input: {
+    kind: AudioTrack["kind"];
+    trackId?: string;
+    muted: boolean;
+  }) => Promise<void> | void;
+  onSetTrackGain?: (input: {
+    kind: AudioTrack["kind"];
+    trackId?: string;
+    gain: number;
+  }) => Promise<void> | void;
 };
 
 export function audioAssetUrl(storyId: number, assetId: number): string {
@@ -402,6 +424,8 @@ export function AudioTrackRow({
   const rovingId = track.clips.some(clip => clip.id === selectedClipId)
     ? selectedClipId
     : (track.clips[0]?.id ?? null);
+  const trackId = audioTrackId(track);
+  const trackDisplayLabel = track.label ? _ui(track.label) : _ui(profile.label);
 
   return (
     <div
@@ -409,9 +433,10 @@ export function AudioTrackRow({
       style={{
         borderColor: "color-mix(in srgb, var(--panel-border) 62%, transparent)",
       }}
-      aria-label={_ui("{0}轨", [_ui(profile.label)])}
+      aria-label={_ui("{0}轨", [trackDisplayLabel])}
       data-storyboard-audio-layer={track.kind}
-      data-testid={`storyboard-audio-track-${track.kind}`}
+      data-storyboard-audio-track-id={trackId}
+      data-testid={`storyboard-audio-track-${trackId}`}
       onPointerMove={updateDrag}
       onPointerUp={finishDrag}
       onPointerCancel={cancelDrag}
@@ -436,7 +461,7 @@ export function AudioTrackRow({
             aria-keyshortcuts="Shift+F10 ContextMenu Delete Backspace"
             data-testid={`storyboard-audio-clip-${clip.id}`}
             data-selected={selected ? "true" : "false"}
-            className={`absolute bottom-1 top-1 overflow-hidden rounded-[2px] border ${profile.tone} ${clip.muted || track.muted ? "opacity-45" : ""} ${activeDrag?.passedThreshold ? "opacity-70" : ""}`}
+            className={`absolute bottom-0 top-0 overflow-hidden rounded-[2px] border ${profile.tone} ${clip.muted || track.muted ? "opacity-45" : ""} ${activeDrag?.passedThreshold ? "opacity-70" : ""}`}
             style={{ left: placement.leftPx, width: placement.widthPx }}
             onPointerDown={event => beginDrag(event, clip, "move")}
             onClick={() => onSelectClip(clip.id)}
@@ -510,7 +535,7 @@ export function AudioTrackRow({
         <span
           className="pointer-events-none absolute bottom-0 top-0 z-30 w-px -translate-x-1/2 bg-rose-500"
           style={{ left: playheadPx }}
-          data-testid={`storyboard-audio-playhead-${track.kind}`}
+          data-testid={`storyboard-audio-playhead-${trackId}`}
         />
       ) : null;
       }}</TimelinePositionView>
@@ -525,38 +550,149 @@ export function AudioTrackRow({
 function AudioTrackHeader({
   sourceLabel,
   kind,
+  trackId,
   trackNumber,
+  muted,
+  onToggleMute,
+  onRemove,
+  pending,
   action,
   tools,
   versions,
+  onDeleteTrack,
+  canDeleteTrack = false,
+  isEmpty = false,
 }: {
   versions?: VideoMediaVersionBinding;
   sourceLabel?: string;
   kind: AudioTrack["kind"] | null;
+  trackId?: string;
   trackNumber?: number;
+  muted?: boolean;
+  onToggleMute?: () => void;
+  onRemove?: () => void;
+  pending?: boolean;
   action?: React.ReactNode;
   tools?: React.ReactNode;
+  onDeleteTrack?: () => void;
+  canDeleteTrack?: boolean;
+  isEmpty?: boolean;
 }) {
   const _ui = useDesktopUiText();
+  const rail = useTrackHeaderRail();
+  const expanded = rail.expanded;
   const label = sourceLabel ?? (kind ? timelineMediaKindProfile(kind).label : "声音");
+  const headerTestId = trackId
+    ? `storyboard-audio-header-${trackId}`
+    : kind
+      ? `storyboard-audio-header-${kind}`
+      : undefined;
   return (
     <div
       role="rowheader"
-      className="sticky left-0 z-20 flex h-12 min-w-0 flex-col justify-center gap-0.5 border-b border-r px-2 py-1 text-[10px] font-medium text-muted-foreground"
+      data-storyboard-header-rail="true"
+      data-header-expanded={expanded ? "true" : "false"}
+      className={`sticky left-0 h-12 min-w-0 border-b border-r text-[10px] font-medium text-muted-foreground ${
+        expanded ? "z-50" : "z-20"
+      }`}
       style={{
         borderColor: "color-mix(in srgb, var(--panel-border) 62%, transparent)",
         background: "var(--background)",
       }}
-      data-testid={kind ? `storyboard-audio-header-${kind}` : undefined}
+      data-testid={headerTestId}
+      onPointerEnter={rail.onPointerEnter}
+      onPointerLeave={rail.onPointerLeave}
+      onFocusCapture={rail.onFocusCapture}
+      onBlurCapture={rail.onBlurCapture}
     >
-      <div className="flex min-w-0 items-center justify-between gap-0.5">
-        <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-          {trackNumber != null && <span className="rounded-sm bg-emerald-600/15 px-1 font-mono font-semibold text-emerald-700 dark:text-emerald-300">A{trackNumber}</span>}
-          {_ui(label)}
-        </span>
-        {kind ? <VideoMediaVersionSelect kind={kind} binding={versions} /> : null}
+      <div
+        className={`absolute inset-y-0 left-0 flex flex-col justify-center gap-0.5 border-r transition-[width,box-shadow] duration-150 ${
+          expanded
+            ? "w-[176px] px-1.5 py-1 shadow-md"
+            : "w-12 items-center overflow-hidden px-1 py-1"
+        }`}
+        style={{
+          borderColor: expanded
+            ? "color-mix(in srgb, var(--panel-border) 72%, transparent)"
+            : "transparent",
+          background: "var(--background)",
+        }}
+      >
+        <div
+          className={`flex min-w-0 items-center gap-0.5 ${
+            expanded ? "w-full justify-between" : "justify-center"
+          }`}
+        >
+          <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+            {trackNumber != null ? (
+              <span className="rounded-sm bg-emerald-600/15 px-1 font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                A{trackNumber}
+              </span>
+            ) : !expanded ? (
+              <span className="rounded-sm bg-emerald-600/15 px-1 font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                A
+              </span>
+            ) : null}
+            <span className={expanded ? "" : "sr-only"}>{_ui(label)}</span>
+          </span>
+          {kind ? (
+            <span className={expanded ? "flex shrink-0 items-center gap-0.5" : "sr-only"}>
+              {onToggleMute ? (
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={onToggleMute}
+                  aria-pressed={muted}
+                  aria-label={muted ? _ui("取消静音 {0}", [_ui(label)]) : _ui("静音 {0}", [_ui(label)])}
+                  title={muted ? _ui("取消静音") : _ui("静音此轨")}
+                  data-testid={trackId ? `audio-track-mute-${trackId}` : undefined}
+                  className={`flex size-4 shrink-0 items-center justify-center rounded-sm transition hover:bg-muted disabled:opacity-40 ${muted ? "text-destructive" : ""}`}
+                >
+                  {muted ? <VolumeX className="size-2.5" /> : <Volume2 className="size-2.5" />}
+                </button>
+              ) : null}
+              {onRemove ? (
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={onRemove}
+                  aria-label={_ui("删除 {0}", [_ui(label)])}
+                  title={_ui("删除新增音乐轨")}
+                  data-testid={trackId ? `audio-remove-track-${trackId}` : undefined}
+                  className="flex size-4 shrink-0 items-center justify-center rounded-sm text-destructive/80 transition hover:bg-muted hover:text-destructive disabled:opacity-40"
+                >
+                  <Trash2 className="size-2.5" />
+                </button>
+              ) : null}
+              {!trackId || trackId === kind ? (
+                <VideoMediaVersionSelect kind={kind} binding={versions} />
+              ) : null}
+              {onDeleteTrack && canDeleteTrack && !onRemove ? (
+                <button
+                  type="button"
+                  data-testid={`storyboard-audio-header-delete-${kind}`}
+                  className="flex size-5 shrink-0 items-center justify-center rounded-sm text-destructive transition hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={onDeleteTrack}
+                  aria-label={isEmpty ? _ui("删除音轨 {0}", [label]) : _ui("清空音轨 {0}", [label])}
+                  title={isEmpty ? _ui("删除这条空音轨") : _ui("清空这一条音轨的全部片段")}
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              ) : null}
+            </span>
+          ) : null}
+        </div>
+        {tools || action ? (
+          <div
+            className={`items-center justify-between gap-1 ${
+              expanded ? "flex w-full" : "sr-only"
+            }`}
+          >
+            {tools}
+            {action}
+          </div>
+        ) : null}
       </div>
-      {tools || action ? <div className="flex items-center justify-between gap-1">{tools}{action}</div> : null}
     </div>
   );
 }
@@ -580,9 +716,13 @@ export function AudioTrackSection({
   onRequestAdd,
   addControl,
   audioAssets = [],
+  onRequestDeleteTrack,
   onInsertAsset,
   onDiscardAsset,
   onRequestGenerateMusic,
+  onAddMusicTrack,
+  onRemoveMusicTrack,
+  onSetTrackMuted,
   columnSpan = 1,
 }: {
   versions?: VideoMediaVersionBinding;
@@ -596,22 +736,62 @@ export function AudioTrackSection({
   onRequestAdd: () => void;
   addControl?: React.ReactNode;
   audioAssets?: TimelineAudioAssetLibraryItem[];
+  onRequestDeleteTrack?: (input: {
+    trackNumber: number;
+    kind: AudioTrack["kind"];
+    label: string;
+    clipIds: string[];
+    onDismissEmpty?: () => void;
+  }) => void;
   onInsertAsset?: (
-    asset: TimelineAudioAssetLibraryItem
+    asset: TimelineAudioAssetLibraryItem,
+    targetTrackId?: string
   ) => Promise<void> | void;
   onDiscardAsset?: (assetId: number) => Promise<boolean>;
   onRequestGenerateMusic?: () => void;
+  onAddMusicTrack?: () => Promise<void> | void;
+  onRemoveMusicTrack?: (trackId: string) => Promise<void> | void;
+  onSetTrackMuted?: (input: {
+    kind: AudioTrack["kind"];
+    trackId?: string;
+    muted: boolean;
+  }) => Promise<void> | void;
   columnSpan?: number;
 } & AudioTrackRowCallbacks) {
   const _ui = useDesktopUiText();
   const [showEmpty, setShowEmpty] = useState(false);
   const [showLibrary, setShowLibrary] = useState(false);
-  const contentTracks = AUDIO_KIND_ORDER.map(kind =>
-    audioState.tracks.find(track => track.kind === kind)
-  ).filter((track): track is AudioTrack => Boolean(track && (track.clips.length || versions?.history?.entries.some(entry => entry.kind === track.kind))));
+  const [dismissedKinds, setDismissedKinds] = useState<ReadonlySet<AudioTrack["kind"]>>(() => new Set());
+  const orderedTracks = AUDIO_KIND_ORDER.flatMap(kind =>
+    audioState.tracks.filter(track => track.kind === kind)
+  );
+  const musicTracks = orderedTracks.filter(track => track.kind === "music");
+  const contentTracks = orderedTracks.filter(track => {
+    const id = audioTrackId(track);
+    const isExtraMusic = track.kind === "music" && id !== "music";
+    return Boolean(
+      isExtraMusic ||
+        track.clips.length ||
+        (!dismissedKinds.has(track.kind) &&
+          versions?.history?.entries.some(entry => entry.kind === track.kind))
+    );
+  });
 
   const controls = (
     <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
+      {onAddMusicTrack ? (
+        <button
+          type="button"
+          disabled={pending}
+          onClick={() => void onAddMusicTrack()}
+          data-testid="audio-add-music-track"
+          title={_ui("新增音乐轨（免费叠加一层音乐剪辑栏）")}
+          aria-label={_ui("新增音乐轨")}
+          className="flex size-5 shrink-0 items-center justify-center rounded-sm border border-border/70 text-foreground transition hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+        >
+          <Plus className="size-3 shrink-0" />
+        </button>
+      ) : null}
       {onRequestGenerateMusic ? (
         <button
           type="button"
@@ -680,11 +860,7 @@ export function AudioTrackSection({
     );
   }
 
-  const visibleTracksUnsorted = showEmpty
-    ? AUDIO_KIND_ORDER.map(kind =>
-        audioState.tracks.find(track => track.kind === kind)
-      ).filter((track): track is AudioTrack => Boolean(track))
-    : contentTracks;
+  const visibleTracksUnsorted = showEmpty ? orderedTracks : contentTracks;
   const visibleTracks = [...visibleTracksUnsorted].sort((a, b) => (a.sourceTrack?.index ?? 100) - (b.sourceTrack?.index ?? 100));
   return (
     <>
@@ -717,15 +893,34 @@ export function AudioTrackSection({
                   className="h-7 w-full"
                   aria-label={_ui("试听声音素材 {0}", [asset.id])}
                 />
-                <div className="flex items-center gap-1 text-[8px]">
-                  <button
-                    type="button"
-                    disabled={pending || !onInsertAsset}
-                    onClick={() => void onInsertAsset?.(asset)}
-                    className="rounded-sm border border-border px-1.5 py-0.5 disabled:opacity-40"
-                  >
-                    {asset.referenced ? _ui("再次放入播放头") : _ui("放入播放头")}
-                  </button>
+                <div className="flex flex-wrap items-center gap-1 text-[8px]">
+                  {asset.mediaKind === "music" && musicTracks.length > 1 ? (
+                    musicTracks.map((mt, mtIdx) => {
+                      const mtId = audioTrackId(mt);
+                      const mtLabel = mt.label ?? `音乐 ${mtIdx + 1}`;
+                      return (
+                        <button
+                          key={mtId}
+                          type="button"
+                          disabled={pending || !onInsertAsset}
+                          onClick={() => void onInsertAsset?.(asset, mtId)}
+                          data-testid={`audio-asset-insert-${asset.id}-${mtId}`}
+                          className="rounded-sm border border-border px-1.5 py-0.5 disabled:opacity-40"
+                        >
+                          {_ui("放入{0}", [_ui(mtLabel)])}
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={pending || !onInsertAsset}
+                      onClick={() => void onInsertAsset?.(asset)}
+                      className="rounded-sm border border-border px-1.5 py-0.5 disabled:opacity-40"
+                    >
+                      {asset.referenced ? _ui("再次放入播放头") : _ui("放入播放头")}
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={pending || asset.referenced || !onDiscardAsset}
@@ -758,39 +953,103 @@ export function AudioTrackSection({
             {_ui("把完整素材放到播放头后，可在时间线上裁剪和调整")}</div>
         </>
       ) : null}
-      {visibleTracks.map((track, index) => (
-        <div key={track.kind} className="contents">
-          <AudioTrackHeader
-            kind={track.kind}
-            trackNumber={track.sourceTrack?.index ?? index + 1}
-            sourceLabel={track.sourceTrack?.label}
-            versions={versions}
-            tools={index === 0 ? addControl : undefined}
-            action={index === 0 ? controls : undefined}
-          />
-          <div
-            role="cell"
-            style={{ gridColumn: `span ${Math.max(1, columnSpan)}` }}
-          >
-            <AudioTrackRow
-              storyId={storyId}
-              track={track}
-              audioAssets={audioAssets}
-              viewport={viewport}
-              playheadMs={playheadMs}
-              selectedClipId={selectedClipId}
+      {visibleTracks.map((track, index) => {
+        const trackId = audioTrackId(track);
+        const isExtraMusic = track.kind === "music" && trackId !== "music";
+        const musicIndex =
+          track.kind === "music" ? musicTracks.indexOf(track) : -1;
+        const headerLabel =
+          track.sourceTrack?.label ??
+          track.label ??
+          (track.kind === "music" && musicTracks.length > 1 && musicIndex >= 0
+            ? `音乐 ${musicIndex + 1}`
+            : undefined);
+        return (
+          <div key={trackId} className="contents">
+            <AudioTrackHeader
+              kind={track.kind}
+              trackId={trackId}
+              trackNumber={track.sourceTrack?.index ?? index + 1}
+              sourceLabel={headerLabel}
+              muted={track.muted}
               pending={pending}
-              error={error}
-              onSelectClip={onSelectClip}
-              onMove={onMove}
-              onTrim={onTrim}
-              onSplit={onSplit}
-              onPause={onPause}
-              onDelete={onDelete}
+              canDeleteTrack={!pending}
+              isEmpty={track.clips.length === 0}
+              onDeleteTrack={() => {
+                if (pending) return;
+                const trackNumber = track.sourceTrack?.index ?? index + 1;
+                const trackLabel =
+                  headerLabel ?? timelineMediaKindProfile(track.kind).label;
+                const clipIds = track.clips.map(clip => clip.id);
+                const dismissEmpty = () =>
+                  setDismissedKinds(prev => {
+                    const next = new Set(prev);
+                    next.add(track.kind);
+                    return next;
+                  });
+                if (onRequestDeleteTrack) {
+                  onRequestDeleteTrack({
+                    trackNumber,
+                    kind: track.kind,
+                    label: trackLabel,
+                    clipIds,
+                    onDismissEmpty: dismissEmpty,
+                  });
+                  return;
+                }
+                if (clipIds.length === 0) {
+                  dismissEmpty();
+                  return;
+                }
+                void (async () => {
+                  for (const clipId of clipIds) {
+                    await onDelete(clipId);
+                  }
+                })();
+              }}
+              onToggleMute={
+                track.kind === "music" && onSetTrackMuted
+                  ? () =>
+                      void onSetTrackMuted({
+                        kind: track.kind,
+                        trackId,
+                        muted: !track.muted,
+                      })
+                  : undefined
+              }
+              onRemove={
+                isExtraMusic && onRemoveMusicTrack
+                  ? () => void onRemoveMusicTrack(trackId)
+                  : undefined
+              }
+              versions={versions}
+              tools={index === 0 ? addControl : undefined}
+              action={index === 0 ? controls : undefined}
             />
+            <div
+              role="cell"
+              style={{ gridColumn: `span ${Math.max(1, columnSpan)}` }}
+            >
+              <AudioTrackRow
+                storyId={storyId}
+                track={track}
+                audioAssets={audioAssets}
+                viewport={viewport}
+                playheadMs={playheadMs}
+                selectedClipId={selectedClipId}
+                pending={pending}
+                error={error}
+                onSelectClip={onSelectClip}
+                onMove={onMove}
+                onTrim={onTrim}
+                onSplit={onSplit}
+                onPause={onPause}
+                onDelete={onDelete}
+              />
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </>
   );
 }

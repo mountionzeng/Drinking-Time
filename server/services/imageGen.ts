@@ -175,6 +175,8 @@ export interface ImageGenOptions {
   gptTimeoutMs?: number;
   /** Explicitly quoted GPT 2 generation; omitted callers retain their configured model. */
   gptImageModel?: "gpt-image-2" | "gpt-image-2.5-sunburst";
+  /** Optional explicit GPT Image quality override ("medium" for fast ~25-40s edits, "high" for max detail). */
+  gptImageQuality?: "low" | "medium" | "high";
   /** Caller owns durable polling after the receipt has been saved. */
   gptSubmitOnly?: boolean;
   /** Poll interval for 302 GPT-image asynchronous jobs. */
@@ -1115,7 +1117,7 @@ async function generate302GptImage(
           prompt,
           size: gptImageSizeFor(options.aspectRatio),
           n: 1,
-          quality: options.gptImageModel === "gpt-image-2.5-sunburst" ? "high" : gptQualityFor(options.fidelity),
+          quality: options.gptImageQuality ?? (options.gptImageModel === "gpt-image-2.5-sunburst" ? "high" : gptQualityFor(options.fidelity)),
           output_format: "png",
           moderation: "auto",
         }),
@@ -1409,15 +1411,44 @@ async function generate302GptImageEdit(
     form.append("n", "1");
     form.append(
       "quality",
-      patch ? LOCAL_IMAGE_PATCH_PROFILE.quality : options.gptImageModel === "gpt-image-2.5-sunburst" ? "high" : mask || options.referenceRevision
-        ? STORYBOARD_MASKED_EDIT_PROFILE.quality
-        : gptQualityFor(options.fidelity)
+      patch
+        ? LOCAL_IMAGE_PATCH_PROFILE.quality
+        : options.gptImageQuality ??
+            (options.gptImageModel === "gpt-image-2.5-sunburst"
+              ? "high"
+              : mask || options.referenceRevision
+                ? STORYBOARD_MASKED_EDIT_PROFILE.quality
+                : gptQualityFor(options.fidelity))
     );
     form.append("output_format", "png");
     if (patch) form.append("input_fidelity", LOCAL_IMAGE_PATCH_PROFILE.inputFidelity);
+    const compressForUpload = async (item: { bytes: Uint8Array; mimeType: string; filename: string }) => {
+      if (patch || mask || item.bytes.byteLength <= 250_000) return item;
+      try {
+        const compressed = await sharp(Buffer.from(item.bytes), { limitInputPixels: 64_000_000 })
+          .rotate()
+          .resize(1024, 1024, { fit: "inside", withoutEnlargement: true })
+          .flatten({ background: "#ffffff" })
+          .jpeg({ quality: 88 })
+          .toBuffer();
+        if (compressed.byteLength > 0 && compressed.byteLength < item.bytes.byteLength) {
+          return {
+            bytes: new Uint8Array(compressed),
+            mimeType: "image/jpeg",
+            filename: item.filename.replace(/\.[^.]+$/, "") + ".jpg",
+          };
+        }
+      } catch {
+        /* Fallback to original bytes if sharp cannot decode. */
+      }
+      return item;
+    };
     if (contextSources.length > 0) {
       // 多图编辑：底图必须排在第一位，提示词里的「图1」指的就是它。
-      for (const input of [editSource, ...contextSources]) {
+      const preparedInputs = await Promise.all(
+        [editSource, ...contextSources].map(compressForUpload)
+      );
+      for (const input of preparedInputs) {
         form.append(
           "image[]",
           new Blob([input.bytes as any], { type: input.mimeType }),
@@ -1428,10 +1459,11 @@ async function generate302GptImageEdit(
         `[imageGen] gpt-image edit with ${contextSources.length + 1} reference images`
       );
     } else {
+      const preparedSingle = await compressForUpload(editSource);
       form.append(
         "image",
-        new Blob([editSource.bytes as any], { type: editSource.mimeType }),
-        editSource.filename
+        new Blob([preparedSingle.bytes as any], { type: preparedSingle.mimeType }),
+        preparedSingle.filename
       );
     }
     if (mask) {

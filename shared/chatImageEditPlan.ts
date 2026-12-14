@@ -23,6 +23,8 @@ export const chatImageEditPlanSchema = z.object({
   regionScanSourceId: z.number().int().positive().optional(),
   keyframeBoardId: z.string().startsWith('saved-photos:').max(500).optional(),
   mode: z.enum(['separate', 'compose']),
+  attachAsMiddleReference: z.boolean().optional(),
+  targetShotLabel: z.string().max(120).optional(),
   images: z.array(z.object({
     imageId: z.number().int().positive(),
     imageUrl: z.string().min(1),
@@ -104,6 +106,49 @@ export function createChatImageEditPlan(
       };
     }
   }
+  const hasConflictCue = /分别|各自|两张都改|都要改|对比|比较|[?？]|不要把|不要改|先不生成/u.test(instruction);
+  const hasBaseCue = /以这(?:张|幅)图|基于这(?:张|幅)图|用这(?:张|幅)图|喜欢这(?:张|幅)图|保留这(?:张|幅)图|按这(?:张|幅)图|图1.{0,12}(?:底图|基础|改)/u.test(instruction);
+  const hasPerspectiveCue = /(?:视角|角度|构图|机位|景别|姿势|动作|表情|光线|色调|人物|画面).{0,12}(?:改成|换成|参考|照着|参照|变成)|(?:改成|换成|参考|参照).{0,24}(?:视角|角度|构图|机位|姿势|动作|光线|色调)/u.test(instruction);
+  if (refs.length === 2 && !hasConflictCue && hasBaseCue && hasPerspectiveCue) {
+    const markers = [...instruction.matchAll(/图(\d+)（图片 #(\d+)）/gu)];
+    let baseClause = '';
+    let refClause = '';
+    if (markers.length >= 2) {
+      const m1End = markers[0].index! + markers[0][0].length;
+      const m2Start = markers[1].index!;
+      const m2End = m2Start + markers[1][0].length;
+      baseClause = instruction
+        .slice(m1End, m2Start)
+        .trim()
+        .replace(/[，,、\s]*(?:视角|角度|构图|机位)?\s*(?:改成|换成|改为|参考|参照)\s*$/u, '')
+        .trim();
+      refClause = instruction.slice(m2End).trim();
+    } else {
+      refClause = instruction.trim();
+    }
+    return {
+      status: 'draft',
+      mode: 'compose',
+      attachAsMiddleReference: true,
+      changes: instruction.trim(),
+      preserve: '保留底图的核心人物、服装、环境材质、光影基调与全片画风，仅按要求调整视角与构图。',
+      details: '',
+      images: [
+        {
+          ...refs[0],
+          copies: 1,
+          role: 'target',
+          purpose: baseClause || '作为底图，保留人物、服装与屋内氛围，调整视角与构图。',
+        },
+        {
+          ...refs[1],
+          copies: 1,
+          role: 'reference',
+          purpose: `仅作视角/构图参考：${refClause || '按说明提供目标视角与构图参考'}`,
+        },
+      ],
+    };
+  }
   return {
     status: 'draft', mode: 'separate', changes: instruction,
     preserve: isImageObjectRemoval(instruction) ? '未要求修改的主体与背景保持原样；保留对象的大小、颜色、形状、位置及原有明暗不变。' : '', details: '',
@@ -183,6 +228,8 @@ export function imageEditPlanReply(plan: ChatImageEditPlan, generationEstimate?:
     ...(plan.details.trim() ? [`其他要求：${plan.details.trim()}`] : []),
     generationEstimate === undefined
       ? '这次只确认要求，不批准付费生成或采用。先核对修改和保护范围，再按实际输出张数报价。'
-      : `确认以上要求和预计合计 ${formatComputeQuote(generationEstimate)}，生成 ${imageEditPlanQuote(plan).candidates} 张新候选；结果存入仓库，不替换当前剪辑。`,
+      : plan.attachAsMiddleReference
+        ? `确认以上要求和预计合计 ${formatComputeQuote(generationEstimate)}，生成 ${imageEditPlanQuote(plan).candidates} 张新候选；出图后自动加入${plan.targetShotLabel ? `${plan.targetShotLabel}「中间参考」` : '本镜「中间参考」'}，后续生成视频自动识别。`
+        : `确认以上要求和预计合计 ${formatComputeQuote(generationEstimate)}，生成 ${imageEditPlanQuote(plan).candidates} 张新候选；结果存入仓库，不替换当前剪辑。`,
   ].join('\n');
 }

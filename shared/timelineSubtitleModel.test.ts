@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  SCREEN_TEXT_TRACK_ID,
   SUBTITLE_TRACK_ID,
   buildSubtitleRenderPlan,
   deleteSubtitleCue,
@@ -17,6 +18,7 @@ import {
   subtitleStateEndFrame,
   trimSubtitleCueEnd,
   trimSubtitleCueStart,
+  visibleSubtitleTracks,
   type TimelineSubtitleState,
 } from "./timelineSubtitleModel";
 
@@ -532,5 +534,101 @@ describe("timelineSubtitleModel planner", () => {
       ],
     });
     expect(normalized.tracks[0].cues.map(cue => cue.id)).toEqual(["a", "b"]);
+  });
+
+  it("visibleSubtitleTracks keeps primary track even when empty and hides empty secondary screen-text tracks", () => {
+    const emptyPrimaryOnly = visibleSubtitleTracks(emptySubtitleState());
+    expect(emptyPrimaryOnly.map(t => t.id)).toEqual([SUBTITLE_TRACK_ID]);
+
+    const withEmptySecondary = visibleSubtitleTracks({
+      tracks: [
+        { id: SUBTITLE_TRACK_ID, cues: [] },
+        { id: SCREEN_TEXT_TRACK_ID, name: "Screen text", cues: [] },
+      ],
+    });
+    expect(withEmptySecondary.map(t => t.id)).toEqual([SUBTITLE_TRACK_ID]);
+
+    const withPopulatedSecondary = visibleSubtitleTracks({
+      tracks: [
+        { id: SUBTITLE_TRACK_ID, cues: [] },
+        {
+          id: SCREEN_TEXT_TRACK_ID,
+          name: "Screen text",
+          cues: [
+            {
+              id: "st-1",
+              startFrame: 0,
+              durationFrames: 60,
+              text: "1945年",
+              provenance: { kind: "shot-screen-text", stableShotId: "s1" },
+              sourceTextRevision: 1,
+              textEdited: false,
+              timingEdited: false,
+              textRevision: 1,
+            },
+          ],
+        },
+      ],
+    });
+    expect(withPopulatedSecondary.map(t => t.id)).toEqual([
+      SUBTITLE_TRACK_ID,
+      SCREEN_TEXT_TRACK_ID,
+    ]);
+  });
+
+  it("deleteSubtitleCue prunes an emptied secondary track while preserving primary track", () => {
+    const state: TimelineSubtitleState = {
+      tracks: [
+        {
+          id: SUBTITLE_TRACK_ID,
+          cues: [
+            {
+              id: "c1",
+              startFrame: 0,
+              durationFrames: 30,
+              text: "旁白",
+              provenance: { kind: "manual" },
+              sourceTextRevision: 1,
+              textEdited: false,
+              timingEdited: false,
+              textRevision: 1,
+            },
+          ],
+        },
+        {
+          id: SCREEN_TEXT_TRACK_ID,
+          name: "Screen text",
+          cues: [
+            {
+              id: "st-1",
+              startFrame: 0,
+              durationFrames: 60,
+              text: "满城",
+              provenance: { kind: "shot-screen-text", stableShotId: "s1" },
+              sourceTextRevision: 1,
+              textEdited: false,
+              timingEdited: false,
+              textRevision: 1,
+            },
+          ],
+        },
+      ],
+    };
+
+    const afterSecondary = deleteSubtitleCue(state, { cueId: "st-1" });
+    expect(afterSecondary.status).toBe("ok");
+    if (afterSecondary.status !== "ok") return;
+    expect(afterSecondary.state.tracks.map(t => t.id)).toEqual([
+      SUBTITLE_TRACK_ID,
+    ]);
+
+    const afterPrimary = deleteSubtitleCue(afterSecondary.state, {
+      cueId: "c1",
+    });
+    expect(afterPrimary.status).toBe("ok");
+    if (afterPrimary.status !== "ok") return;
+    expect(afterPrimary.state.tracks).toEqual([
+      { id: SUBTITLE_TRACK_ID, cues: [] },
+    ]);
   });
 });

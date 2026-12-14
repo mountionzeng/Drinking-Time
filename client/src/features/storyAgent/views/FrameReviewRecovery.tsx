@@ -17,7 +17,8 @@ export function FrameReviewRecovery({ storyId, busy }: { storyId: number | null;
     if (current.activeStoryId !== storyId || current.accountId !== scope.accountId || current.storyScopeEpoch !== scope.storyScopeEpoch || current.isReplying) return;
     current.setMessages(messages => {
       const unique = withoutDuplicateFrameReviewRecovery(messages);
-      const missing = missingFrameReviewMessages(unique, history.data, storyId, language);
+      const recent = history.data.filter(r => Date.now() - r.updatedAt < 60 * 60 * 1000);
+      const missing = missingFrameReviewMessages(unique, recent, storyId, language);
       return missing.length ? [...unique, ...missing] : unique;
     });
   }, [busy, storyId, history.data, language, scope.accountId, scope.storyScopeEpoch]);

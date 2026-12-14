@@ -26,9 +26,9 @@ export type TimelineVisualLayerAction =
   | { kind: "remove"; layer: number }
   | { kind: "toggle-hidden"; layer: number };
 
-/** 渲染用的图层视图：`count` 已经含上那一层派生的空白投放层。 */
+/** 渲染用的图层视图：不含常驻空白层，新建层只在拖动时由界面临时给出。 */
 export type ResolvedTimelineVisualLayerState = {
-  /** 实际要画出来的层数（显式层 + 最高的空白投放层）。 */
+  /** 实际要画出来的层数：max(最少层数, 显式层数, 最高占用层 + 1)。 */
   count: number;
   /** 落库的显式层数。 */
   explicitCount: number;
@@ -72,10 +72,13 @@ export function normalizePersistedVisualLayerState(
 }
 
 /**
- * 渲染形态：显式层数之上再保证一层空白投放层。
+ * 渲染形态：只画有素材的层和用户显式建出来的层，至少两条。
  *
- * 这一层是**算出来**的，不回写数据库：素材拖上去时层数自然长高，拖回来时
- * 自然缩回；只有「插入图层」这种明确动作才会让 explicitCount 永久变化。
+ * 以前这里会在最高占用层之上再算出一层「空白投放层」，结果用户每加一条
+ * 轨道，顶上都会又冒出一条删不掉的空轨。现在新建层只在拖动素材时由界面
+ * 临时给出（落点层号 = `count`），松手后素材所在层自然把层数撑高。
+ * 拖回来时层数也自然缩回；只有「插入图层」这种明确动作才会让
+ * explicitCount 永久变化。
  */
 export function resolveTimelineVisualLayerState(
   state: StoryTimelineVisualLayerState | null | undefined,
@@ -86,7 +89,7 @@ export function resolveTimelineVisualLayerState(
   const count = Math.max(
     MINIMUM_VISUAL_LAYER_COUNT,
     persisted.count,
-    highestUsedVisualLayer(items, overlays) + 2
+    highestUsedVisualLayer(items, overlays) + 1
   );
   return {
     count,
@@ -200,7 +203,7 @@ export function moveTimelineVisualLayer(
     if (from > to && layer >= to && layer < from) return layer + 1;
     return layer;
   };
-  // 整层排序不改变显式层数：派生的空白顶层照旧由素材位置算出来。
+  // 整层排序不改变显式层数：渲染层数照旧由素材位置和显式层数算出来。
   return applyRemap(input, remap, current.hidden.map(remap), current.explicitCount);
 }
 
@@ -229,7 +232,7 @@ export function removeTimelineVisualLayer(
 /**
  * 这一层删得掉吗。
  *
- * 最高那层空白投放层是派生出来的：删它会算出同样的渲染层数，按钮点下去
+ * 已经只剩最少层数时，删掉空层会算出同样的渲染层数，按钮点下去
  * 「提示成功、界面没变」。与其猜边界，不如把操作跑一遍看层数会不会真的少一层。
  */
 export function canRemoveTimelineVisualLayer(

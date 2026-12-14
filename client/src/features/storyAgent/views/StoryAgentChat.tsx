@@ -2,6 +2,7 @@ import { ShotTextTrials } from "./ShotTextTrials";
 import { chatPrintCleanupRequest } from "@shared/printCleanup";
 import { parseShotFieldEdits } from "@shared/shotFieldEdit";
 import {
+  parseGapFillIntent,
   parseShotPaceEdit,
   parseTimestampBridgeEdit,
 } from "@shared/timelineChatIntents";
@@ -72,8 +73,10 @@ import { explicitReferenceShotNumber, isFrameReferenceChat, usesPausedFrame } fr
 import { ChatFrameReferences } from "./ChatFrameReferences";
 import { parseCreationEmotionChat } from "@shared/creationEmotionChat";
 import { WarehouseCompletionNotice } from "@/features/creationEditor/views/WarehouseShotGroups";
-import { openShotWarehouse, shotExplicitImageIds } from "@/features/creationEditor/warehouseShotMedia";
+import { openShotWarehouse, shotExplicitImageIds, syncWarehouseShot } from "@/features/creationEditor/warehouseShotMedia";
 import { conversationWarehouseShot, isShotConversationNavigation, shotConversationMessages, shotConversationSelection, resolveConversationShot, hasConversationShotReference, isShotConversationQuestion } from "../shotConversation";
+import { inferImageEditTargetShot } from "../inferImageEditTargetShot";
+import { buildShotProgressSummary } from "../shotProgressSummary";
 import { focusShotChat, SHOT_CHAT_FOCUS_EVENT } from "../shotChatFocus";
 import { recoverConversationTarget } from "../conversationTargetRecovery";
 import { parseImageRevisionDecision } from "@shared/chatImageRevision";
@@ -85,7 +88,21 @@ import { ChatImageRevisionGallery, ChatImageRevisionCards } from "./ChatImageRev
 import { chatRevisionSlots } from "../chatRevisionOrder";
 import { parseArtSystemChat } from "@shared/artSystemChat";
 import { parseArtPreviewChat } from "@shared/artPreview";
-import { ArtPreviewGallery } from "./ArtPreviewGallery";
+import { isWholeFilmDialogueRewriteRequest } from "../dialogueHookPipeline";
+import { useDialogueHookPipeline } from "../useDialogueHookPipeline";
+import { computeNextPlaybackRate, parseShotSpeedIntent } from "../shotSpeedChat";
+import {
+  classifyActiveSceneChatMessage,
+  isSceneVisualRequest,
+} from "../sceneVisualHook";
+import { useSceneVisualHook } from "../useSceneVisualHook";
+import {
+  buildShortFilmProgressionPlan,
+  type CompletedShotReceipt,
+  type ShortFilmNextAction,
+} from "../shortFilmProgression";
+import { ShortFilmProgressionCard } from "./ShortFilmProgressionCard";
+import { readFeedbackClock } from "../timelineFeedbackLocation";
 import { useVideoStartMessage } from "@/features/bookVideo/useVideoStartMessage";
 import { bookPicturePlacementRequest, receiptPictureShot, useBookPictureChat } from "../useBookPictureChat";
 import { parseBookCharacterMerge } from "@shared/bookCharacters";
@@ -233,7 +250,12 @@ import { confirmedStoryboardPlan, trialChatAction, trialChoice, readingCompariso
 import { openReading, selectedReading, selectedBookVersion } from "../../publishingDraft/readingTrialSelection";
 import { FilmVersionDraft } from "@/features/publishingDraft/FilmVersionDraft";
 import { useCreationFlowChat } from "../useCreationFlowChat";
-import { bookDraftImageEvent, chatImageRefsStore, notifyBookDraftImage } from "../chatImageRefsStore";
+import {
+  bookDraftImageEvent,
+  chatImageRefsStore,
+  notifyBookDraftImage,
+  useChatImageRefs,
+} from "../chatImageRefsStore";
 import { storyboardFrameRoleGenerationParams, storyboardShotFrameImages } from "./storyboardReviewModel";
 import { explicitImageFrameRole, resolveExplicitFrameRole } from "../chatFrameRole";
 import { useChatImageRemix } from "../useChatImageRemix";
@@ -473,6 +495,7 @@ export default function StoryAgentChat({
     confirmSelectionCandidate,
     rejectSelectionCandidate,
     rerenderSelectionImage,
+    proposeExtractedFrameTransitionCard,
     confirmEditingTransitionCandidate,
     rejectEditingTransitionCandidate,
     renameStory,
@@ -750,6 +773,132 @@ export default function StoryAgentChat({
   const [revisionProvider, setRevisionProvider] = useState<"midjourney" | "gpt-image">("gpt-image");
   const splitChat = useShotSplitChat({ storyId: activeStoryId, stableShotId: activeSelection?.stableShotId, editor: creationEditor });
   const contentEdits = useShotContentChat({ storyId: activeStoryId, selection: activeSelection, render: rerenderSelectionImage });
+  const dialogueHook = useDialogueHookPipeline({
+    storyId: activeStoryId,
+    onSynced: async () => {
+      if (activeStoryId) {
+        await loadStory(activeStoryId, { silent: true, expectedActiveStoryId: activeStoryId }).catch(() => undefined);
+      }
+    },
+  });
+  const [lastCompletedShot, setLastCompletedShot] =
+    useState<CompletedShotReceipt | null>(null);
+  useEffect(() => {
+    if (!activeStoryId) {
+      setLastCompletedShot(null);
+      return;
+    }
+    try {
+      const raw = window.sessionStorage.getItem(
+        `dt:last-completed-shot:${activeStoryId}`
+      );
+      setLastCompletedShot(raw ? (JSON.parse(raw) as CompletedShotReceipt) : null);
+    } catch {
+      setLastCompletedShot(null);
+    }
+  }, [activeStoryId]);
+  const activeSelectedChatShot =
+    workspaceContext === "video" &&
+    activeSelection &&
+    !activeSelection.selection &&
+    activeSelection.storyId === activeStoryId &&
+    creationEditor?.activeStoryId === activeStoryId &&
+    ["shot", "storyboard-image", "animatic-video"].includes(
+      activeSelection.sourceType
+    ) &&
+    activeSelection.stableShotId
+      ? creationEditor.shots.find(
+          shot =>
+            (shot.stableShotId ?? shot.shotIdentity) ===
+            activeSelection.stableShotId
+        )
+      : undefined;
+  const activeShotHistoryKey = activeSelectedChatShot
+    ? `${activeStoryId}:${activeSelectedChatShot.stableShotId ?? activeSelectedChatShot.shotIdentity}`
+    : null;
+  const activeShowingShotHistory = Boolean(
+    activeShotHistoryKey && closedShotHistory !== activeShotHistoryKey
+  );
+  const sceneVisualHook = useSceneVisualHook({
+    storyId: activeStoryId,
+    timelineItems: creationEditor?.materialState?.timeline?.items ?? null,
+    selectedTimelineClipId:
+      activeSelection?.sourceType === "storyboard-image" &&
+      activeSelection.sourceId
+        ? activeSelection.sourceId
+        : null,
+    focusedStableShotId: activeShowingShotHistory
+      ? (activeSelectedChatShot?.stableShotId ??
+          activeSelectedChatShot?.shotIdentity ??
+          null)
+      : null,
+    focusedShotNo: activeShowingShotHistory
+      ? (activeSelectedChatShot?.shotNo ?? null)
+      : null,
+    onProposeGapTransition: proposeExtractedFrameTransitionCard,
+    onSynced: async () => {
+      if (activeStoryId) {
+        await loadStory(activeStoryId, { silent: true, expectedActiveStoryId: activeStoryId }).catch(() => undefined);
+      }
+    },
+    onFocusComposer: () => resizeAndFocusInput(),
+    onShotCompleted: info => {
+      const receipt: CompletedShotReceipt = { ...info, completedAt: Date.now() };
+      setLastCompletedShot(receipt);
+      if (activeStoryId) {
+        try {
+          window.sessionStorage.setItem(
+            `dt:last-completed-shot:${activeStoryId}`,
+            JSON.stringify(receipt)
+          );
+        } catch {}
+      }
+    },
+  });
+  const shortFilmProgressionPlan = useMemo(
+    () =>
+      workspaceContext === "video" && creationEditor?.shots?.length
+        ? buildShortFilmProgressionPlan({
+            shots: creationEditor.shots,
+            materialState: creationEditor.materialState,
+            lastCompleted: lastCompletedShot,
+            parkedCount: sceneVisualHook.savedCount,
+          })
+        : null,
+    [
+      workspaceContext,
+      creationEditor?.shots,
+      creationEditor?.materialState,
+      lastCompletedShot,
+      sceneVisualHook.savedCount,
+    ]
+  );
+  const pinnedChatImageRefs = useChatImageRefs();
+  const [chatSessionCutoff, setChatSessionCutoff] = useState<number>(0);
+  const [showingOlderChat, setShowingOlderChat] = useState(false);
+  useEffect(() => {
+    setShowingOlderChat(false);
+    if (!activeStoryId) {
+      setChatSessionCutoff(0);
+      return;
+    }
+    try {
+      const saved = Number(window.localStorage.getItem(`dt:chat-session-cutoff:${activeStoryId}`) || 0);
+      setChatSessionCutoff(Number.isFinite(saved) && saved > 0 ? saved : 0);
+    } catch {
+      setChatSessionCutoff(0);
+    }
+  }, [activeStoryId]);
+  const startFreshChatSession = useCallback(() => {
+    const now = Date.now();
+    setChatSessionCutoff(now);
+    setShowingOlderChat(false);
+    if (activeStoryId) {
+      try {
+        window.localStorage.setItem(`dt:chat-session-cutoff:${activeStoryId}`, String(now));
+      } catch {}
+    }
+  }, [activeStoryId]);
   const mediaQuestion = mediaChatQuestionStore(state => state.question?.storyId === activeStoryId ? state.question : null);
   useEffect(() => () => { if (activeStoryId) cancelMediaChatSession(activeStoryId); }, [activeStoryId]);
   const [photoAssetRequest, setPhotoAssetRequest] =
@@ -1040,12 +1189,48 @@ export default function StoryAgentChat({
     });
   },[pictures.history,pictures.shots]);
   const conversationMessages = showingShotHistory && selectedChatShot && activeStoryId
-    ? shotConversationMessages(imageHistory, activeStoryId, selectedChatShot.stableShotId ?? selectedChatShot.shotIdentity ?? "", selectedChatShot)
+    ? shotConversationMessages(imageHistory, activeStoryId, selectedChatShot.stableShotId ?? selectedChatShot.shotIdentity ?? "")
     : workspaceContext === "book" ? adoptedProgress : startMessage.history;
   const revisionSlots = chatRevisionSlots(conversationMessages, workspaceContext === "video" ?
     (frameImageRevisions.data ?? []).filter(revision => !showingShotHistory ||
       (revision.stableShotId === activeSelection?.stableShotId && !revision.decision && !revision.requestId.startsWith("image:"))) : []);
   const shotMaterial = selectedChatShot && creationEditor?.materialState?.shots.find(s => s.stableShotId === (selectedChatShot.stableShotId ?? selectedChatShot.shotIdentity));
+  const selectedShotStableId = selectedChatShot
+    ? (selectedChatShot.stableShotId ?? selectedChatShot.shotIdentity ?? "")
+    : "";
+  const selectedShotProgress = useMemo(
+    () =>
+      selectedChatShot
+        ? buildShotProgressSummary({
+            shot: selectedChatShot,
+            materialState: creationEditor?.materialState,
+            activeHook:
+              sceneVisualHook.state?.stableShotId === selectedShotStableId
+                ? sceneVisualHook.state
+                : null,
+            archiveImages: creationEditor?.materialState?.warehouseImages,
+          })
+        : null,
+    [
+      selectedChatShot,
+      creationEditor?.materialState,
+      sceneVisualHook.state,
+      selectedShotStableId,
+    ]
+  );
+  useEffect(() => {
+    if (workspaceContext !== "video" || !activeStoryId || !selectedChatShot) return;
+    const identity = selectedChatShot.stableShotId ?? selectedChatShot.shotIdentity ?? null;
+    if (identity) {
+      syncWarehouseShot(activeStoryId, identity, selectedChatShot.shotNo);
+    }
+  }, [
+    workspaceContext,
+    activeStoryId,
+    selectedChatShot?.stableShotId,
+    selectedChatShot?.shotIdentity,
+    selectedChatShot?.shotNo,
+  ]);
   useWarehouseConversationFocus({ storyId: activeStoryId, enabled: workspaceContext === "video", messages: conversationMessages, container: scrollRef, nodes: messageNodes });
   useEffect(() => {
     const open = (event: Event) => {
@@ -1801,6 +1986,7 @@ export default function StoryAgentChat({
     transitionOut: "出转场", videoPrompt: "视频提示词",
   }[field] ?? field);
   const updateShotFieldsMut = trpc.storyAgent.updateStoryShotFields.useMutation();
+  const updateVideoEditMut = trpc.creationAgent.updateVideoEdit.useMutation();
   const handleSubmit = async () => {
     draftEpoch.current++;
     const submittedInput = input;
@@ -1848,6 +2034,190 @@ export default function StoryAgentChat({
           assistantMessage: { clientMessageId: reply.id, content },
         }).catch(() => toast.info("字段已修改，聊天记录暂未同步。"));
         setInput(""); resizeAndFocusInput(); return true;
+      }
+      if ((workspaceContext === "video" || Boolean(videoWorkspace)) && isWholeFilmDialogueRewriteRequest(submittedInput)) {
+        const state = storySpineStore.getState();
+        const user: ChatMessage = { id: crypto.randomUUID(), role: "user", content: submittedInput, timestamp: Date.now() };
+        state.setMessages(rows => [...rows, user]);
+        feedbackClock.change("");
+        pausedFrameChat.change("");
+        setInput("");
+        resizeAndFocusInput();
+        void dialogueHook.start(submittedInput);
+        return true;
+      }
+      const speedIntent =
+        workspaceContext === "video" || Boolean(videoWorkspace)
+          ? parseShotSpeedIntent(submittedInput)
+          : null;
+      if (speedIntent) {
+        const state = storySpineStore.getState();
+        const user: ChatMessage = { id: crypto.randomUUID(), role: "user", content: submittedInput, timestamp: Date.now() };
+        state.setMessages(rows => [...rows, user]);
+        feedbackClock.change("");
+        pausedFrameChat.change("");
+        setInput("");
+        resizeAndFocusInput();
+        let replyText = "";
+        try {
+          const mat = await trialUtils.storyAgent.storyMaterialState.fetch({ storyId: activeStoryId });
+          const orderedItems = [...(mat?.timeline?.items ?? [])].sort(
+            (a, b) => (a.timelineStartFrame ?? 0) - (b.timelineStartFrame ?? 0)
+          );
+          const item = orderedItems[speedIntent.shotNo - 1];
+          if (!item) {
+            replyText = `没有找到第 ${String(speedIntent.shotNo).padStart(2, "0")} 镜，未做任何修改。`;
+          } else {
+            const defaultTransform = item.transform ?? {
+              cropX: 0, cropY: 0, cropWidth: 1, cropHeight: 1,
+              zoom: 1, panX: 0, panY: 0, rotationDeg: 0, flipX: false, flipY: false,
+            };
+            const clips = item.visualClips?.length ? item.visualClips : [];
+            const changes: string[] = [];
+            if (clips.length) {
+              for (let ci = 0; ci < clips.length; ci++) {
+                const clip = clips[ci];
+                const curRate = clip.effects?.playbackRate ?? 1;
+                const nextRate = computeNextPlaybackRate(curRate, speedIntent);
+                await updateVideoEditMut.mutateAsync({
+                  storyId: activeStoryId,
+                  stableShotId: item.stableShotId,
+                  takeId: clip.takeId,
+                  clipId: clip.id,
+                  sourceStartSec: clip.sourceStartSec,
+                  sourceEndSec: clip.sourceEndSec,
+                  effects: {
+                    playbackRate: nextRate,
+                    reverse: clip.effects?.reverse ?? false,
+                    volume: clip.effects?.volume ?? 1,
+                    muted: clip.effects?.muted ?? false,
+                    motionPreset: clip.effects?.motionPreset ?? null,
+                  },
+                  transform: clip.transform ?? defaultTransform,
+                });
+                changes.push(
+                  clips.length > 1
+                    ? `第${ci + 1}段 ${curRate.toFixed(2)}x → ${nextRate.toFixed(2)}x`
+                    : `${curRate.toFixed(2)}x → ${nextRate.toFixed(2)}x`
+                );
+              }
+            } else if (item.primaryVideoEdit) {
+              const p = item.primaryVideoEdit;
+              const curRate = p.effects?.playbackRate ?? 1;
+              const nextRate = computeNextPlaybackRate(curRate, speedIntent);
+              await updateVideoEditMut.mutateAsync({
+                storyId: activeStoryId,
+                stableShotId: item.stableShotId,
+                takeId: p.takeId,
+                clipId: null,
+                sourceStartSec: p.sourceStartSec,
+                sourceEndSec: p.sourceEndSec,
+                effects: {
+                  playbackRate: nextRate,
+                  reverse: p.effects?.reverse ?? false,
+                  volume: p.effects?.volume ?? 1,
+                  muted: p.effects?.muted ?? false,
+                  motionPreset: p.effects?.motionPreset ?? null,
+                },
+                transform: defaultTransform,
+              });
+              changes.push(`${curRate.toFixed(2)}x → ${nextRate.toFixed(2)}x`);
+            } else {
+              replyText = `第 ${String(speedIntent.shotNo).padStart(2, "0")} 镜当前没有可调速的视频片段（若为静态图需先生成视频）。`;
+            }
+            if (changes.length) {
+              await loadStory(activeStoryId, { silent: true, expectedActiveStoryId: activeStoryId }).catch(() => undefined);
+              await trialUtils.storyAgent.storyMaterialState.invalidate({ storyId: activeStoryId }).catch(() => undefined);
+              replyText = `已调整第 ${String(speedIntent.shotNo).padStart(2, "0")} 镜画面速度：${changes.join("，")}（免费，说「撤销」可恢复）。`;
+            }
+          }
+        } catch (err) {
+          replyText = `调速失败：${err instanceof Error ? err.message : "请稍后重试"}`;
+        }
+        const reply: ChatMessage = { id: crypto.randomUUID(), role: "assistant", content: replyText, timestamp: Date.now() + 1 };
+        if (storySpineStore.getState().storyScopeEpoch === state.storyScopeEpoch &&
+            storySpineStore.getState().activeStoryId === activeStoryId) {
+          state.setMessages(rows => [...rows, reply]);
+        }
+        void trialUtils.client.storyConversation.appendTurn.mutate({
+          storyId: activeStoryId,
+          userMessage: { clientMessageId: user.id, content: user.content },
+          assistantMessage: { clientMessageId: reply.id, content: replyText },
+        }).catch(() => undefined);
+        return true;
+      }
+      if (workspaceContext === "video" || Boolean(videoWorkspace)) {
+        const pinnedRefs =
+          chatImageRefsStore.getState().storyId === activeStoryId
+            ? chatImageRefsStore.getState().refs
+            : [];
+        const activeRoute = sceneVisualHook.active
+          ? classifyActiveSceneChatMessage(
+              submittedInput,
+              sceneVisualHook.state,
+              pinnedRefs.length
+            )
+          : { kind: "other_topic" as const };
+        if (
+          activeRoute.kind === "refine_candidate" ||
+          activeRoute.kind === "refine_all"
+        ) {
+          const state = storySpineStore.getState();
+          const user: ChatMessage = {
+            id: crypto.randomUUID(),
+            role: "user",
+            content: submittedInput,
+            timestamp: Date.now(),
+          };
+          state.setMessages(rows => [...rows, user]);
+          feedbackClock.change("");
+          pausedFrameChat.change("");
+          setInput("");
+          chatImageRefsStore.getState().clear();
+          resizeAndFocusInput();
+          const refIds =
+            activeRoute.kind === "refine_candidate"
+              ? [activeRoute.candidate.imageId, ...pinnedRefs.map(r => r.imageId)]
+              : pinnedRefs.map(r => r.imageId);
+          void sceneVisualHook.refineWithFeedback({
+            feedback: submittedInput,
+            referenceImageIds: Array.from(new Set(refIds)).slice(0, 4),
+          });
+          return true;
+        }
+        if (
+          pinnedRefs.length > 0 ||
+          isSceneVisualRequest(
+            submittedInput,
+            Boolean(pausedFrameChat.hasManualFrame || pausedFrameChat.contextLabel)
+          )
+        ) {
+          const state = storySpineStore.getState();
+          const user: ChatMessage = {
+            id: crypto.randomUUID(),
+            role: "user",
+            content: submittedInput,
+            timestamp: Date.now(),
+          };
+          state.setMessages(rows => [...rows, user]);
+          feedbackClock.change("");
+          pausedFrameChat.change("");
+          setInput("");
+          chatImageRefsStore.getState().clear();
+          resizeAndFocusInput();
+          const clock = readFeedbackClock(activeStoryId);
+          const timelineFrame =
+            clock && typeof clock.positionMs === "number"
+              ? Math.round((clock.positionMs / 1000) * 30)
+              : undefined;
+          void sceneVisualHook.start({
+            instruction: submittedInput,
+            stableShotId: activeSelection?.stableShotId ?? undefined,
+            timelineFrame,
+            referenceImageIds: pinnedRefs.map(r => r.imageId),
+          });
+          return true;
+        }
       }
     }
     if (activeStoryId && !pendingMedia.length && !isImportingMedia && !voice.isBusy &&
@@ -3075,15 +3445,44 @@ export default function StoryAgentChat({
         const draft = compileInlineChatDraft(text, inlineImages);
         if (draft.edit) {
           const warehouseShot = warehouseSelection && creationEditor?.shots.find(shot => (shot.stableShotId ?? shot.shotIdentity) === warehouseSelection.stableShotId);
-          const target = warehouseShot && warehouseSelection ? { stableShotId: warehouseSelection.stableShotId, shotNo: warehouseShot.shotNo }
-            : activeSelection?.storyId === activeStoryId && activeSelection.stableShotId
-            ? { stableShotId: activeSelection.stableShotId, shotNo: activeSelection.shotNo ?? 0, selectionImageId: activeSelection.imageId } : undefined;
+          const inferredTarget = inferImageEditTargetShot({
+            refImageIds: draft.refs.map(r => r.imageId),
+            shots: creationEditor?.shots ?? [],
+            materialState: creationEditor?.materialState,
+            activeStableShotId:
+              activeSelection?.storyId === activeStoryId
+                ? activeSelection.stableShotId
+                : null,
+            activeSelectionImageId: activeSelection?.imageId,
+            warehouseStableShotId: warehouseShot
+              ? warehouseSelection?.stableShotId
+              : null,
+          });
+          const target = inferredTarget
+            ? {
+                stableShotId: inferredTarget.stableShotId,
+                shotNo: inferredTarget.shotNo,
+                ...(inferredTarget.selectionImageId != null
+                  ? { selectionImageId: inferredTarget.selectionImageId }
+                  : {}),
+              }
+            : warehouseShot && warehouseSelection
+              ? { stableShotId: warehouseSelection.stableShotId, shotNo: warehouseShot.shotNo }
+              : activeSelection?.storyId === activeStoryId && activeSelection.stableShotId
+                ? { stableShotId: activeSelection.stableShotId, shotNo: activeSelection.shotNo ?? 0, selectionImageId: activeSelection.imageId }
+                : undefined;
           // Several pictures are ambiguous: they may be independent edit targets, not
           // one base plus context. Collect intent before creating any paid quote.
           const needsRemovalDetails = !regionDraft && isImageObjectRemoval(withoutPictureRegionNotes(draft.instruction));
           if (draft.refs.length > 1 || needsRemovalDetails) {
             const selectionQuote = target ? { sourceType: 'shot' as const, sourceId: target.stableShotId, storyId: activeStoryId!, stableShotId: target.stableShotId, shotNo: target.shotNo, selectedText: text } : undefined;
-            const resolvedPlan = draft.plan ?? createChatImageEditPlan(draft.refs, draft.instruction);
+            const rawResolvedPlan = draft.plan ?? createChatImageEditPlan(draft.refs, draft.instruction);
+            const targetShotLabel = target
+              ? `第 ${String(target.shotNo).padStart(2, "0")} 镜`
+              : undefined;
+            const resolvedPlan = targetShotLabel
+              ? { ...rawResolvedPlan, targetShotLabel }
+              : rawResolvedPlan;
             const planFrameReferences = resolvedPlan.images.map((image, idx) => {
               const remembered = getRememberedFrameSeekDetail(image.imageId);
               const shot = creationEditor?.shots.find(s =>
@@ -3355,6 +3754,7 @@ export default function StoryAgentChat({
       parseSoundChat(text) ||
       parseTimestampBridgeEdit(text) ||
       parseShotPaceEdit(text) ||
+      parseGapFillIntent(text) ||
       (activeStoryId && (
         (getPendingMusicRegenQuote(activeStoryId) && (isMusicRegenConfirm(text) || isMusicRegenCancel(text))) ||
         (getPendingNarrationRegenQuote(activeStoryId) && (isNarrationRegenConfirm(text) || isMusicRegenCancel(text)))
@@ -4214,25 +4614,40 @@ export default function StoryAgentChat({
       </div>
 
       {workspaceContext === "video" ? <FrameReviewRecovery storyId={activeStoryId} busy={isReplying} /> : null}
-      <StoryChatContents
-        key={`${accountId}:${activeStoryId}`}
-        messages={conversationMessages}
-        onVideoHistoryTarget={setVideoDirectory}
-        disabled={creationBlocked}
-        onLocate={id => {
-          const node = messageNodes.current.get(id);
-          if (!node) return;
-          const message = conversationMessages.find(message => message.id === id);
-          if (message && activeStoryId) focusWarehouseConversation(message, activeStoryId);
-          readingHistory.current = true;
-          node.focus({ preventScroll: true });
-          node.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
-        }}
-        onLatest={() => {
-          readingHistory.current = false;
-          scrollToLatestMessage();
-        }}
-      />
+      <div className="flex items-center justify-between gap-1 pr-2">
+        <div className="min-w-0 flex-1">
+          <StoryChatContents
+            key={`${accountId}:${activeStoryId}`}
+            messages={conversationMessages}
+            onVideoHistoryTarget={setVideoDirectory}
+            disabled={creationBlocked}
+            onLocate={id => {
+              const node = messageNodes.current.get(id);
+              if (!node) return;
+              const message = conversationMessages.find(message => message.id === id);
+              if (message && activeStoryId) focusWarehouseConversation(message, activeStoryId);
+              readingHistory.current = true;
+              node.focus({ preventScroll: true });
+              node.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+            }}
+            onLatest={() => {
+              readingHistory.current = false;
+              scrollToLatestMessage();
+            }}
+          />
+        </div>
+        {conversationMessages.length > 0 && (
+          <button
+            type="button"
+            aria-label={_ui("开启新对话")}
+            title={_ui("收起旧记录，专注当下创作")}
+            onClick={startFreshChatSession}
+            className="shrink-0 rounded-md border border-border/70 px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            {_ui("新对话")}
+          </button>
+        )}
+      </div>
       <div
         ref={scrollRef}
         onLoadCapture={handleRevisionContentChange}
@@ -4252,12 +4667,94 @@ export default function StoryAgentChat({
             archiveImages={creationEditor.materialState?.warehouseImages}
             relatedImageIds={[...[...(shotMaterial?.relatedImages ?? []), ...(shotMaterial?.imageVersions ?? [])].map(image => image.id), ...shotExplicitImageIds(selectedChatShot)]}
             imageUrl={selectedChatShot.imageUrl ?? undefined}
-            selectedImageId={activeSelection?.imageId} onSelectImage={referenceCandidate} />
+            selectedImageId={activeSelection?.imageId} onSelectImage={referenceCandidate}
+            progress={selectedShotProgress}
+            hasActiveTodo={Boolean(
+              sceneVisualHook.state &&
+                sceneVisualHook.state.stableShotId === selectedShotStableId
+            )}
+            busy={sceneVisualHook.busy}
+            onJumpToShotTime={() => creationEditor.setSelectedShotNo(selectedChatShot.shotNo)}
+            onStartKeyframePlan={() => {
+              const prompt =
+                selectedChatShot.scriptText?.trim() ||
+                selectedChatShot.dialogue?.trim() ||
+                selectedChatShot.subject?.trim() ||
+                `为第 ${String(selectedChatShot.shotNo).padStart(2, "0")} 镜规划关键帧画面`;
+              void sceneVisualHook.start({
+                instruction: prompt,
+                stableShotId: selectedShotStableId,
+                ...(selectedShotProgress?.startSec != null
+                  ? { timelineFrame: Math.round(selectedShotProgress.startSec * 30) }
+                  : {}),
+              });
+            }}
+            onOpenImageProducer={refImage => {
+              void sceneVisualHook.openComposerForShot({
+                stableShotId: selectedShotStableId,
+                shotNo: selectedChatShot.shotNo,
+                title: selectedChatShot.subject || undefined,
+                instruction:
+                  selectedChatShot.promptDraft ||
+                  selectedChatShot.scriptText ||
+                  selectedChatShot.dialogue ||
+                  "",
+                ...(refImage ? { referenceImageIds: [refImage.imageId] } : {}),
+              });
+            }}
+            onPlaceImageOnTimeline={img => {
+              void sceneVisualHook.placeImageForShot({
+                stableShotId: selectedShotStableId,
+                shotNo: selectedChatShot.shotNo,
+                imageId: img.imageId,
+                imageUrl: img.imageUrl,
+                timelineFrame:
+                  selectedShotProgress?.startSec != null
+                    ? Math.round(selectedShotProgress.startSec * 30)
+                    : 0,
+              });
+            }}
+            onStartVideoBridge={() => {
+              if (selectedShotProgress?.keyframes.bridgeableGapCount) {
+                sceneVisualHook.bridgeFirstGap();
+              } else if (selectedShotProgress?.video.status === "candidates_ready") {
+                openShotWarehouse(activeStoryId, selectedShotStableId);
+              } else {
+                const prompt =
+                  selectedChatShot.scriptText?.trim() ||
+                  selectedChatShot.dialogue?.trim() ||
+                  selectedChatShot.subject?.trim() ||
+                  `为第 ${String(selectedChatShot.shotNo).padStart(2, "0")} 镜规划关键帧画面`;
+                void sceneVisualHook.start({
+                  instruction: prompt,
+                  stableShotId: selectedShotStableId,
+                  ...(selectedShotProgress?.startSec != null
+                    ? { timelineFrame: Math.round(selectedShotProgress.startSec * 30) }
+                    : {}),
+                });
+              }
+            }}
+            onPrefillChatPrompt={text => {
+              setInput(text);
+              resizeAndFocusInput();
+            }}
+            onClose={() => setClosedShotHistory(shotHistoryKey)} />
         )}
         <ChatImageRevisionCards revisions={revisionSlots.get(null) ?? []} onContentChange={handleRevisionContentChange}
           onSelectImage={referenceCandidate} selectedImageId={activeSelection?.imageId} onOpenShot={openConversationShot} shotLabel={labelForShot} />
+        {!showingOlderChat && chatSessionCutoff > 0 && conversationMessages.some(m => (m.timestamp ?? 0) < chatSessionCutoff) && (
+          <div className="flex justify-center pt-1">
+            <button
+              type="button"
+              onClick={() => setShowingOlderChat(true)}
+              className="rounded-full border border-border/70 px-2.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              {_ui("查看更早对话记录 ({0} 条)", [conversationMessages.filter(m => (m.timestamp ?? 0) < chatSessionCutoff).length])}
+            </button>
+          </div>
+        )}
         <AnimatePresence key={`messages:${showingShotHistory ? shotHistoryKey : "all"}`} initial={false}>
-          {conversationMessages.map(m => (
+          {(showingOlderChat || !chatSessionCutoff ? conversationMessages : conversationMessages.filter(m => (m.timestamp ?? 0) >= chatSessionCutoff)).map(m => (
             <Fragment key={m.id}>
             <motion.div
               key={m.id}
@@ -4287,7 +4784,7 @@ export default function StoryAgentChat({
                       }
                 }
               >
-                {showingShotHistory && m.role === "user" && !m.selectionQuote && !m.imageRevision && (
+                {showingShotHistory && m.role === "user" && !m.selectionQuote && !m.imageRevision && !m.frameReview && !m.frameReferences?.length && (
                   <p className="mb-1 text-[10px] opacity-70">{_ui("旧对话中的镜号提及")}</p>
                 )}
                 {/* The opaque reply covers the character's lower body, never its text. */}
@@ -4368,7 +4865,7 @@ export default function StoryAgentChat({
                       onLocated={interrupted && chatQueue.items.some(item=>item.id===key && item.status==="failed")
                         ? ()=>chatQueue.takeBack(key) : undefined}/>)}</>;
                     if(interrupted && user) return <InterruptedTurnReply storyId={activeStoryId} turnId={key} text={user.content}
-                      canRestore={!input.trim() && !pendingMedia.length} onRecovered={chatQueue.items.some(i=>i.id===key && i.status==="failed")
+                      canRestore={!pendingMedia.length} onRecovered={chatQueue.items.some(i=>i.id===key && i.status==="failed")
                         ? ()=>chatQueue.takeBack(key) : undefined} restore={()=>{
                         const item=chatQueue.items.find(i=>i.id===key);
                         const original=item?.selection ?? item?.productionSelection;
@@ -4578,6 +5075,48 @@ export default function StoryAgentChat({
                     purchase={imageEditPurchase?.storyId === activeStoryId && imageEditPurchase.planMessageId === m.id ? imageEditPurchase : undefined}
                     onPurchaseConsumed={() => setImageEditPurchase(current => current?.planMessageId === m.id ? null : current)}
                     onBusyChange={busy => setBusyImageBatch(current => busy ? m.id : current === m.id ? null : current)}
+                    onImageCompleted={m.imageEditPlan.attachAsMiddleReference && creationEditor ? completed => {
+                      const targetShot = creationEditor.shots.find(s => (s.stableShotId ?? s.shotIdentity) === completed.stableShotId);
+                      if (!targetShot) return;
+                      const images = storyboardShotFrameImages(targetShot);
+                      if (!images.some(img => img.id === completed.imageId)) {
+                        images.push({
+                          id: completed.imageId,
+                          imageUrl: completed.imageUrl,
+                          shotNo: completed.shotNo,
+                        });
+                      }
+                      void (async () => {
+                        try {
+                          await creationEditor.updatePersistedShotFields(completed.stableShotId, {
+                            generationParams: storyboardFrameRoleGenerationParams(
+                              targetShot.generationParams,
+                              images,
+                              completed.imageId,
+                              "reference",
+                              targetShot.durationMs
+                            ),
+                          });
+                          const tlItem = creationEditor.materialState?.timeline?.items.find(i => i.stableShotId === completed.stableShotId) ?? targetShot.timelineItem;
+                          if (tlItem && typeof tlItem.timelineStartFrame === "number") {
+                            const durF = tlItem.durationFrames ?? Math.max(30, Math.round(((tlItem.plannedDurationMs ?? 3000) / 1000) * 30));
+                            const midFrame = Math.max(0, Math.round(tlItem.timelineStartFrame + durF / 2));
+                            await sceneVisualHook.placeImageForShot({
+                              stableShotId: completed.stableShotId,
+                              shotNo: completed.shotNo,
+                              clipId: `mid-ref-${completed.imageId}`,
+                              label: `第 ${String(completed.shotNo).padStart(2, "0")} 镜 · 中间参考`,
+                              imageId: completed.imageId,
+                              imageUrl: completed.imageUrl,
+                              timelineFrame: midFrame,
+                            });
+                          }
+                          toast.success(`新图 #${completed.imageId} 已自动加入第 ${String(completed.shotNo).padStart(2, "0")} 镜「中间参考」，后续生成视频将自动识别`);
+                        } catch {
+                          toast.error(`新图 #${completed.imageId} 已保存，但自动加入中间参考失败，请在仓库手动「上轨」`);
+                        }
+                      })();
+                    } : undefined}
                     onSelect={referenceCandidate} /> : undefined}
                   onChange={plan => {
                     if (!activeStoryId || storySpineStore.getState().activeStoryId !== activeStoryId) return;
@@ -4668,8 +5207,22 @@ export default function StoryAgentChat({
                     : inlineQuoteRequest && failedImageEdit?.quoteId !== m.id ? <button type="button" disabled={Boolean(input.trim())} className="mt-1 text-xs underline disabled:opacity-40"
                       onClick={() => { setInput(inlineQuoteRequest); resizeAndFocusInput(); }}>重填要求，重新核对报价</button> : null
                 )}
-                {m.frameReview ? <div className="mt-2"><ChatFrameRegionReview shotLabel={labelForShot} onContentChange={handleRevisionContentChange} review={m.frameReview} storyId={activeStoryId} selectedImageId={activeSelection?.imageId} onSelect={referenceCandidate}
-                  onFeedback={frame => { if (frame.storyId === activeStoryId) selectConversationImage(frame, true); }} imageRevisions={frameImageRevisions.data} pendingCloudRequests={pendingCloudRequests} /></div> : null}
+                {m.frameReview ? (
+                  !m.id.startsWith("region-review:") && m.id === conversationMessages.at(-1)?.id ? (
+                    <div className="mt-2">
+                      <ChatFrameRegionReview shotLabel={labelForShot} onContentChange={handleRevisionContentChange} review={m.frameReview} storyId={activeStoryId} selectedImageId={activeSelection?.imageId} onSelect={referenceCandidate}
+                        onFeedback={frame => { if (frame.storyId === activeStoryId) selectConversationImage(frame, true); }} imageRevisions={frameImageRevisions.data} pendingCloudRequests={pendingCloudRequests} />
+                    </div>
+                  ) : (
+                    <details className="mt-1.5 text-[11px] text-muted-foreground">
+                      <summary className="cursor-pointer hover:text-foreground">{_ui("历史局部改图记录（点击展开）")}</summary>
+                      <div className="mt-2">
+                        <ChatFrameRegionReview shotLabel={labelForShot} onContentChange={handleRevisionContentChange} review={m.frameReview} storyId={activeStoryId} selectedImageId={activeSelection?.imageId} onSelect={referenceCandidate}
+                          onFeedback={frame => { if (frame.storyId === activeStoryId) selectConversationImage(frame, true); }} imageRevisions={frameImageRevisions.data} pendingCloudRequests={pendingCloudRequests} />
+                      </div>
+                    </details>
+                  )
+                ) : null}
                 {activeStoryId && m.role === "assistant" && /^shot-index:[1-9]\d*:/u.test(m.id) &&
                   <a className="text-sm underline underline-offset-2" href={`/editing?storyId=${activeStoryId}&chapterId=${m.id.split(":")[1]}`}>{_ui("打开整片工作稿")}</a>}
                 {m.role === "user" && renderQueueStatus(m.id)}
@@ -4813,7 +5366,6 @@ export default function StoryAgentChat({
             </Fragment>
           ))}
         </AnimatePresence>
-        {workspaceContext === "video" && activeStoryId != null && activeStoryId > 0 && <ArtPreviewGallery shotCode={id => { const shot = creationEditor?.shots.find(s => (s.stableShotId ?? s.shotIdentity) === id); return shot && displayShotCode(shot); }} key={`previews:${activeStoryId}`} storyId={activeStoryId} includePlans onReference={referenceChatImage} />}
         {activeStoryId != null && activeStoryId > 0 && <BookVideoChat
           key={`${accountId}:${activeStoryId}:${scopeEpoch}`} storyId={activeStoryId}
           accountId={accountId} epoch={scopeEpoch} session={bookVideo} handle={bookVideoHandle}
@@ -5063,14 +5615,47 @@ export default function StoryAgentChat({
           {twoImages.state.error && <p role="status" className="text-xs text-muted-foreground">{_ui(twoImages.state.error)}</p>}
         </section>}
 
-        {workspaceContext === "video" && !selectedChatShot && activeStoryId && activeStoryId > 0 && creationEditor?.activeStoryId === activeStoryId &&
-          <WarehouseCompletionNotice key={`warehouse-notice:${accountId}:${activeStoryId}`} storyId={activeStoryId}
-            shots={creationEditor.shots} materialState={creationEditor.materialState}
-            stableShotId={null}
-            onContentChange={handleRevisionContentChange} />}
-
         {workspaceContext === "video" && splitChat.panel}
         {workspaceContext === "video" && contentEdits.panel}
+        {(workspaceContext === "video" || Boolean(videoWorkspace)) && dialogueHook.panel}
+        {(workspaceContext === "video" || Boolean(videoWorkspace)) && sceneVisualHook.panel}
+        {workspaceContext === "video" &&
+          !sceneVisualHook.active &&
+          !dialogueHook.active &&
+          !showingShotHistory &&
+          shortFilmProgressionPlan && (
+            <ShortFilmProgressionCard
+              plan={shortFilmProgressionPlan}
+              onSelectAction={(action: ShortFilmNextAction) => {
+                if (action.kind === "resume_parked") {
+                  sceneVisualHook.resumeFirstSaved();
+                  return;
+                }
+                if (shotHistoryKey) setClosedShotHistory(shotHistoryKey);
+                if (action.shotNo && creationEditor?.setSelectedShotNo) {
+                  creationEditor.setSelectedShotNo(action.shotNo);
+                }
+                if (action.timelineFrame != null || action.stableShotId) {
+                  seekChatReference({
+                    timelineFrame: action.timelineFrame,
+                    stableShotId: action.stableShotId,
+                  });
+                }
+                if (action.kind === "preview_film") {
+                  toast.info(
+                    _ui(
+                      "已回到片头 00:00，点击播放即可全片预演，满意后可点右上角「导出成片」"
+                    )
+                  );
+                  return;
+                }
+                if (action.prefill) {
+                  setInput(action.prefill);
+                  resizeAndFocusInput();
+                }
+              }}
+            />
+          )}
 
         {chatQueue.items.filter(item => !messages.some(message => message.id === item.id)).map(item => (
           <div key={item.id} className="flex justify-end"
@@ -5288,6 +5873,43 @@ export default function StoryAgentChat({
             )}
           </div>
         )}
+
+        {pinnedChatImageRefs.length > 0 &&
+          chatImageRefsStore.getState().storyId === activeStoryId && (
+            <div
+              data-testid="chat-pinned-image-chips"
+              className="mb-1.5 space-y-1 rounded-lg border border-border/80 bg-background/95 px-2 py-1.5"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                {pinnedChatImageRefs.map((ref, idx) => (
+                  <span
+                    key={ref.imageId}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--nayin-accent)]/50 bg-[var(--nayin-accent)]/10 py-0.5 pl-1 pr-1.5 text-[11px] text-foreground"
+                  >
+                    <img
+                      src={ref.imageUrl}
+                      alt={ref.label}
+                      className="h-5 w-5 rounded-full object-cover"
+                    />
+                    <span className="max-w-[110px] truncate font-medium">
+                      图{idx + 1} · #{ref.imageId}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`移除参考图 #${ref.imageId}`}
+                      onClick={() => chatImageRefsStore.getState().remove(ref.imageId)}
+                      className="rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+              <p className="text-[10px] text-muted-foreground">
+                已加入 {pinnedChatImageRefs.length} 张参考图（可继续点其他镜/章的图），直接输入想分别提取的元素发送即可
+              </p>
+            </div>
+          )}
 
         {activeStoryId && trialView?.key===trialStorageKey && <ShotTextTrials key={trialStorageKey+trialView.shotId+String(trialView.requested)}
           storyId={activeStoryId} shotId={trialView.shotId} shotNo={trialView.shotNo ?? creationEditor?.shots.find(shot=>(shot.stableShotId ?? shot.shotIdentity)===trialView.shotId)?.shotNo} requested={trialView.requested} onClose={()=>showTrial(null)}/>}

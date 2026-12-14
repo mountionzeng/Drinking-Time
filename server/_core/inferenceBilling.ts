@@ -66,7 +66,8 @@ export function freezeInferenceQuote(request: InferenceRequest, candidates: read
   const prices = candidates.map(({ id, model }) => ({
     provider: id, model, ...resolveTextPrice({ provider: id, model }),
   }));
-  if (prices.length === 0 || prices.some(price => !price.priced)) return null;
+  const allowLocalFallback = isLocalUnlimitedCompute();
+  if (prices.length === 0 || (!allowLocalFallback && prices.some(price => !price.priced))) return null;
   return { prices, maxCostMinor: estimateAtRate(request, Math.max(...prices.map(p => p.yuanPer1kTokens))) };
 }
 

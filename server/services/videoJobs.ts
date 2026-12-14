@@ -1006,7 +1006,9 @@ export async function refreshVideoTakeStatus(
     if (take.status === "submitted" && Date.now() - new Date(take.createdAt).getTime() < 5 * 60_000) {
       return { status: "ok", take };
     }
-    if (take.status === "available") return { status: "ok", take };
+    if (take.status === "available" || take.status === "failed") {
+      return { status: "ok", take };
+    }
     const updated = await updateVideoTake(take.id, userId, {
       status: "unfollowable",
       errorMessage: "视频任务没有返回 taskId，无法继续查询。",

@@ -1,4 +1,5 @@
 import { TimelinePositionView } from "../useTimelinePlaybackClock";
+import { useTrackHeaderRail } from "../views/StoryboardHeaderRailContext";
 import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
 /**
  * 字幕轨：主画面之下、声音之上的唯一一条可编辑字幕行。
@@ -8,6 +9,7 @@ import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage"
  * 窄命令回调 → timelineMedia 路由。它自己不算下一份文档、不持有版本号。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Trash2 } from "lucide-react";
 import {
   frameToPx,
   pxDeltaToFrame,
@@ -15,6 +17,8 @@ import {
 } from "@shared/timelineViewport";
 import {
   MIN_SUBTITLE_CUE_FRAMES,
+  SCREEN_TEXT_TRACK_ID,
+  SUBTITLE_TRACK_ID,
   subtitleCueEndFrame,
   type SubtitleCandidate,
   type SubtitleCue,
@@ -39,6 +43,8 @@ export type SubtitleTrackBinding = {
   error: string | null;
   /** 可用于「从当前文字生成字幕」的候选；空数组表示没有可用文字。 */
   candidates: readonly SubtitleCandidate[];
+  /** 是否存在可从当前分镜/书稿文字生成字幕的来源。 */
+  canGenerateFromText?: boolean;
   /** 来源文字比 cue 更新时的提示；只提示，不覆盖人工稿。 */
   sourceUpdatedHint?: string | null;
   onGenerateFromText: () => Promise<void> | void;
@@ -96,25 +102,98 @@ export function subtitleSaveStatus(saved: boolean | void): string {
   return saved === false ? "字幕保存失败，请按提示重试" : "字幕已保存";
 }
 
-export function SubtitleRowHeader({ actions, versions, label, trackNumber = 1, readOnly }: { readOnly?: boolean; actions?: React.ReactNode; versions?: VideoMediaVersionBinding; label?: string; trackNumber?: number }) {
+export function SubtitleRowHeader({
+  actions,
+  versions,
+  label,
+  trackNumber = 1,
+  readOnly,
+  onDeleteTrack,
+  canDeleteTrack = false,
+  isEmpty = false,
+}: {
+  readOnly?: boolean;
+  actions?: React.ReactNode;
+  versions?: VideoMediaVersionBinding;
+  label?: string;
+  trackNumber?: number;
+  onDeleteTrack?: () => void;
+  canDeleteTrack?: boolean;
+  isEmpty?: boolean;
+}) {
   const _ui = useDesktopUiText();
+  const rail = useTrackHeaderRail();
+  const expanded = rail.expanded;
   return (
     <div
       role="rowheader"
-      className="sticky left-0 z-20 flex h-11 min-w-0 flex-col justify-center gap-0.5 border-b border-r px-2 py-1 text-[10px] font-medium text-muted-foreground"
+      data-storyboard-header-rail="true"
+      data-header-expanded={expanded ? "true" : "false"}
+      className={`sticky left-0 h-11 min-w-0 border-b border-r text-[10px] font-medium text-muted-foreground ${
+        expanded ? "z-50" : "z-20"
+      }`}
       style={{
         borderColor: "color-mix(in srgb, var(--panel-border) 62%, transparent)",
         background: "var(--background)",
       }}
       data-testid="storyboard-subtitle-row-header"
+      onPointerEnter={rail.onPointerEnter}
+      onPointerLeave={rail.onPointerLeave}
+      onFocusCapture={rail.onFocusCapture}
+      onBlurCapture={rail.onBlurCapture}
     >
-      <div className="flex items-center justify-between gap-1">
-        <span className="flex items-center gap-1.5 whitespace-nowrap"><span className="rounded-sm bg-sky-600/15 px-1 font-mono font-semibold text-sky-700 dark:text-sky-300">C{trackNumber}</span>{label ?? _ui("字幕")}</span>
-        <VideoMediaVersionSelect kind="subtitles" binding={versions} />
-      </div>
-      <div className="flex items-center justify-between gap-1">
-        <span className="text-[9px] font-normal text-muted-foreground/70">{readOnly ? _ui("只读") : _ui("点块改字")}</span>
-        {actions}
+      <div
+        className={`absolute inset-y-0 left-0 flex flex-col justify-center gap-0.5 border-r transition-[width,box-shadow] duration-150 ${
+          expanded
+            ? "w-[176px] px-1.5 py-1 shadow-md"
+            : "w-12 items-center overflow-hidden px-1 py-1"
+        }`}
+        style={{
+          borderColor: expanded
+            ? "color-mix(in srgb, var(--panel-border) 72%, transparent)"
+            : "transparent",
+          background: "var(--background)",
+        }}
+      >
+        <div
+          className={`flex items-center gap-0.5 ${
+            expanded ? "w-full justify-between" : "justify-center"
+          }`}
+        >
+          <span className="flex min-w-0 items-center gap-1 whitespace-nowrap">
+            <span className="shrink-0 rounded-sm bg-sky-600/15 px-1 font-mono font-semibold text-sky-700 dark:text-sky-300">
+              C{trackNumber}
+            </span>
+            <span className={expanded ? "truncate" : "sr-only"}>
+              {label ?? _ui("字幕")}
+            </span>
+          </span>
+          <span className={expanded ? "flex shrink-0 items-center gap-0.5" : "sr-only"}>
+            <VideoMediaVersionSelect kind="subtitles" binding={versions} />
+            {onDeleteTrack && canDeleteTrack ? (
+              <button
+                type="button"
+                data-testid={`storyboard-subtitle-header-delete-${trackNumber}`}
+                className="flex size-5 shrink-0 items-center justify-center rounded-sm text-destructive transition hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={onDeleteTrack}
+                aria-label={isEmpty ? _ui("删除字幕轨 {0}", [trackNumber]) : _ui("清空字幕轨 {0}", [trackNumber])}
+                title={isEmpty ? _ui("删除这条空字幕轨") : _ui("清空这一条字幕轨的全部内容")}
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            ) : null}
+          </span>
+        </div>
+        <div
+          className={`items-center justify-between gap-1 ${
+            expanded ? "flex w-full" : "sr-only"
+          }`}
+        >
+          <span className="text-[9px] font-normal text-muted-foreground/70">
+            {readOnly ? _ui("只读") : _ui("点块改字")}
+          </span>
+          {actions}
+        </div>
       </div>
     </div>
   );
@@ -183,11 +262,15 @@ export function SubtitleTrackRow({
   viewport,
   playheadMs,
   disabled = false,
+  trackId = SUBTITLE_TRACK_ID,
+  hasAnySubtitles = false,
 }: {
   binding: SubtitleTrackBinding;
   viewport: TimelineViewport;
   playheadMs: number;
   disabled?: boolean;
+  trackId?: string;
+  hasAnySubtitles?: boolean;
 }) {
   const _ui = useDesktopUiText();
   const [editingCueId, setEditingCueId] = useState<string | null>(null);
@@ -423,6 +506,11 @@ export function SubtitleTrackRow({
   const selectedIndex = cues.findIndex(cue => cue.id === binding.selectedCueId);
   const rovingId =
     binding.selectedCueId ?? (cues.length > 0 ? cues[0].id : null);
+  const isScreenText = trackId === SCREEN_TEXT_TRACK_ID;
+  const showGenerateCta =
+    !binding.readOnly && !isScreenText && !hasAnySubtitles;
+  const canGenerate =
+    binding.canGenerateFromText ?? binding.candidates.length > 0;
 
   return (
     <div
@@ -430,7 +518,7 @@ export function SubtitleTrackRow({
       style={{
         borderColor: "color-mix(in srgb, var(--panel-border) 62%, transparent)",
       }}
-      aria-label={_ui("字幕轨")}
+      aria-label={isScreenText ? _ui("屏幕文字轨") : _ui("字幕轨")}
       data-testid="storyboard-subtitle-track"
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -439,18 +527,18 @@ export function SubtitleTrackRow({
       {cues.length === 0 ? (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-0.5 text-[9px] text-muted-foreground/80">
           <div className="flex items-center justify-center gap-2">
-            <span>{_ui("还没有字幕")}</span>
-            {!binding.readOnly && <button
-              type="button"
-              disabled={
-                disabled || binding.pending || binding.candidates.length === 0
-              }
-              onClick={() => void binding.onGenerateFromText()}
-              data-testid="storyboard-subtitle-generate"
-              className="rounded-sm border border-primary/40 px-2 py-0.5 text-[9px] font-medium text-primary transition enabled:hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {_ui("从当前文字生成字幕")}</button>}
-            {!binding.readOnly && binding.candidates.length === 0 ? (
+            <span>{isScreenText ? _ui("还没有屏幕文字") : _ui("还没有字幕")}</span>
+            {showGenerateCta ? (
+              <button
+                type="button"
+                disabled={disabled || binding.pending || !canGenerate}
+                onClick={() => void binding.onGenerateFromText()}
+                data-testid="storyboard-subtitle-generate"
+                className="rounded-sm border border-primary/40 px-2 py-0.5 text-[9px] font-medium text-primary transition enabled:hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {_ui("从当前文字生成字幕")}</button>
+            ) : null}
+            {showGenerateCta && !canGenerate ? (
               <span className="text-[8px] text-muted-foreground/60">
                 {_ui("（镜头里还没有可用的对白文字）")}</span>
             ) : null}
@@ -485,7 +573,7 @@ export function SubtitleTrackRow({
             data-timeline-media-keyboard="true"
             data-testid={`storyboard-subtitle-cue-${cue.id}`}
             data-selected={selected ? "true" : "false"}
-            className={`absolute bottom-1 top-1 overflow-visible rounded-[2px] border text-[9px] transition-colors ${
+            className={`absolute bottom-0 top-0 overflow-visible rounded-[2px] border text-[9px] transition-colors ${
               selected
                 ? "border-primary bg-primary/15 text-foreground"
                 : "border-sky-500/45 bg-sky-500/10 text-sky-700"

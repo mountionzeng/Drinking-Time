@@ -111,6 +111,22 @@ export function estimateStoryboardMaskedEditCost(): StoryboardMaskedEditCostEsti
   };
 }
 
+/** 302 GPT-image 2 edit: medium (1,056 output tokens, ~25-40s) vs high (4,160 output tokens, ~90-150s). */
+export function estimateGptImageEditCost(
+  quality: "medium" | "high" = "high"
+): StoryboardMaskedEditCostEstimate {
+  if (quality === "high") return estimateStoryboardMaskedEditCost();
+  const inputImageTokens = 4_000;
+  const outputImageTokens = 1_056;
+  const estimatedPtc = (inputImageTokens * 8 + outputImageTokens * 30) / 1_000_000;
+  const ptcToCny = REFERENCE_CNY / REFERENCE_PTC;
+  return {
+    currency: "CNY",
+    estimatedCny: Math.ceil(estimatedPtc * ptcToCny * 100) / 100,
+    candidateCount: 1,
+  };
+}
+
 /** Local edits generate one low-quality context crop; transparency is applied locally. */
 export const LOCAL_IMAGE_PATCH_PROFILE = {
   model: "gpt-image-2",

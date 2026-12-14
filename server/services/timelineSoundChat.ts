@@ -1,9 +1,29 @@
 import { parseSoundChat, applySoundChat } from "../../shared/soundChat";
+import { addMusicTrack } from "../../shared/timelineAudioModel";
 import type { VisualEditOperationRef } from "../../shared/visualEditReceipt";
 import { runMediaCommand } from "./timelineAudioEditing";
 
 export async function editTimelineSoundFromChat(input: { storyId: number; userId: number; operation: VisualEditOperationRef; instruction: string }) {
   const intent = parseSoundChat(input.instruction);
+  if (intent?.type === "add-music-track") {
+    return runMediaCommand(
+      {
+        ...input,
+        mediaVersionIntent: input.instruction,
+        commandPayload: {
+          type: "sound-chat-add-music-track",
+          instruction: input.instruction,
+          label: intent.label ?? null,
+        },
+      },
+      slices => {
+        const result = addMusicTrack(slices.audio, { label: intent.label });
+        return result.status === "error"
+          ? result
+          : { status: "ok", changed: result.changed, nextExtensions: { audioTracks: result.state } };
+      }
+    );
+  }
   if (!intent || intent.type !== "edit") {
     const message =
       intent?.type === "unsupported"

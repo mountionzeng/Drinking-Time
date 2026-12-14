@@ -66,6 +66,10 @@ export type AudioClip = {
 };
 
 export type AudioTrack = {
+  /** Stable track identifier for multi-lane tracks (e.g. "music-2"). Base tracks default to `kind` via `audioTrackId(track)`. */
+  id?: string;
+  /** Optional display name for multi-lane tracks (e.g. "音乐 2"). */
+  label?: string;
   /** Imported editor lane identity; does not change the mixing semantics. */
   sourceTrack?: { index: number; label: string };
   kind: AudioTrackKind;
@@ -74,6 +78,10 @@ export type AudioTrack = {
   defaultGain: number;
   clips: AudioClip[];
 };
+
+export function audioTrackId(track: Pick<AudioTrack, "id" | "kind">): string {
+  return track.id && track.id.trim().length > 0 ? track.id.trim() : track.kind;
+}
 
 export type TimelineAudioState = {
   tracks: AudioTrack[];
@@ -180,7 +188,7 @@ function normalizeClip(raw: unknown, kind: AudioTrackKind): AudioClip | null {
   };
 }
 
-/** Coerce an unknown stored value into a well-formed 5-track state. */
+/** Coerce an unknown stored value into a well-formed audio state, preserving multiple music tracks. */
 export function normalizeAudioState(value: unknown): TimelineAudioState {
   const base = emptyAudioState();
   if (!value || typeof value !== "object") return base;
@@ -192,35 +200,108 @@ export function normalizeAudioState(value: unknown): TimelineAudioState {
   const byKind = new Map<AudioTrackKind, AudioTrack>(
     base.tracks.map(track => [track.kind, track])
   );
+  const musicTracks: AudioTrack[] = [];
+  const seenMusicIds = new Set<string>();
+
+  const nextMusicId = (preferred?: string): string => {
+    if (preferred && !seenMusicIds.has(preferred)) {
+      seenMusicIds.add(preferred);
+      return preferred;
+    }
+    let idx = musicTracks.length === 0 ? 1 : musicTracks.length + 1;
+    while (true) {
+      const candidate = idx === 1 ? "music" : `music-${idx}`;
+      if (!seenMusicIds.has(candidate)) {
+        seenMusicIds.add(candidate);
+        return candidate;
+      }
+      idx += 1;
+    }
+  };
+
   for (const rawTrack of rawTracks) {
     if (!rawTrack || typeof rawTrack !== "object") continue;
     const record = rawTrack as Record<string, unknown>;
     const kind = record.kind as AudioTrackKind;
-    const track = byKind.get(kind);
-    if (!track) continue;
+    const baseTrack = byKind.get(kind);
+    if (!baseTrack) continue;
+
     const sourceTrack = record.sourceTrack as { index?: unknown; label?: unknown } | undefined;
-    if (sourceTrack && Number.isInteger(sourceTrack.index) && Number(sourceTrack.index) > 0 &&
-        typeof sourceTrack.label === "string" && sourceTrack.label.trim()) {
-      track.sourceTrack = { index: Number(sourceTrack.index), label: sourceTrack.label.trim().slice(0, 100) };
-    }
-    track.muted = record.muted === true;
-    track.defaultGain =
+    const normalizedSourceTrack =
+      sourceTrack &&
+      Number.isInteger(sourceTrack.index) &&
+      Number(sourceTrack.index) > 0 &&
+      typeof sourceTrack.label === "string" &&
+      sourceTrack.label.trim()
+        ? { index: Number(sourceTrack.index), label: sourceTrack.label.trim().slice(0, 100) }
+        : undefined;
+    const muted = record.muted === true;
+    const defaultGain =
       typeof record.defaultGain === "number"
         ? clampGain(record.defaultGain)
         : 1;
     const rawClips = Array.isArray(record.clips) ? record.clips : [];
-    track.clips = rawClips
+    const clips = rawClips
       .map(rawClip => normalizeClip(rawClip, kind))
       .filter((clip): clip is AudioClip => clip !== null)
       .sort((a, b) => a.timelineStartFrame - b.timelineStartFrame);
+
+    if (kind === "music") {
+      const rawId = optionalText(record.id);
+      const rawLabel = optionalText(record.label);
+      const assignedId = nextMusicId(rawId);
+      const isPrimary = musicTracks.length === 0;
+      const trackEntry: AudioTrack = {
+        ...(isPrimary && (!rawId || rawId === "music") ? {} : { id: assignedId }),
+        ...(rawLabel
+          ? { label: rawLabel.slice(0, 40) }
+          : !isPrimary
+            ? { label: `音乐 ${musicTracks.length + 1}` }
+            : {}),
+        ...(normalizedSourceTrack ? { sourceTrack: normalizedSourceTrack } : {}),
+        kind: "music",
+        muted,
+        defaultGain,
+        clips,
+      };
+      musicTracks.push(trackEntry);
+      continue;
+    }
+
+    if (normalizedSourceTrack) {
+      baseTrack.sourceTrack = normalizedSourceTrack;
+    }
+    baseTrack.muted = muted;
+    baseTrack.defaultGain = defaultGain;
+    baseTrack.clips = clips;
   }
-  return { tracks: AUDIO_TRACK_KINDS.map(kind => byKind.get(kind)!) };
+
+  const orderedTracks: AudioTrack[] = [];
+  for (const kind of AUDIO_TRACK_KINDS) {
+    if (kind === "music") {
+      if (musicTracks.length > 0) {
+        orderedTracks.push(...musicTracks);
+      } else {
+        orderedTracks.push(byKind.get("music")!);
+      }
+    } else {
+      orderedTracks.push(byKind.get(kind)!);
+    }
+  }
+  return { tracks: orderedTracks };
 }
 
 function track(
   state: TimelineAudioState,
-  kind: AudioTrackKind
+  kind: AudioTrackKind,
+  trackId?: string
 ): AudioTrack | undefined {
+  const wantedId = optionalText(trackId);
+  if (wantedId) {
+    return state.tracks.find(
+      t => t.kind === kind && audioTrackId(t) === wantedId
+    );
+  }
   return state.tracks.find(t => t.kind === kind);
 }
 
@@ -259,6 +340,8 @@ export function audioClipEndFrame(clip: AudioClip): number {
 export type InsertAudioClipInput = {
   id: string;
   kind: AudioTrackKind;
+  /** Optional target track id when multiple tracks share a kind (e.g. "music-2"). */
+  trackId?: string;
   assetId: number;
   timelineStartFrame: number;
   /** Defaults to [0, assetDurationFrames]. */
@@ -277,7 +360,7 @@ export function insertAudioClip(
   state: TimelineAudioState,
   input: InsertAudioClipInput
 ): AudioPlannerResult {
-  const target = track(state, input.kind);
+  const target = track(state, input.kind, input.trackId);
   if (!target) return err("音轨类型非法");
   if (findClip(state, input.id)) return err("音频片段 ID 已存在");
   const sourceInFrame = Math.max(0, Math.round(input.sourceInFrame ?? 0));
@@ -331,7 +414,7 @@ export function insertAudioClip(
   return ok(
     {
       tracks: state.tracks.map(t =>
-        t.kind === input.kind
+        t === target
           ? {
               ...t,
               clips: [...t.clips, clip].sort(
@@ -347,12 +430,44 @@ export function insertAudioClip(
 
 export function moveAudioClip(
   state: TimelineAudioState,
-  input: { clipId: string; toStartFrame: number }
+  input: { clipId: string; toStartFrame: number; toTrackId?: string }
 ): AudioPlannerResult {
   const found = findClip(state, input.clipId);
   if (!found) return err("音频片段不存在");
   if (!isInt(input.toStartFrame) || input.toStartFrame < 0) {
     return err("音频起点必须是非负整数帧");
+  }
+  const wantedTrackId = optionalText(input.toTrackId);
+  const currentTrackId = audioTrackId(found.track);
+  if (wantedTrackId && wantedTrackId !== currentTrackId) {
+    const dest = state.tracks.find(t => audioTrackId(t) === wantedTrackId);
+    if (!dest) return err("目标音轨不存在");
+    if (dest.kind !== found.track.kind) {
+      return err("跨类型移动请使用音轨归类操作");
+    }
+    const movedClip: AudioClip = {
+      ...found.clip,
+      timelineStartFrame: input.toStartFrame,
+    };
+    return ok(
+      {
+        tracks: state.tracks.map(t => {
+          if (t === found.track) {
+            return { ...t, clips: t.clips.filter(c => c.id !== movedClip.id) };
+          }
+          if (t === dest) {
+            return {
+              ...t,
+              clips: [...t.clips, movedClip].sort(
+                (a, b) => a.timelineStartFrame - b.timelineStartFrame
+              ),
+            };
+          }
+          return t;
+        }),
+      },
+      true
+    );
   }
   if (input.toStartFrame === found.clip.timelineStartFrame) {
     return ok(state, false);
@@ -467,14 +582,16 @@ export function reclassifyAudioClip(
   input: {
     clipId: string;
     toKind: AudioTrackKind;
+    toTrackId?: string;
     speakerId?: string;
     speakerLabel?: string;
   }
 ): AudioPlannerResult {
   const found = findClip(state, input.clipId);
   if (!found) return err("音频片段不存在");
-  if (!track(state, input.toKind)) return err("音轨类型非法");
-  if (found.track.kind === input.toKind) return ok(state, false);
+  const targetTrack = track(state, input.toKind, input.toTrackId);
+  if (!targetTrack) return err("音轨类型非法");
+  if (found.track === targetTrack) return ok(state, false);
   if (found.clip.speechBindingId && input.toKind !== "narration") {
     return err("解除字幕绑定后才能改变旁白类型");
   }
@@ -500,10 +617,10 @@ export function reclassifyAudioClip(
   return ok(
     {
       tracks: state.tracks.map(t => {
-        if (t.kind === found.track.kind) {
+        if (t === found.track) {
           return { ...t, clips: t.clips.filter(c => c.id !== moving.id) };
         }
-        if (t.kind === input.toKind) {
+        if (t === targetTrack) {
           return {
             ...t,
             clips: [...t.clips, moving].sort(
@@ -580,15 +697,15 @@ export function setAudioClipFade(
 
 export function setAudioTrackMuted(
   state: TimelineAudioState,
-  input: { kind: AudioTrackKind; muted: boolean }
+  input: { kind: AudioTrackKind; trackId?: string; muted: boolean }
 ): AudioPlannerResult {
-  const target = track(state, input.kind);
+  const target = track(state, input.kind, input.trackId);
   if (!target) return err("音轨类型非法");
   if (target.muted === input.muted) return ok(state, false);
   return ok(
     {
       tracks: state.tracks.map(t =>
-        t.kind === input.kind ? { ...t, muted: input.muted } : t
+        t === target ? { ...t, muted: input.muted } : t
       ),
     },
     true
@@ -597,17 +714,84 @@ export function setAudioTrackMuted(
 
 export function setAudioTrackGain(
   state: TimelineAudioState,
-  input: { kind: AudioTrackKind; gain: number }
+  input: { kind: AudioTrackKind; trackId?: string; gain: number }
 ): AudioPlannerResult {
-  const target = track(state, input.kind);
+  const target = track(state, input.kind, input.trackId);
   if (!target) return err("音轨类型非法");
   const gain = clampGain(input.gain);
   if (gain === target.defaultGain) return ok(state, false);
   return ok(
     {
       tracks: state.tracks.map(t =>
-        t.kind === input.kind ? { ...t, defaultGain: gain } : t
+        t === target ? { ...t, defaultGain: gain } : t
       ),
+    },
+    true
+  );
+}
+
+/** Add an additional layered music editing lane (e.g. music-2, music-3). */
+export function addMusicTrack(
+  state: TimelineAudioState,
+  input?: { id?: string; label?: string }
+): AudioPlannerResult {
+  const existingMusic = state.tracks.filter(t => t.kind === "music");
+  const existingIds = new Set(state.tracks.map(audioTrackId));
+  const preferredId = optionalText(input?.id);
+  if (preferredId && existingIds.has(preferredId)) {
+    return err("音乐轨 ID 已存在");
+  }
+  let nextNum = existingMusic.length + 1;
+  let id = preferredId;
+  if (!id) {
+    while (existingIds.has(`music-${nextNum}`)) {
+      nextNum += 1;
+    }
+    id = `music-${nextNum}`;
+  }
+  const label = (optionalText(input?.label) ?? `音乐 ${nextNum}`).slice(0, 40);
+  const newTrack: AudioTrack = {
+    id,
+    label,
+    kind: "music",
+    muted: false,
+    defaultGain: 1,
+    clips: [],
+  };
+  let lastMusicIndex = -1;
+  state.tracks.forEach((t, idx) => {
+    if (t.kind === "music") lastMusicIndex = idx;
+  });
+  const nextTracks = [...state.tracks];
+  if (lastMusicIndex >= 0) {
+    nextTracks.splice(lastMusicIndex + 1, 0, newTrack);
+  } else {
+    nextTracks.push(newTrack);
+  }
+  return ok({ tracks: nextTracks }, true);
+}
+
+/** Remove an additional music editing lane (the primary music track is protected). */
+export function removeMusicTrack(
+  state: TimelineAudioState,
+  input: { trackId: string }
+): AudioPlannerResult {
+  const wantedId = optionalText(input.trackId);
+  if (!wantedId) return err("请指定要删除的音乐轨");
+  const musicTracks = state.tracks.filter(t => t.kind === "music");
+  if (musicTracks.length <= 1) {
+    return err("至少保留一条主音乐轨");
+  }
+  const target = state.tracks.find(
+    t => t.kind === "music" && audioTrackId(t) === wantedId
+  );
+  if (!target) return err("找不到指定的音乐轨");
+  if (target === musicTracks[0] || wantedId === "music") {
+    return err("主音乐轨不可删除，仅可删除新增的音乐轨");
+  }
+  return ok(
+    {
+      tracks: state.tracks.filter(t => t !== target),
     },
     true
   );

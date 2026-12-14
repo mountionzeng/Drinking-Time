@@ -19,6 +19,8 @@
 
 /** Default track id for legacy and newly initialized subtitles. */
 export const SUBTITLE_TRACK_ID = "subtitle";
+/** Dedicated track id for explicit screen lettering / title cards (C2). */
+export const SCREEN_TEXT_TRACK_ID = "screen-text";
 
 /** The minimum structural length of any cue, in frames. */
 export const MIN_SUBTITLE_CUE_FRAMES = 1;
@@ -252,6 +254,16 @@ function withCues(
   };
 }
 
+/** Tracks that should appear in the editor timeline: primary track always, secondary tracks only when non-empty. */
+export function visibleSubtitleTracks(
+  state: TimelineSubtitleState
+): SubtitleTrack[] {
+  if (state.tracks.length === 0) return [{ id: SUBTITLE_TRACK_ID, cues: [] }];
+  return state.tracks.filter(
+    (t, index) => index === 0 || t.cues.length > 0
+  );
+}
+
 export function allSubtitleCues(state: TimelineSubtitleState): SubtitleCue[] {
   return state.tracks.flatMap(t => t.cues);
 }
@@ -325,7 +337,19 @@ export function initializeSubtitleCues(
     });
   }
   if (seeded.length === 0) return ok(state, false);
-  return ok(withCues(state, undefined, seeded), true);
+  const primary =
+    state.tracks.find(t => t.id !== SCREEN_TEXT_TRACK_ID) ?? state.tracks[0];
+  if (!primary) {
+    return ok({ tracks: [{ id: SUBTITLE_TRACK_ID, cues: sortCues(seeded) }] }, true);
+  }
+  return ok(
+    {
+      tracks: state.tracks.map(t =>
+        t.id === primary.id ? { ...t, cues: sortCues(seeded) } : t
+      ),
+    },
+    true
+  );
 }
 
 export function editSubtitleText(
@@ -607,18 +631,25 @@ export function deleteSubtitleCue(
   state: TimelineSubtitleState,
   input: { cueId: string }
 ): SubtitlePlannerResult {
-  const cues = track(state, input.cueId).cues;
+  const target = track(state, input.cueId);
+  const cues = target.cues;
   if (!cues.some(candidate => candidate.id === input.cueId)) {
     return ok(state, false);
   }
-  return ok(
-    withCues(
-      state,
-      input.cueId,
-      cues.filter(candidate => candidate.id !== input.cueId)
-    ),
-    true
-  );
+  const remaining = cues.filter(candidate => candidate.id !== input.cueId);
+  if (
+    target.id !== SUBTITLE_TRACK_ID &&
+    state.tracks.length > 1 &&
+    remaining.length === 0
+  ) {
+    return ok(
+      {
+        tracks: state.tracks.filter(t => t.id !== target.id),
+      },
+      true
+    );
+  }
+  return ok(withCues(state, input.cueId, remaining), true);
 }
 
 /** All cues active at `frame`, in stable (startFrame, id) order. */

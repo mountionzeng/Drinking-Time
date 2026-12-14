@@ -1,7 +1,10 @@
-import { useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { Loader2, Sparkles, Upload } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { formatComputeQuote } from '@shared/computeMoney';
+import { recommendImageModel, type RecommendedImageOption } from '@shared/imageModelRecommendation';
+import { estimateGptImageEditCost } from '@shared/imageRenderCost';
 import { needsProviderImageCopy } from '@shared/providerImageUrl';
 import { requestsStrictReferenceFidelity, type ShotRenderReferences } from '@shared/shotImageRender';
 import type { StoryMaterialState } from '@shared/storyMaterial';
@@ -9,21 +12,62 @@ import { InlineImagePrompt, type InlineImagePromptHandle } from './InlineImagePr
 import { compileImageDraft, composerImages, initialImagePrompt, type ComposerImage, type ImageGenerationDraft } from './imageGenerationDraft';
 import { shotImageContinuityNotice } from './shotImageContinuityNotice';
 
+export type ImportedExternalImageResult = {
+  imageId: number;
+  imageUrl: string;
+  label?: string;
+  normalizedForModels?: boolean;
+};
+
 export type ImageGenerationComposerRequest = {
   label: string; instruction: string; references: ShotRenderReferences;
   material: StoryMaterialState; estimatedCny: number; language: string;
+  /** Pre-check thumbnail hosting consent when opened from an already-confirmed Todo flow. */
+  defaultCopyConsent?: boolean;
+  /** Optional model switch (MJ 4 candidates vs GPT Image 1 image). */
+  allowProviderSwitch?: boolean;
+  defaultProvider?: 'midjourney' | 'gpt-image';
+  /** Optional external image import handler (auto-normalizes for models & binds to this shot's warehouse). */
+  onImportImage?: (file: {
+    fileName: string;
+    mimeType: string;
+    fileBase64: string;
+  }) => Promise<ImportedExternalImageResult | null>;
 };
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const comma = result.indexOf(',');
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('read-failed'));
+    reader.readAsDataURL(file);
+  });
+}
+function isExternalImageFile(file: File): boolean {
+  return file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i.test(file.name);
+}
 export function ImageGenerationComposer({ request, onResolve }: {
   request: ImageGenerationComposerRequest;
   onResolve: (draft: ImageGenerationDraft | null) => void;
 }) {
   const zh = request.language.startsWith('zh');
   const t = (cn: string, en: string) => zh ? cn : en;
-  const [images] = useState(() => composerImages(request.material, request.language));
+  const [images, setImages] = useState(() => composerImages(request.material, request.language));
   const [document, setDocument] = useState(() => initialImagePrompt(request.instruction, request.references));
   const [search, setSearch] = useState('');
   const [feedback, setFeedback] = useState('');
-  const [copyConsent, setCopyConsent] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [draggingExternal, setDraggingExternal] = useState(false);
+  const dragDepth = useRef(0);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [copyConsent, setCopyConsent] = useState(Boolean(request.defaultCopyConsent));
+  const [provider, setProvider] = useState<'midjourney' | 'gpt-image'>(request.defaultProvider ?? 'midjourney');
+  const [gptQuality, setGptQuality] = useState<'medium' | 'high'>('medium');
+  const [userPickedModel, setUserPickedModel] = useState(false);
+  const [importedImageIds, setImportedImageIds] = useState<number[]>([]);
   const [preview, setPreview] = useState<{ image: ComposerImage; anchor?: DOMRect } | null>(null);
   const [dimensions, setDimensions] = useState('');
   const editor = useRef<InlineImagePromptHandle>(null);
@@ -48,13 +92,152 @@ export function ImageGenerationComposer({ request, onResolve }: {
     onResolve(value);
   };
   const showPreview = (image: ComposerImage | null, anchor?: DOMRect) => { setDimensions(''); setPreview(image ? { image, anchor } : null); };
+  const importExternalFiles = async (rawFiles: FileList | File[]) => {
+    if (!request.onImportImage) return;
+    const files = Array.from(rawFiles).filter(isExternalImageFile);
+    if (!files.length) {
+      setFeedback(t('请拖入图片文件（PNG / JPG / WebP 等）。', 'Please drop image files (PNG, JPG, WebP, etc.).'));
+      return;
+    }
+    setImporting(true);
+    setFeedback(t(`正在导入 ${files.length} 张外部图片并转为模型可识别格式…`, `Importing ${files.length} image(s) and normalizing for AI models…`));
+    let currentCount = count;
+    const importedIds: number[] = [];
+    try {
+      for (const file of files) {
+        const fileBase64 = await fileToBase64(file);
+        const mimeType = file.type || 'image/png';
+        const res = await request.onImportImage({ fileName: file.name || 'external-image.png', mimeType, fileBase64 });
+        if (!res) continue;
+        const label = res.label || t(`本镜导入 · #${res.imageId}`, `Imported · #${res.imageId}`);
+        const nextItem: ComposerImage = {
+          key: `image:${res.imageId}`,
+          imageId: res.imageId,
+          label,
+          imageUrl: res.imageUrl,
+          image: {
+            id: res.imageId,
+            storyId: request.material.storyId,
+            imageUrl: res.imageUrl,
+            prompt: t(`外部导入：${file.name}`, `Imported: ${file.name}`),
+            createdAt: new Date().toISOString(),
+          } as ComposerImage['image'],
+        };
+        setImages(prev => prev.some(item => item.key === nextItem.key) ? prev : [nextItem, ...prev]);
+        setImportedImageIds(prev => prev.includes(res.imageId) ? prev : [...prev, res.imageId]);
+        importedIds.push(res.imageId);
+        if (currentCount < 4) {
+          editor.current?.insert(nextItem);
+          currentCount += 1;
+        }
+      }
+      if (importedIds.length > 0) {
+        const idsText = importedIds.map(id => `#${id}`).join('、');
+        setFeedback(t(
+          `已导入 ${idsText}，已转为模型标准格式并归入本镜仓库（可直接作为 AI 参考图）。`,
+          `Imported ${idsText}, normalized for AI models, and added to this shot's warehouse.`
+        ));
+      }
+    } catch (cause) {
+      setFeedback(cause instanceof Error ? cause.message : t('外部图片导入失败，请重试。', 'Failed to import external image.'));
+    } finally {
+      setImporting(false);
+    }
+  };
+  const handleDragEnter = (event: DragEvent) => {
+    if (!request.onImportImage) return;
+    if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+    event.preventDefault();
+    dragDepth.current += 1;
+    setDraggingExternal(true);
+  };
+  const handleDragOver = (event: DragEvent) => {
+    if (!request.onImportImage) return;
+    if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+  const handleDragLeave = (event: DragEvent) => {
+    if (!request.onImportImage) return;
+    if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+    event.preventDefault();
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDraggingExternal(false);
+  };
+  const handleDrop = (event: DragEvent) => {
+    if (!request.onImportImage) return;
+    if (!event.dataTransfer.files?.length) return;
+    event.preventDefault();
+    dragDepth.current = 0;
+    setDraggingExternal(false);
+    void importExternalFiles(event.dataTransfer.files);
+  };
+  const handlePaste = (event: ClipboardEvent) => {
+    if (!request.onImportImage) return;
+    const files = Array.from(event.clipboardData.files ?? []).filter(isExternalImageFile);
+    if (!files.length) return;
+    event.preventDefault();
+    void importExternalFiles(files);
+  };
   const visible = images.filter(image => `${image.label} ${image.image?.prompt ?? ''}`.toLowerCase().includes(search.toLowerCase()));
   const style = request.material.filmStyleReference;
-  const needsCopy = !!style?.image && !refs?.assets.style && needsProviderImageCopy(style.image.imageUrl);
+  const referencedImages = useMemo(
+    () =>
+      (refs?.imageIds ?? [])
+        .map(id => images.find(img => img.key === `image:${id}`))
+        .filter((img): img is ComposerImage => Boolean(img)),
+    [refs?.imageIds, images]
+  );
+  const hasUserImportedRef = useMemo(
+    () =>
+      referencedImages.some(
+        img =>
+          importedImageIds.includes(img.image?.id ?? -1) ||
+          /导入|肖像|外部/i.test(`${img.label} ${img.image?.prompt ?? ''}`)
+      ),
+    [referencedImages, importedImageIds]
+  );
+  const recommendation = useMemo(
+    () =>
+      recommendImageModel({
+        instruction: draft?.instruction ?? request.instruction,
+        referenceCount: count,
+        hasUserImportedRef,
+        isEdit: request.defaultProvider === 'gpt-image',
+      }),
+    [draft?.instruction, request.instruction, count, hasUserImportedRef, request.defaultProvider]
+  );
+  useEffect(() => {
+    if (!request.allowProviderSwitch || userPickedModel) return;
+    setProvider(recommendation.provider);
+    if (recommendation.provider === 'gpt-image') {
+      setGptQuality(recommendation.gptQuality);
+    }
+  }, [request.allowProviderSwitch, userPickedModel, recommendation.provider, recommendation.gptQuality]);
+  const selectModelOption = (opt: RecommendedImageOption) => {
+    setUserPickedModel(true);
+    if (opt === 'midjourney') {
+      setProvider('midjourney');
+    } else {
+      setProvider('gpt-image');
+      setGptQuality(opt === 'gpt-high' ? 'high' : 'medium');
+    }
+  };
+  const activeOption: RecommendedImageOption =
+    provider === 'midjourney' ? 'midjourney' : gptQuality === 'high' ? 'gpt-high' : 'gpt-medium';
+  const isGpt = provider === 'gpt-image';
+  const gptEstimate = estimateGptImageEditCost(gptQuality);
+  const gptMediumEstimate = estimateGptImageEditCost('medium');
+  const gptHighEstimate = estimateGptImageEditCost('high');
+  const activeEstimatedCny = isGpt ? gptEstimate.estimatedCny : request.estimatedCny;
+  const needsCopy = !isGpt && !!style?.image && !refs?.assets.style && needsProviderImageCopy(style.image.imageUrl);
   const submit = () => {
     if (!draft) return;
     const value = compileImageDraft(editor.current!.read(), images, request.references);
-    if (style?.image && !value.references.assets.style) {
+    const referenceUrls = value.references.imageIds
+      .map(id => images.find(img => img.key === `image:${id}`)?.imageUrl)
+      .filter((url): url is string => Boolean(url));
+    if (!isGpt && style?.image && !value.references.assets.style) {
       value.references.filmStyleVersion = style.version;
       if (needsProviderImageCopy(style.image.imageUrl)) {
         if (!copyConsent) return;
@@ -62,10 +245,38 @@ export function ImageGenerationComposer({ request, onResolve }: {
         value.references.allowPublicHosting = true;
       }
     }
-    settle(value);
+    settle({
+      ...value,
+      referenceUrls,
+      imageProvider: provider,
+      ...(isGpt ? { gptImageQuality: gptQuality } : {}),
+      estimatedCny: activeEstimatedCny,
+    });
   };
   return <Dialog open onOpenChange={open => { if (!open) settle(null); }}>
-    <DialogContent onOpenAutoFocus={event => { event.preventDefault(); editor.current?.focus(); }} className="z-[160] max-h-[92dvh] overflow-hidden sm:max-w-5xl flex flex-col gap-5 bg-background">
+    <DialogContent
+      onOpenAutoFocus={event => { event.preventDefault(); editor.current?.focus(); }}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      onPaste={handlePaste}
+      className="z-[160] max-h-[92dvh] overflow-hidden sm:max-w-5xl flex flex-col gap-5 bg-background"
+    >
+      {draggingExternal && (
+        <div
+          aria-live="polite"
+          className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary bg-background/90 backdrop-blur-sm"
+        >
+          <Upload className="h-8 w-8 text-primary" />
+          <p className="text-sm font-medium text-foreground">
+            {t('松开即可导入外部图片到本镜素材仓库', 'Drop to import external image(s) into this shot')}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {t('自动转为模型可识别的标准格式，并可直接作为 AI 参考图', 'Auto-normalized for AI models and ready as reference')}
+          </p>
+        </div>
+      )}
       <DialogHeader>
         <DialogTitle>{t('编辑生成描述', 'Edit image description')} <span className="ml-2 text-sm font-normal text-muted-foreground">{request.label}</span></DialogTitle>
         <DialogDescription>{t('修改文字，或点击仓库图片插入引用。悬停图片标签可查看详情。', 'Edit the text or click a library image to insert it. Hover over an image chip for details.')}</DialogDescription>
@@ -73,6 +284,21 @@ export function ImageGenerationComposer({ request, onResolve }: {
       <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_280px] min-h-0 overflow-y-auto">
         <section className="min-w-0 space-y-3">
           <div className="flex items-center justify-between text-sm"><label className="font-medium">{t('生成描述', 'Image description')}</label><span className="text-xs text-muted-foreground">{count}/4 {t('张参考', 'references')}</span></div>
+          {referencedImages.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-primary/25 bg-primary/5 px-2.5 py-1.5 text-[11px]">
+              <span className="font-medium text-primary">{t('本次将发给模型：', 'Attached for model:')}</span>
+              {referencedImages.map((img, idx) => (
+                <span key={img.key} className="inline-flex items-center gap-1 rounded bg-background px-1.5 py-0.5 text-foreground shadow-xs">
+                  <img src={img.imageUrl} alt="" className="h-4 w-4 rounded object-cover" />
+                  <span>{t(`图${idx + 1}`, `Img ${idx + 1}`)} · {img.label}</span>
+                </span>
+              ))}
+            </div>
+          ) : isGpt ? (
+            <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+              {t('当前未附参考图（0/4）：如需改人脸或基于原图修改，请先点击右侧仓库图片（如 0318、0327）插入后再生成。', 'No reference images attached (0/4). Click images on the right to attach them before editing a face or scene.')}
+            </p>
+          ) : null}
           <InlineImagePrompt ref={editor} initialValue={document} images={images} label={t('生成描述', 'Image description')} onChange={value => { setDocument(value); setFeedback(''); }} onPreview={showPreview} />
           <p className="text-xs text-muted-foreground">{t('选中图片标签后可按删除键移除；本次修改只用于这次生成。', 'Select a chip and press Delete to remove it. These edits apply to this generation only.')}</p>
           {style?.image && <div className="flex items-center gap-3 rounded-md bg-muted/60 p-3">
@@ -84,10 +310,107 @@ export function ImageGenerationComposer({ request, onResolve }: {
             onChange={event => setCopyConsent(event.target.checked)} />{t('允许本轮将缩图上传至 OSS 或 302，供图片服务读取。持有链接的人也可查看缩图。', 'Upload the thumbnail to OSS or 302 for this request. Anyone with its link can view it.')}</label>}
           {draft && requestsStrictReferenceFidelity(draft.instruction) && count > 0 && <p className="text-xs text-amber-700">{t('MJ 会重绘参考图，细节不保证完全一致；请检查候选再采用。', 'MJ redraws references, so details may change. Review candidates before adopting.')}</p>}
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          {request.allowProviderSwitch && (
+            <div className="space-y-2 rounded-lg border border-border/80 bg-muted/35 p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-foreground">{t('生图模型与档位', 'Model & quality')}</span>
+                <span className="inline-flex items-center gap-1 text-[11px] text-primary">
+                  <Sparkles className="h-3 w-3 shrink-0" />
+                  <span>{userPickedModel ? t('已手动选择', 'Manual choice') : t('已按你的意图自动推荐', 'Auto-recommended for your edit')}</span>
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                {([
+                  {
+                    id: 'gpt-medium' as const,
+                    title: t('GPT 快改', 'GPT Fast'),
+                    meta: t(`1 张 · 25-40s · ${formatComputeQuote(gptMediumEstimate.estimatedCny)}`, `1 img · 25-40s · ${formatComputeQuote(gptMediumEstimate.estimatedCny)}`),
+                    desc: t('改人脸 / 局部修改 / 多图融合', 'Face, local edit & multi-ref'),
+                  },
+                  {
+                    id: 'gpt-high' as const,
+                    title: t('GPT 精修', 'GPT High'),
+                    meta: t(`1 张 · 90-150s · ${formatComputeQuote(gptHighEstimate.estimatedCny)}`, `1 img · 90-150s · ${formatComputeQuote(gptHighEstimate.estimatedCny)}`),
+                    desc: t('高细节最终定稿', 'Max detail final polish'),
+                  },
+                  {
+                    id: 'midjourney' as const,
+                    title: t('MJ 探索', 'MJ Explore'),
+                    meta: t(`4 张候选 · ${formatComputeQuote(request.estimatedCny)}`, `4 images · ${formatComputeQuote(request.estimatedCny)}`),
+                    desc: t('纯文字探索大场景构图与氛围', 'Fresh scene & mood exploration'),
+                  },
+                ]).map(opt => {
+                  const selected = activeOption === opt.id;
+                  const isRec = recommendation.option === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => selectModelOption(opt.id)}
+                      className={`flex flex-col items-start gap-0.5 rounded-md border px-2.5 py-2 text-left transition ${
+                        selected
+                          ? 'border-primary bg-primary/10 ring-1 ring-primary/40'
+                          : 'border-border bg-background hover:border-primary/40 hover:bg-muted/40'
+                      }`}
+                    >
+                      <div className="flex w-full items-center justify-between gap-1">
+                        <span className="font-semibold text-foreground">{opt.title}</span>
+                        {isRec && (
+                          <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                            {t('推荐', 'Best')}
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[11px] font-medium text-foreground/85">{opt.meta}</span>
+                      <span className="text-[10.5px] text-muted-foreground">{opt.desc}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                {zh ? recommendation.reasonZh : recommendation.reasonEn}
+              </p>
+            </div>
+          )}
           <p role="status" className="text-xs text-muted-foreground min-h-4">{feedback}</p>
         </section>
         <aside className="min-w-0 border-t pt-4 md:border-t-0 md:border-l md:pl-5 md:pt-0">
-          <h3 className="text-sm font-medium">{t('仓库 · 图片', 'Library · Images')} <span className="font-normal text-muted-foreground">{images.length}</span></h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-medium">{t('仓库 · 图片', 'Library · Images')} <span className="font-normal text-muted-foreground">{images.length}</span></h3>
+            {request.onImportImage && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  aria-label={t('选择外部图片导入仓库', 'Choose external images to import')}
+                  onChange={event => {
+                    if (event.target.files?.length) {
+                      void importExternalFiles(event.target.files);
+                      event.target.value = '';
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={importing}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-md border border-dashed border-primary/50 bg-primary/5 px-2 py-1 text-[11px] font-medium text-primary transition hover:border-primary hover:bg-primary/10 disabled:opacity-50"
+                >
+                  {importing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Upload className="h-3 w-3" />}
+                  <span>{importing ? t('导入中…', 'Importing…') : t('导入外部图', 'Import image')}</span>
+                </button>
+              </>
+            )}
+          </div>
+          {request.onImportImage && (
+            <p className="mt-1.5 text-[11px] leading-4 text-muted-foreground">
+              {t('支持把外部图片直接拖进此窗口或粘贴，将自动转为模型标准格式并归入本镜仓库。', 'Drag & drop or paste external images here; auto-normalized for AI models and saved to this shot.')}
+            </p>
+          )}
           <input aria-label={t('搜索仓库图片', 'Search library images')} placeholder={t('搜索镜头、编号或描述', 'Search shot, ID or description')} value={search} onChange={event => setSearch(event.target.value)} className="my-3 w-full rounded-md border bg-background px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-primary/30" />
           <div className="grid grid-cols-3 gap-2 md:grid-cols-2 max-h-72 md:max-h-[49vh] overflow-y-auto pr-1">
             {visible.map(image => <button key={image.key} type="button" aria-label={`${t('插入', 'Insert')} ${image.label}`} className="group overflow-hidden rounded-md border text-left transition-colors hover:border-primary focus-visible:ring-2 focus-visible:ring-primary" onMouseDown={event => event.preventDefault()} onClick={() => { editor.current?.insert(image); setFeedback(t(`已插入 ${image.label}`, `Inserted ${image.label}`)); showPreview(null); }} onMouseEnter={event => showPreview(image, event.currentTarget.getBoundingClientRect())} onMouseLeave={() => showPreview(null)} onFocus={event => showPreview(image, event.currentTarget.getBoundingClientRect())} onBlur={() => showPreview(null)}>
@@ -100,7 +423,7 @@ export function ImageGenerationComposer({ request, onResolve }: {
         </aside>
       </div>
       <DialogFooter className="items-center border-t pt-4 sm:justify-between shrink-0">
-        <p className="text-sm mr-auto">{t('生成 4 张候选 · 预计 ', '4 candidates · Estimated ')}<strong>{zh ? formatComputeQuote(request.estimatedCny) : formatComputeQuote(request.estimatedCny).replace('算力', ' credits')}</strong><span className="block text-xs text-muted-foreground mt-1">{t('最终以实际扣费为准；候选不会自动替换原图。', 'Final cost follows actual usage. Candidates do not replace the original.')}</span></p>
+        <p className="text-sm mr-auto">{isGpt ? t('生成 1 张图（GPT Image） · 预计 ', '1 image (GPT Image) · Estimated ') : t('生成 4 张候选（MJ） · 预计 ', '4 candidates (MJ) · Estimated ')}<strong>{zh ? formatComputeQuote(activeEstimatedCny) : formatComputeQuote(activeEstimatedCny).replace('算力', ' credits')}</strong><span className="block text-xs text-muted-foreground mt-1">{t('最终以实际扣费为准；候选不会自动替换原图。', 'Final cost follows actual usage. Candidates do not replace the original.')}</span></p>
         <div className="flex gap-2"><button type="button" className="rounded-md border px-4 py-2 text-sm" onClick={() => settle(null)}>{t('取消', 'Cancel')}</button>
           <button type="button" disabled={!draft || (needsCopy && !copyConsent)} className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground disabled:opacity-40" onClick={submit}>{t('确认费用并生成', 'Confirm cost & generate')}</button></div>
       </DialogFooter>

@@ -19,7 +19,7 @@ vi.mock("react", async importOriginal => {
       state.effects.push(effect);
     },
     useState: (initial: unknown) =>
-      initial === "plan"
+      initial === "editing"
         ? [state.view, state.setView]
         : actual.useState(initial),
   };

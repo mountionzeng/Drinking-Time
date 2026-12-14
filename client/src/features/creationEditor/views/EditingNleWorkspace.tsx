@@ -11,6 +11,7 @@ import {
 } from "../frameNavigation";
 import { shotConversationSelection } from "@/features/storyAgent/shotConversation";
 import { focusShotChat } from "@/features/storyAgent/shotChatFocus";
+import { syncWarehouseShot } from "../warehouseShotMedia";
 import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
 import { Clapperboard, Loader2 } from "lucide-react";
 import { BookVideoStartButton } from "@/features/bookVideo/BookVideoStartButton";
@@ -89,7 +90,6 @@ import {
   type ExtractedTimelineFrameResult,
   useCreationEditor,
 } from "../CreationEditorContext";
-import { timelineMagneticJoins } from "@shared/timelineCommands";
 import { timelineMediaTotalFrames } from "@shared/timelineMediaDuration";
 import {
   buildAudioMixPlan,
@@ -1032,6 +1032,14 @@ export default function EditingNleWorkspace({
     shots,
     timings,
   ]);
+  const generateSubtitlesFromCurrentText = useCallback(
+    () =>
+      subtitleCandidates.some(c => c.provenance.kind === "chatcut-cue")
+        ? timelineMedia.initializeSubtitles([...subtitleCandidates])
+        : timelineMedia.syncSubtitlesFromSource({ mode: "initialize" }),
+    [subtitleCandidates, timelineMedia]
+  );
+
   const subtitleBinding = useMemo<SubtitleTrackBinding>(
     () => ({
       versions: timelineMedia.mediaVersions,
@@ -1042,8 +1050,8 @@ export default function EditingNleWorkspace({
       pending: timelineMedia.pending,
       error: timelineMedia.lastError,
       candidates: subtitleCandidates,
-      onGenerateFromText: () =>
-        timelineMedia.initializeSubtitles([...subtitleCandidates]),
+      canGenerateFromText: subtitleCandidates.length > 0 || shots.length > 0,
+      onGenerateFromText: generateSubtitlesFromCurrentText,
       onEditText: timelineMedia.editSubtitleText,
       onMove: timelineMedia.moveSubtitleCue,
       onTrim: timelineMedia.trimSubtitleCue,
@@ -1051,7 +1059,12 @@ export default function EditingNleWorkspace({
       onMerge: timelineMedia.mergeSubtitleCue,
       onDelete: timelineMedia.deleteSubtitleCue,
     }),
-    [subtitleCandidates, timelineMedia]
+    [
+      generateSubtitlesFromCurrentText,
+      shots.length,
+      subtitleCandidates,
+      timelineMedia,
+    ]
   );
   const storyboardAudioClips = useMemo(
     () => storyboardAudioClipsFromManifest(chatCutTimeline, activeStoryId),
@@ -1442,9 +1455,34 @@ export default function EditingNleWorkspace({
       if (!shot) return;
       if (activeStoryId) setActiveSelection(shotConversationSelection(activeStoryId, shot));
       const identity = shot.stableShotId ?? shot.shotIdentity;
-      if (activeStoryId && identity) focusShotChat(activeStoryId, identity);
+      if (activeStoryId && identity) {
+        focusShotChat(activeStoryId, identity);
+        syncWarehouseShot(activeStoryId, identity, shot.shotNo);
+      }
+      const timing =
+        (identity
+          ? timings.find(row => row.stableShotId === identity)
+          : undefined) ?? timingByShotNo.get(shotNo);
+      if (
+        timing &&
+        (playbackClock.playheadMs < timing.startMs ||
+          playbackClock.playheadMs >= timing.endMs)
+      ) {
+        playbackClock.setPlaying(false);
+        playbackClock.seek(timing.startMs);
+      }
     },
-    [activeStoryId, setActiveSelection, setSelectedShotNo, shots]
+    [
+      activeStoryId,
+      playbackClock.playheadMs,
+      playbackClock.seek,
+      playbackClock.setPlaying,
+      setActiveSelection,
+      setSelectedShotNo,
+      shots,
+      timingByShotNo,
+      timings,
+    ]
   );
 
   const {
@@ -2101,7 +2139,7 @@ export default function EditingNleWorkspace({
   const pickTimelineMedia = useCallback(
     (action: AddTimelineMediaAction) => {
       if (action === "subtitle-from-text") {
-        void timelineMedia.initializeSubtitles([...subtitleCandidates]);
+        void generateSubtitlesFromCurrentText();
         return;
       }
       const frame = Math.max(
@@ -2248,7 +2286,7 @@ export default function EditingNleWorkspace({
               onDiscardNarrationCandidate:
                 timelineMedia.discardNarrationCandidate,
               audioAssets: timelineMedia.audioAssets,
-              onInsertAsset: asset =>
+              onInsertAsset: (asset, targetTrackId) =>
                 timelineMedia.insertAudioClip({
                   kind:
                     asset.mediaKind === "music" ||
@@ -2257,6 +2295,7 @@ export default function EditingNleWorkspace({
                     asset.mediaKind === "narration"
                       ? asset.mediaKind
                       : "source",
+                  ...(targetTrackId ? { trackId: targetTrackId } : {}),
                   assetId: asset.id,
                   timelineStartFrame: Math.max(
                     0,
@@ -2266,11 +2305,16 @@ export default function EditingNleWorkspace({
                   sourceOutFrame: asset.durationFrames,
                 }),
               onDiscardAsset: timelineMedia.discardAudioAsset,
+              onAddMusicTrack: () => timelineMedia.addMusicTrack(),
+              onRemoveMusicTrack: timelineMedia.removeMusicTrack,
+              onSetTrackMuted: timelineMedia.setAudioTrackMuted,
+              onSetTrackGain: timelineMedia.setAudioTrackGain,
             },
           }),
       addMedia: {
         availableActions: [
-          ...(subtitleCandidates.length > 0
+          ...(timelineMedia.cues.length === 0 &&
+          (subtitleCandidates.length > 0 || shots.length > 0)
             ? (["subtitle-from-text"] as const)
             : []),
           ...(timelineMedia.selectedCueId ||
@@ -2307,10 +2351,7 @@ export default function EditingNleWorkspace({
       onDeleteSelectedVisualObjects: deleteSelectedVisualObjects,
       onPlaceExternalVisual: placeExternalVisual,
       writePending: timelineWritePending,
-      magneticJoins: timelineMagneticJoins(
-        buildTimelineLayout(timelineItems),
-        timelineVisualLayerState.hidden
-      ),
+      magneticJoins: [],
       previewGroupMove: ({ stableShotId, direction }) =>
         previewTimelineGroup(stableShotId, direction),
       onMoveTimelineGroup: async ({ stableShotId, direction, deltaFrames }) => {
@@ -2681,7 +2722,7 @@ export default function EditingNleWorkspace({
       cues={timelineMedia.cues} candidates={subtitleCandidates} pending={timelineMedia.pending} error={timelineMedia.lastError}
       musicCount={timelineMedia.audioState.tracks.find(t => t.kind === "music")?.clips.length ?? 0}
       adoptImage={creationEditor.useImageOnTimelineShot}
-      generateSubtitles={() => timelineMedia.initializeSubtitles([...subtitleCandidates])}
+      generateSubtitles={generateSubtitlesFromCurrentText}
       openMusic={() => { timelineMedia.clearError(); setAudioCreationRequest({ kind: "music", targetFrame: 0, initialScope: "story" }); }}
       openBook={() => onOpenBook?.()} />, videoStartHost);
   if (shots.length === 0 && !edition) {

@@ -14,7 +14,7 @@ import { PAUSED_FRAME_SHORTCUT_EVENT } from "../frameNavigation";
 import { WarehouseReceiptStatus, WarehouseRenderCards } from "./WarehouseRenderCards";
 import { mergeImageAttempts, renderJobResult, warehouseReceiptAction, type WarehouseRenderJob } from "../warehouseRenderActivity";
 import { WarehouseShotGroups, WarehouseShotMenu, useWarehouseShotGroups, warehouseMediaName } from "./WarehouseShotGroups";
-import { OPEN_SHOT_WAREHOUSE, UNASSIGNED_MEDIA, type WarehouseMedia, type WarehouseShotGroup } from "../warehouseShotMedia";
+import { OPEN_SHOT_WAREHOUSE, SYNC_WAREHOUSE_SHOT, UNASSIGNED_MEDIA, getSyncedWarehouseShot, getSyncedWarehouseShotDetail, type WarehouseMedia, type WarehouseShotGroup } from "../warehouseShotMedia";
 import { useStorySpine, storySpineStore } from "@/features/storyAgent/spine/storySpine";
 import { useUiLanguage, useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
 import { WarehouseBookMedia } from "./WarehouseBookMedia";
@@ -715,6 +715,58 @@ export default function MaterialWarehousePanel({
       videoRail.current.scrollLeft = 0;
   }, [drawerTab, focus]);
   useEffect(() => {
+    const applySynced = (detail: { groupId?: string | null; shotNo?: number | null } | null) => {
+      if (!detail || (!detail.groupId && !detail.shotNo)) return;
+      if (bookWarehouse) {
+        const paddedNo =
+          detail.shotNo != null ? String(detail.shotNo).padStart(2, "0") : null;
+        const match =
+          bookGroups.find(g => detail.groupId && g.id === detail.groupId) ??
+          bookGroups.find(
+            g =>
+              detail.groupId &&
+              g.live?.moduleId &&
+              detail.groupId.endsWith(g.live.moduleId)
+          ) ??
+          bookGroups.find(
+            g =>
+              paddedNo != null &&
+              Boolean(
+                g.shotCode &&
+                  (g.shotCode === paddedNo ||
+                    g.shotCode === `SH${paddedNo}` ||
+                    g.shotCode.includes(paddedNo))
+              )
+          );
+        if (match) {
+          setBookGroupId(match.id);
+          setDrawerTab("book-shots");
+        }
+        return;
+      }
+      if (detail.groupId) {
+        setConversationFocus(null);
+        setGroupId(detail.groupId);
+        setDrawerTab("shots");
+      }
+    };
+    applySynced(getSyncedWarehouseShotDetail(activeStoryId));
+    const onSync = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          storyId: number;
+          groupId?: string | null;
+          shotNo?: number | null;
+        }>
+      ).detail;
+      if (detail?.storyId !== activeStoryId) return;
+      applySynced(detail);
+    };
+    window.addEventListener(SYNC_WAREHOUSE_SHOT, onSync);
+    return () => window.removeEventListener(SYNC_WAREHOUSE_SHOT, onSync);
+  }, [activeStoryId, bookWarehouse, bookGroups]);
+
+  useEffect(() => {
     if (bookWarehouse) return;
     const open = (event: Event) => {
       const detail = (event as CustomEvent<{ storyId: number; groupId?: string; stableShotId?: string }>).detail;
@@ -724,13 +776,36 @@ export default function MaterialWarehousePanel({
     };
     window.addEventListener(OPEN_SHOT_WAREHOUSE, open);
     window.addEventListener(SHOT_CHAT_FOCUS_EVENT, open);
-    return () => { window.removeEventListener(OPEN_SHOT_WAREHOUSE, open); window.removeEventListener(SHOT_CHAT_FOCUS_EVENT, open); };
+    return () => {
+      window.removeEventListener(OPEN_SHOT_WAREHOUSE, open);
+      window.removeEventListener(SHOT_CHAT_FOCUS_EVENT, open);
+    };
   }, [activeStoryId, bookWarehouse?.edition]);
   // 导入暂存区：拖入的文件先在这里交代目标镜头 + 运动/场景/道具说明，再入库。
   const [pendingImports, setPendingImports] = useState<PendingImportItem[]>([]);
 
   const selected = selectedShot ?? shots[0] ?? null;
-  const activeGroupId = groupId === undefined ? selected?.stableShotId ?? selected?.shotIdentity ?? UNASSIGNED_MEDIA : groupId;
+  const selectedShotStableId =
+    selectedShot?.stableShotId ?? selectedShot?.shotIdentity ?? null;
+  const prevSelectedShotIdRef = useRef<string | null>(selectedShotStableId);
+  useEffect(() => {
+    if (bookWarehouse || !selectedShotStableId) return;
+    if (prevSelectedShotIdRef.current !== selectedShotStableId) {
+      prevSelectedShotIdRef.current = selectedShotStableId;
+      setConversationFocus(null);
+      setGroupId(selectedShotStableId);
+      setDrawerTab("shots");
+      setPreviewImage(null);
+    }
+  }, [bookWarehouse, selectedShotStableId]);
+
+  const activeGroupId =
+    groupId === undefined
+      ? getSyncedWarehouseShot(activeStoryId) ??
+        selected?.stableShotId ??
+        selected?.shotIdentity ??
+        UNASSIGNED_MEDIA
+      : groupId;
   const groupShot = shots.find(shot => (shot.stableShotId ?? shot.shotIdentity) === activeGroupId);
   const currentShot = drawerTab === "shots" && groupShot ? groupShot : selected;
   const currentStableShotId =
@@ -866,7 +941,9 @@ export default function MaterialWarehousePanel({
   const videoItems = useMemo(() => {
     const rows = buildMaterialWarehouseVideoItems(materialState);
     return variant === "drawer" ? rows.sort((a, b) =>
-      Number(b.take.id === focus?.takeId) - Number(a.take.id === focus?.takeId) || warehouseCreatedOrder(a.take,b.take)
+      Number(b.take.id === focus?.takeId) - Number(a.take.id === focus?.takeId) ||
+      Number(a.take.status === "failed") - Number(b.take.status === "failed") ||
+      warehouseCreatedOrder(a.take, b.take)
     ) : rows;
   }, [materialState, variant, focus?.takeId]);
   const imageNames = useMemo(() => new Map(imageItems.map(item => {
@@ -1501,7 +1578,8 @@ export default function MaterialWarehousePanel({
       !(job.kind === "video" && videoItems.some(item => item.take.id === job.takeId)));
     const startOfToday = new Date().setHours(0, 0, 0, 0);
     const earlierFailure = (job: WarehouseRenderJob) =>
-      job.state === "failed" && job.startedAt > 0 && job.startedAt < startOfToday;
+      job.state === "failed" &&
+      (videoActions || (job.startedAt > 0 && job.startedAt < startOfToday));
     const historyJobs = matchingJobs.filter(earlierFailure);
     const visibleJobs = matchingJobs.filter(job => (job.state !== "unknown" || warehouseReceiptAction(job)) && !earlierFailure(job));
     const videoRetryFor = (id: number) => {
@@ -1703,16 +1781,42 @@ export default function MaterialWarehousePanel({
                   return <WarehouseRenderCards key={job.id} jobs={[job]} shots={shots} inline
                     label={_ui("第 {0} 张",[slot.number])}/>;
                 })}
+                {bookWarehouse.edition === "working" && bookGroup?.live && (() => {
+                  const moduleId = bookGroup.live!.moduleId;
+                  const timelineItems = materialState?.timeline?.items ?? [];
+                  const baseItem = timelineItems.find(
+                    it => it.stableShotId && it.stableShotId.endsWith(moduleId)
+                  );
+                  const overlayShotIds = new Set<string>(
+                    baseItem
+                      ? timelineItems
+                          .filter(
+                            it =>
+                              (it.visualLayer ?? 0) > 0 &&
+                              (it.timelineStartFrame ?? -1) === (baseItem.timelineStartFrame ?? -2)
+                          )
+                          .map(it => it.stableShotId)
+                      : []
+                  );
+                  return videoItems
+                    .filter(
+                      ({ take }) =>
+                        (take.status === "available" || bookVideoRetryAction(take)) &&
+                        (bookVideoLocations.data?.[take.stableShotId]?.moduleId === moduleId ||
+                          overlayShotIds.has(take.stableShotId))
+                    )
+                    .sort((a, b) => b.take.id - a.take.id)
+                    .map(item => (
+                      <article key={item.take.id} aria-label={`Take ${item.take.id}`} className="w-32 shrink-0 space-y-1">
+                        <WarehouseVideoThumbnail url={item.take.videoUrl} ready={item.take.status === "available"}
+                          state={item.take.status === "failed" ? "failed" : undefined} errorMessage={item.take.errorMessage} label={`引用视频 #${item.take.id}`}
+                          durationSec={item.take.durationSec ?? undefined} aspectRatio={item.take.aspectRatio}
+                          onReferenceVideo={() => selectVideoMaterial(item)} onSelect={time => selectVideoMaterial(item,time)}/>
+                        <span className="block text-xs">视频 #{item.take.id}</span>{originalShotAction(item)}
+                      </article>
+                    ));
+                })()}
                 {bookGroup?.items.map(item => renderGroupedImage(item, bookGroup, `${item.role} · ${item.version}`))}
-                {bookWarehouse.edition === "working" && bookGroup?.live && videoItems.filter(({take}) => (take.status === "available" || bookVideoRetryAction(take)) &&
-                  bookVideoLocations.data?.[take.stableShotId]?.moduleId === bookGroup.live?.moduleId).map(item =>
-                    <article key={item.take.id} aria-label={`Take ${item.take.id}`} className="w-32 shrink-0 space-y-1">
-                      <WarehouseVideoThumbnail url={item.take.videoUrl} ready={item.take.status === "available"}
-                        state={item.take.status === "failed" ? "failed" : undefined} errorMessage={item.take.errorMessage} label={`引用视频 #${item.take.id}`}
-                        durationSec={item.take.durationSec ?? undefined} aspectRatio={item.take.aspectRatio}
-                        onReferenceVideo={() => selectVideoMaterial(item)} onSelect={time => selectVideoMaterial(item,time)}/>
-                      <span className="block text-xs">视频 #{item.take.id}</span>{originalShotAction(item)}
-                    </article>)}
                 {bookGroup?.live ? <BookWarehouseReferences storyId={activeStoryId ?? 0} shot={bookGroup}
                   imageUrl={id => imageItems.find(item => item.image.id === id)?.image.imageUrl}
                   renderImage={item => renderGroupedImage(item, bookGroup, `${item.role} · ${item.version}`)} /> : null}

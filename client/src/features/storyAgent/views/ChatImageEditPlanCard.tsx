@@ -114,10 +114,27 @@ export function ChatImageEditPlanCard({ plan, disabled, onChange, onSubmit, onQu
           {localErase?.pending ? "正在本地擦除…" : `擦除 ${selectedCount} 张 · 0 算力`}
         </button>
       </> : <>{sourceReview}
+      <label className="flex items-center gap-1.5 text-[11px] text-foreground">
+        <input
+          type="checkbox"
+          data-testid="attach-middle-ref-checkbox"
+          checked={Boolean(plan.attachAsMiddleReference)}
+          onChange={event =>
+            onChange({ ...plan, attachAsMiddleReference: event.target.checked })
+          }
+        />
+        <span>
+          生成后自动加入{plan.targetShotLabel ? ` ${plan.targetShotLabel} ` : "当前镜头"}「中间参考」（后续生成视频自动识别）
+        </span>
+      </label>
       <p>共 {count} 张新候选 · 预计合计 {formatComputeQuote(quote.totalCny)}</p>
       {error && <p role="status" className="text-muted-foreground">{error}</p>}
       <button type="submit" disabled={Boolean(error) || !sourceReady} className="rounded bg-primary px-2 py-1.5 text-primary-foreground disabled:opacity-40">确认并生成 {count} 张</button>
-      <p className="text-muted-foreground">点击即确认以上要求和预计费用；结果进入仓库，不替换剪辑。实际扣费以结算回执为准。</p></>}
+      <p className="text-muted-foreground">
+        {plan.attachAsMiddleReference
+          ? `点击即确认以上要求和预计费用；出图后自动加入${plan.targetShotLabel ?? "本镜"}「中间参考」供后续视频生成自动识别，不覆盖原视频。实际扣费以结算回执为准。`
+          : "点击即确认以上要求和预计费用；结果进入仓库，不替换剪辑。实际扣费以结算回执为准。"}
+      </p></>}
     </fieldset>
   </form>;
 }

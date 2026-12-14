@@ -5,6 +5,9 @@ import {
   getVideoWorkflow,
   saveVideoWorkVersion,
   exportVideoWorkVersion,
+  renameVideoVersion,
+  setVideoVersionHidden,
+  createNewVideoVersion,
 } from "../services/videoWorkflow";
 const owner = z.object({ storyId: z.number().int().positive() });
 const record = owner.extend({ id: z.string().uuid() });
@@ -37,6 +40,45 @@ export const videoWorkflowRouter = router({
     )
     .mutation(({ ctx, input }) =>
       exportVideoWorkVersion({
+        ...input,
+        userId: ctx.user.id,
+        actor: { userId: ctx.user.id, name: ctx.user.name || "未设置称呼" },
+      })
+    ),
+  rename: protectedProcedure
+    .input(
+      owner.extend({
+        target: z.string().trim().min(1).max(120),
+        name: z.string().trim().max(80),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      renameVideoVersion({
+        ...input,
+        userId: ctx.user.id,
+      })
+    ),
+  setHidden: protectedProcedure
+    .input(
+      owner.extend({
+        target: z.string().trim().min(1).max(120),
+        hidden: z.boolean(),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      setVideoVersionHidden({
+        ...input,
+        userId: ctx.user.id,
+      })
+    ),
+  create: protectedProcedure
+    .input(
+      record.extend({
+        name: z.string().trim().min(1).max(80),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      createNewVideoVersion({
         ...input,
         userId: ctx.user.id,
         actor: { userId: ctx.user.id, name: ctx.user.name || "未设置称呼" },

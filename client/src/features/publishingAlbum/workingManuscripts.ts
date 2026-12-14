@@ -20,6 +20,6 @@ export function storyboardChapterChoices(chapters: readonly WorkingChapter[], ui
     const fullFilm = chapter === main && !isSeparateStoryboard(chapter.blocks);
     const name = fullFilm ? ui("全片工作稿") : chapter.title;
     const count = fullFilm ? filmShots : shotCount(chapter);
-    return { id: chapter.id, value: "chapter/" + chapter.id, label: ui("分镜版 · {0} · {1} 镜", [name, count]) };
+    return { id: chapter.id, value: "chapter/" + chapter.id, label: ui("{0} · {1} 镜", [name, count]) };
   });
 }

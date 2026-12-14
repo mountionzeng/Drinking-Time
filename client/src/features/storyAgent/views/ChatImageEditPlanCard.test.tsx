@@ -81,3 +81,19 @@ it('offers a separate quote for every requested output without generating on sub
   (buttons[1].props as { onClick: () => void }).onClick();
   expect(quote.mock.calls).toEqual([[11, 1], [22, 1]]);
 });
+
+it('renders middle-reference auto-attach checkbox checked with target shot label when enabled', () => {
+  const plan = {
+    ...createChatImageEditPlan(
+      refs,
+      '图1（图片 #11） 我是喜欢这张图的，以这张图改一个视角，视角改成 图2（图片 #22） 这张图右边的人往屋内看的视角'
+    ),
+    targetShotLabel: '第 03 镜',
+  };
+  const html = renderToStaticMarkup(<ChatImageEditPlanCard plan={plan} onChange={vi.fn()} onSubmit={vi.fn()} />);
+  expect(html).toContain('data-testid="attach-middle-ref-checkbox"');
+  expect(html).toContain('checked=""');
+  expect(html).toContain('第 03 镜');
+  expect(html).toContain('中间参考');
+  expect(html).toContain('确认并生成 1 张');
+});

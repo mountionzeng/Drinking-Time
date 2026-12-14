@@ -187,6 +187,7 @@ import {
   resume302GptImageTask,
   storeImageBytes,
 } from "../services/imageGen";
+import { normalizeWarehouseImageForModels } from "../services/warehouseImageNormalizer";
 import { localVideoDir, storeVideoBytesForTake } from "../services/videoMedia";
 import { renderViaGate } from "../services/renderGate";
 import {
@@ -987,7 +988,8 @@ export const creationAgentRouter = router({
         if (bytes.byteLength > 30 * 1024 * 1024) {
           return { status: "error" as const, error: "图片超过 30MB" };
         }
-        const stored = await storeImageBytes(bytes, input.mimeType);
+        const normalized = await normalizeWarehouseImageForModels(bytes, input.mimeType);
+        const stored = await storeImageBytes(normalized.bytes, normalized.mimeType);
         if (stored.status !== "ok" || !stored.imageUrl) {
           return {
             status: "error" as const,
@@ -1039,6 +1041,7 @@ export const creationAgentRouter = router({
           imageUrl: image.imageUrl,
           shotNo: target?.shotNo ?? null,
           stableShotId: target?.stableShotId ?? null,
+          normalizedForModels: normalized.normalized,
         };
       }
 

@@ -1,6 +1,7 @@
 import { parseDialogueVisualSync } from "../../shared/dialogueVisualSync";
 import { syncVisualToDialogue } from "./dialogueVisualSync";
 import {
+  applyGapFillEdit,
   applyShotPaceEdit,
   applyTimestampBridgeEdit,
 } from "./timelineBridgeEdit";
@@ -33,7 +34,6 @@ import { runJsonAgent } from "./agentRuntime";
 import { getStoryMaterialState } from "./storyMaterials";
 import { getStoryImageAssets } from "./imageAssets";
 import {
-  extractedFrameTimeMs,
   requestedExtractedFrameVideoDurationSec,
 } from "../../shared/extractedFrameTransition";
 import { buildTimelineLayout } from "../../shared/timelineLayout";
@@ -1267,13 +1267,11 @@ export async function proposeExtractedFrameTransition(params: {
   const valid = (image: typeof left) =>
     Boolean(
       image &&
-        image.assignment === "shot" &&
         image.availability !== "missing" &&
-        image.imageUrl.trim() &&
-        extractedFrameTimeMs(image.prompt) != null
+        image.imageUrl.trim()
     );
   if (!valid(left) || !valid(right)) {
-    return { status: "blocked", reply: "首帧或尾帧已经失效，请重新选择时间线抽帧。" };
+    return { status: "blocked", reply: "首帧或尾帧图片已经失效，请重新选择时间线上的图片。" };
   }
   const layout = buildTimelineLayout(material.timeline.items);
   const imageClip = (clipId: string, imageId: number) => {
@@ -1579,6 +1577,16 @@ export async function runTimelineEditCommand(params: {
     shotsByIdentity: byIdentity,
   });
   if (shotPaceResult) return shotPaceResult;
+
+  const gapFillResult = await applyGapFillEdit({
+    storyId: params.storyId,
+    userId: params.userId,
+    instruction,
+    material,
+    items,
+    shotsByIdentity: byIdentity,
+  });
+  if (gapFillResult) return gapFillResult;
 
   const describe = (item: StoryTimelineItem, index: number): string => {
     const shot = byIdentity.get(item.stableShotId);

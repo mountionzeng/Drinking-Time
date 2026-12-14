@@ -24,6 +24,7 @@ import {
   mergeSubtitleCueForStory,
   moveSubtitleCueForStory,
   splitSubtitleCueForStory,
+  syncSubtitlesFromSourceForStory,
   trimSubtitleCueForStory,
   undoLatestTimelineMediaEditForStory,
 } from "../services/timelineSubtitleEditing";
@@ -34,12 +35,14 @@ import {
   importAudioBytes,
 } from "../services/storyAudioImport";
 import {
+  addMusicTrackForStory,
   bindSpeechForStory,
   deleteAudioClipForStory,
   insertAudioClipForStory,
   moveAudioClipForStory,
   moveBoundSpeechForStory,
   reclassifyAudioClipForStory,
+  removeMusicTrackForStory,
   setAudioClipFadeForStory,
   setAudioClipGainForStory,
   setAudioClipMutedForStory,
@@ -131,6 +134,26 @@ export const timelineMediaRouter = router({
         userId: ctx.user.id,
         operation: input.operation,
         candidates: input.candidates,
+      })
+    ),
+
+  /** Unified subtitle sync from active book-shot manuscript or story shots. */
+  syncSubtitlesFromSource: protectedProcedure
+    .input(
+      z.object({
+        storyId,
+        operation: operationInput,
+        chapterId: z.number().int().positive().optional(),
+        mode: z.enum(["initialize", "replace"]).optional(),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      syncSubtitlesFromSourceForStory({
+        storyId: input.storyId,
+        userId: ctx.user.id,
+        operation: input.operation,
+        ...(input.chapterId === undefined ? {} : { chapterId: input.chapterId }),
+        ...(input.mode === undefined ? {} : { mode: input.mode }),
       })
     ),
 
@@ -249,12 +272,47 @@ export const timelineMediaRouter = router({
     ),
 
   // ── Audio (U9) ────────────────────────────────────────────────────────
+  addMusicTrack: protectedProcedure
+    .input(
+      z.object({
+        storyId,
+        operation: operationInput,
+        label: z.string().min(1).max(40).optional(),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      addMusicTrackForStory({
+        storyId: input.storyId,
+        userId: ctx.user.id,
+        operation: input.operation,
+        ...(input.label ? { label: input.label } : {}),
+      })
+    ),
+
+  removeMusicTrack: protectedProcedure
+    .input(
+      z.object({
+        storyId,
+        operation: operationInput,
+        trackId: z.string().min(1).max(80),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      removeMusicTrackForStory({
+        storyId: input.storyId,
+        userId: ctx.user.id,
+        operation: input.operation,
+        trackId: input.trackId,
+      })
+    ),
+
   insertAudioClip: protectedProcedure
     .input(
       z.object({
         storyId,
         operation: operationInput,
         kind: audioKind,
+        trackId: z.string().min(1).max(80).optional(),
         assetId: z.number().int().positive(),
         timelineStartFrame: frame,
         sourceInFrame: frame.optional(),
@@ -269,6 +327,7 @@ export const timelineMediaRouter = router({
         userId: ctx.user.id,
         operation: input.operation,
         kind: input.kind,
+        ...(input.trackId ? { trackId: input.trackId } : {}),
         assetId: input.assetId,
         timelineStartFrame: input.timelineStartFrame,
         ...(input.sourceInFrame === undefined
@@ -364,6 +423,7 @@ export const timelineMediaRouter = router({
         operation: operationInput,
         clipId,
         toStartFrame: frame,
+        toTrackId: z.string().min(1).max(80).optional(),
       })
     )
     .mutation(({ ctx, input }) =>
@@ -373,6 +433,7 @@ export const timelineMediaRouter = router({
         operation: input.operation,
         clipId: input.clipId,
         toStartFrame: input.toStartFrame,
+        ...(input.toTrackId ? { toTrackId: input.toTrackId } : {}),
       })
     ),
 
@@ -419,6 +480,7 @@ export const timelineMediaRouter = router({
         operation: operationInput,
         clipId,
         toKind: audioKind,
+        toTrackId: z.string().min(1).max(80).optional(),
         speakerId: z.string().min(1).max(200).optional(),
         speakerLabel: z.string().min(1).max(200).optional(),
       })
@@ -430,6 +492,7 @@ export const timelineMediaRouter = router({
         operation: input.operation,
         clipId: input.clipId,
         toKind: input.toKind,
+        ...(input.toTrackId ? { toTrackId: input.toTrackId } : {}),
         ...(input.speakerId ? { speakerId: input.speakerId } : {}),
         ...(input.speakerLabel ? { speakerLabel: input.speakerLabel } : {}),
       })
@@ -499,6 +562,7 @@ export const timelineMediaRouter = router({
         storyId,
         operation: operationInput,
         kind: audioKind,
+        trackId: z.string().min(1).max(80).optional(),
         muted: z.boolean(),
       })
     )
@@ -508,6 +572,7 @@ export const timelineMediaRouter = router({
         userId: ctx.user.id,
         operation: input.operation,
         kind: input.kind,
+        ...(input.trackId ? { trackId: input.trackId } : {}),
         muted: input.muted,
       })
     ),
@@ -518,6 +583,7 @@ export const timelineMediaRouter = router({
         storyId,
         operation: operationInput,
         kind: audioKind,
+        trackId: z.string().min(1).max(80).optional(),
         gain: gainInput,
       })
     )
@@ -527,6 +593,7 @@ export const timelineMediaRouter = router({
         userId: ctx.user.id,
         operation: input.operation,
         kind: input.kind,
+        ...(input.trackId ? { trackId: input.trackId } : {}),
         gain: input.gain,
       })
     ),

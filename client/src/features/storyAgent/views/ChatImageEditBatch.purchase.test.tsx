@@ -70,3 +70,39 @@ it('leaving during a submission stops the remaining purchase and late result pub
   await Promise.resolve(); await Promise.resolve();
   expect(m.generate).toHaveBeenCalledTimes(1); expect(m.update).not.toHaveBeenCalled();
 });
+
+it('notifies onImageCompleted once per newly finished image for automatic middle-reference attachment', async () => {
+  const f = fixture();
+  f.clearPurchase();
+  const completed = vi.fn();
+  m.query.data = {
+    ...f.batch,
+    items: [
+      { ...f.batch.items[0], status: 'done', result: { imageId: 901, imageUrl: '/901.png' } },
+      { ...f.batch.items[1], status: 'ready' },
+    ],
+  };
+  const renderWithCallback = () => {
+    m.cursor = 0;
+    const element = ChatImageEditBatch({
+      storyId: 1,
+      planMessageId: 'p',
+      onBusyChange: vi.fn(),
+      onSelect: vi.fn(),
+      onImageCompleted: completed,
+    });
+    m.effects.splice(0).forEach(fn => fn());
+    return element;
+  };
+  renderWithCallback();
+  renderWithCallback();
+  expect(completed).toHaveBeenCalledTimes(1);
+  expect(completed).toHaveBeenCalledWith({
+    storyId: 1,
+    stableShotId: 's3',
+    shotNo: 3,
+    imageId: 901,
+    imageUrl: '/901.png',
+  });
+  f.unmount();
+});

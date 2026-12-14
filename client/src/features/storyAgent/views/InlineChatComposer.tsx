@@ -64,6 +64,9 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
   }, []);
   useLayoutEffect(() => {
     const editor = root.current!;
+    if (value === "") {
+      composing.current = false;
+    }
     if (composing.current || lastInput.current === value) {
       // Material may arrive after the draft. Refresh only the atoms, never the text/caret.
       editor.querySelectorAll<HTMLElement>('[data-ref-key]').forEach(chip => {

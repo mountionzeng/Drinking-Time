@@ -57,6 +57,9 @@ export function StoryboardOwnedVideoClipBlock({
   const startFrame = nudgeBase.startFrame;
   const leftPx = frameToPx(viewport, startFrame);
   const widthPx = Math.max(1, msToPx(viewport, clip.durationMs));
+  const selected =
+    selectedVisualObject?.type === "owned-video-clip" &&
+    visualObjectRefKey(selectedVisualObject) === visualObjectRefKey(object);
   const openMenu = (target: HTMLElement, clientX: number, clientY: number) => {
     onSelectVisualObject(object, target);
     onOpenObjectMenu({ object, clientX, clientY });
@@ -64,7 +67,11 @@ export function StoryboardOwnedVideoClipBlock({
   return (
     <button
       type="button"
-      className="absolute bottom-1 top-1 z-[18] touch-none cursor-grab overflow-hidden rounded-sm border border-sky-400/70 bg-sky-500/45 text-left text-[8px] outline-none active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-primary"
+      className={`absolute bottom-0 top-0 touch-none cursor-grab overflow-hidden rounded-[2px] border bg-sky-500/45 text-left text-[8px] outline-none active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-primary ${
+        selected
+          ? "z-20 border-primary ring-1 ring-primary"
+          : "z-[18] border-white/40"
+      }`}
       style={{ left: leftPx, width: widthPx }}
       data-testid={`storyboard-owned-video-clip-${visualLayer + 1}-${clip.id}`}
       data-visual-object-type="owned-video-clip"
@@ -74,8 +81,7 @@ export function StoryboardOwnedVideoClipBlock({
       data-visual-clip-move-target="true"
       aria-selected={
         timeline.multipleSelectedKeys?.has(visualObjectRefKey(object)) ||
-        selectedVisualObject?.type === "owned-video-clip" &&
-        visualObjectRefKey(selectedVisualObject) === visualObjectRefKey(object)
+        selected
       }
       aria-label={`${clip.label}，视频片段，视觉层 ${visualLayer + 1}`}
       aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Shift+F10 ContextMenu"
@@ -151,7 +157,9 @@ export function StoryboardOwnedVideoClipBlock({
         posterUrl={null}
         testId={`storyboard-owned-video-filmstrip-${clip.id}`}
       />
-      <span className="relative block truncate px-1">{clip.label}</span>
+      <span className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex h-4 items-end justify-center bg-gradient-to-t from-black/70 to-transparent px-1 pb-0.5 font-mono text-[8px] leading-none text-white drop-shadow-sm">
+        <span className="truncate">{clip.label}</span>
+      </span>
     </button>
   );
 }

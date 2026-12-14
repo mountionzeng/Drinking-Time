@@ -407,3 +407,90 @@ export async function exportVideoWorkVersion(
     return { result: record };
   });
 }
+export async function renameVideoVersion(
+  input: Owner & { target: string; name: string }
+) {
+  const target = input.target.trim();
+  const name = input.name.trim();
+  return mutateBookWorkflow(input, ({ body }) => {
+    const state = readVideoWorkflow(body.videoWorkflow);
+    const customNames = { ...(state.customNames ?? {}) };
+    if (name) customNames[target] = name;
+    else delete customNames[target];
+    state.customNames = Object.keys(customNames).length
+      ? customNames
+      : undefined;
+    if (target === "current") {
+      state.currentName = name || undefined;
+    }
+    body.videoWorkflow = state;
+    return { result: state };
+  });
+}
+export async function setVideoVersionHidden(
+  input: Owner & { target: string; hidden: boolean }
+) {
+  const target = input.target.trim();
+  if (target === "current" && input.hidden) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "当前版本不可隐藏" });
+  }
+  return mutateBookWorkflow(input, ({ body }) => {
+    const state = readVideoWorkflow(body.videoWorkflow);
+    const hidden = new Set(state.hiddenTargets ?? []);
+    if (input.hidden) hidden.add(target);
+    else hidden.delete(target);
+    state.hiddenTargets = hidden.size ? Array.from(hidden) : undefined;
+    body.videoWorkflow = state;
+    return { result: state };
+  });
+}
+export async function createNewVideoVersion(
+  input: Owner & {
+    id: string;
+    name: string;
+    actor: VersionActor;
+  }
+) {
+  const nextName = input.name.trim();
+  if (!nextName) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "请输入新版本名称" });
+  }
+  const before = await owned(input);
+  const material = await getStoryMaterialState(input.storyId, input.userId);
+  return mutateBookWorkflow(
+    {
+      ...input,
+      ...(material ? { expectedTimelineVersion: material.timeline.version } : {}),
+    },
+    ({ body }) => {
+      const state = readVideoWorkflow(body.videoWorkflow);
+      const customNames = { ...(state.customNames ?? {}) };
+      const previousName =
+        customNames.current?.trim() || state.currentName?.trim();
+      if (
+        material &&
+        material.timeline.items.length > 0 &&
+        !state.versions.some(v => v.id === input.id)
+      ) {
+        const archived = appendVideoSnapshot(state, before, material, {
+          id: input.id,
+          actor: input.actor,
+          intent: activePlan(before)?.creationIntent ?? {
+            purpose: previousName || "保留上一版",
+            audience: "沿用原受众",
+            platform: "未记录平台",
+          },
+          summary: `新建「${nextName}」前保留的上一版`,
+        });
+        if (previousName) {
+          customNames[archived.id] = previousName;
+        }
+      }
+      customNames.current = nextName;
+      state.currentName = nextName;
+      state.customNames = customNames;
+      body.videoWorkflow = state;
+      return { result: state };
+    }
+  );
+}

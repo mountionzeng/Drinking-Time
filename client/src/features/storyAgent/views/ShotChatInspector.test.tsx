@@ -9,6 +9,7 @@ vi.mock("@/lib/trpc", () => ({
   },
 }));
 import { ShotChatInspector } from "./ShotChatInspector";
+import type { ShotProgressSummary } from "../shotProgressSummary";
 afterEach(() => vi.unstubAllGlobals());
 it("shows the selected shot and bound history in English, using the existing composer", () => {
   vi.stubGlobal("React", React);
@@ -59,4 +60,93 @@ it("shows the selected shot and bound history in English, using the existing com
   expect(html).toContain("View unassigned images in Warehouse · 1");
   expect(html).not.toContain("/unassigned.png");
   expect(html).not.toContain("/other.png");
+});
+
+it("renders a collapse button when onClose is provided", () => {
+  vi.stubGlobal("React", React);
+  const onClose = vi.fn();
+  const html = renderToStaticMarkup(
+    <ShotChatInspector
+      storyId={1}
+      shot={{ shotNo: 5, stableShotId: "shot-5", subject: "新增镜头" }}
+      fields={emptyStoryboardFieldVersions()}
+      onClose={onClose}
+    />
+  );
+  expect(html).toContain('aria-label="收起"');
+  expect(html).toContain(">收起<");
+});
+
+it("renders live shot progress and inline warehouse strip with active badge", () => {
+  vi.stubGlobal("React", React);
+  const progress: ShotProgressSummary = {
+    stableShotId: "shot-3",
+    displayCode: "03",
+    trackLabel: "V2 上层",
+    startSec: 18,
+    endSec: 27,
+    durationSec: 9,
+    keyframes: { plannedCount: 2, placedCount: 1, bridgeableGapCount: 0 },
+    video: {
+      status: "adopted",
+      adoptedTakeId: 1761,
+      succeededCount: 1,
+      renderingCount: 0,
+      summary: "成片已上轨 · Take #1761",
+    },
+    tracks: { hasDialogue: true, hasNarration: true, hasMusic: false },
+    warehouseMedia: [
+      {
+        key: "image:2739",
+        kind: "image",
+        id: 2739,
+        url: "/2739.png",
+        inUse: true,
+        label: "图 #2739",
+      },
+      {
+        key: "video:1761",
+        kind: "video",
+        id: 1761,
+        url: "/1761.mp4",
+        inUse: true,
+        label: "Take #1761",
+      },
+    ],
+    totalWarehouseCount: 2,
+    nextActionHint: "当前镜头成片已上轨，随时可改图、换图或调台词声音",
+  };
+  const html = renderToStaticMarkup(
+    <ShotChatInspector
+      storyId={1226}
+      shot={{ shotNo: 3, stableShotId: "shot-3", subject: "黄甫俊部署主攻" }}
+      fields={emptyStoryboardFieldVersions()}
+      progress={progress}
+      hasActiveTodo={false}
+      onJumpToShotTime={() => {}}
+      onStartKeyframePlan={() => {}}
+      onOpenImageProducer={() => {}}
+      onPlaceImageOnTimeline={() => {}}
+      onStartVideoBridge={() => {}}
+      onPrefillChatPrompt={() => {}}
+      onClose={() => {}}
+    />
+  );
+  expect(html).toContain('data-testid="shot-live-progress"');
+  expect(html).toContain('data-testid="shot-todo-steps"');
+  expect(html).toContain('data-testid="shot-todo-step-1"');
+  expect(html).toContain('data-testid="shot-todo-step-2"');
+  expect(html).toContain('data-testid="shot-todo-step-3"');
+  expect(html).toContain('data-testid="shot-todo-step-4"');
+  expect(html).toContain("V2 上层");
+  expect(html).toContain("18s–27s");
+  expect(html).toContain("已规划 2 张关键帧");
+  expect(html).toContain("剪辑栏已放 1/2 张关键帧");
+  expect(html).toContain("成片已上轨 · Take #1761");
+  expect(html).toContain("✓ 台词 · ✓ 旁白 · 缺配乐");
+  expect(html).toContain('data-testid="shot-inline-warehouse"');
+  expect(html).toContain("使用中");
+  expect(html).toContain("改图");
+  expect(html).toContain("上轨");
+  expect(html).toContain("在仓库展开全部");
 });

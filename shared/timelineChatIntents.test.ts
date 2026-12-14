@@ -3,6 +3,7 @@ import { parseDialogueVisualSync } from "./dialogueVisualSync";
 import { parseShotFieldEdits } from "./shotFieldEdit";
 import { parseSoundChat } from "./soundChat";
 import {
+  parseGapFillIntent,
   parseShotPaceEdit,
   parseTimestampBridgeEdit,
 } from "./timelineChatIntents";
@@ -37,6 +38,26 @@ describe("A: parseTimestampBridgeEdit (时间点承接/补旁白字幕/修空档
       targetSec: 93,
       wantsBridge: true,
     });
+    expect(parseTimestampBridgeEdit("把93秒那里的空白补齐")).toMatchObject({
+      targetSec: 93,
+      wantsGapFix: true,
+    });
+  });
+
+  it("parses standalone natural-language gap fill intents by shot, timestamp, or whole timeline", () => {
+    expect(parseGapFillIntent("补齐第8镜后面的空白")).toMatchObject({
+      shotNo: 8,
+      targetSec: null,
+    });
+    expect(parseGapFillIntent("把72.5秒处的空白补齐")).toMatchObject({
+      shotNo: null,
+      targetSec: 72.5,
+    });
+    expect(parseGapFillIntent("把时间线里的空白补齐")).toMatchObject({
+      shotNo: null,
+      targetSec: null,
+    });
+    expect(parseGapFillIntent("把第8镜放大一点")).toBeNull();
   });
 
   it("ignores unrelated timestamp/duration/audio commands", () => {
@@ -122,6 +143,15 @@ describe("C: parseSoundChat layered music regeneration intent", () => {
       scope: "shot",
       shotNo: 12,
       intent: "第12镜的背景音乐太单调，换一版更有层次的",
+    });
+  });
+
+  it("recognizes free add-music-track requests without triggering paid music regeneration", () => {
+    expect(parseSoundChat("直接再加一个音乐剪辑栏")).toEqual({
+      type: "add-music-track",
+    });
+    expect(parseSoundChat("新增一条音乐轨")).toEqual({
+      type: "add-music-track",
     });
   });
 });

@@ -18,6 +18,7 @@ import {
   mergeSubtitleCueForStory,
   moveSubtitleCueForStory,
   splitSubtitleCueForStory,
+  syncSubtitlesFromSourceForStory,
   trimSubtitleCueForStory,
   undoLatestTimelineMediaEditForStory,
 } from "./timelineSubtitleEditing";
@@ -741,4 +742,186 @@ it("places only the selected book shot's timed dialogue and keeps existing or ed
   const caption={...input,moduleId:"c",text:"车站",heading:"屏幕文字"};
   expect(await bookShotSubtitlesForStory({...caption,text:"其他文本",operation:nextOp()})).toMatchObject({status:"error"});
   expect(await bookShotSubtitlesForStory({...caption,operation:nextOp()})).toMatchObject({status:"ok",changed:true});
+});
+
+it("syncSubtitlesFromSourceForStory unifies book-shot and standalone story subtitle seeding, supports replace + narration stale + undo, and bookShotSubtitles uses canonical SUBTITLE_TRACK_ID", async () => {
+  const storyId = await seedStory();
+  const chapter = await insertChapter({
+    storyId,
+    userId: USER_ID,
+    content: {
+      title: "城门",
+      layout: null,
+      blocks: {
+        body: "出发\n旁白｜第 0 秒开口，第 3 秒前收住\n马停了。\n屏幕文字：1945年",
+        writingStyle: [
+          { id: "s1", format: "shot", parentId: null, collapsed: false },
+          { id: "v1", format: "text", parentId: "s1", collapsed: false },
+          { id: "t1", format: "text", parentId: "s1", collapsed: false, videoRole: "dialogue" },
+          { id: "c1", format: "text", parentId: "s1", collapsed: false },
+        ],
+        containsAiText: false,
+        blockIds: [],
+        settings: null,
+        images: {},
+        illustrations: [],
+        coverKey: null,
+        bodyTextureKey: null,
+        manuscriptKind: "storyboard",
+      },
+    },
+  });
+  await updateStory(storyId, USER_ID, {
+    body: {
+      _revision: 3,
+      shots: [
+        {
+          stableShotId: "shot-book",
+          shotNo: 1,
+          durationMs: 4000,
+          publishingVideo: { draftShotId: `book-shot-${chapter.id}-s1` },
+        },
+        {
+          stableShotId: "shot-standalone",
+          shotNo: 2,
+          durationMs: 3000,
+          dialogue: "城门开了。",
+          scriptText: "屏幕文字：「北门」。",
+          publishingVideo: { groupId: "g2", draftShotId: "standalone-2" },
+        },
+      ],
+    },
+  });
+
+  // First initialize seeds BOTH C1 ("subtitle") and C2 ("screen-text") in one atomic call
+  const first = await syncSubtitlesFromSourceForStory({
+    storyId,
+    userId: USER_ID,
+    operation: nextOp(),
+  });
+  expect(first).toMatchObject({ status: "ok", changed: true });
+
+  const tl1 = (await getStoryTimeline(storyId, USER_ID))!;
+  const tracks1 = (tl1.extensions?.subtitleTracks as any).tracks;
+  expect(tracks1[0].id).toBe("subtitle");
+  expect(tracks1[0].cues.map((c: any) => c.text)).toEqual(["马停了。", "城门开了。"]);
+  expect(tracks1[1].id).toBe("screen-text");
+  expect(tracks1[1].cues.map((c: any) => c.text)).toEqual(["1945年", "北门"]);
+
+  // Initialize mode is a no-op when cues already exist
+  const noop = await syncSubtitlesFromSourceForStory({
+    storyId,
+    userId: USER_ID,
+    operation: nextOp(),
+    mode: "initialize",
+  });
+  expect(noop).toMatchObject({ status: "ok", changed: false });
+
+  // Attach a bound narration clip + stale cue, then verify mode="replace" marks narration textStale and can be undone
+  const boundCue = tracks1[0].cues[0];
+  await updateStoryTimeline({
+    storyId,
+    userId: USER_ID,
+    expectedVersion: tl1.version,
+    items: tl1.items,
+    extensions: {
+      ...tl1.extensions,
+      subtitleTracks: {
+        tracks: [
+          { id: "subtitle", cues: [{ ...boundCue, text: "旧字幕", speechBindingId: "bind-1" }] },
+        ],
+      },
+      audioTracks: {
+        tracks: [
+          {
+            kind: "narration",
+            muted: false,
+            defaultGain: 1,
+            clips: [
+              {
+                id: "nar-1",
+                assetId: 1,
+                timelineStartFrame: 0,
+                sourceInFrame: 0,
+                sourceOutFrame: 60,
+                durationFrames: 60,
+                gain: 1,
+                muted: false,
+                fadeInFrames: 0,
+                fadeOutFrames: 0,
+                speechBindingId: "bind-1",
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+
+  const replaced = await syncSubtitlesFromSourceForStory({
+    storyId,
+    userId: USER_ID,
+    operation: nextOp(),
+    mode: "replace",
+  });
+  expect(replaced).toMatchObject({ status: "ok", changed: true });
+
+  const tl2 = (await getStoryTimeline(storyId, USER_ID))!;
+  expect((tl2.extensions?.subtitleTracks as any).tracks[0].cues[0].text).toBe("马停了。");
+  const narTrack = (tl2.extensions?.audioTracks as any).tracks.find((t: any) => t.kind === "narration");
+  expect(narTrack.clips[0].textStale).toBe(true);
+
+  // Undo restores previous subtitle state ("旧字幕")
+  const undone = await undoLatestTimelineMediaEditForStory({
+    storyId,
+    userId: USER_ID,
+    operation: nextOp(),
+  });
+  expect(undone.status).toBe("ok");
+  expect((await subtitleCues(storyId))[0]).toMatchObject({ text: "旧字幕" });
+
+  // bookShotSubtitlesForStory on an empty timeline creates track id "subtitle" (not "subtitles")
+  const emptyStoryId = await seedStory();
+  const ch2 = await insertChapter({
+    storyId: emptyStoryId,
+    userId: USER_ID,
+    content: {
+      title: "单一镜头",
+      layout: null,
+      blocks: {
+        body: "镜头一\n旁白｜第 0 秒开口，第 2 秒前收住\n你好。",
+        writingStyle: [
+          { id: "ms", format: "shot", parentId: null, collapsed: false },
+          { id: "mv", format: "text", parentId: "ms", collapsed: false },
+          { id: "mt", format: "text", parentId: "ms", collapsed: false, videoRole: "dialogue" },
+        ],
+        containsAiText: false,
+        blockIds: [],
+        settings: null,
+        images: {},
+        illustrations: [],
+        coverKey: null,
+        bodyTextureKey: null,
+        manuscriptKind: "storyboard",
+      },
+    },
+  });
+  await updateStory(emptyStoryId, USER_ID, {
+    body: {
+      _revision: 1,
+      shots: [{ stableShotId: "shot-single", shotNo: 1, durationMs: 3000, publishingVideo: { draftShotId: `book-shot-${ch2.id}-ms` } }],
+    },
+  });
+  const placed = await bookShotSubtitlesForStory({
+    storyId: emptyStoryId,
+    userId: USER_ID,
+    chapterId: ch2.id,
+    moduleId: "ms",
+    text: "你好。",
+    heading: "旁白｜第 0 秒开口，第 2 秒前收住",
+    operation: nextOp(),
+  });
+  expect(placed).toMatchObject({ status: "ok", changed: true });
+  const tlEmpty = (await getStoryTimeline(emptyStoryId, USER_ID))!;
+  expect((tlEmpty.extensions?.subtitleTracks as any).tracks[0].id).toBe("subtitle");
 });

@@ -40,6 +40,9 @@ export type VideoWorkVersion = {
 export type VideoWorkflowState = {
   schemaVersion: 1;
   versions: VideoWorkVersion[];
+  currentName?: string;
+  customNames?: Record<string, string>;
+  hiddenTargets?: string[];
 };
 export function readVideoWorkflow(value: unknown): VideoWorkflowState {
   if (value == null) return { schemaVersion: 1, versions: [] };

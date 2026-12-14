@@ -19,11 +19,13 @@ import type {
   VisualEditReceipt,
 } from "../../shared/visualEditReceipt";
 import {
+  addMusicTrack,
   deleteAudioClip,
   insertAudioClip,
   moveAudioClip,
   normalizeAudioState,
   reclassifyAudioClip,
+  removeMusicTrack,
   setAudioClipFade,
   setAudioClipGain,
   setAudioClipMuted,
@@ -388,6 +390,8 @@ export type InsertAudioClipCommand = {
   userId: number;
   operation: VisualEditOperationRef;
   kind: AudioTrackKind;
+  /** Optional target track id when multiple tracks share a kind (e.g. "music-2"). */
+  trackId?: string;
   assetId: number;
   timelineStartFrame: number;
   sourceInFrame?: number;
@@ -433,6 +437,7 @@ async function insertAudioClipForStoryWithSessionPolicy(
       commandPayload: {
         kind: "audio-insert",
         trackKind: input.kind,
+        ...(input.trackId ? { trackId: input.trackId } : {}),
         assetId: input.assetId,
         timelineStartFrame: input.timelineStartFrame,
         sourceInFrame: input.sourceInFrame ?? 0,
@@ -450,6 +455,7 @@ async function insertAudioClipForStoryWithSessionPolicy(
         insertAudioClip(audio, {
           id: ids.next(),
           kind: input.kind,
+          ...(input.trackId ? { trackId: input.trackId } : {}),
           assetId: input.assetId,
           timelineStartFrame: input.timelineStartFrame,
           sourceInFrame: input.sourceInFrame ?? 0,
@@ -591,7 +597,7 @@ type ClipCommandBase = {
 };
 
 export function moveAudioClipForStory(
-  input: ClipCommandBase & { toStartFrame: number }
+  input: ClipCommandBase & { toStartFrame: number; toTrackId?: string }
 ): Promise<TimelineMediaCommandResult> {
   return runMediaCommand(
     {
@@ -602,6 +608,7 @@ export function moveAudioClipForStory(
         kind: "audio-move",
         clipId: input.clipId,
         toStartFrame: input.toStartFrame,
+        ...(input.toTrackId ? { toTrackId: input.toTrackId } : {}),
       },
     },
     ({ audio }) =>
@@ -609,6 +616,7 @@ export function moveAudioClipForStory(
         moveAudioClip(audio, {
           clipId: input.clipId,
           toStartFrame: input.toStartFrame,
+          ...(input.toTrackId ? { toTrackId: input.toTrackId } : {}),
         }),
         {}
       )
@@ -691,6 +699,7 @@ export function deleteAudioClipForStory(
 export function reclassifyAudioClipForStory(
   input: ClipCommandBase & {
     toKind: AudioTrackKind;
+    toTrackId?: string;
     speakerId?: string;
     speakerLabel?: string;
   }
@@ -704,6 +713,7 @@ export function reclassifyAudioClipForStory(
         kind: "audio-reclassify",
         clipId: input.clipId,
         toKind: input.toKind,
+        ...(input.toTrackId ? { toTrackId: input.toTrackId } : {}),
         speakerId: input.speakerId ?? null,
         speakerLabel: input.speakerLabel ?? null,
       },
@@ -713,6 +723,7 @@ export function reclassifyAudioClipForStory(
         reclassifyAudioClip(audio, {
           clipId: input.clipId,
           toKind: input.toKind,
+          ...(input.toTrackId ? { toTrackId: input.toTrackId } : {}),
           ...(input.speakerId ? { speakerId: input.speakerId } : {}),
           ...(input.speakerLabel ? { speakerLabel: input.speakerLabel } : {}),
         }),
@@ -804,6 +815,7 @@ export function setAudioTrackMutedForStory(input: {
   userId: number;
   operation: VisualEditOperationRef;
   kind: AudioTrackKind;
+  trackId?: string;
   muted: boolean;
 }): Promise<TimelineMediaCommandResult> {
   return runMediaCommand(
@@ -814,12 +826,17 @@ export function setAudioTrackMutedForStory(input: {
       commandPayload: {
         kind: "audio-track-mute",
         trackKind: input.kind,
+        ...(input.trackId ? { trackId: input.trackId } : {}),
         muted: input.muted,
       },
     },
     ({ audio }) =>
       audioOnly(
-        setAudioTrackMuted(audio, { kind: input.kind, muted: input.muted }),
+        setAudioTrackMuted(audio, {
+          kind: input.kind,
+          ...(input.trackId ? { trackId: input.trackId } : {}),
+          muted: input.muted,
+        }),
         {}
       )
   );
@@ -830,6 +847,7 @@ export function setAudioTrackGainForStory(input: {
   userId: number;
   operation: VisualEditOperationRef;
   kind: AudioTrackKind;
+  trackId?: string;
   gain: number;
 }): Promise<TimelineMediaCommandResult> {
   return runMediaCommand(
@@ -840,14 +858,60 @@ export function setAudioTrackGainForStory(input: {
       commandPayload: {
         kind: "audio-track-gain",
         trackKind: input.kind,
+        ...(input.trackId ? { trackId: input.trackId } : {}),
         gain: input.gain,
       },
     },
     ({ audio }) =>
       audioOnly(
-        setAudioTrackGain(audio, { kind: input.kind, gain: input.gain }),
+        setAudioTrackGain(audio, {
+          kind: input.kind,
+          ...(input.trackId ? { trackId: input.trackId } : {}),
+          gain: input.gain,
+        }),
         {}
       )
+  );
+}
+
+export function addMusicTrackForStory(input: {
+  storyId: number;
+  userId: number;
+  operation: VisualEditOperationRef;
+  label?: string;
+}): Promise<TimelineMediaCommandResult> {
+  return runMediaCommand(
+    {
+      storyId: input.storyId,
+      userId: input.userId,
+      operation: input.operation,
+      commandPayload: {
+        kind: "audio-music-track-add",
+        label: input.label ?? null,
+      },
+    },
+    ({ audio }) => audioOnly(addMusicTrack(audio, { label: input.label }), {})
+  );
+}
+
+export function removeMusicTrackForStory(input: {
+  storyId: number;
+  userId: number;
+  operation: VisualEditOperationRef;
+  trackId: string;
+}): Promise<TimelineMediaCommandResult> {
+  return runMediaCommand(
+    {
+      storyId: input.storyId,
+      userId: input.userId,
+      operation: input.operation,
+      commandPayload: {
+        kind: "audio-music-track-remove",
+        trackId: input.trackId,
+      },
+    },
+    ({ audio }) =>
+      audioOnly(removeMusicTrack(audio, { trackId: input.trackId }), {})
   );
 }
 

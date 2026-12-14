@@ -12,6 +12,7 @@ import { imageEditPurchaseError, type ImageEditPurchase } from '../imageEditPurc
 type Props = { storyId: number; planMessageId: string; disabled?: boolean;
   purchase?: ImageEditPurchase; onPurchaseConsumed?: () => void;
   onBusyChange: (busy: boolean) => void;
+  onImageCompleted?: (result: { storyId: number; stableShotId: string; shotNo: number; imageId: number; imageUrl: string }) => void;
   onSelect: (image: { storyId: number; stableShotId: string; shotNo: number; imageId: number; imageUrl: string }) => void };
 
 // A confirmed chat message is saved asynchronously. Retry only this read race,
@@ -68,6 +69,9 @@ export function ChatImageEditBatch(props: Props) {
   const recover = trpc.storyAgent.recoverStoryboardImage.useMutation();
   const running = useRef(false);
   const alive = useRef(true);
+  const completedNotifiedRef = useRef<Set<number>>(new Set());
+  const onImageCompletedRef = useRef(props.onImageCompleted);
+  onImageCompletedRef.current = props.onImageCompleted;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => { alive.current = true; return () => { alive.current = false; props.onBusyChange(false); }; }, []);
@@ -117,6 +121,24 @@ export function ChatImageEditBatch(props: Props) {
     recoveredOnMount.current = true;
     if (query.data.items.some(item => item.recoverable && !['done', 'failed'].includes(item.status))) void run(false);
   }, [query.data]);
+  useEffect(() => {
+    const batch = query.data;
+    if (!batch || batch.storyId !== storyId || !onImageCompletedRef.current) return;
+    for (const item of batch.items) {
+      if (item.status === 'done' && item.result?.imageId && item.result.imageUrl) {
+        if (!completedNotifiedRef.current.has(item.result.imageId)) {
+          completedNotifiedRef.current.add(item.result.imageId);
+          onImageCompletedRef.current({
+            storyId: batch.storyId,
+            stableShotId: batch.stableShotId,
+            shotNo: batch.shotNo,
+            imageId: item.result.imageId,
+            imageUrl: item.result.imageUrl,
+          });
+        }
+      }
+    }
+  }, [query.data, storyId]);
   if (!query.data) return <div role="status" className="text-xs">{error ?? query.error?.message ?? (props.purchase ? '正在保存要求，随后开始生成…' : '正在读取修改要求和报价…')}{query.error && <button type="button" className="ml-2 underline" onClick={() => void query.refetch()}>重新读取</button>}</div>;
   return <ChatImageEditBatchView batch={query.data} busy={busy || Boolean(props.purchase && !consumedPurchase.current)} disabled={props.disabled} error={error}
     onConfirm={() => void run(true)} onRecover={() => void run(false)} onSelect={props.onSelect} />;

@@ -21,7 +21,11 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent as ReactDragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
 } from "react";
 import { toast } from "sonner";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -47,6 +51,7 @@ import {
   type TimelineVisualLayerAction,
 } from "@shared/timelineVisualLayers";
 import {
+  formatTimelineTimecode,
   frameToPx,
   msToPx,
   pxToFrame,
@@ -69,6 +74,11 @@ import {
   isStoryboardPointerOwner,
   storyboardEditFilmstripFrameUrls,
   storyboardEditPlayheadPx,
+  storyboardEditSegments,
+  storyboardMagnetThresholdFrames,
+  storyboardRollingBoundaryFrame,
+  storyboardTrimmedBoundaryFrame,
+  storyboardTrimmedDurationMs,
   consumeStoryboardVisualPasteContextMenu,
   storyboardGroupDragDeltaFrames,
   storyboardVisualClipShotTimingPreview,
@@ -90,6 +100,10 @@ import {
   STORYBOARD_VIDEO_CLIP_DRAG_MIME,
   STORYBOARD_VISUAL_LAYER_DRAG_MIME,
 } from "../storyboardVisualDragProtocol";
+import {
+  useTrackHeaderRail,
+  useTrackHeaderRailPin,
+} from "./StoryboardHeaderRailContext";
 
 export type StoryboardBoardTimeline = {
   version?: number;
@@ -556,21 +570,23 @@ export function hasExternalVisualPayload(dataTransfer: DataTransfer): boolean {
 
 export function StoryboardEditTransport({
   timeline,
+  totalMs,
 }: {
   timeline: StoryboardBoardTimeline;
+  totalMs?: number;
 }) {
   const playheadMs = useTimelinePosition(timeline.position, timeline.playheadMs);
   const _ui = useDesktopUiText();
   return (
     <span
-      className="inline-flex items-center gap-1"
+      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap"
       aria-label={_ui("故事版走带控制")}
       data-testid="storyboard-edit-transport"
     >
       <button
         type="button"
         onClick={() => timeline.onSeek(0)}
-        className="flex h-6 w-6 items-center justify-center rounded-sm text-muted-foreground transition hover:bg-muted hover:text-foreground"
+        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition hover:bg-muted hover:text-foreground"
         aria-label={_ui("回到开头")}
         title={_ui("回到开头")}
       >
@@ -579,7 +595,7 @@ export function StoryboardEditTransport({
       <button
         type="button"
         onClick={() => timeline.onTogglePlay(!timeline.isPlaying)}
-        className="flex h-6 w-6 items-center justify-center rounded-sm border border-rose-500/45 bg-rose-500/10 text-rose-600 transition hover:bg-rose-500/20"
+        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border border-rose-500/45 bg-rose-500/10 text-rose-600 transition hover:bg-rose-500/20"
         aria-label={timeline.isPlaying ? _ui("暂停") : _ui("播放")}
         title={timeline.isPlaying ? _ui("暂停") : _ui("播放")}
       >
@@ -589,10 +605,229 @@ export function StoryboardEditTransport({
           <Play className="h-3 w-3 fill-current" />
         )}
       </button>
-      <span className="font-mono text-[9px] tabular-nums text-rose-600">
-        {formatStoryboardTimestamp(playheadMs)}
+      <span className="inline-flex shrink-0 items-baseline gap-0.5 font-mono text-[10px] font-semibold tabular-nums text-rose-600 whitespace-nowrap">
+        <span>{totalMs != null ? formatTimelineTimecode(playheadMs) : formatStoryboardTimestamp(playheadMs)}</span>
+        {totalMs != null ? (
+          <>
+            <span className="text-rose-400/70">/</span>
+            <span data-testid="storyboard-total-duration" className="text-[10px] font-medium text-rose-500">
+              {formatTimelineTimecode(totalMs)}
+            </span>
+          </>
+        ) : null}
       </span>
     </span>
+  );
+}
+
+/**
+ * 画面轨之间（以及最上方）的插入缝。平时只占 6px，鼠标移上去或键盘聚焦时展开成
+ * 一条整行宽的「+ 插入画面轨」，点一下就在这个位置新增一条空轨。
+ * 不再常驻一条空白轨，也不用先找到某条轨道的右键菜单。
+ */
+export function StoryboardVisualLayerGap({
+  at,
+  disabled,
+  onInsert,
+}: {
+  /** 新轨道插入后的层号；该层及以上的轨道整体上移一层。 */
+  at: number;
+  disabled: boolean;
+  onInsert: (at: number) => void;
+}) {
+  const _ui = useDesktopUiText();
+  const label = _ui("在此插入画面轨");
+  return (
+    <div
+      role="cell"
+      data-testid={`storyboard-visual-layer-gap-${at + 1}`}
+      style={{ gridColumn: "1 / -1" }}
+      className="group/gap relative z-30 h-0 overflow-visible"
+    >
+      <button
+        type="button"
+        disabled={disabled}
+        aria-label={label}
+        title={label}
+        onClick={() => onInsert(at)}
+        className="sticky left-0 flex h-2 -translate-y-1/2 w-full items-center justify-start gap-1 pl-3 overflow-hidden rounded-[2px] border border-dashed border-transparent text-[10px] leading-none text-transparent transition-all hover:h-6 hover:border-primary/50 hover:bg-primary/5 hover:text-primary focus-visible:h-6 focus-visible:border-primary/50 focus-visible:bg-primary/5 focus-visible:text-primary focus-visible:outline-none disabled:pointer-events-none"
+      >
+        <Plus className="h-3 w-3" aria-hidden />
+        {label}
+      </button>
+    </div>
+  );
+}
+
+/**
+ * 拖动画面素材时才在最上方浮现的新建画面轨投放区。
+ * 使用零高度占位行 + 向上浮层，出现与消失都不会把已有轨道往下推，避免拖动过程中指针偏移。
+ */
+export function StoryboardVisualLayerDropZone({
+  targetLayer,
+  columnSpan,
+  viewport,
+  totalMs,
+  timeline,
+  shots,
+  onSelectShot,
+  onDropComplete,
+}: {
+  targetLayer: number;
+  columnSpan: number;
+  viewport: TimelineViewport;
+  totalMs: number;
+  timeline: StoryboardBoardTimeline;
+  shots: readonly StoryboardEditShot[];
+  onSelectShot: (shotNo: number) => void;
+  onDropComplete?: () => void;
+}) {
+  const _ui = useDesktopUiText();
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const isCurrentStorySession = () =>
+    timeline.isStorySessionCurrent?.() !== false;
+  return (
+    <>
+      <div
+        role="rowheader"
+        className="sticky left-0 z-[60] h-0 overflow-visible p-0"
+      >
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-9 items-center gap-1.5 border-b border-r border-primary/60 bg-background/95 px-2 text-[11px] font-medium text-primary shadow-sm backdrop-blur-sm">
+          <span className="rounded-sm bg-primary/15 px-1.5 py-0.5 font-mono font-semibold text-primary">
+            V{targetLayer + 1}
+          </span>
+          <span className="truncate">{_ui("新建画面轨")}</span>
+        </div>
+      </div>
+      <div
+        role="cell"
+        className="relative z-[60] h-0 overflow-visible p-0"
+        style={{ gridColumn: `span ${Math.max(1, columnSpan)}` }}
+      >
+        <div
+          ref={trackRef}
+          data-testid="storyboard-new-visual-layer-drop"
+          data-storyboard-visual-layer={targetLayer}
+          aria-label={_ui("拖到这里新建画面轨")}
+          className={`absolute inset-x-0 bottom-0 flex h-9 items-center rounded-[2px] border border-dashed px-3 text-[11px] font-medium backdrop-blur-sm transition-colors ${
+            dragOver
+              ? "border-primary bg-primary/20 text-primary"
+              : "border-primary/65 bg-background/90 text-primary"
+          }`}
+          onDragOver={event => {
+            if (
+              timeline.onPlaceExternalVisual &&
+              hasExternalVisualPayload(event.dataTransfer)
+            ) {
+              event.preventDefault();
+              event.dataTransfer.dropEffect = "copy";
+              setDragOver(true);
+              return;
+            }
+            if (
+              !event.dataTransfer.types.includes(
+                STORYBOARD_IMAGE_CLIP_DRAG_MIME
+              ) &&
+              !event.dataTransfer.types.includes(
+                STORYBOARD_VIDEO_CLIP_DRAG_MIME
+              ) &&
+              !event.dataTransfer.types.includes(STORYBOARD_SHOT_DRAG_MIME)
+            )
+              return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "move";
+            setDragOver(true);
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={event => {
+            setDragOver(false);
+            const rect = trackRef.current?.getBoundingClientRect();
+            if (!rect || rect.width <= 0) return;
+            const targetMs = Math.max(
+              0,
+              Math.min(totalMs, pxToMs(viewport, event.clientX - rect.left))
+            );
+            const targetFrame = Math.round((targetMs * 30) / 1000);
+            if (
+              timeline.onPlaceExternalVisual &&
+              hasExternalVisualPayload(event.dataTransfer)
+            ) {
+              event.preventDefault();
+              event.stopPropagation();
+              onDropComplete?.();
+              void timeline
+                .onPlaceExternalVisual(event.dataTransfer, targetFrame, targetLayer)
+                .then(result => {
+                  if (isCurrentStorySession()) onSelectShot(result.shotNo);
+                })
+                .catch(error => {
+                  if (!isCurrentStorySession()) return;
+                  toast.error(
+                    error instanceof Error ? error.message : "素材落位失败"
+                  );
+                });
+              return;
+            }
+            const imagePayload = event.dataTransfer.getData(
+              STORYBOARD_IMAGE_CLIP_DRAG_MIME
+            );
+            if (imagePayload && timeline.onMoveVisualClip) {
+              event.preventDefault();
+              event.stopPropagation();
+              onDropComplete?.();
+              const parsed = JSON.parse(imagePayload) as { clipId: string };
+              submitVisualClipMove({
+                clipId: imageClipId(parsed.clipId),
+                visualLayer: targetLayer,
+                toStartFrame: targetFrame,
+                onMoveVisualClip: timeline.onMoveVisualClip,
+                isStorySessionCurrent: timeline.isStorySessionCurrent,
+              });
+              return;
+            }
+            const videoPayload = event.dataTransfer.getData(
+              STORYBOARD_VIDEO_CLIP_DRAG_MIME
+            );
+            if (videoPayload && timeline.onMoveVisualClip) {
+              event.preventDefault();
+              event.stopPropagation();
+              onDropComplete?.();
+              const parsed = JSON.parse(videoPayload) as { clipId: string };
+              submitVisualClipMove({
+                clipId: videoClipId(parsed.clipId),
+                visualLayer: targetLayer,
+                toStartFrame: targetFrame,
+                onMoveVisualClip: timeline.onMoveVisualClip,
+                isStorySessionCurrent: timeline.isStorySessionCurrent,
+              });
+              return;
+            }
+            const stableShotId = event.dataTransfer.getData(
+              STORYBOARD_SHOT_DRAG_MIME
+            );
+            const sourceShot = shots.find(
+              shot => shot.stableShotId === stableShotId
+            );
+            if (sourceShot && timeline.onMoveVisualClip) {
+              event.preventDefault();
+              event.stopPropagation();
+              onDropComplete?.();
+              submitVisualClipMove({
+                clipId: shotClipId(stableShotId),
+                visualLayer: targetLayer,
+                toStartFrame: targetFrame,
+                onMoveVisualClip: timeline.onMoveVisualClip,
+                isStorySessionCurrent: timeline.isStorySessionCurrent,
+              });
+            }
+          }}
+        >
+          <Plus className="mr-1.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+          {_ui("拖到这里新建画面轨")}（V{targetLayer + 1}）
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -626,16 +861,27 @@ export function StoryboardVisualLayerHeader({
 }) {
   const _ui = useDesktopUiText();
   const [menuOpen, setMenuOpen] = useState(false);
+  const rail = useTrackHeaderRail();
+  useTrackHeaderRailPin(menuOpen);
+  const expanded = rail.expanded;
   const layerLabel = _ui("画面 Video");
   return (
     <div
       role="rowheader"
       data-testid={`storyboard-visual-header-${visualLayer + 1}`}
-      className="group sticky left-0 z-20 flex min-w-0 items-center gap-1 border-b border-r px-2 py-1 text-[11px] font-medium text-muted-foreground"
+      data-storyboard-header-rail="true"
+      data-header-expanded={expanded ? "true" : "false"}
+      className={`sticky left-0 min-w-0 border-b border-r text-[11px] font-medium text-muted-foreground ${
+        expanded ? "z-50" : "z-20"
+      }`}
       style={{
         borderColor: "color-mix(in srgb, var(--panel-border) 62%, transparent)",
         background: "var(--background)",
       }}
+      onPointerEnter={rail.onPointerEnter}
+      onPointerLeave={rail.onPointerLeave}
+      onFocusCapture={rail.onFocusCapture}
+      onBlurCapture={rail.onBlurCapture}
       onDragOver={event => {
         if (
           !event.dataTransfer.types.includes(STORYBOARD_VISUAL_LAYER_DRAG_MIME)
@@ -653,62 +899,108 @@ export function StoryboardVisualLayerHeader({
         onDropLayer(Number(value));
       }}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-1">
-        <span
-          draggable
-          onDragStart={event => {
-            event.dataTransfer.setData(
-              STORYBOARD_VISUAL_LAYER_DRAG_MIME,
-              String(visualLayer)
-            );
-            event.dataTransfer.effectAllowed = "move";
-          }}
-          className="flex shrink-0 cursor-grab items-center gap-0.5 active:cursor-grabbing"
-          title={_ui("拖动可调整整层顺序")}
+      <div
+        className={`absolute inset-y-0 left-0 flex items-center gap-0.5 border-r transition-[width,box-shadow] duration-150 ${
+          expanded
+            ? "w-[176px] px-1.5 py-0.5 shadow-md"
+            : "w-12 justify-center overflow-hidden px-1 py-0.5"
+        }`}
+        style={{
+          borderColor: expanded
+            ? "color-mix(in srgb, var(--panel-border) 72%, transparent)"
+            : "transparent",
+          background: "var(--background)",
+        }}
+      >
+        <div
+          className={`flex min-w-0 items-center gap-0.5 ${
+            expanded ? "flex-1" : "justify-center"
+          }`}
         >
-          <GripVertical className="h-3 w-3 shrink-0" />
-          <span className="rounded-sm bg-sky-600/15 px-1.5 py-1 font-mono font-semibold text-sky-700 dark:text-sky-300">V{visualLayer + 1}</span>
-        </span>
-        <Popover open={menuOpen} onOpenChange={setMenuOpen}>
-          <PopoverTrigger asChild>
-            <button type="button" className="flex min-w-0 flex-1 items-center gap-1 py-1 text-left hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-              aria-label={_ui("视觉层 {0} 排列控制", [visualLayer + 1])}>
-              <span className="whitespace-nowrap">{layerLabel}</span><ChevronDown className="size-3 shrink-0" />
-            </button>
-          </PopoverTrigger>
-          <PopoverContent align="start" className="z-[110] w-56 bg-[var(--background)] p-1 text-foreground">
-            {[
-              { label: "在上方插入图层 / Add above", icon: Plus, action: onAddAbove, disabled: false, ariaLabel: _ui("在上方插入图层") },
-              { label: "在下方插入图层 / Add below", icon: Plus, action: onAddBelow, disabled: false, ariaLabel: _ui("在下方插入图层") },
-              { label: "整层上移 / Move up", icon: ArrowUp, action: onMoveUp, disabled: !canMoveUp, ariaLabel: _ui("视觉层 {0} 上移", [visualLayer + 1]) },
-              { label: "整层下移 / Move down", icon: ArrowDown, action: onMoveDown, disabled: !canMoveDown, ariaLabel: _ui("视觉层 {0} 下移", [visualLayer + 1]) },
-            ].map(item => <button key={item.label} type="button" disabled={item.disabled}
-              onClick={() => { setMenuOpen(false); item.action(); }}
-              aria-label={item.ariaLabel}
-              className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-xs hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30">
-              <item.icon className="size-3.5 shrink-0" />{_ui(item.label)}
-            </button>)}
-            <button type="button" disabled={!canDelete} onClick={() => { setMenuOpen(false); onDelete(); }}
-              aria-label={_ui("删除视觉层 {0}", [visualLayer + 1])}
-              title={canDelete ? _ui("删除图层；非空层会先确认并把素材合并到相邻层") : _ui("最高的空白投放层始终保留，删不掉")}
-              className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-xs text-destructive hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30">
-              <Trash2 className="size-3.5 shrink-0" />{_ui("删除图层 / Delete track")}
-            </button>
-          </PopoverContent>
-        </Popover>
-        <button
-          type="button"
-          className="flex size-6 shrink-0 items-center justify-center rounded-sm transition hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={onToggleHidden}
-          aria-label={_ui("{0}视觉层 {1}", [hidden ? _ui("显示") : _ui("隐藏"), visualLayer + 1])}
-          title={_ui("{0}视觉层 {1}", [hidden ? _ui("显示") : _ui("隐藏"), visualLayer + 1])}
-        >
-          {hidden ? (
-            <EyeOff className="h-3 w-3" />
-          ) : (
-            <Eye className="h-3 w-3" />
-          )}
-        </button>
+          <span
+            draggable
+            onDragStart={event => {
+              event.dataTransfer.setData(
+                STORYBOARD_VISUAL_LAYER_DRAG_MIME,
+                String(visualLayer)
+              );
+              event.dataTransfer.effectAllowed = "move";
+            }}
+            className="flex shrink-0 cursor-grab items-center gap-0.5 active:cursor-grabbing"
+            title={_ui("拖动可调整整层顺序")}
+          >
+            <GripVertical
+              className={`h-3 w-3 shrink-0 ${expanded ? "" : "hidden"}`}
+            />
+            <span className="rounded-sm bg-sky-600/15 px-1.5 py-1 font-mono font-semibold text-sky-700 dark:text-sky-300">
+              V{visualLayer + 1}
+            </span>
+          </span>
+          <Popover open={menuOpen} onOpenChange={setMenuOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className={`min-w-0 flex-1 items-center gap-0.5 py-1 text-left hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring ${
+                  expanded ? "flex opacity-100" : "sr-only"
+                }`}
+                aria-label={_ui("视觉层 {0} 排列控制", [visualLayer + 1])}
+              >
+                <span className="truncate whitespace-nowrap text-[10px]">{layerLabel}</span>
+                <ChevronDown className="size-3 shrink-0" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="z-[110] w-56 bg-[var(--background)] p-1 text-foreground">
+              {[
+                { label: "在上方插入图层 / Add above", icon: Plus, action: onAddAbove, disabled: false, ariaLabel: _ui("在上方插入图层") },
+                { label: "在下方插入图层 / Add below", icon: Plus, action: onAddBelow, disabled: false, ariaLabel: _ui("在下方插入图层") },
+                { label: "整层上移 / Move up", icon: ArrowUp, action: onMoveUp, disabled: !canMoveUp, ariaLabel: _ui("视觉层 {0} 上移", [visualLayer + 1]) },
+                { label: "整层下移 / Move down", icon: ArrowDown, action: onMoveDown, disabled: !canMoveDown, ariaLabel: _ui("视觉层 {0} 下移", [visualLayer + 1]) },
+              ].map(item => <button key={item.label} type="button" disabled={item.disabled}
+                onClick={() => { setMenuOpen(false); item.action(); }}
+                aria-label={item.ariaLabel}
+                className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-xs hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30">
+                <item.icon className="size-3.5 shrink-0" />{_ui(item.label)}
+              </button>)}
+              <button type="button" disabled={!canDelete} onClick={() => { setMenuOpen(false); onDelete(); }}
+                aria-label={_ui("删除视觉层 {0}", [visualLayer + 1])}
+                title={canDelete ? _ui("删除图层；非空层会先确认并把素材合并到相邻层") : _ui("至少保留两条画面轨，这条删不掉")}
+                className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-xs text-destructive hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30">
+                <Trash2 className="size-3.5 shrink-0" />{_ui("删除图层 / Delete track")}
+              </button>
+            </PopoverContent>
+          </Popover>
+          <button
+            type="button"
+            className={`size-5 shrink-0 items-center justify-center rounded-sm transition hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring ${
+              expanded ? "flex opacity-100" : "sr-only"
+            }`}
+            onClick={onToggleHidden}
+            aria-label={_ui("{0}视觉层 {1}", [hidden ? _ui("显示") : _ui("隐藏"), visualLayer + 1])}
+            title={_ui("{0}视觉层 {1}", [hidden ? _ui("显示") : _ui("隐藏"), visualLayer + 1])}
+          >
+            {hidden ? (
+              <EyeOff className="h-3 w-3" />
+            ) : (
+              <Eye className="h-3 w-3" />
+            )}
+          </button>
+          <button
+            type="button"
+            data-testid={`storyboard-visual-header-delete-${visualLayer + 1}`}
+            className={`size-5 shrink-0 items-center justify-center rounded-sm text-destructive transition hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-ring ${
+              expanded ? "flex opacity-100" : "sr-only"
+            }`}
+            onClick={onDelete}
+            aria-label={_ui("删除视觉层 {0}", [visualLayer + 1])}
+            title={
+              canDelete
+                ? _ui("删除图层；非空层会先确认并把素材合并到相邻层")
+                : _ui("至少保留两条画面轨，这条删不掉")
+            }
+          >
+            <Trash2 className="h-3 w-3" />
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -738,7 +1030,705 @@ type MenuState = {
 };
 
 const FRAME_THUMBNAIL_WIDTH_PX = 40;
-const FRAME_LANE_STEP_REM = 2;
+const FRAME_LANE_STEP_REM = 2.25;
+/** 所有画面层统一行高：44px（2.75rem），缩略图自 0.25rem 起、高 2rem（32px），镜头块 top-1 bottom-0.5（38px）。 */
+const VISUAL_TRACK_BASE_REM = 2.75;
+const FRAME_THUMBNAIL_TOP_REM = 0.25;
+
+/** 所有画面层共用的镜头修剪（左/右边缘与磁吸边界滚动）。 */
+export function useStoryboardShotTrim({
+  shots,
+  timeline,
+  viewport,
+  trackRef,
+  onStatusMessage,
+  isCurrentStorySession,
+}: {
+  shots: readonly StoryboardEditShot[];
+  timeline: StoryboardBoardTimeline;
+  viewport: TimelineViewport;
+  trackRef: RefObject<HTMLDivElement | null>;
+  onStatusMessage?: (message: string | null) => void;
+  isCurrentStorySession: () => boolean;
+}) {
+  const trimStartRef = useRef<{
+    clientX: number;
+    baseDurationMs: number;
+    maxDurationMs?: number;
+    edge: "start" | "end";
+    shotNo: number;
+    stableShotId: string;
+    startFrame: number;
+    durationFrames: number;
+    rollingJoin: StoryboardMagneticJoin | null;
+    rollingLeftStartFrame: number | null;
+    rollingRightEndFrame: number | null;
+  } | null>(null);
+  const [draftTrim, setDraftTrim] = useState<{
+    stableShotId: string;
+    durationMs: number;
+    edge: "start" | "end";
+  } | null>(null);
+  const [draftRollingJoin, setDraftRollingJoin] = useState<
+    | (StoryboardMagneticJoin & {
+        requestedBoundaryFrame: number;
+        leftStartFrame: number;
+        rightEndFrame: number;
+      })
+    | null
+  >(null);
+
+  const startTrim = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    shot: StoryboardEditShot,
+    edge: "start" | "end"
+  ) => {
+    if (event.button !== 0 || timeline.writePending) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!trackRef.current) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    timeline.onTogglePlay(false);
+    const rollingJoin = timeline.onRollTimelineJoin
+      ? ((timeline.magneticJoins ?? []).find(join =>
+          edge === "end"
+            ? join.leftStableShotId === shot.stableShotId
+            : join.rightStableShotId === shot.stableShotId
+        ) ?? null)
+      : null;
+    const rollingLeft = rollingJoin
+      ? shots.find(item => item.stableShotId === rollingJoin.leftStableShotId)
+      : null;
+    const rollingRight = rollingJoin
+      ? shots.find(item => item.stableShotId === rollingJoin.rightStableShotId)
+      : null;
+    trimStartRef.current = {
+      clientX: event.clientX,
+      baseDurationMs: shot.timing.durationMs,
+      maxDurationMs: edge === "start" ? shot.timing.endMs : undefined,
+      edge,
+      shotNo: shot.shotNo,
+      stableShotId: shot.stableShotId,
+      startFrame: shot.timing.startFrame,
+      durationFrames: shot.timing.durationFrames,
+      rollingJoin,
+      rollingLeftStartFrame: rollingLeft?.timing.startFrame ?? null,
+      rollingRightEndFrame:
+        rollingRight == null
+          ? null
+          : rollingRight.timing.startFrame + rollingRight.timing.durationFrames,
+    };
+    if (rollingJoin && rollingLeft && rollingRight) {
+      setDraftTrim(null);
+      setDraftRollingJoin({
+        ...rollingJoin,
+        requestedBoundaryFrame: rollingJoin.boundaryFrame,
+        leftStartFrame: rollingLeft.timing.startFrame,
+        rightEndFrame:
+          rollingRight.timing.startFrame + rollingRight.timing.durationFrames,
+      });
+    } else {
+      setDraftRollingJoin(null);
+      setDraftTrim({
+        stableShotId: shot.stableShotId,
+        durationMs: shot.timing.durationMs,
+        edge,
+      });
+    }
+  };
+
+  const moveTrim = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const start = trimStartRef.current;
+    if (!start) return;
+    if (
+      start.rollingJoin &&
+      start.rollingLeftStartFrame != null &&
+      start.rollingRightEndFrame != null
+    ) {
+      setDraftRollingJoin({
+        ...start.rollingJoin,
+        requestedBoundaryFrame: storyboardRollingBoundaryFrame({
+          baseBoundaryFrame: start.rollingJoin.boundaryFrame,
+          leftStartFrame: start.rollingLeftStartFrame,
+          rightEndFrame: start.rollingRightEndFrame,
+          startClientX: start.clientX,
+          currentClientX: event.clientX,
+          viewport,
+        }),
+        leftStartFrame: start.rollingLeftStartFrame,
+        rightEndFrame: start.rollingRightEndFrame,
+      });
+      return;
+    }
+    setDraftTrim({
+      stableShotId: start.stableShotId,
+      durationMs: storyboardTrimmedDurationMs({
+        baseDurationMs: start.baseDurationMs,
+        viewport,
+        deltaPx: event.clientX - start.clientX,
+        edge: start.edge,
+        maxDurationMs: start.maxDurationMs,
+      }),
+      edge: start.edge,
+    });
+  };
+
+  const endTrim = async (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const start = trimStartRef.current;
+    trimStartRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    const trim =
+      start && !start.rollingJoin
+        ? {
+            stableShotId: start.stableShotId,
+            durationMs: storyboardTrimmedDurationMs({
+              baseDurationMs: start.baseDurationMs,
+              viewport,
+              deltaPx: event.clientX - start.clientX,
+              edge: start.edge,
+              maxDurationMs: start.maxDurationMs,
+            }),
+            edge: start.edge,
+          }
+        : draftTrim;
+    const rolling =
+      start?.rollingJoin &&
+      start.rollingLeftStartFrame != null &&
+      start.rollingRightEndFrame != null
+        ? {
+            ...start.rollingJoin,
+            requestedBoundaryFrame: storyboardRollingBoundaryFrame({
+              baseBoundaryFrame: start.rollingJoin.boundaryFrame,
+              leftStartFrame: start.rollingLeftStartFrame,
+              rightEndFrame: start.rollingRightEndFrame,
+              startClientX: start.clientX,
+              currentClientX: event.clientX,
+              viewport,
+            }),
+            leftStartFrame: start.rollingLeftStartFrame,
+            rightEndFrame: start.rollingRightEndFrame,
+          }
+        : draftRollingJoin;
+    if (
+      start?.rollingJoin &&
+      rolling &&
+      rolling.requestedBoundaryFrame !== start.rollingJoin.boundaryFrame
+    ) {
+      try {
+        const result = await timeline.onRollTimelineJoin?.({
+          leftStableShotId: rolling.leftStableShotId,
+          rightStableShotId: rolling.rightStableShotId,
+          boundaryFrame: rolling.boundaryFrame,
+          requestedBoundaryFrame: rolling.requestedBoundaryFrame,
+        });
+        if (!isCurrentStorySession()) return;
+        if (result && !result.applied && result.reason) {
+          onStatusMessage?.(result.reason);
+        }
+      } finally {
+        if (isCurrentStorySession()) setDraftRollingJoin(null);
+      }
+      return;
+    }
+    if (!start || !trim || trim.durationMs === start.baseDurationMs) {
+      setDraftTrim(null);
+      setDraftRollingJoin(null);
+      return;
+    }
+    try {
+      if (timeline.onTrimTimelineEdge) {
+        const result = await timeline.onTrimTimelineEdge({
+          stableShotId: start.stableShotId,
+          edge: start.edge,
+          requestedBoundaryFrame: storyboardTrimmedBoundaryFrame({
+            startFrame: start.startFrame,
+            durationFrames: start.durationFrames,
+            edge: start.edge,
+            newDurationMs: trim.durationMs,
+          }),
+        });
+        if (!isCurrentStorySession()) return;
+        if (!result.applied && result.reason) onStatusMessage?.(result.reason);
+        return;
+      }
+      await timeline.onTrimShotDuration({
+        shotNo: start.shotNo,
+        stableShotId: start.stableShotId,
+        durationMs: trim.durationMs,
+      });
+    } finally {
+      if (isCurrentStorySession()) {
+        setDraftTrim(null);
+        setDraftRollingJoin(null);
+      }
+    }
+  };
+
+  const cancelTrim = () => {
+    trimStartRef.current = null;
+    setDraftTrim(null);
+    setDraftRollingJoin(null);
+  };
+
+  const shotGeometry = (
+    shot: StoryboardEditShot,
+    leftPx: number,
+    widthPx: number
+  ) => {
+    const trimming =
+      draftTrim?.stableShotId === shot.stableShotId ? draftTrim : null;
+    const rollingSide =
+      draftRollingJoin?.leftStableShotId === shot.stableShotId
+        ? "left"
+        : draftRollingJoin?.rightStableShotId === shot.stableShotId
+          ? "right"
+          : null;
+    const rollingDurationFrames =
+      rollingSide === "left" && draftRollingJoin
+        ? draftRollingJoin.requestedBoundaryFrame -
+          draftRollingJoin.leftStartFrame
+        : rollingSide === "right" && draftRollingJoin
+          ? draftRollingJoin.rightEndFrame -
+            draftRollingJoin.requestedBoundaryFrame
+          : null;
+    const durationMs =
+      rollingDurationFrames == null
+        ? (trimming?.durationMs ?? shot.timing.durationMs)
+        : (rollingDurationFrames * 1000) / 30;
+    const drawnWidthPx = msToPx(viewport, durationMs);
+    const drawnLeftPx =
+      rollingSide === "right" && draftRollingJoin
+        ? frameToPx(viewport, draftRollingJoin.requestedBoundaryFrame)
+        : trimming?.edge === "start"
+          ? leftPx + widthPx - drawnWidthPx
+          : leftPx;
+    return { durationMs, drawnLeftPx, drawnWidthPx };
+  };
+
+  return { draftTrim, startTrim, moveTrim, endTrim, cancelTrim, shotGeometry };
+}
+
+/**
+ * 所有画面层（V1 及以上）共用的故事镜头剪辑块：统一缩略图条、底部标签、选中态、
+ * 锚点标记与左右修剪/顶部六点抓手。
+ */
+export function StoryboardShotBlock({
+  shot,
+  visualLayer,
+  drawnLeftPx,
+  drawnWidthPx,
+  durationMs,
+  selected,
+  batchSelected,
+  dropTarget,
+  anchors,
+  timeline,
+  singleMoveEnabled,
+  groupEnabled,
+  pointerClipMove,
+  pointerTransform,
+  testId,
+  filmstripTestIdMode,
+  title,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
+  onPointerCancel,
+  onLostPointerCapture,
+  onClick,
+  onKeyDown,
+  onContextMenu,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onSelectVisualObject,
+  onNudgeVisualClip,
+  onOpenObjectMenu,
+  onStartTrim,
+  onMoveTrim,
+  onEndTrim,
+  onCancelTrim,
+  gripProps,
+}: {
+  shot: StoryboardEditShot;
+  visualLayer: number;
+  drawnLeftPx: number;
+  drawnWidthPx: number;
+  durationMs: number;
+  selected: boolean;
+  batchSelected: boolean;
+  dropTarget: boolean;
+  anchors: readonly StoryboardTimelineAnchor[];
+  timeline: StoryboardBoardTimeline;
+  singleMoveEnabled: boolean;
+  groupEnabled: boolean;
+  pointerClipMove?: boolean;
+  pointerTransform?: string;
+  testId: string;
+  filmstripTestIdMode: "v1" | "upper";
+  title: string;
+  onPointerDown?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onPointerMove?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onPointerUp?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onPointerCancel?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onLostPointerCapture?: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onClick?: (event: ReactMouseEvent<HTMLDivElement>) => void;
+  onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+  onContextMenu?: (event: ReactMouseEvent<HTMLDivElement>) => void;
+  onDragOver?: (event: ReactDragEvent<HTMLDivElement>) => void;
+  onDragLeave?: (event: ReactDragEvent<HTMLDivElement>) => void;
+  onDrop?: (event: ReactDragEvent<HTMLDivElement>) => void;
+  onSelectVisualObject: (
+    object: VisualObjectRef,
+    target: HTMLElement,
+    followShot?: boolean
+  ) => void;
+  onNudgeVisualClip: (input: {
+    clipId: string;
+    startVisualLayer: number;
+    deltaVisualLayers: number;
+    startFrame: number;
+    deltaFrames: number;
+  }) => void;
+  onOpenObjectMenu: (menu: VisualObjectMenuState) => void;
+  onStartTrim: (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    shot: StoryboardEditShot,
+    edge: "start" | "end"
+  ) => void;
+  onMoveTrim: (event: ReactPointerEvent<HTMLButtonElement>) => void;
+  onEndTrim: (event: ReactPointerEvent<HTMLButtonElement>) => Promise<void> | void;
+  onCancelTrim: () => void;
+  gripProps: {
+    draggable: boolean;
+    onDragStart?: (event: ReactDragEvent<HTMLButtonElement>) => void;
+    onDragEnd?: (event: ReactDragEvent<HTMLButtonElement>) => void;
+    onPointerDown?: (event: ReactPointerEvent<HTMLButtonElement>) => void;
+    onPointerMove?: (event: ReactPointerEvent<HTMLButtonElement>) => void;
+    onPointerUp?: (event: ReactPointerEvent<HTMLButtonElement>) => void;
+    onPointerCancel?: (event: ReactPointerEvent<HTMLButtonElement>) => void;
+    onLostPointerCapture?: (event: ReactPointerEvent<HTMLButtonElement>) => void;
+  };
+}) {
+  const _ui = useDesktopUiText();
+  const segments = storyboardEditSegments({
+    durationMs,
+    label: shot.shotLabel,
+    visualClips:
+      visualLayer === 0
+        ? (shot.timelineItem?.visualClips ?? []).filter(
+            clip => storyboardOwnedClipVisualLayer(clip) === 0
+          )
+        : [],
+    visualClipsReplacePrimary: shot.timelineItem?.visualClipsReplacePrimary,
+  });
+
+  return (
+    <div
+      tabIndex={0}
+      className={`absolute bottom-0 top-0 overflow-visible rounded-[2px] border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+        pointerClipMove ? "touch-none cursor-grab active:cursor-grabbing" : ""
+      } ${selected ? "z-20 border-primary ring-1 ring-primary" : "z-10 border-white/40"} ${
+        dropTarget ? "outline-dashed outline-2 outline-primary" : ""
+      }`}
+      style={{
+        left: drawnLeftPx,
+        width: drawnWidthPx,
+        transform: pointerTransform,
+      }}
+      title={title}
+      data-pointer-clip-move={pointerClipMove ? "true" : undefined}
+      data-visual-clip-move-target="true"
+      data-visual-object-type="story-shot"
+      data-visual-object-id={shot.stableShotId}
+      data-batch-selected={batchSelected || undefined}
+      aria-selected={selected || batchSelected}
+      aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Shift+F10 ContextMenu"
+      aria-label={_ui("{0} 视频剪辑，方向键左右移动、上下换层，按住 Shift 加速", [shot.shotLabel])}
+      data-testid={testId}
+      data-storyboard-edit-shot-no={shot.shotNo}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
+      onLostPointerCapture={onLostPointerCapture}
+      onClick={onClick}
+      onKeyDown={onKeyDown}
+      onContextMenu={onContextMenu}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
+      {segments.map(segment => {
+        const segmentDurationMs = durationMs * (segment.widthPct / 100);
+        const source: StoryboardEditFrameSource | null = segment.clip
+          ? {
+              takeId: segment.clip.takeId,
+              rangeId: segment.clip.rangeId,
+              sourceStartSec: segment.clip.sourceStartSec,
+              sourceEndSec: segment.clip.sourceEndSec,
+              reverse: segment.clip.effects?.reverse,
+            }
+          : (shot.primaryFrameSource ?? null);
+        const frameUrls = storyboardEditFilmstripFrameUrls({
+          source,
+          durationMs: segmentDurationMs,
+        });
+        const filmstripTestId =
+          filmstripTestIdMode === "upper" && segment.kind === "primary"
+            ? `storyboard-upper-shot-filmstrip-${shot.stableShotId}`
+            : `storyboard-edit-filmstrip-${shot.stableShotId}-${segment.id}`;
+        return (
+          <span
+            key={segment.id}
+            className={`absolute bottom-0 top-0 overflow-hidden ${
+              segment.kind === "primary"
+                ? "bg-emerald-500/25"
+                : "border-l border-white/40 bg-sky-500/45"
+            }`}
+            style={{
+              left: `${segment.leftPct}%`,
+              width: `${segment.widthPct}%`,
+            }}
+          >
+            <StoryboardEditFilmstrip
+              frameUrls={frameUrls}
+              posterUrl={segment.kind === "primary" ? shot.posterUrl : null}
+              testId={filmstripTestId}
+            />
+            {segment.clip ? (
+              <button
+                type="button"
+                className="absolute inset-0 z-10 min-w-6 rounded-[2px] outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                data-visual-object-type="owned-video-clip"
+                data-visual-object-id={segment.clip.id}
+                data-visual-owner={shot.stableShotId}
+                data-batch-selected={
+                  timeline.multipleSelectedKeys?.has(
+                    `owned-video-clip:${shot.stableShotId}:${segment.clip.id}`
+                  ) || undefined
+                }
+                aria-selected={
+                  timeline.multipleSelectedKeys?.has(
+                    `owned-video-clip:${shot.stableShotId}:${segment.clip.id}`
+                  ) || false
+                }
+                aria-label={_ui("{0}，视频片段", [segment.clip.label])}
+                aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Shift+F10 ContextMenu"
+                data-visual-clip-move-target="true"
+                onPointerDown={event => {
+                  event.stopPropagation();
+                  if (event.button !== 0) return;
+                  onSelectVisualObject(
+                    {
+                      type: "owned-video-clip",
+                      clipId: segment.clip!.id,
+                      ownerStableShotId: shot.stableShotId,
+                    },
+                    event.currentTarget
+                  );
+                }}
+                draggable={Boolean(timeline.onMoveVisualClip)}
+                onDragStart={event => {
+                  event.stopPropagation();
+                  event.dataTransfer.effectAllowed = "move";
+                  event.dataTransfer.setData(
+                    STORYBOARD_VIDEO_CLIP_DRAG_MIME,
+                    JSON.stringify({ clipId: segment.clip!.id })
+                  );
+                }}
+                onClick={event => {
+                  event.stopPropagation();
+                  timeline.onTogglePlay(false);
+                  onSelectVisualObject(
+                    {
+                      type: "owned-video-clip",
+                      clipId: segment.clip!.id,
+                      ownerStableShotId: shot.stableShotId,
+                    },
+                    event.currentTarget
+                  );
+                }}
+                onContextMenu={event => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onSelectVisualObject(
+                    {
+                      type: "owned-video-clip",
+                      clipId: segment.clip!.id,
+                      ownerStableShotId: shot.stableShotId,
+                    },
+                    event.currentTarget
+                  );
+                  onOpenObjectMenu({
+                    object: {
+                      type: "owned-video-clip",
+                      clipId: segment.clip!.id,
+                      ownerStableShotId: shot.stableShotId,
+                    },
+                    clientX: event.clientX,
+                    clientY: event.clientY,
+                  });
+                }}
+                onKeyDown={event => {
+                  if (
+                    storyboardVisualClipArrowMove({
+                      event,
+                      onMove: (deltaFrames, deltaVisualLayers) => {
+                        onNudgeVisualClip({
+                          clipId: videoClipId(segment.clip!.id),
+                          startVisualLayer: visualLayer,
+                          deltaVisualLayers,
+                          startFrame:
+                            shot.timing.startFrame +
+                            Math.round(
+                              ((segment.clip!.offsetMs ?? 0) * 30) / 1000
+                            ),
+                          deltaFrames,
+                        });
+                      },
+                    })
+                  )
+                    return;
+                  if (
+                    !(
+                      event.key === "ContextMenu" ||
+                      (event.shiftKey && event.key === "F10")
+                    )
+                  )
+                    return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onSelectVisualObject(
+                    {
+                      type: "owned-video-clip",
+                      clipId: segment.clip!.id,
+                      ownerStableShotId: shot.stableShotId,
+                    },
+                    event.currentTarget
+                  );
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  onOpenObjectMenu({
+                    object: {
+                      type: "owned-video-clip",
+                      clipId: segment.clip!.id,
+                      ownerStableShotId: shot.stableShotId,
+                    },
+                    clientX: rect.left + rect.width / 2,
+                    clientY: rect.top + rect.height / 2,
+                  });
+                }}
+              />
+            ) : null}
+          </span>
+        );
+      })}
+      {anchors
+        .filter(anchor => anchor.stableShotId === shot.stableShotId)
+        .map(anchor => {
+          const localPct =
+            shot.timing.durationFrames > 0
+              ? ((anchor.timelineFrame - shot.timing.startFrame) /
+                  shot.timing.durationFrames) *
+                100
+              : 0;
+          if (localPct < 0 || localPct > 100) return null;
+          return (
+            <span
+              key={anchor.id}
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-0 top-0 z-30 w-0.5 bg-amber-400"
+              style={{ left: `${localPct}%` }}
+              data-testid={`storyboard-edit-shot-anchor-${anchor.id}`}
+            />
+          );
+        })}
+      <span className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex h-4 items-end justify-center bg-gradient-to-t from-black/70 to-transparent px-1 pb-0.5 font-mono text-[8px] leading-none text-white drop-shadow-sm">
+        <span className="truncate">
+          {shot.shotLabel}
+          {shot.timing.anchorFrames.length > 0 ? _ui(" · 锁") : ""}
+        </span>
+      </span>
+      {selected ? (
+        <>
+          <button
+            type="button"
+            onPointerDown={event => onStartTrim(event, shot, "start")}
+            onPointerMove={onMoveTrim}
+            onPointerUp={event => void onEndTrim(event)}
+            onPointerCancel={onCancelTrim}
+            className="absolute bottom-0 left-0 top-0 z-20 w-2 cursor-ew-resize touch-none bg-primary/70"
+            aria-label={_ui("拖动左边缘修剪 {0} 的时长", [shot.shotLabel])}
+            title={_ui("拖动左边缘修剪时长 · 当前 {0}s", [
+              (durationMs / 1000).toFixed(1),
+            ])}
+            data-testid={`storyboard-edit-trim-start-${shot.stableShotId}`}
+          />
+          <button
+            type="button"
+            draggable={gripProps.draggable}
+            onDragStart={gripProps.onDragStart}
+            onDragEnd={gripProps.onDragEnd}
+            onPointerDown={gripProps.onPointerDown}
+            onPointerMove={gripProps.onPointerMove}
+            onPointerUp={gripProps.onPointerUp}
+            onPointerCancel={gripProps.onPointerCancel}
+            onLostPointerCapture={gripProps.onLostPointerCapture}
+            disabled={timeline.writePending === true}
+            className="absolute -top-4 left-1/2 z-30 flex h-4 w-8 -translate-x-1/2 cursor-grab touch-none items-center justify-center rounded-t-[2px] bg-primary/70 text-[var(--background)] shadow-sm active:cursor-grabbing disabled:cursor-wait"
+            aria-label={
+              singleMoveEnabled
+                ? _ui(
+                    "拖动只移动 {0}；按住 Shift 拖动才整体移动连续镜头；改顺序用 ⌥← / ⌥→ 或右键菜单",
+                    [shot.shotLabel]
+                  )
+                : groupEnabled
+                  ? _ui(
+                      "拖动 {0} 整体移动它和同侧连续的镜头；改顺序用 ⌥← / ⌥→ 或右键菜单",
+                      [shot.shotLabel]
+                    )
+                  : _ui("拖动 {0} 调整镜头顺序", [shot.shotLabel])
+            }
+            aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
+            title={
+              singleMoveEnabled
+                ? _ui(
+                    "拖动：只移动这一镜 · Shift+拖动：整体移动连续镜头 · 改顺序用 ⌥← / ⌥→"
+                  )
+                : groupEnabled
+                  ? _ui(
+                      "向左/向右拖：整体移动这一镜和同侧连续的镜头，遇到锚定镜头为止 · 改顺序用 ⌥← / ⌥→"
+                    )
+                  : _ui("拖到别的镜头上改顺序 · ⌥← / ⌥→")
+            }
+            data-testid={
+              groupEnabled
+                ? `storyboard-edit-group-grip-${shot.stableShotId}`
+                : `storyboard-edit-reorder-${shot.stableShotId}`
+            }
+          >
+            <GripVertical className="h-2.5 w-2.5" />
+          </button>
+          <button
+            type="button"
+            onPointerDown={event => onStartTrim(event, shot, "end")}
+            onPointerMove={onMoveTrim}
+            onPointerUp={event => void onEndTrim(event)}
+            onPointerCancel={onCancelTrim}
+            className="absolute bottom-0 right-0 top-0 z-10 w-2 cursor-ew-resize touch-none bg-primary/70"
+            aria-label={_ui("拖动修剪 {0} 的时长", [shot.shotLabel])}
+            title={_ui("拖动修剪时长 · 当前 {0}s · , / .", [
+              (durationMs / 1000).toFixed(1),
+            ])}
+            data-testid={`storyboard-edit-trim-${shot.stableShotId}`}
+          />
+        </>
+      ) : null}
+    </div>
+  );
+}
 
 export function StoryboardVisualLayerRow({
   shots,
@@ -758,6 +1748,9 @@ export function StoryboardVisualLayerRow({
   onOpenMenu,
   onOpenObjectMenu,
   onOpenPasteMenu,
+  onStatusMessage,
+  disableGroupMove = false,
+  onVisualDragActiveChange,
 }: {
   shots: readonly StoryboardEditShot[];
   timeline: StoryboardBoardTimeline;
@@ -785,11 +1778,29 @@ export function StoryboardVisualLayerRow({
   onOpenMenu: (menu: MenuState) => void;
   onOpenObjectMenu: (menu: VisualObjectMenuState) => void;
   onOpenPasteMenu: (menu: VisualPasteMenuState) => void;
+  onStatusMessage?: (message: string | null) => void;
+  disableGroupMove?: boolean;
+  onVisualDragActiveChange?: (active: boolean) => void;
 }) {
   const _ui = useDesktopUiText();
   const totalMs = viewport.totalMs;
   const isCurrentStorySession = () =>
     timeline.isStorySessionCurrent?.() !== false;
+  const groupEnabled =
+    !disableGroupMove &&
+    Boolean(timeline.previewGroupMove && timeline.onMoveTimelineGroup);
+  const singleMoveEnabled =
+    !disableGroupMove && Boolean(timeline.onMoveVisualClip);
+  const [dropTargetShotId, setDropTargetShotId] = useState<string | null>(null);
+  const anchors = useMemo(
+    () =>
+      [...(timeline.anchors ?? [])].sort(
+        (left, right) =>
+          left.timelineFrame - right.timelineFrame ||
+          left.id.localeCompare(right.id)
+      ),
+    [timeline.anchors]
+  );
   const frames = useMemo(
     () => {
       // A moved clip can retain its extraction record on the source shot. That
@@ -885,6 +1896,15 @@ export function StoryboardVisualLayerRow({
   const [pairingCandidate, setPairingCandidate] =
     useState<ExtractedFrameCandidateResult | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const { startTrim, moveTrim, endTrim, cancelTrim, shotGeometry } =
+    useStoryboardShotTrim({
+      shots,
+      timeline,
+      viewport,
+      trackRef,
+      onStatusMessage,
+      isCurrentStorySession,
+    });
   const clipPointerDragRef = useRef<
     | {
         kind: "image";
@@ -1009,6 +2029,7 @@ export function StoryboardVisualLayerRow({
     ) {
       drag.moved = true;
       suppressClipClickRef.current = true;
+      onVisualDragActiveChange?.(true);
     }
     if (!drag.moved) return;
     if (drag.kind === "shot") {
@@ -1039,6 +2060,7 @@ export function StoryboardVisualLayerRow({
     const drag = clipPointerDragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     clipPointerDragRef.current = null;
+    if (drag.moved) onVisualDragActiveChange?.(false);
     if (!drag.moved) {
       setClipPointerPreview(null);
       if (drag.kind === "shot")
@@ -1111,6 +2133,7 @@ export function StoryboardVisualLayerRow({
     if (!drag || !isStoryboardPointerOwner(drag.pointerId, event.pointerId))
       return;
     clipPointerDragRef.current = null;
+    if (drag.moved) onVisualDragActiveChange?.(false);
     if (drag.kind === "shot") onShotTimingPreviewChange?.(null, drag.gestureId);
     suppressClipClickRef.current = false;
     setClipPointerPreview(null);
@@ -1274,13 +2297,13 @@ export function StoryboardVisualLayerRow({
       />
       <div
         role="cell"
-        className={`border-b border-r border-border/60 py-1 transition-opacity ${hidden ? "opacity-35 grayscale" : ""}`}
+        className={`relative z-10 isolate border-b border-r border-border/60 py-0 transition-opacity ${hidden ? "opacity-35 grayscale" : ""}`}
         style={{ gridColumn: `span ${Math.max(1, columnSpan)}` }}
       >
         <div
           ref={trackRef}
-          className="relative isolate h-9 overflow-hidden rounded-sm border border-border/70 bg-muted/15"
-          style={{ height: `${2.25 + (frameLayout.laneCount - 1) * FRAME_LANE_STEP_REM}rem` }}
+          className="relative isolate h-11 rounded-none bg-muted/30"
+          style={{ height: `${VISUAL_TRACK_BASE_REM + (frameLayout.laneCount - 1) * FRAME_LANE_STEP_REM}rem` }}
           data-testid={`storyboard-visual-layer-track-${visualLayer + 1}`}
           data-storyboard-visual-layer={visualLayer}
           aria-label={_ui("视觉层 {0} 时间线", [visualLayer + 1])}
@@ -1463,22 +2486,58 @@ export function StoryboardVisualLayerRow({
             .map(shot => {
               const leftPx = msToPx(viewport, shot.timing.startMs);
               const widthPx = msToPx(viewport, shot.timing.durationMs);
+              const { durationMs, drawnLeftPx, drawnWidthPx } = shotGeometry(
+                shot,
+                leftPx,
+                widthPx
+              );
+              const selected =
+                selectedVisualObject?.type === "story-shot" &&
+                selectedVisualObject.stableShotId === shot.stableShotId;
+              const batchSelected = Boolean(
+                timeline.multipleSelectedKeys?.has(
+                  `story-shot:${shot.stableShotId}`
+                )
+              );
+              const pointerTransform =
+                visibleClipPointerPreview?.kind === "shot" &&
+                visibleClipPointerPreview.id === shot.stableShotId
+                  ? `translate(${visibleClipPointerPreview.deltaX}px, ${visibleClipPointerPreview.deltaY}px)`
+                  : undefined;
+              const shotTitle = _ui(
+                "{0} · {1} · {2}s · 方向键左右移动、上下换层，Shift+左右移动 15 帧 · 右键出剪辑菜单",
+                [
+                  shot.shotLabel,
+                  formatStoryboardTimestamp(shot.timing.startMs),
+                  (durationMs / 1000).toFixed(1),
+                ]
+              );
+              const dragPayload = {
+                kind: "shot" as const,
+                stableShotId: shot.stableShotId,
+                startFrame: shot.timing.startFrame,
+                durationFrames: shot.timing.durationFrames,
+              };
               return (
-                <div
+                <StoryboardShotBlock
                   key={`upper-shot-${shot.stableShotId}`}
-                  role="button"
-                  tabIndex={0}
-                  data-pointer-clip-move="true"
-                  className="absolute bottom-1 top-1 z-[6] touch-none cursor-grab overflow-hidden rounded-sm border border-cyan-400/70 bg-cyan-500/25 px-1 text-left text-[8px] active:cursor-grabbing focus-visible:z-20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                  style={{
-                    left: leftPx,
-                    width: Math.max(widthPx, 1),
-                    transform:
-                      visibleClipPointerPreview?.kind === "shot" &&
-                      visibleClipPointerPreview.id === shot.stableShotId
-                        ? `translate(${visibleClipPointerPreview.deltaX}px, ${visibleClipPointerPreview.deltaY}px)`
-                        : undefined,
-                  }}
+                  shot={shot}
+                  visualLayer={visualLayer}
+                  drawnLeftPx={drawnLeftPx}
+                  drawnWidthPx={drawnWidthPx}
+                  durationMs={durationMs}
+                  selected={selected}
+                  batchSelected={batchSelected}
+                  dropTarget={dropTargetShotId === shot.stableShotId}
+                  anchors={anchors}
+                  timeline={timeline}
+                  singleMoveEnabled={singleMoveEnabled}
+                  groupEnabled={groupEnabled}
+                  pointerClipMove
+                  pointerTransform={pointerTransform}
+                  testId={`storyboard-visual-layer-shot-${visualLayer + 1}-${shot.stableShotId}`}
+                  filmstripTestIdMode="upper"
+                  title={shotTitle}
                   onPointerDown={event => {
                     if (event.button !== 0) return;
                     onSelectVisualObject(
@@ -1489,12 +2548,7 @@ export function StoryboardVisualLayerRow({
                       },
                       event.currentTarget
                     );
-                    startClipPointerDrag(event, {
-                      kind: "shot",
-                      stableShotId: shot.stableShotId,
-                      startFrame: shot.timing.startFrame,
-                      durationFrames: shot.timing.durationFrames,
-                    });
+                    startClipPointerDrag(event, dragPayload);
                   }}
                   onPointerMove={moveClipPointerDrag}
                   onPointerUp={finishClipPointerDrag}
@@ -1544,7 +2598,8 @@ export function StoryboardVisualLayerRow({
                         stableShotId: shot.stableShotId,
                         shotNo: shot.shotNo,
                       },
-                      event.currentTarget, false
+                      event.currentTarget,
+                      false
                     );
                     const rect = event.currentTarget.getBoundingClientRect();
                     onOpenMenu({
@@ -1565,7 +2620,8 @@ export function StoryboardVisualLayerRow({
                         stableShotId: shot.stableShotId,
                         shotNo: shot.shotNo,
                       },
-                      event.currentTarget, false
+                      event.currentTarget,
+                      false
                     );
                     const rect = event.currentTarget.getBoundingClientRect();
                     const progress =
@@ -1578,41 +2634,142 @@ export function StoryboardVisualLayerRow({
                             )
                           )
                         : 0;
+                    const atMs =
+                      shot.timing.startMs + progress * shot.timing.durationMs;
+                    const atFrame = Math.round((atMs * 30) / 1000);
+                    const thresholdFrames = storyboardMagnetThresholdFrames({
+                      viewport,
+                    });
+                    const magneticJoin =
+                      (timeline.magneticJoins ?? []).find(
+                        join =>
+                          (join.leftStableShotId === shot.stableShotId ||
+                            join.rightStableShotId === shot.stableShotId) &&
+                          Math.abs(join.boundaryFrame - atFrame) <=
+                            thresholdFrames
+                      ) ?? null;
                     onOpenMenu({
                       shot,
-                      atMs:
-                        shot.timing.startMs + progress * shot.timing.durationMs,
+                      atMs,
                       clientX: event.clientX,
                       clientY: event.clientY,
-                      magneticJoin: null,
+                      magneticJoin,
                     });
                   }}
-                  data-visual-clip-move-target="true"
-                  data-visual-object-type="story-shot"
-                  data-visual-object-id={shot.stableShotId}
-                  data-batch-selected={timeline.multipleSelectedKeys?.has(`story-shot:${shot.stableShotId}`) || undefined}
-                  aria-selected={
-                    timeline.multipleSelectedKeys?.has(`story-shot:${shot.stableShotId}`) ||
-                    selectedVisualObject?.type === "story-shot" &&
-                    selectedVisualObject.stableShotId === shot.stableShotId
-                  }
-                  data-testid={`storyboard-visual-layer-shot-${visualLayer + 1}-${shot.stableShotId}`}
-                  aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Shift+F10 ContextMenu"
-                  aria-label={_ui("{0} 视频剪辑，方向键左右移动、上下换层，按住 Shift 加速", [shot.shotLabel])}
-                  title={_ui("{0} · 方向键左右移动、上下换层，Shift+左右移动 15 帧 · 可继续切割", [shot.shotLabel])}
-                >
-                  <StoryboardEditFilmstrip
-                    frameUrls={storyboardEditFilmstripFrameUrls({
-                      source: shot.primaryFrameSource,
-                      durationMs: shot.timing.durationMs,
-                    })}
-                    posterUrl={shot.posterUrl}
-                    testId={`storyboard-upper-shot-filmstrip-${shot.stableShotId}`}
-                  />
-                  <span className="relative block truncate">
-                    {shot.shotLabel}
-                  </span>
-                </div>
+                  onDragOver={event => {
+                    if (
+                      timeline.onPlaceExternalVisual &&
+                      hasExternalVisualPayload(event.dataTransfer)
+                    ) {
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = "copy";
+                      setDropTargetShotId(shot.stableShotId);
+                      return;
+                    }
+                    if (
+                      !event.dataTransfer.types.includes(
+                        STORYBOARD_SHOT_DRAG_MIME
+                      )
+                    )
+                      return;
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = "move";
+                    setDropTargetShotId(shot.stableShotId);
+                  }}
+                  onDragLeave={() => setDropTargetShotId(null)}
+                  onDrop={event => {
+                    setDropTargetShotId(null);
+                    if (
+                      timeline.onPlaceExternalVisual &&
+                      hasExternalVisualPayload(event.dataTransfer)
+                    ) {
+                      const rect = trackRef.current?.getBoundingClientRect();
+                      if (!rect || rect.width <= 0) return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      const targetMs = Math.max(
+                        0,
+                        Math.min(
+                          totalMs,
+                          pxToMs(viewport, event.clientX - rect.left)
+                        )
+                      );
+                      void timeline
+                        .onPlaceExternalVisual(
+                          event.dataTransfer,
+                          Math.round((targetMs * 30) / 1000),
+                          visualLayer
+                        )
+                        .then(result => {
+                          if (isCurrentStorySession())
+                            onSelectShot(result.shotNo);
+                        })
+                        .catch(error => {
+                          if (!isCurrentStorySession()) return;
+                          toast.error(
+                            error instanceof Error
+                              ? error.message
+                              : "素材落位失败"
+                          );
+                        });
+                      return;
+                    }
+                    const sourceStableShotId = event.dataTransfer.getData(
+                      STORYBOARD_SHOT_DRAG_MIME
+                    );
+                    if (
+                      !sourceStableShotId ||
+                      sourceStableShotId === shot.stableShotId
+                    )
+                      return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    void timeline.onReorderShot({
+                      sourceStableShotId,
+                      targetStableShotId: shot.stableShotId,
+                    });
+                  }}
+                  onSelectVisualObject={onSelectVisualObject}
+                  onNudgeVisualClip={onNudgeVisualClip}
+                  onOpenObjectMenu={onOpenObjectMenu}
+                  onStartTrim={startTrim}
+                  onMoveTrim={moveTrim}
+                  onEndTrim={endTrim}
+                  onCancelTrim={cancelTrim}
+                  gripProps={{
+                    draggable: !groupEnabled && !singleMoveEnabled,
+                    onDragStart:
+                      !groupEnabled && !singleMoveEnabled
+                        ? event => {
+                            event.dataTransfer.effectAllowed = "move";
+                            event.dataTransfer.setData(
+                              STORYBOARD_SHOT_DRAG_MIME,
+                              shot.stableShotId
+                            );
+                            event.dataTransfer.setData(
+                              "text/plain",
+                              shot.shotLabel
+                            );
+                          }
+                        : undefined,
+                    onDragEnd:
+                      !groupEnabled && !singleMoveEnabled
+                        ? () => setDropTargetShotId(null)
+                        : undefined,
+                    onPointerDown: singleMoveEnabled
+                      ? event => startClipPointerDrag(event, dragPayload)
+                      : undefined,
+                    onPointerMove: singleMoveEnabled
+                      ? moveClipPointerDrag
+                      : undefined,
+                    onPointerUp: singleMoveEnabled
+                      ? finishClipPointerDrag
+                      : undefined,
+                    onPointerCancel: singleMoveEnabled
+                      ? cancelClipPointerDrag
+                      : undefined,
+                  }}
+                />
               );
             })}
           {shots.flatMap(shot =>
@@ -1644,18 +2801,18 @@ export function StoryboardVisualLayerRow({
                 role="button"
                 tabIndex={0}
                 data-pointer-clip-move={clip ? "true" : undefined}
-                className={`absolute h-7 -translate-x-1/2 overflow-hidden rounded-sm border bg-background shadow-sm transition hover:z-20 hover:scale-105 focus-visible:z-20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                className={`absolute h-8 -translate-x-1/2 overflow-hidden rounded-[2px] border bg-background shadow-sm transition hover:z-20 hover:scale-105 focus-visible:z-20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
                   clip
                     ? "touch-none cursor-grab active:cursor-grabbing"
                     : "cursor-pointer"
                 } ${
-                  active
+                  active || (clip != null && selectedVisualObject?.type === "image-clip" && selectedVisualObject.clipId === clip.id)
                     ? "z-30 border-primary ring-1 ring-primary"
-                    : "z-10 border-white/60"
+                    : "z-10 border-sky-400/80"
                 }`}
                 style={{
                   left: x,
-                  top: `${0.125 + lane * FRAME_LANE_STEP_REM}rem`,
+                  top: `${FRAME_THUMBNAIL_TOP_REM + lane * FRAME_LANE_STEP_REM}rem`,
                   width: FRAME_THUMBNAIL_WIDTH_PX,
                   transform:
                     visibleClipPointerPreview?.kind === "image" &&
@@ -1949,7 +3106,7 @@ export function StoryboardVisualLayerRow({
                         src={overlay.videoUrl}
                         muted
                         preload="metadata"
-                        className="pointer-events-none absolute bottom-1 top-1 z-[5] rounded-sm border border-cyan-400/70 bg-black object-cover"
+                        className="pointer-events-none absolute bottom-0 top-0 z-[5] rounded-[2px] border border-white/40 bg-black object-cover"
                         style={{
                           left: leftPx,
                           width: Math.max(mediaWidthPx, 1),
@@ -1957,7 +3114,7 @@ export function StoryboardVisualLayerRow({
                       />
                       {gapWidthPx > 0 ? (
                         <span
-                          className="pointer-events-none absolute bottom-1 top-1 z-[4] border border-dashed border-cyan-500/50 bg-black"
+                          className="pointer-events-none absolute bottom-0 top-0 z-[4] border border-dashed border-white/40 bg-black"
                           style={{
                             left: leftPx + mediaWidthPx,
                             width: gapWidthPx,

@@ -30,6 +30,7 @@ import { useImageRevisionChat } from "@/features/storyAgent/useImageRevisionChat
 import { useColorTransferChat } from "@/features/storyAgent/useColorTransferChat";
 import { parseSoundChat } from "@shared/soundChat";
 import {
+  parseGapFillIntent,
   parseShotPaceEdit,
   parseTimestampBridgeEdit,
 } from "@shared/timelineChatIntents";
@@ -1030,7 +1031,8 @@ export default function EditingStudioPage() {
           selectionContext?.sourceId &&
           isFeedbackQuote(selectionContext) &&
           !parseTimestampBridgeEdit(instruction) &&
-          !parseShotPaceEdit(instruction)
+          !parseShotPaceEdit(instruction) &&
+          !parseGapFillIntent(instruction)
         ) {
           return { handled: true as const, reply: focusFeedbackQuote(storyId, { sourceId: selectionContext.sourceId, selection: selectionContext.selection }) };
         }
@@ -1053,7 +1055,11 @@ export default function EditingStudioPage() {
       const sync = surface === "video" && parseDialogueVisualSync(instruction);
       const isBridgeOrPaceEdit =
         workspace === "editing" &&
-        Boolean(parseTimestampBridgeEdit(instruction) || parseShotPaceEdit(instruction));
+        Boolean(
+          parseTimestampBridgeEdit(instruction) ||
+            parseShotPaceEdit(instruction) ||
+            parseGapFillIntent(instruction)
+        );
       const editTimeline = async () => {
         const result = await timelineEditMut.mutateAsync({
           storyId,
@@ -1196,6 +1202,9 @@ export default function EditingStudioPage() {
         if (production) return production;
       }
       if (soundIntent) {
+        if (soundIntent.type === "add-music-track" && workspace === "editing") {
+          return runSoundChat(storyId, instruction, soundIntent);
+        }
         if (soundIntent.type === "regenerate-music" && workspace === "editing") {
           const material =
             utils.storyAgent.storyMaterialState.getData({ storyId }) ??

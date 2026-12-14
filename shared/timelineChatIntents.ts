@@ -31,6 +31,12 @@ export type ShotPaceEditIntent = {
   instruction: string;
 };
 
+export type GapFillIntent = {
+  shotNo: number | null;
+  targetSec: number | null;
+  instruction: string;
+};
+
 const CHINESE_NUMERAL = "[0-9一二两三四五六七八九十百]+";
 
 function parseChineseOrArabicNumber(raw: string): number | null {
@@ -123,10 +129,10 @@ export function parseTimestampBridgeEdit(
     /(?:名字|人名|主角).{0,10}(?:最后|结尾|后面)|(?:最后|结尾).{0,8}(?:出现|放|落).{0,8}(?:名字|人名)/.test(
       instruction
     );
-  const wantsGapFix =
-    /(?:空档|黑屏|空白|悬空|缺画面)/.test(instruction) || wantsBridge;
+  const wantsGapWord = /(?:空档|黑屏|空白|悬空|缺画面)/.test(instruction);
+  const wantsGapFix = wantsGapWord || wantsBridge;
 
-  if (!wantsBridge && !namesAtEnd && !/(?:空档|黑屏|悬空)/.test(instruction)) {
+  if (!wantsBridge && !namesAtEnd && !wantsGapWord) {
     return null;
   }
 
@@ -256,4 +262,32 @@ export function parseShotPaceEdit(rawText: string): ShotPaceEditIntent | null {
   }
 
   return null;
+}
+
+/**
+ * 识别自然语言「补齐时间线/画面空白」指令（如「补齐第8镜后面的空白」「把72.5秒处的空白补齐」「把时间线里的空白补齐」）。
+ */
+export function parseGapFillIntent(rawText: string): GapFillIntent | null {
+  const instruction = rawText.trim();
+  if (!instruction || instruction.length > 240) return null;
+  if (/背景音乐|配乐|调暗|调亮|改暗|改亮|放大|缩小|裁剪/.test(instruction)) {
+    return null;
+  }
+  const hasGapNoun = /(?:空白|空档|黑屏|缺口|缺画面|悬空)/.test(instruction);
+  const hasFillVerb = /(?:补齐|补上|填补|填充|补一下|修补|修复|衔接|接上|补全)/.test(
+    instruction
+  );
+  if (!hasGapNoun || !hasFillVerb) return null;
+
+  const shotMatch = new RegExp(`第\\s*(${CHINESE_NUMERAL})\\s*镜`, "u").exec(
+    instruction
+  );
+  const shotNo = shotMatch ? parseChineseOrArabicNumber(shotMatch[1]) : null;
+  const targetSec = extractTimestampSeconds(instruction);
+
+  return {
+    shotNo,
+    targetSec,
+    instruction,
+  };
 }

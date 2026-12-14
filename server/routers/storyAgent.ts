@@ -24,6 +24,7 @@ import { inlineChatImageContent } from "../services/inlineChatImageContent";
 import { isWechatImportImage, wechatProviderReference } from "../services/wechatVideoImage";
 import { openPreviewCoverCopy, preparePreviewCoverCopy } from "../services/previewCoverCopy";
 import { resolveFilmStyleReference } from "../services/filmStyleReference";
+import { needsProviderImageCopy } from "../../shared/providerImageUrl";
 import { studioUiContextSchema, studioContextDescription } from "../../shared/studioAssistant";
 import { generate302FluxEdit, generate302FluxDevEdit } from "../services/fluxKontextEdit";
 import { generate302MjEdit } from "../services/mj302Edit";
@@ -40,6 +41,12 @@ import { attachLuminanceCandidates, gradeStoryImageLuminance, transferStoryImage
 import { framePaletteInput, quoteFramePaletteEdit, renderFramePaletteEdit } from "../services/framePaletteEdit";
 import { inspectFrameColorMatch } from "../services/frameColorMatch";
 import { proposeShotContentEdit } from "../services/shotContentTargets";
+import { proposeWholeFilmDialogue } from "../services/wholeFilmDialogueRewrite";
+import {
+  proposeSceneVisualPlan,
+  proposeSceneVideoPlan,
+  renumberShotsByTimeline,
+} from "../services/sceneVisualHookPlan";
 import { quoteChatLlmSteps } from "../services/chatLlmQuote";
 import { gradeVideoLuminance } from "../services/videoLuminanceGrade";
 import { gradeVideoRegion } from "../services/videoRegionalGrade";
@@ -185,6 +192,7 @@ import {
 } from "../../shared/storyboardFieldVersions";
 import {
   estimateStoryboardImageCost,
+  estimateGptImageEditCost,
   estimateStoryboardMaskedEditCost,
 } from "../../shared/imageRenderCost";
 import {
@@ -2066,6 +2074,7 @@ export const storyAgentRouter = router({
         sceneAnalysis: sceneAnalysisSchema.optional(),
         imageProvider: z.enum(IMAGE_PROVIDER_VALUES).optional(), // 图片生成器选择，透传给 generateImage/editImage
         gptImageModel: z.literal("gpt-image-2").optional(),
+        gptImageQuality: z.enum(["low", "medium", "high"]).optional(),
         referenceImageUrl: z.string().optional(), // FLUX Kontext 参考图 URL，跨镜头保角色/场景一致
         referenceIdentityImageUrl: z.string().optional(), // 人物身份锚点图，优先用来提取五官/脸型
         referenceContextImageUrls: z.array(z.string()).max(3).optional(), // 当前故事的相邻镜头画面，仅用于视觉连续性
@@ -2233,6 +2242,7 @@ export const storyAgentRouter = router({
         )) throw new Error("改图需要选中一张原图");
         let referenceOnly = false;
         let selectedStyleImage = false;
+        let selectedRenderRefImages: Array<{ id: number; imageUrl: string }> = [];
         if (input.renderReferences) {
           if (!story || story.userId !== ctx.user.id) throw new Error("故事不存在或无权访问");
           if (!input.explicitInstruction?.trim()) throw new Error("请先填写图片要求");
@@ -2245,6 +2255,9 @@ export const storyAgentRouter = router({
           if (selectedImages.some(image => !image || image.storyId !== input.storyId || image.userId !== ctx.user.id)) {
             throw new Error("参考图片已删除或不属于当前故事");
           }
+          selectedRenderRefImages = selectedImages
+            .filter((image): image is NonNullable<typeof image> => Boolean(image?.imageUrl))
+            .map(image => ({ id: image.id, imageUrl: image.imageUrl }));
           if (input.conversationRevision && selectedImages.some(image => image!.shotIdentity
             ? image!.shotIdentity !== shotIdentityForStoryShot(story, input.shotNo)
             : canonicalizeShotNo(image!.shotNo) !== canonicalizeShotNo(input.shotNo)))
@@ -2314,9 +2327,11 @@ export const storyAgentRouter = router({
         if (input.moduleTarget?.sceneAllowance && !input.moduleTarget.basisHash) throw new Error("请先核对本镜和合计报价。");
         if (reading || input.explicitInstruction || input.editMaskImageUrl || input.gptImageModel || input.moduleTarget?.basisHash || input.moduleTarget?.reference || input.moduleTarget?.relatedImageIds?.length || input.moduleTarget?.sourceImageId || input.moduleTarget?.sceneReferenceImageId || input.moduleTarget?.sceneReferenceImageIds?.length || input.moduleTarget?.mjGateways === "302-only" || input.moduleTarget?.mjGateways === "legnext-only") {
           const estimate =
-            fluxEdit ? estimateFluxKontextEditCost(fluxKontextEditModel(input.explicitInstruction)!) : input.editMaskImageUrl || input.imageProvider === "gpt-image"
+            fluxEdit ? estimateFluxKontextEditCost(fluxKontextEditModel(input.explicitInstruction)!) : input.editMaskImageUrl
               ? estimateStoryboardMaskedEditCost()
-              : retexture ? estimateMjOriginalEditCost(input.explicitInstruction) : estimateStoryboardImageCost(Boolean(input.moduleTarget?.useCharacterReference));
+              : input.imageProvider === "gpt-image"
+                ? estimateGptImageEditCost(input.gptImageQuality === "medium" ? "medium" : "high")
+                : retexture ? estimateMjOriginalEditCost(input.explicitInstruction) : estimateStoryboardImageCost(Boolean(input.moduleTarget?.useCharacterReference));
           if (!input.costConfirmation?.accepted) {
             return {
               status: "error" as const,
@@ -3120,6 +3135,8 @@ export const storyAgentRouter = router({
               bookReferenceDescription, Boolean(moduleStyle.sourceImage))
           : input.bookChatImageIds
           ? { prompt: input.prompt!, preservePrompt: true, longPrompt: true }
+          : input.remixEdit && input.imageProvider === "gpt-image" && input.explicitInstruction?.trim()
+          ? { prompt: input.explicitInstruction.trim(), preservePrompt: true, longPrompt: true }
           : gateContext;
         const result = await renderViaGate(finalContext, async (renderedPrompt, compiled) => {
           const finalAspectRatio = compiled.aspectRatio ?? (moduleImage ? bookRatio : storyboardRatio);
@@ -3221,18 +3238,62 @@ export const storyAgentRouter = router({
             const chatBase = input.imageEditPlanOutput ? await readImageDimensions(input.referenceImageUrl!) : undefined;
             const explicitReferences = !input.previewBatchId && !coverStyleOnly &&
               input.renderReferences?.imagePurpose !== "scene-style" && input.renderReferences?.imageIds.length;
-            const promptImage = compactStoryImage && !explicitReferences
+            const rawPromptImage = compactStoryImage && !explicitReferences
               ? lockedAssets?.sceneRef ?? lockedAssets?.petRef
               : coverStyleOnly ? undefined : providerReferenceImage;
+            const rawContextImages = compactStoryImage && !explicitReferences ? [] : chatBase ? providerContextReferences : Array.from(new Set([
+              ...providerContextReferences,
+              ...(input.renderReferences ? Object.values(lockedAssets?.dimensions ?? {}).map(d => d.providerReferenceUrl) : []),
+              ...(lockedAssets?.sceneRef ? [lockedAssets.sceneRef] : []),
+              ...(lockedAssets?.petRef ? [lockedAssets.petRef] : []),
+            ])).filter(url => url !== providerReferenceImage).slice(0, 3);
+
+            // Reuse the verified thumbnail hosting pipeline (preparePreviewCoverCopy + verifiedReferenceUrls)
+            // already proven in bookImageComposition.ts so local /api/images & /api/wechat-import references
+            // are compressed, hosted, verified, and cached once instead of failing raw full-size uploads.
+            const verifiedReferenceUrls: string[] = [];
+            if (filmStyleReference && /^https:\/\//i.test(filmStyleReference)) {
+              verifiedReferenceUrls.push(filmStyleReference);
+            }
+            const hostedBySource = new Map<string, string>();
+            const hostingRoundId = input.shotImageRequestId || crypto.randomUUID();
+            const ensureHostedRef = async (url?: string): Promise<string | undefined> => {
+              if (!url) return undefined;
+              if (!needsProviderImageCopy(url)) return url;
+              if (hostedBySource.has(url)) return hostedBySource.get(url)!;
+              const matched = selectedRenderRefImages.find(item => item.imageUrl === url);
+              if (!matched) return url;
+              const scope = {
+                storyId: input.storyId,
+                userId: ctx.user.id,
+                imageId: matched.id,
+                roundId: hostingRoundId,
+                allowPublicHosting: input.renderReferences?.allowPublicHosting ?? true,
+                reuseHostedThumbnail: true,
+              };
+              const receipt = await preparePreviewCoverCopy(scope, url);
+              const hostedUrl = (await openPreviewCoverCopy(receipt, scope)).url;
+              hostedBySource.set(url, hostedUrl);
+              verifiedReferenceUrls.push(hostedUrl);
+              return hostedUrl;
+            };
+            const promptImage = await ensureHostedRef(rawPromptImage);
+            const hostedContextImages = (
+              await Promise.all(rawContextImages.map(url => ensureHostedRef(url)))
+            ).filter((url): url is string => Boolean(url));
+            const baseInjection = chatBase ? {} : { ...injection };
+            if ("styleRef" in baseInjection && typeof baseInjection.styleRef === "string") {
+              baseInjection.styleRef = await ensureHostedRef(baseInjection.styleRef);
+            }
+
             const legnextOptions = {
-              ...(chatBase ? {} : injection), referenceImageUrl: promptImage,
-              referenceContextImageUrls: compactStoryImage && !explicitReferences ? [] : chatBase ? providerContextReferences : Array.from(new Set([
-                ...providerContextReferences,
-                ...(input.renderReferences ? Object.values(lockedAssets?.dimensions ?? {}).map(d => d.providerReferenceUrl) : []),
-                ...(lockedAssets?.sceneRef ? [lockedAssets.sceneRef] : []),
-                ...(lockedAssets?.petRef ? [lockedAssets.petRef] : []),
-              ])).filter(url => url !== providerReferenceImage).slice(0, 3),
-              imageWeight, aspectRatio: chatBase ? `${chatBase.width}:${chatBase.height}` : finalAspectRatio, inlinePoll: false,
+              ...baseInjection,
+              referenceImageUrl: promptImage,
+              referenceContextImageUrls: hostedContextImages,
+              ...(verifiedReferenceUrls.length ? { verifiedReferenceUrls } : {}),
+              imageWeight,
+              aspectRatio: chatBase ? `${chatBase.width}:${chatBase.height}` : finalAspectRatio,
+              inlinePoll: false,
             };
             return storyboardImage(accepted => submitRender("image.legnext-v7-fast", { prompt: renderedFinalPrompt, onAccepted: accepted, options: legnextOptions }),
               { prompt: renderedFinalPrompt, shotNo: canonicalizeShotNo(input.shotNo)!, promptCompilationId, generationType: referencePlan.usesStoryboardFrames ? "inpaint" : "initial", ...(input.previewBatchId ? { detached: true } : {}), ...(chatBase ? { conversationRevision: true, sourceDimensions: chatBase, parentImageId: input.draftImageId, instruction: input.explicitInstruction } : {}), ...(input.conversationRevision ? { conversationRevision: true, parentImageId: input.renderReferences!.imageIds[0], instruction: input.explicitInstruction } : {}),
@@ -3285,6 +3346,8 @@ export const storyAgentRouter = router({
                 ...(moduleImage ? { onMidjourneyTaskAccepted: moduleImage.onMidjourneyTaskAccepted, onProviderTaskAccepted: moduleImage.onProviderTaskAccepted } : {}),
                 ...(moduleImage || memory ? { aspectRatio: finalAspectRatio } : {}),
                 provider: input.imageProvider ?? "midjourney",
+                gptImageModel: input.gptImageModel,
+                gptImageQuality: input.gptImageQuality,
                 referenceRevision: input.referenceRevision,
                 preferStructuralEdit: input.remixEdit && input.imageProvider === "gpt-image",
                 ...injection,
@@ -3317,6 +3380,7 @@ export const storyAgentRouter = router({
                 ...(moduleImage || memory ? { aspectRatio: finalAspectRatio } : {}),
                 provider: input.imageProvider ?? "midjourney",
                 gptImageModel: input.gptImageModel,
+                gptImageQuality: input.gptImageQuality,
                 ...injection,
                 ...(!compactStoryImage ? {
                   referenceImageUrl: input.referenceImageUrl,
@@ -3772,6 +3836,44 @@ export const storyAgentRouter = router({
   proposeShotContentEdit: protectedProcedure
     .input(z.object({ storyId: z.number().int().positive(), stableShotId: z.string().min(1).max(128), text: z.string().min(1).max(300) }))
     .mutation(({ ctx, input }) => proposeShotContentEdit({ ...input, userId: ctx.user.id })),
+
+  proposeWholeFilmDialogue: protectedProcedure
+    .input(z.object({ storyId: z.number().int().positive(), instruction: z.string().trim().min(1).max(1000) }))
+    .mutation(({ ctx, input }) => proposeWholeFilmDialogue({ ...input, userId: ctx.user.id })),
+
+  proposeSceneVisualPlan: protectedProcedure
+    .input(
+      z.object({
+        storyId: z.number().int().positive(),
+        stableShotId: z.string().min(1).max(240).optional(),
+        timelineFrame: z.number().int().min(0).optional(),
+        instruction: z.string().trim().min(1).max(1000),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      proposeSceneVisualPlan({ ...input, userId: ctx.user.id })
+    ),
+
+  proposeSceneVideoPlan: protectedProcedure
+    .input(
+      z.object({
+        storyId: z.number().int().positive(),
+        stableShotId: z.string().min(1).max(240),
+        selectedImageId: z.number().int().positive(),
+        endImageId: z.number().int().positive().nullable().optional(),
+        instruction: z.string().trim().min(1).max(1000),
+        visualSummary: z.string().max(2000).optional(),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      proposeSceneVideoPlan({ ...input, userId: ctx.user.id })
+    ),
+
+  renumberShotsByTimeline: protectedProcedure
+    .input(z.object({ storyId: z.number().int().positive() }))
+    .mutation(({ ctx, input }) =>
+      renumberShotsByTimeline({ storyId: input.storyId, userId: ctx.user.id })
+    ),
 
   /** 只计算：对话付费步骤附带的小额 LLM 费用上限（与实扣同一算法）。 */
   quoteChatLlm: protectedProcedure

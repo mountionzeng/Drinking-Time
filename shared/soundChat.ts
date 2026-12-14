@@ -7,6 +7,7 @@ export type SoundChatCommand = {
 };
 export type SoundChatIntent =
   | { type: "edit"; commands: SoundChatCommand[] }
+  | { type: "add-music-track"; label?: string }
   | { type: "regenerate-music"; scope: "story" | "shot"; shotNo?: number; intent: string }
   | { type: "unsupported"; reply: string };
 const targets: Array<[AudioTrackKind, RegExp]> = [
@@ -39,10 +40,18 @@ export function parseSoundChat(text: string): SoundChatIntent | null {
   if (!targets.some(([, re]) => re.test(text)) && !/声音|音频|字幕|sound|audio/i.test(text)) return null;
   // Questions/discussion are left to normal conversation; explicit mixed or unsupported edits are not.
   if (/怎么|如何|能不能|可以吗|是否|\bhow\b|\bcan\b/i.test(text)) return null;
-  // 识别「背景音乐太单调，换一版更有层次的 / 配乐重新生成」等换配乐需求（不混入旁白/音量编辑）。
+  // 识别「新增音乐轨 / 再加一个音乐剪辑栏 / 添加一条音乐轨」等免费加轨指令（不调用付费音乐生成）。
   const trimmed = text.trim();
   const hasMusicTarget = targets[0][1].test(trimmed);
   const hasOtherTrackTarget = targets.slice(1).some(([, re]) => re.test(trimmed));
+  const asksAddMusicTrack =
+    hasMusicTarget &&
+    !hasOtherTrackTarget &&
+    /(?:新增|加一个|再加一个|加一条|再加一条|添加一条|添加一个|新建|增加一条|增加一个|多加一条|多加一个|开一条|开一个).{0,8}(?:音乐轨|音乐剪辑栏|配乐轨|音乐栏|背景音乐轨)/u.test(trimmed);
+  if (asksAddMusicTrack) {
+    return { type: "add-music-track" };
+  }
+  // 识别「背景音乐太单调，换一版更有层次的 / 配乐重新生成」等换配乐需求（不混入旁白/音量编辑）。
   const asksMusicRedesign =
     hasMusicTarget &&
     !hasOtherTrackTarget &&

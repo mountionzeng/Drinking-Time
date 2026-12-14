@@ -59,27 +59,26 @@ export function StoryboardTimelineZoomBar({
   onScaleChange,
   simplified = false,
   onSimplifiedChange,
+  inline = false,
 }: {
   viewport: TimelineViewport;
   scale: number;
   onScaleChange: (next: number) => void;
   simplified?: boolean;
   onSimplifiedChange?: (next: boolean) => void;
+  inline?: boolean;
 }) {
   const _ui = useDesktopUiText();
   const step = (delta: number) =>
     onScaleChange(
       Math.min(100, Math.max(0, scale + delta))
     );
-  return (
-    <div className="flex shrink-0 items-center justify-end gap-2 border-b px-2 py-1">
-      <span className="mr-auto font-mono text-[20px] font-semibold tabular-nums text-red-600" data-testid="storyboard-total-duration">
-        {formatTimelineTimecode(viewport.totalMs)}
-      </span>
+  const controls = (
+    <>
       <button
         type="button"
         onClick={() => step(-4)}
-        className="flex h-6 w-6 items-center justify-center rounded-md border border-border text-muted-foreground hover:text-foreground"
+        className={`flex shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground hover:text-foreground ${inline ? "h-5 w-5 text-[11px]" : "h-6 w-6"}`}
         aria-label={_ui("缩小分镜表")}
       >
         −
@@ -91,7 +90,7 @@ export function StoryboardTimelineZoomBar({
         step={0.1}
         value={scale}
         onChange={event => onScaleChange(Number(event.currentTarget.value))}
-        className="w-24 accent-[var(--primary)]"
+        className={`${inline ? "w-8" : "w-24"} shrink-0 accent-[var(--primary)]`}
         aria-label={_ui("分镜表缩放")}
         title="双指捏合缩放，双指左右滑动 / Pinch to zoom, swipe to pan"
         aria-valuetext={scale === 0 ? _ui("整片适应窗口") : scale === 100 ? _ui("一帧完整信息") : `${Number(scale.toFixed(1))}%`}
@@ -99,7 +98,7 @@ export function StoryboardTimelineZoomBar({
       <button
         type="button"
         onClick={() => step(4)}
-        className="flex h-6 w-6 items-center justify-center rounded-md border border-border text-muted-foreground hover:text-foreground"
+        className={`flex shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground hover:text-foreground ${inline ? "h-5 w-5 text-[11px]" : "h-6 w-6"}`}
         aria-label={_ui("放大分镜表")}
       >
         +
@@ -107,9 +106,24 @@ export function StoryboardTimelineZoomBar({
       {onSimplifiedChange && (
         <button type="button" aria-pressed={simplified}
           onClick={() => onSimplifiedChange(!simplified)}
-          className="shrink-0 rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground">
-          {_ui("简化显示")}</button>
+          className="shrink-0 whitespace-nowrap rounded-md border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground">
+          {inline ? _ui("简化") : _ui("简化显示")}</button>
       )}
+    </>
+  );
+  if (inline) {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+        {controls}
+      </span>
+    );
+  }
+  return (
+    <div className="flex shrink-0 items-center justify-end gap-2 border-b px-2 py-1">
+      <span className="mr-auto font-mono text-[20px] font-semibold tabular-nums text-red-600" data-testid="storyboard-total-duration">
+        {formatTimelineTimecode(viewport.totalMs)}
+      </span>
+      {controls}
     </div>
   );
 }

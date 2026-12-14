@@ -10399,9 +10399,25 @@
     "en": "Delete layer. Nonempty layers require confirmation and merge assets into an adjacent layer.",
     "fr": "删除图层；非空层会先确认并把素材合并到相邻层"
   },
-  "最高的空白投放层始终保留，删不掉": {
-    "en": "The top empty drop layer is always kept and cannot be deleted",
-    "fr": "最高的空白投放层始终保留，删不掉"
+  "至少保留两条画面轨，这条删不掉": {
+    "en": "At least two video tracks are kept; this one cannot be deleted",
+    "fr": "Au moins deux pistes vidéo sont conservées ; celle-ci ne peut pas être supprimée"
+  },
+  "在此插入画面轨": {
+    "en": "Insert video track here",
+    "fr": "Insérer une piste vidéo ici"
+  },
+  "新建画面轨": {
+    "en": "New video track",
+    "fr": "Nouvelle piste vidéo"
+  },
+  "拖到这里新建画面轨": {
+    "en": "Drop here to add a new video track",
+    "fr": "Déposer ici pour créer une piste vidéo"
+  },
+  "{0} · {1} · {2}s · 方向键左右移动、上下换层，Shift+左右移动 15 帧 · 右键出剪辑菜单": {
+    "en": "{0} · {1} · {2}s · Arrow keys move horizontally or between layers; Shift+Left/Right moves 15 frames · Right-click for editing options",
+    "fr": "{0} · {1} · {2}s · Arrow keys move horizontally or between layers; Shift+Left/Right moves 15 frames · Right-click for editing options"
   },
   "，方向键左右移动、上下换层，按住 Shift 加速": {
     "en": "; use left/right arrows to move and up/down to change layers; hold Shift to move faster",

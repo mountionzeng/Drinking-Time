@@ -1139,4 +1139,44 @@ describe("proposeExtractedFrameTransition", () => {
       })
     ).toMatchObject({ status: "blocked", reply: expect.stringContaining("锚点") });
   });
+
+  it("also accepts regular warehouse or generated images placed as timeline imageClips", async () => {
+    imageAssetMocks.getStoryImageAssets.mockResolvedValueOnce([
+      {
+        id: 11,
+        imageUrl: "https://example.com/11.png",
+        prompt: "黄埔俊站在指挥部地图前，暖色墨线插画",
+        assignment: "shot",
+        availability: "available",
+        shotIdentity: "shot-a",
+        canonicalShotNo: "SH01",
+      },
+      {
+        id: 12,
+        imageUrl: "https://example.com/12.png",
+        prompt: "战士们举起火把夜行冲向城墙",
+        assignment: "warehouse",
+        availability: "available",
+        shotIdentity: "shot-b",
+        canonicalShotNo: "SH02",
+      },
+    ]);
+    const result = await proposeExtractedFrameTransition({
+      storyId: 7,
+      userId: 1,
+      leftImageId: 11,
+      rightImageId: 12,
+      leftClipId: "clip-left",
+      rightClipId: "clip-right",
+      instruction: "从指挥部地图前缓慢推镜过渡到夜行冲锋",
+    });
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.proposal.durationSec).toBe(3);
+    expect(result.proposal.placement).toMatchObject({
+      kind: "story-shot",
+      left: { clipId: "clip-left", imageId: 11, timelineFrame: 30 },
+      right: { clipId: "clip-right", imageId: 12, timelineFrame: 132 },
+    });
+  });
 });

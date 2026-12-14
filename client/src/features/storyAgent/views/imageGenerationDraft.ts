@@ -6,7 +6,14 @@ import { shotRenderReferencesSchema, type ShotRenderReferences } from '@shared/s
 import { shotRenderReferenceOptions, selectedReferenceKeys, type RenderReferenceOption } from './ShotImageRenderControl';
 
 export type ComposerImage = RenderReferenceOption & { image?: ImageAsset };
-export type ImageGenerationDraft = { instruction: string; references: ShotRenderReferences };
+export type ImageGenerationDraft = {
+  instruction: string;
+  references: ShotRenderReferences;
+  referenceUrls?: string[];
+  imageProvider?: "midjourney" | "gpt-image";
+  gptImageQuality?: "medium" | "high";
+  estimatedCny?: number;
+};
 export const referenceToken = (key: string) => `[[ref:${encodeURIComponent(key)}]]`;
 export function promptParts(text: string): Array<{ text: string; key?: string }> {
   return text.split(/(\[\[ref:[^\]\n]+\]\])/g).filter(Boolean).map(part => {

@@ -256,3 +256,60 @@ it("atomically preserves old editing with plan replacement and rejects a concurr
     1
   );
 });
+it("renames and hides/restores video versions without mutating snapshots or allowing current to be hidden", async () => {
+  const input = await fixture();
+  const version = await service.saveVideoWorkVersion(input);
+  const renamedCurrent = await service.renameVideoVersion({
+    storyId: input.storyId,
+    userId: input.userId,
+    target: "current",
+    name: "满城 · 新版",
+  });
+  expect(renamedCurrent.currentName).toBe("满城 · 新版");
+  expect(renamedCurrent.customNames?.current).toBe("满城 · 新版");
+
+  const renamedSaved = await service.renameVideoVersion({
+    storyId: input.storyId,
+    userId: input.userId,
+    target: version.id,
+    name: "满城 · 初版",
+  });
+  expect(renamedSaved.customNames?.[version.id]).toBe("满城 · 初版");
+  expect(renamedSaved.versions[0].shots).toEqual(version.shots);
+
+  await expect(
+    service.setVideoVersionHidden({
+      storyId: input.storyId,
+      userId: input.userId,
+      target: "current",
+      hidden: true,
+    })
+  ).rejects.toThrow("当前版本不可隐藏");
+
+  const hidden = await service.setVideoVersionHidden({
+    storyId: input.storyId,
+    userId: input.userId,
+    target: version.id,
+    hidden: true,
+  });
+  expect(hidden.hiddenTargets).toEqual([version.id]);
+
+  const restored = await service.setVideoVersionHidden({
+    storyId: input.storyId,
+    userId: input.userId,
+    target: version.id,
+    hidden: false,
+  });
+  expect(restored.hiddenTargets).toBeUndefined();
+
+  const created = await service.createNewVideoVersion({
+    storyId: input.storyId,
+    userId: input.userId,
+    id: randomUUID(),
+    name: "满城 · 第二版",
+    actor,
+  });
+  expect(created.currentName).toBe("满城 · 第二版");
+  expect(created.versions).toHaveLength(2);
+  expect(created.customNames?.[created.versions[1].id]).toBe("满城 · 新版");
+});

@@ -99,4 +99,24 @@ describe('chat image edit intent confirmation', () => {
     plan.images[0].copies = 0;
     expect(chatImageEditPlanSchema.safeParse(plan).success).toBe(false);
   });
+  it('auto-detects base + viewpoint reference two-image edits and enables middle-reference attachment', () => {
+    const pair = refs.slice(0, 2);
+    const prompt = '图1（图片 #11） 我是喜欢这张图的，以这张图改一个视角，视角改成 图2（图片 #22） 这张图右边的人往屋内看的视角';
+    const plan = createChatImageEditPlan(pair, prompt);
+    expect(plan).toMatchObject({
+      mode: 'compose',
+      status: 'draft',
+      attachAsMiddleReference: true,
+      images: [
+        { imageId: 11, role: 'target', copies: 1 },
+        { imageId: 22, role: 'reference', purpose: expect.stringContaining('这张图右边的人往屋内看的视角') },
+      ],
+    });
+    expect(imageEditPlanError(plan)).toBeNull();
+    expect(imageEditPlanOutputCount(plan)).toBe(1);
+    // Unrelated ambiguous 2-image prompt still requires explicit role choice
+    const ambiguous = createChatImageEditPlan(pair, '把这两张图对比看看哪张视角更好？');
+    expect(ambiguous.images.every(i => i.role === 'undecided')).toBe(true);
+    expect(ambiguous.attachAsMiddleReference).toBeUndefined();
+  });
 });

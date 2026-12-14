@@ -72,8 +72,15 @@ async function hostVerifiedThumbnail(scope: ThumbnailScope, bytes: Buffer) {
       !Buffer.from(await response.arrayBuffer()).equals(bytes)) throw new Error("invalid-copy");
   };
   const verifyWithinDeadline = (url: URL) => withDeadline(verify(url), 20_000, "verify-timeout");
-  const summary = (error: unknown) => error instanceof Error && /^(?:http-\d{3}|invalid-copy|(?:upload|verify)-timeout)$/.test(error.message)
-    ? error.message : "transport-or-address";
+  const summary = (error: unknown) => {
+    if (!(error instanceof Error)) return "transport-or-address";
+    if (/^(?:http-\d{3}|invalid-copy|(?:upload|verify)-timeout)$/.test(error.message)) {
+      return error.message;
+    }
+    const httpMatch = /HTTP\s+(\d{3})/i.exec(error.message);
+    if (httpMatch) return `http-${httpMatch[1]}`;
+    return "transport-or-address";
+  };
   const config = scope.allowPublicHosting ? ossConfigFromEnv() : undefined;
   // A previous upload supplies an address only. Check the current owner's pixels
   // and mint a fresh round-bound receipt even when the address can be reused.
@@ -104,8 +111,10 @@ async function hostVerifiedThumbnail(scope: ThumbnailScope, bytes: Buffer) {
       stage = "回读缩图";
       verified = await verify302File(url, verifyWithinDeadline);
     } catch (error) {
-      console.warn("[reference-thumbnail] 302", stage, summary(error));
-      throw new Error(`302 ${stage}失败。本次没有提交生成。`);
+      const code = summary(error);
+      console.warn("[reference-thumbnail] 302", stage, code);
+      const httpSuffix = /^http-(\d{3})$/.exec(code)?.[1];
+      throw new Error(`302 ${stage}失败${httpSuffix ? `（HTTP ${httpSuffix}）` : ""}。本次没有提交生成。`);
     }
     if (cache) try {
       await mkdir(dirname(cache), { recursive: true, mode: 0o700 });

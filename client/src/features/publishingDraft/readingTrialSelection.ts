@@ -31,6 +31,8 @@ export function openReading(
     sessionStorage.setItem("dt.reading." + accountId + "." + storyId, id);
     sessionStorage.setItem("dt.bookVersion." + accountId + "." + storyId, bookVersion);
     sessionStorage.setItem("dt.videoVersion." + accountId + "." + storyId, videoVersion);
+    localStorage.setItem("dt.bookVersion." + accountId + "." + storyId, bookVersion);
+    localStorage.setItem("dt.videoVersion." + accountId + "." + storyId, videoVersion);
   } catch {
     /* URL carries this selection. */
   }
@@ -68,9 +70,17 @@ export function selectedBookVersion(accountId: number | null | undefined, storyI
 function selectedEdition(key: "bookVersion" | "videoVersion", accountId: number | null | undefined, storyId: number) {
   if (!accountId || typeof window === "undefined") return "";
   const query = new URLSearchParams(window.location.search);
-  if (query.get("storyId") === String(storyId)) return query.get(key) ?? "";
-  try { return sessionStorage.getItem("dt." + key + "." + accountId + "." + storyId) ?? ""; }
-  catch { return ""; }
+  if (query.get("storyId") === String(storyId) && query.has(key)) return query.get(key) ?? "";
+  const storageKey = "dt." + key + "." + accountId + "." + storyId;
+  try {
+    const fromSession = sessionStorage.getItem(storageKey);
+    if (fromSession !== null) return fromSession;
+  } catch { /* fallback to localStorage */ }
+  try {
+    return localStorage.getItem(storageKey) ?? "";
+  } catch {
+    return "";
+  }
 }
 export function selectedVideoVersion(accountId: number | null | undefined, storyId: number) {
   return selectedEdition("videoVersion", accountId, storyId);

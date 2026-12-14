@@ -103,21 +103,44 @@ const items: StoryTimelineItem[] = [
 ];
 
 describe("视觉图层状态语义", () => {
-  it("显式层数之上永远算出一层空白投放层", () => {
+  it("不再常驻空白投放层：最高有素材的层就是顶层", () => {
     const resolved = resolveTimelineVisualLayerState(undefined, items);
     expect(highestUsedVisualLayer(items)).toBe(2);
-    expect(resolved.count).toBe(4);
+    expect(resolved.count).toBe(3);
     expect(resolved.explicitCount).toBe(1);
     expect(resolved.hidden).toEqual([]);
   });
 
-  it("空白顶层是派生的：素材拖上顶层再拖回来，层数必须缩回去", () => {
+  it("至少保留两条画面轨", () => {
+    expect(
+      resolveTimelineVisualLayerState(undefined, [item("solo", 0, 0)]).count
+    ).toBe(2);
+  });
+
+  it("手动加的空轨就是那一条，不会再额外补一条空白轨", () => {
+    const inserted = insertTimelineVisualLayer({
+      items,
+      state: { count: 1, hidden: [] },
+      at: 3,
+    });
+    const resolved = resolveTimelineVisualLayerState(
+      inserted.state,
+      inserted.items
+    );
+    expect(resolved.count).toBe(4);
+    const emptyLayers = Array.from({ length: resolved.count }, (_, layer) =>
+      countTimelineVisualLayerClips(inserted.items, layer)
+    ).filter(count => count === 0);
+    expect(emptyLayers).toHaveLength(1);
+  });
+
+  it("素材拖到新层再拖回来，层数必须缩回去", () => {
     const state: StoryTimelineVisualLayerState = { count: 1, hidden: [] };
     const before = resolveTimelineVisualLayerState(state, items);
     const liftedUp = items.map(entry =>
       entry.stableShotId === "upper" ? { ...entry, visualLayer: 3 } : entry
     );
-    expect(resolveTimelineVisualLayerState(state, liftedUp).count).toBe(5);
+    expect(resolveTimelineVisualLayerState(state, liftedUp).count).toBe(4);
     // 拖回原层：不留下任何多出来的空层。
     expect(resolveTimelineVisualLayerState(state, items).count).toBe(before.count);
   });
@@ -209,18 +232,29 @@ describe("图层操作原子重映射四种素材", () => {
     ).toBe(4);
   });
 
-  it("最高那层空白投放层删不掉，按钮必须显示为禁用而不是假装成功", () => {
+  it("已到最少两条时空轨删不掉，按钮必须显示为禁用而不是假装成功", () => {
+    const solo = [item("solo", 0, 0)];
     const state: StoryTimelineVisualLayerState = { count: 1, hidden: [] };
-    const resolved = resolveTimelineVisualLayerState(state, items);
-    const topLayer = resolved.count - 1;
-    expect(countTimelineVisualLayerClips(items, topLayer)).toBe(0);
-    expect(canRemoveTimelineVisualLayer({ items, state, layer: topLayer })).toBe(
+    const resolved = resolveTimelineVisualLayerState(state, solo);
+    expect(resolved.count).toBe(2);
+    expect(countTimelineVisualLayerClips(solo, 1)).toBe(0);
+    expect(canRemoveTimelineVisualLayer({ items: solo, state, layer: 1 })).toBe(
       false
     );
-    const attempted = removeTimelineVisualLayer({ items, state, layer: topLayer });
+    const attempted = removeTimelineVisualLayer({ items: solo, state, layer: 1 });
     expect(
       resolveTimelineVisualLayerState(attempted.state, attempted.items).count
     ).toBe(resolved.count);
+  });
+
+  it("手动加的顶部空轨删得掉，删完不会再冒出空白轨", () => {
+    const state: StoryTimelineVisualLayerState = { count: 4, hidden: [] };
+    expect(resolveTimelineVisualLayerState(state, items).count).toBe(4);
+    expect(canRemoveTimelineVisualLayer({ items, state, layer: 3 })).toBe(true);
+    const result = removeTimelineVisualLayer({ items, state, layer: 3 });
+    expect(
+      resolveTimelineVisualLayerState(result.state, result.items).count
+    ).toBe(3);
   });
 
   it("显式建出来的空层删得掉", () => {

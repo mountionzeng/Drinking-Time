@@ -10,14 +10,22 @@ import {
 } from "../../shared/storyMaterial";
 import { displayShotCode } from "../../shared/shotIdentity";
 import {
+  parseGapFillIntent,
   parseShotPaceEdit,
   parseTimestampBridgeEdit,
 } from "../../shared/timelineChatIntents";
 import { buildTimelineLayout } from "../../shared/timelineLayout";
 import {
+  audioClipEndFrame,
+  normalizeAudioState,
+  type TimelineAudioState,
+} from "../../shared/timelineAudioModel";
+import { markBoundNarrationTextStale } from "../../shared/timelineSpeechBinding";
+import {
   editSubtitleText,
   normalizeSubtitleState,
   type SubtitleCue,
+  type TimelineSubtitleState,
 } from "../../shared/timelineSubtitleModel";
 import { updateStoryTimeline } from "../db";
 import { quoteStoryNarration } from "./storyNarration";
@@ -102,7 +110,16 @@ function buildBridgeLine(params: {
   storyBody: unknown;
 }): string {
   if (params.explicitText) return params.explicitText;
-  const base = params.currentText.trim().replace(/[。！？!?]+$/u, "");
+  // 去掉已存在的同款承接尾句，避免重复点击/重试时叠句
+  const base = params.currentText
+    .trim()
+    .replace(/[，,。！？!?]+$/gu, "")
+    .replace(
+      /[，,]?\s*(?:这份换来的安稳|这份来之不易的和平|这份用勇气换来的安稳)[\s\S]*$/u,
+      ""
+    )
+    .replace(/[，,。！？!?]+$/gu, "")
+    .trim();
   const surrounding = `${params.prevText} ${params.currentText} ${params.nextText}`;
   const names = extractProtagonistNames(params.storyBody, surrounding);
   if (params.namesAtEnd && names.length >= 2) {
@@ -121,6 +138,189 @@ function buildBridgeLine(params: {
     return `${base}，这份用勇气换来的安稳，就这样接到了我们这一代手里。`;
   }
   return "枪声停下来之后，这份用勇气换来的安稳，就这样接到了我们这一代手里。";
+}
+
+export type TimelineVisualGap = {
+  startFrame: number;
+  endFrame: number;
+  beforeStableShotId: string;
+  afterStableShotId: string;
+};
+
+export type ThreeTrackMismatch = {
+  kind: "visual-gap" | "subtitle-visual" | "music-missing" | "narration-missing";
+  message: string;
+  question: string;
+};
+
+export type ThreeTrackAlignmentReport = {
+  gaps: TimelineVisualGap[];
+  mismatches: ThreeTrackMismatch[];
+  summaryLines: string[];
+};
+
+function mergeIntervals(
+  intervals: Array<[number, number]>
+): Array<[number, number]> {
+  const valid = intervals
+    .filter(([start, end]) => end > start)
+    .sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of valid) {
+    const last = merged[merged.length - 1];
+    if (!last || start > last[1]) {
+      merged.push([start, end]);
+    } else if (end > last[1]) {
+      last[1] = end;
+    }
+  }
+  return merged;
+}
+
+function coveredFramesInRange(
+  intervals: Array<[number, number]>,
+  rangeStart: number,
+  rangeEnd: number
+): number {
+  if (rangeEnd <= rangeStart) return 0;
+  let total = 0;
+  for (const [start, end] of mergeIntervals(intervals)) {
+    const overlapStart = Math.max(rangeStart, start);
+    const overlapEnd = Math.min(rangeEnd, end);
+    if (overlapEnd > overlapStart) total += overlapEnd - overlapStart;
+  }
+  return total;
+}
+
+/**
+ * 检查目标区间内「画面（V1）↔ 字幕（C1）↔ 音乐 / 旁白（Audio）」三轨是否匹配，
+ * 发现画面空白或任一轨不匹配时生成明确的主动询问条目。
+ */
+export function inspectThreeTrackAlignment(input: {
+  items: StoryTimelineItem[];
+  audioState: TimelineAudioState;
+  subtitleState: TimelineSubtitleState;
+  focusStartFrame: number;
+  focusEndFrame: number;
+}): ThreeTrackAlignmentReport {
+  const focusStart = Math.max(0, Math.round(input.focusStartFrame));
+  const focusEnd = Math.max(focusStart + 1, Math.round(input.focusEndFrame));
+  const layout = buildTimelineLayout(input.items)
+    .filter(row => row.item.included)
+    .sort((a, b) => a.startFrame - b.startFrame);
+
+  const gaps: TimelineVisualGap[] = [];
+  for (let i = 0; i < layout.length - 1; i++) {
+    const cur = layout[i];
+    const next = layout[i + 1];
+    if (next.startFrame > cur.endFrame) {
+      const overlapsFocus =
+        cur.endFrame < focusEnd + STORY_TIMELINE_FPS &&
+        next.startFrame > focusStart - STORY_TIMELINE_FPS;
+      if (overlapsFocus) {
+        gaps.push({
+          startFrame: cur.endFrame,
+          endFrame: next.startFrame,
+          beforeStableShotId: cur.item.stableShotId,
+          afterStableShotId: next.item.stableShotId,
+        });
+      }
+    }
+  }
+
+  const mismatches: ThreeTrackMismatch[] = [];
+  for (const gap of gaps) {
+    const durSec = ((gap.endFrame - gap.startFrame) / STORY_TIMELINE_FPS).toFixed(1);
+    const midSec = (
+      (gap.startFrame + gap.endFrame) /
+      2 /
+      STORY_TIMELINE_FPS
+    ).toFixed(2);
+    mismatches.push({
+      kind: "visual-gap",
+      message: `画面空白：${formatSec(gap.startFrame)}–${formatSec(gap.endFrame)}s 存在 ${durSec} 秒空档`,
+      question: `是否要补齐这段画面空白？（可右键时间线空白处选「补齐过渡」，或直接回复「把 ${midSec} 秒处的空白补齐」）`,
+    });
+  }
+
+  const visualIntervals: Array<[number, number]> = layout.map(row => [
+    row.startFrame,
+    row.endFrame,
+  ]);
+  const overlappingCues = input.subtitleState.tracks
+    .flatMap(track => track.cues)
+    .filter(
+      cue =>
+        cue.text.trim().length > 0 &&
+        cue.startFrame < focusEnd &&
+        cue.startFrame + cue.durationFrames > focusStart
+    )
+    .sort((a, b) => a.startFrame - b.startFrame);
+
+  for (const cue of overlappingCues) {
+    const cueEnd = cue.startFrame + cue.durationFrames;
+    const covered = coveredFramesInRange(visualIntervals, cue.startFrame, cueEnd);
+    if (cue.durationFrames - covered >= Math.round(STORY_TIMELINE_FPS * 0.3)) {
+      mismatches.push({
+        kind: "subtitle-visual",
+        message: `字幕与画面不匹配：「${cue.text.slice(0, 18)}${cue.text.length > 18 ? "…" : ""}」（${formatSec(cue.startFrame)}–${formatSec(cueEnd)}s）有部分落在画面空白处`,
+        question: "是否需要延长前镜画面、补齐空白或调整这条字幕的起止时间？",
+      });
+      break;
+    }
+  }
+
+  const normalizedAudio = normalizeAudioState(input.audioState);
+  const musicIntervals: Array<[number, number]> = normalizedAudio.tracks
+    .filter(t => t.kind === "music" && !t.muted && t.defaultGain > 0)
+    .flatMap(t => t.clips)
+    .filter(c => !c.muted && c.gain > 0)
+    .map(c => [c.timelineStartFrame, audioClipEndFrame(c)]);
+  const focusDuration = focusEnd - focusStart;
+  const musicCovered = coveredFramesInRange(musicIntervals, focusStart, focusEnd);
+  if (musicCovered < Math.max(1, Math.round(focusDuration * 0.5))) {
+    mismatches.push({
+      kind: "music-missing",
+      message: `音乐与字幕/画面不匹配：${formatSec(focusStart)}–${formatSec(focusEnd)}s 缺少有效音乐轨覆盖`,
+      question: "是否要在已有音乐轨上延展素材，或新增一条音乐轨（音乐剪辑栏）来铺底匹配这段画面与字幕？",
+    });
+  }
+
+  if (overlappingCues.length > 0) {
+    const voiceIntervals: Array<[number, number]> = normalizedAudio.tracks
+      .filter(
+        t =>
+          (t.kind === "narration" || t.kind === "dialogue") &&
+          !t.muted &&
+          t.defaultGain > 0
+      )
+      .flatMap(t => t.clips)
+      .filter(c => !c.muted && !c.textStale && c.gain > 0)
+      .map(c => [c.timelineStartFrame, audioClipEndFrame(c)]);
+    const missingVoiceCue = overlappingCues.find(cue => {
+      const cueEnd = cue.startFrame + cue.durationFrames;
+      const covered = coveredFramesInRange(voiceIntervals, cue.startFrame, cueEnd);
+      return covered < Math.max(1, Math.round(cue.durationFrames * 0.5));
+    });
+    if (missingVoiceCue) {
+      const cueEnd = missingVoiceCue.startFrame + missingVoiceCue.durationFrames;
+      mismatches.push({
+        kind: "narration-missing",
+        message: `旁白与字幕不匹配：「${missingVoiceCue.text.slice(0, 18)}${missingVoiceCue.text.length > 18 ? "…" : ""}」（${formatSec(missingVoiceCue.startFrame)}–${formatSec(cueEnd)}s）缺少匹配的旁白人声覆盖`,
+        question: "如需按当前字幕重配旁白（付费 TTS），请告知我先为您报价，确认后再生成。",
+      });
+    }
+  }
+
+  const summaryLines =
+    mismatches.length > 0
+      ? [
+          "三轨匹配检查（发现以下不匹配，请确认处理方式）：",
+          ...mismatches.map(m => `- ${m.message} → ${m.question}`),
+        ]
+      : [];
+
+  return { gaps, mismatches, summaryLines };
 }
 
 function rippleContiguousItems(
@@ -283,8 +483,20 @@ export async function applyTimestampBridgeEdit(input: {
     }
   }
 
-  // 3. 原子保存时间线（画面空档修复 + 字幕文字更新）
+  // 3. 原子保存时间线（画面空档修复 + 字幕文字更新；若绑定了旁白则同步标为 textStale）
   const timelineChanged = Boolean(gapSummary) || Boolean(updatedCueId);
+  let nextAudioState: TimelineAudioState | undefined;
+  if (updatedCueId && targetCue?.speechBindingId) {
+    const baseAudio = normalizeAudioState(
+      input.material.timeline.extensions?.audioTracks
+    );
+    const marked = markBoundNarrationTextStale(baseAudio, {
+      bindingId: targetCue.speechBindingId,
+    });
+    if (marked.changed) {
+      nextAudioState = marked.state;
+    }
+  }
   if (timelineChanged) {
     await updateStoryTimeline({
       storyId: input.storyId,
@@ -293,7 +505,10 @@ export async function applyTimestampBridgeEdit(input: {
       items: workingItems.map((item, position) => ({ ...item, position })),
       ...(updatedCueId
         ? {
-            extensions: { subtitleTracks: nextSubtitleState },
+            extensions: {
+              subtitleTracks: nextSubtitleState,
+              ...(nextAudioState ? { audioTracks: nextAudioState } : {}),
+            },
             mediaVersionIntent: `对话补承接字幕（${parsed.targetSec}s）`,
           }
         : {}),
@@ -360,6 +575,23 @@ export async function applyTimestampBridgeEdit(input: {
     }
   }
 
+  const audioState =
+    nextAudioState ??
+    normalizeAudioState(input.material.timeline.extensions?.audioTracks);
+  const focusStartFrame = targetCue
+    ? targetCue.startFrame
+    : Math.max(0, targetFrame - STORY_TIMELINE_FPS * 3);
+  const focusEndFrame = targetCue
+    ? targetCue.startFrame + targetCue.durationFrames
+    : targetFrame + STORY_TIMELINE_FPS * 3;
+  const alignment = inspectThreeTrackAlignment({
+    items: workingItems,
+    audioState,
+    subtitleState: nextSubtitleState,
+    focusStartFrame,
+    focusEndFrame,
+  });
+
   const lines: string[] = [
     `已处理 ${parsed.targetSec} 秒处的承接与空档（免费部分已生效）：`,
   ];
@@ -373,6 +605,9 @@ export async function applyTimestampBridgeEdit(input: {
     lines.push(`- 分镜台词：已同步写入 ${patchedShotLabel} 台词列，右侧分镜表可见。`);
   }
   lines.push(`- ${narrationQuoteBlock}`);
+  if (alignment.summaryLines.length > 0) {
+    lines.push(...alignment.summaryLines);
+  }
   lines.push("- 可随时说「撤销」恢复时间线。");
 
   return {
@@ -528,11 +763,33 @@ export async function applyShotPaceEdit(input: {
       items: rippled.map((entry, position) => ({ ...entry, position })),
     });
     const newSec = (nextDurationMs / 1000).toFixed(1);
+    const updatedRow = buildTimelineLayout(rippled).find(
+      row => row.item.stableShotId === targetShot.stableShotId
+    );
+    const alignment = inspectThreeTrackAlignment({
+      items: rippled,
+      audioState: normalizeAudioState(
+        input.material.timeline.extensions?.audioTracks
+      ),
+      subtitleState: normalizeSubtitleState(
+        input.material.timeline.extensions?.subtitleTracks
+      ),
+      focusStartFrame: updatedRow?.startFrame ?? 0,
+      focusEndFrame:
+        Math.max(
+          updatedRow?.endFrame ?? 0,
+          (updatedRow?.startFrame ?? 0) + Math.round((oldDurationMs / 1000) * STORY_TIMELINE_FPS)
+        ) || STORY_TIMELINE_FPS,
+    });
+    const replyLines = [
+      `已调整 ${displayShotCode(targetShot)} 播放速度：${currentRate}x → ${nextRate}x（时长 ${oldSec}s → ${newSec}s，已写入时间线与预览）。如需改用指定倍速或秒数，可直接说「第${targetShot.shotNo}镜0.5倍速」或「第${targetShot.shotNo}镜拉长到12秒」，也可说「撤销」恢复。`,
+      ...alignment.summaryLines,
+    ];
     return {
       handled: true,
       appliedCount: 1,
       undoSnapshot: input.items,
-      reply: `已调整 ${displayShotCode(targetShot)} 播放速度：${currentRate}x → ${nextRate}x（时长 ${oldSec}s → ${newSec}s，已写入时间线与预览）。如需改用指定倍速或秒数，可直接说「第${targetShot.shotNo}镜0.5倍速」或「第${targetShot.shotNo}镜拉长到12秒」，也可说「撤销」恢复。`,
+      reply: replyLines.join("\n"),
     };
   }
 
@@ -583,11 +840,154 @@ export async function applyShotPaceEdit(input: {
     storyUpdated = patchRes.status === "ok";
   }
 
+  const updatedRow = buildTimelineLayout(rippled).find(
+    row => row.item.stableShotId === targetShot.stableShotId
+  );
+  const alignment = inspectThreeTrackAlignment({
+    items: rippled,
+    audioState: normalizeAudioState(
+      input.material.timeline.extensions?.audioTracks
+    ),
+    subtitleState: normalizeSubtitleState(
+      input.material.timeline.extensions?.subtitleTracks
+    ),
+    focusStartFrame: updatedRow?.startFrame ?? 0,
+    focusEndFrame:
+      Math.max(
+        updatedRow?.endFrame ?? 0,
+        (updatedRow?.startFrame ?? 0) + Math.round((oldDurationMs / 1000) * STORY_TIMELINE_FPS)
+      ) || STORY_TIMELINE_FPS,
+  });
+  const replyLines = [
+    `已调整 ${displayShotCode(targetShot)} 画面节奏：${paceNote}（当前该镜尚无绑定视频素材，已直接调整时间线与预览时长；生成或绑定视频后也支持直接「变速 playbackRate」）。若希望改用指定秒数或恢复原速，可直接说「第${targetShot.shotNo}镜拉长到10秒」或「撤销」。`,
+    ...alignment.summaryLines,
+  ];
   return {
     handled: true,
     appliedCount: 1,
     undoSnapshot: input.items,
     storyUpdated,
-    reply: `已调整 ${displayShotCode(targetShot)} 画面节奏：${paceNote}（当前该镜尚无绑定视频素材，已直接调整时间线与预览时长；生成或绑定视频后也支持直接「变速 playbackRate」）。若希望改用指定秒数或恢复原速，可直接说「第${targetShot.shotNo}镜拉长到10秒」或「撤销」。`,
+    reply: replyLines.join("\n"),
+  };
+}
+
+/**
+ * 自然语言补齐画面/时间线空白（支持指定镜号、指定时间点，或自动定位首段空白）。
+ * 免费、可撤销，且不推移后续镜头（保持后续音画对齐）。
+ */
+export async function applyGapFillEdit(input: {
+  storyId: number;
+  userId: number;
+  instruction: string;
+  material: StoryMaterialState;
+  items: StoryTimelineItem[];
+  shotsByIdentity: Map<string, ShotMaterialState>;
+}): Promise<TimelineEditResult | null> {
+  const parsed = parseGapFillIntent(input.instruction);
+  if (!parsed) return null;
+
+  const layout = buildTimelineLayout(input.items)
+    .filter(row => row.item.included)
+    .sort((a, b) => a.startFrame - b.startFrame);
+
+  const gaps: Array<{
+    before: (typeof layout)[number];
+    after: (typeof layout)[number];
+    startFrame: number;
+    endFrame: number;
+  }> = [];
+  for (let i = 0; i < layout.length - 1; i++) {
+    const before = layout[i];
+    const after = layout[i + 1];
+    if (after.startFrame > before.endFrame) {
+      gaps.push({
+        before,
+        after,
+        startFrame: before.endFrame,
+        endFrame: after.startFrame,
+      });
+    }
+  }
+
+  if (gaps.length === 0) {
+    return {
+      handled: true,
+      appliedCount: 0,
+      reply: "当前时间线画面轨没有检测到空白段，所有已加入镜头均已衔接。",
+    };
+  }
+
+  let targetGap = gaps[0];
+  if (parsed.targetSec != null) {
+    const targetFrame = Math.round(parsed.targetSec * STORY_TIMELINE_FPS);
+    const matched = gaps.find(
+      g =>
+        targetFrame >= g.startFrame - STORY_TIMELINE_FPS &&
+        targetFrame <= g.endFrame + STORY_TIMELINE_FPS
+    );
+    if (matched) targetGap = matched;
+  } else if (parsed.shotNo != null) {
+    const matched = gaps.find(g => {
+      const beforeShot = input.shotsByIdentity.get(g.before.item.stableShotId);
+      const afterShot = input.shotsByIdentity.get(g.after.item.stableShotId);
+      return (
+        beforeShot?.shotNo === parsed.shotNo ||
+        afterShot?.shotNo === parsed.shotNo
+      );
+    });
+    if (matched) targetGap = matched;
+  }
+
+  const gapFrames = targetGap.endFrame - targetGap.startFrame;
+  const workingItems = input.items.map(item => ({ ...item }));
+  const prevIdx = workingItems.findIndex(
+    item => item.stableShotId === targetGap.before.item.stableShotId
+  );
+  if (prevIdx < 0) {
+    return {
+      handled: true,
+      appliedCount: 0,
+      reply: "未找到空白段对应的前一个镜头，未做修改。",
+    };
+  }
+
+  const extendedFrames = targetGap.before.durationFrames + gapFrames;
+  const extendedMs = timelineFramesToMs(extendedFrames);
+  workingItems[prevIdx] = {
+    ...withTimelineDurationMs(workingItems[prevIdx], extendedMs),
+    durationFrames: extendedFrames,
+    plannedDurationMs: extendedMs,
+    timelineStartFrame: targetGap.before.startFrame,
+  };
+
+  await updateStoryTimeline({
+    storyId: input.storyId,
+    userId: input.userId,
+    expectedVersion: input.material.timeline.version,
+    items: workingItems.map((item, position) => ({ ...item, position })),
+  });
+
+  const beforeShot = input.shotsByIdentity.get(targetGap.before.item.stableShotId);
+  const afterShot = input.shotsByIdentity.get(targetGap.after.item.stableShotId);
+  const alignment = inspectThreeTrackAlignment({
+    items: workingItems,
+    audioState: normalizeAudioState(
+      input.material.timeline.extensions?.audioTracks
+    ),
+    subtitleState: normalizeSubtitleState(
+      input.material.timeline.extensions?.subtitleTracks
+    ),
+    focusStartFrame: targetGap.startFrame,
+    focusEndFrame: targetGap.endFrame,
+  });
+  const lines = [
+    `已补齐 ${formatSec(targetGap.startFrame)}–${formatSec(targetGap.endFrame)}s 的 ${(gapFrames / STORY_TIMELINE_FPS).toFixed(1)} 秒画面空白：已延长 ${displayShotCode(beforeShot ?? { shotNo: prevIdx + 1 })} 覆盖空档，${displayShotCode(afterShot ?? { shotNo: prevIdx + 2 })} 保持在 ${formatSec(targetGap.endFrame)}s（后续音画不错位，可随时说「撤销」恢复）。`,
+    ...alignment.summaryLines,
+  ];
+  return {
+    handled: true,
+    appliedCount: 1,
+    undoSnapshot: input.items,
+    reply: lines.join("\n"),
   };
 }

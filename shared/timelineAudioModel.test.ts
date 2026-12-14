@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   AUDIO_TRACK_KINDS,
+  addMusicTrack,
   audioMixInputGainAtFrame,
   audioStateEndFrame,
   audioStateSpeedInvariantHolds,
+  audioTrackId,
   buildAudioMixPlan,
   deleteAudioClip,
   emptyAudioState,
@@ -11,6 +13,7 @@ import {
   moveAudioClip,
   normalizeAudioState,
   reclassifyAudioClip,
+  removeMusicTrack,
   resolveAudioClipsAtFrame,
   resolveAudioMixPlanAtFrame,
   setAudioClipFade,
@@ -484,5 +487,79 @@ describe("timelineAudioModel", () => {
       "imported-source",
     ]);
     expect(plan.suppressedVisualSourceIds).toEqual(["visual-a"]);
+  });
+
+  it("supports multiple layered music tracks without overwriting on normalize, with independent mute/gain and simultaneous mix plan", () => {
+    let state = withMusicClip();
+    const added = addMusicTrack(state);
+    expect(added.status).toBe("ok");
+    if (added.status !== "ok") throw new Error(added.message);
+    state = added.state;
+
+    const musicTracks = state.tracks.filter(t => t.kind === "music");
+    expect(musicTracks).toHaveLength(2);
+    expect(audioTrackId(musicTracks[0])).toBe("music");
+    expect(audioTrackId(musicTracks[1])).toBe("music-2");
+    expect(musicTracks[1].label).toBe("音乐 2");
+
+    // Insert a second clip onto music-2 overlapping clip-1 on music
+    const ins2 = insertAudioClip(state, {
+      id: "clip-music-2",
+      kind: "music",
+      trackId: "music-2",
+      assetId: 99,
+      timelineStartFrame: 60,
+      sourceOutFrame: 240,
+      gain: 0.6,
+    });
+    expect(ins2.status).toBe("ok");
+    if (ins2.status !== "ok") throw new Error(ins2.message);
+    state = ins2.state;
+
+    // Independent gain & mute per music track
+    const g2 = setAudioTrackGain(state, {
+      kind: "music",
+      trackId: "music-2",
+      gain: 0.5,
+    });
+    expect(g2.status).toBe("ok");
+    if (g2.status !== "ok") throw new Error(g2.message);
+    state = g2.state;
+
+    // Round-trip through normalizeAudioState must preserve both music tracks
+    const roundTripped = normalizeAudioState(JSON.parse(JSON.stringify(state)));
+    const rtMusic = roundTripped.tracks.filter(t => t.kind === "music");
+    expect(rtMusic).toHaveLength(2);
+    expect(rtMusic[0].clips.map(c => c.id)).toEqual(["clip-1"]);
+    expect(rtMusic[1].clips.map(c => c.id)).toEqual(["clip-music-2"]);
+    expect(rtMusic[0].defaultGain).toBe(1);
+    expect(rtMusic[1].defaultGain).toBe(0.5);
+
+    // Both music tracks mix simultaneously in buildAudioMixPlan
+    const plan = buildAudioMixPlan({ audioState: roundTripped });
+    expect(plan.inputs.map(i => i.id)).toEqual(["clip-1", "clip-music-2"]);
+    expect(plan.inputs[0].baseGain).toBeCloseTo(1);
+    expect(plan.inputs[1].baseGain).toBeCloseTo(0.3);
+
+    // Muting music-2 only mutes music-2, leaving primary music active
+    const muted2 = setAudioTrackMuted(roundTripped, {
+      kind: "music",
+      trackId: "music-2",
+      muted: true,
+    });
+    expect(muted2.status).toBe("ok");
+    if (muted2.status !== "ok") throw new Error(muted2.message);
+    const planMuted = buildAudioMixPlan({ audioState: muted2.state });
+    expect(planMuted.inputs.find(i => i.id === "clip-1")?.muted).toBe(false);
+    expect(planMuted.inputs.find(i => i.id === "clip-music-2")?.muted).toBe(true);
+
+    // Removing primary music track is rejected; removing music-2 succeeds
+    expect(removeMusicTrack(muted2.state, { trackId: "music" }).status).toBe(
+      "error"
+    );
+    const removed = removeMusicTrack(muted2.state, { trackId: "music-2" });
+    expect(removed.status).toBe("ok");
+    if (removed.status !== "ok") throw new Error(removed.message);
+    expect(removed.state.tracks.filter(t => t.kind === "music")).toHaveLength(1);
   });
 });

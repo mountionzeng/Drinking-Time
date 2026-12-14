@@ -162,6 +162,61 @@ describe("SubtitleTrackRow empty state", () => {
     expect(html).toContain('role="alert"');
     expect(html).toContain("故事或时间线不存在，无法编辑字幕");
   });
+
+  it("hides generate-subtitles CTA on empty screen-text track and when subtitles already exist", () => {
+    const baseBinding = {
+      cues: [],
+      selectedCueId: null,
+      onSelectCue: () => undefined,
+      pending: false,
+      error: null,
+      candidates: [],
+      canGenerateFromText: true,
+      onGenerateFromText: () => undefined,
+      onEditText: () => undefined,
+      onMove: () => undefined,
+      onTrim: () => undefined,
+      onSplit: () => undefined,
+      onMerge: () => undefined,
+      onDelete: () => undefined,
+    };
+
+    const screenTextHtml = renderToStaticMarkup(
+      <SubtitleTrackRow
+        trackId="screen-text"
+        hasAnySubtitles={false}
+        binding={baseBinding}
+        viewport={viewport}
+        playheadMs={0}
+      />
+    );
+    expect(screenTextHtml).toContain("还没有屏幕文字");
+    expect(screenTextHtml).not.toContain('data-testid="storyboard-subtitle-generate"');
+
+    const populatedElsewhereHtml = renderToStaticMarkup(
+      <SubtitleTrackRow
+        trackId="subtitle"
+        hasAnySubtitles={true}
+        binding={baseBinding}
+        viewport={viewport}
+        playheadMs={0}
+      />
+    );
+    expect(populatedElsewhereHtml).not.toContain('data-testid="storyboard-subtitle-generate"');
+
+    const primaryEmptyHtml = renderToStaticMarkup(
+      <SubtitleTrackRow
+        trackId="subtitle"
+        hasAnySubtitles={false}
+        binding={baseBinding}
+        viewport={viewport}
+        playheadMs={0}
+      />
+    );
+    expect(primaryEmptyHtml).toContain("还没有字幕");
+    expect(primaryEmptyHtml).toContain('data-testid="storyboard-subtitle-generate"');
+    expect(primaryEmptyHtml).not.toContain('disabled=""');
+  });
 });
 
 describe("shouldSubmitSubtitleEnter", () => {

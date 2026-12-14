@@ -56,3 +56,11 @@ it("can view a legacy cut without guessing its source from its V number", () => 
     resolveVideoEdition({ ...input, bookId: "book-16", videoId: "legacy" })
   ).toBe("legacy");
 });
+it("honors explicit videoId=current when bookId is omitted even if liveSource exists and workingMatches is false", () => {
+  expect(
+    resolveVideoEdition({ ...input, bookId: "", videoId: "current", workingMatches: false })
+  ).toBe("current");
+  expect(
+    resolveVideoEdition({ ...input, bookId: "", videoId: "cut-a", workingMatches: false })
+  ).toBe("cut-a");
+});

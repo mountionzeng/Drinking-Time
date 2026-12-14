@@ -126,6 +126,10 @@ export type TimelineMediaController = {
   lastError: string | null;
   clearError: () => void;
   initializeSubtitles: (candidates: SubtitleCandidateModel[]) => Promise<void>;
+  syncSubtitlesFromSource: (input?: {
+    chapterId?: number;
+    mode?: "initialize" | "replace";
+  }) => Promise<void>;
   editSubtitleText: (input: {
     cueId: string;
     text: string;
@@ -166,6 +170,7 @@ export type TimelineMediaController = {
   }) => Promise<boolean>;
   insertAudioClip: (input: {
     kind: AudioTrackKindModel;
+    trackId?: string;
     assetId: number;
     timelineStartFrame: number;
     sourceInFrame?: number;
@@ -176,6 +181,7 @@ export type TimelineMediaController = {
   moveAudioClip: (input: {
     clipId: string;
     toStartFrame: number;
+    toTrackId?: string;
   }) => Promise<void>;
   trimAudioClip: (input: {
     clipId: string;
@@ -187,6 +193,7 @@ export type TimelineMediaController = {
   reclassifyAudioClip: (input: {
     clipId: string;
     toKind: AudioTrackKindModel;
+    toTrackId?: string;
     speakerId?: string;
     speakerLabel?: string;
   }) => Promise<void>;
@@ -202,12 +209,16 @@ export type TimelineMediaController = {
   }) => Promise<void>;
   setAudioTrackMuted: (input: {
     kind: AudioTrackKindModel;
+    trackId?: string;
     muted: boolean;
   }) => Promise<void>;
   setAudioTrackGain: (input: {
     kind: AudioTrackKindModel;
+    trackId?: string;
     gain: number;
   }) => Promise<void>;
+  addMusicTrack: (input?: { label?: string }) => Promise<void>;
+  removeMusicTrack: (trackId: string) => Promise<void>;
   bindSpeech: (input: {
     subtitleCueId: string;
     narrationClipId: string;
@@ -302,6 +313,7 @@ export function useTimelineMediaController(
   }, [renderedSessionKey]);
 
   const initMut = trpc.timelineMedia.initializeSubtitles.useMutation();
+  const syncSubtitlesMut = trpc.timelineMedia.syncSubtitlesFromSource.useMutation();
   const editMut = trpc.timelineMedia.editSubtitleText.useMutation();
   const moveMut = trpc.timelineMedia.moveSubtitleCue.useMutation();
   const trimMut = trpc.timelineMedia.trimSubtitleCue.useMutation();
@@ -309,6 +321,8 @@ export function useTimelineMediaController(
   const mergeMut = trpc.timelineMedia.mergeSubtitleCue.useMutation();
   const deleteMut = trpc.timelineMedia.deleteSubtitleCue.useMutation();
   const audioInsertMut = trpc.timelineMedia.insertAudioClip.useMutation();
+  const addMusicTrackMut = trpc.timelineMedia.addMusicTrack.useMutation();
+  const removeMusicTrackMut = trpc.timelineMedia.removeMusicTrack.useMutation();
   const audioImportMut = trpc.timelineMedia.importLocalAudio.useMutation();
   const audioMoveMut = trpc.timelineMedia.moveAudioClip.useMutation();
   const audioTrimMut = trpc.timelineMedia.trimAudioClip.useMutation();
@@ -409,12 +423,22 @@ export function useTimelineMediaController(
 
   useEffect(() => {
     if (!isPersistedStoryId(storyId)) return;
-    return registerSoundChatRunner(storyId, async instruction => {
+    return registerSoundChatRunner(storyId, async (instruction, intent) => {
       let result: MediaCommandResult | undefined;
       const succeeded = await runForResult(async () => {
         result = await soundChatMut.mutateAsync({ storyId, instruction, operation: operation() });
         return result;
       });
+      if (intent.type === "add-music-track") {
+        return {
+          handled: true,
+          reply: succeeded
+            ? "已免费新增一条音乐剪辑栏（音乐轨），可在时间线里叠加配乐并独立控制音量与静音，实时播放与导出都会同时混音；也可以说“撤销”。"
+            : result?.status === "error"
+              ? `新增音乐轨未完成：${result.error}`
+              : "新增音乐轨未完成，请稍后重试。",
+        };
+      }
       return { handled: true, reply: succeeded
         ? result?.status === "ok" && result.changed
           ? "已调整当前视频的声音，保存了新的声音子版本；旧版本可以在版本菜单恢复，也可以说“撤销”。"
@@ -462,6 +486,20 @@ export function useTimelineMediaController(
           })
         ),
       [run, initMut, storyId, operation]
+    ),
+    syncSubtitlesFromSource: useCallback(
+      (inputArgs?: { chapterId?: number; mode?: "initialize" | "replace" }) =>
+        run(() =>
+          syncSubtitlesMut.mutateAsync({
+            storyId: storyId as number,
+            operation: operation(),
+            ...(inputArgs?.chapterId === undefined
+              ? {}
+              : { chapterId: inputArgs.chapterId }),
+            ...(inputArgs?.mode === undefined ? {} : { mode: inputArgs.mode }),
+          })
+        ),
+      [run, syncSubtitlesMut, storyId, operation]
     ),
     editSubtitleText: useCallback(
       inputArgs =>
@@ -719,6 +757,28 @@ export function useTimelineMediaController(
           })
         ),
       [run, audioTrackGainMut, storyId, operation]
+    ),
+    addMusicTrack: useCallback(
+      (inputArgs?: { label?: string }) =>
+        run(() =>
+          addMusicTrackMut.mutateAsync({
+            storyId: storyId as number,
+            operation: operation(),
+            ...(inputArgs?.label ? { label: inputArgs.label } : {}),
+          })
+        ),
+      [run, addMusicTrackMut, storyId, operation]
+    ),
+    removeMusicTrack: useCallback(
+      (trackId: string) =>
+        run(() =>
+          removeMusicTrackMut.mutateAsync({
+            storyId: storyId as number,
+            operation: operation(),
+            trackId,
+          })
+        ),
+      [run, removeMusicTrackMut, storyId, operation]
     ),
     bindSpeech: useCallback(
       inputArgs =>

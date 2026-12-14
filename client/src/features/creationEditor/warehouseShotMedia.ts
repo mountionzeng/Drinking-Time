@@ -1,6 +1,6 @@
 import type { ImageAsset } from "@shared/imageAsset";
 import { frameVersionName, keyframesByImage, type ShotKeyframe } from "@shared/storyKeyframes";
-import type { StoryMaterialState } from "@shared/storyMaterial";
+import type { StoryMaterialState, StoryTimelineItem } from "@shared/storyMaterial";
 import type { ChatImageRevision } from "@shared/chatImageRevision";
 import { displayShotCode } from "@shared/shotIdentity";
 import { shotConversationImages } from "@/features/storyAgent/shotConversation";
@@ -47,6 +47,9 @@ const time = (value: string | number | Date | undefined) => {
   return Number.isFinite(result) ? result : 0;
 };
 export function warehouseMediaOrder(a: WarehouseMedia, b: WarehouseMedia) {
+  const aFailed = a.renderState === "failed" ? 1 : 0;
+  const bFailed = b.renderState === "failed" ? 1 : 0;
+  if (aFailed !== bFailed) return aFailed - bFailed;
   if (!a.createdAt || !b.createdAt) {
     if (a.createdAt) return -1;
     if (b.createdAt) return 1;
@@ -108,6 +111,47 @@ export function shotExplicitImageIds(
     /* Plain-text parameters carry no explicit references. */
   }
   return [...new Set(ids.filter(id => Number.isSafeInteger(id) && id > 0))];
+}
+
+/**
+ * When a V2+ upper-layer shot overlays a V1 base shot at the same timeline span
+ * (e.g. an inserted/replacement shot), surface the overlapping V1 base shot's IDs
+ * so both the Warehouse drawer and the left Inspector show the migrated images too.
+ */
+export function overlappingBaseShotIds(
+  items: readonly StoryTimelineItem[] | undefined,
+  stableShotId: string
+): string[] {
+  if (!items?.length || !stableShotId) return [];
+  const target = items.find(i => i.stableShotId === stableShotId);
+  if (
+    !target ||
+    (target.visualLayer ?? 0) < 1 ||
+    typeof target.timelineStartFrame !== "number"
+  ) {
+    return [];
+  }
+  const tStart = target.timelineStartFrame;
+  const tDur =
+    target.durationFrames ??
+    Math.max(1, Math.round(((target.plannedDurationMs ?? 3000) / 1000) * 30));
+  const tEnd = tStart + tDur;
+  return items
+    .filter(item => {
+      if (
+        item.stableShotId === stableShotId ||
+        (item.visualLayer ?? 0) !== 0 ||
+        typeof item.timelineStartFrame !== "number"
+      ) {
+        return false;
+      }
+      const bStart = item.timelineStartFrame;
+      const bDur =
+        item.durationFrames ??
+        Math.max(1, Math.round(((item.plannedDurationMs ?? 3000) / 1000) * 30));
+      return bStart < tEnd && bStart + bDur > tStart;
+    })
+    .map(item => item.stableShotId);
 }
 
 /** A read-only archive projection. Grouping never adopts, renames or copies assets. */
@@ -184,13 +228,44 @@ export function buildWarehouseShotGroups(input: {
     const revisions = (input.revisions ?? []).filter(
       r => r.stableShotId === id
     );
+    const timelineItem = state?.timeline?.items.find(item => item.stableShotId === id);
+    const timelineTakeIds = new Set([timelineItem?.primaryVideoEdit?.takeId, ...(timelineItem?.visualClips ?? []).map(clip => clip.takeId)]);
+    const shotTakes = [...allTakes.values()].filter(
+      take => take.stableShotId === id || timelineTakeIds.has(take.id)
+    );
     const related = [
       ...(material?.imageVersions ?? []),
       ...(material?.relatedImages ?? []),
     ].map(i => i.id);
+    if (material?.currentImage?.id) related.push(material.currentImage.id);
+    for (const take of shotTakes) {
+      if (take.sourceImageId && take.sourceImageId > 0) related.push(take.sourceImageId);
+    }
+    for (const baseId of overlappingBaseShotIds(state?.timeline?.items, id)) {
+      const baseShot = input.shots.find(
+        s => (s.stableShotId ?? s.shotIdentity) === baseId
+      );
+      const baseMaterial = state?.shots.find(s => s.stableShotId === baseId);
+      const baseExplicit = baseShot ? shotExplicitImageIds(baseShot) : [];
+      const baseIds = [
+        ...(baseMaterial?.imageVersions ?? []).map(i => i.id),
+        ...(baseMaterial?.relatedImages ?? []).map(i => i.id),
+        ...(baseMaterial?.currentImage?.id ? [baseMaterial.currentImage.id] : []),
+        ...baseExplicit,
+      ];
+      for (const coImg of shotConversationImages(
+        [...images.values()],
+        baseId,
+        baseIds
+      )) {
+        related.push(coImg.id);
+      }
+      related.push(...baseIds);
+    }
     related.push(...(state?.keyframeFamilies ?? []).flatMap(f => f.stableShotId === id && f.latestImageId != null ? [f.latestImageId] : []));
     related.push(...shotExplicitImageIds(shot));
     related.push(...revisions.flatMap(r => r.candidates.map(c => c.imageId)));
+    const relatedSet = new Set(related);
     const items = new Map<string, WarehouseMedia>();
     for (const image of shotConversationImages(
       [...images.values()],
@@ -199,7 +274,7 @@ export function buildWarehouseShotGroups(input: {
     )) {
       usedImages.add(image.id);
       const frame = frames.get(image.id);
-      if (frame && (frame.stableShotId !== id || frame.latestImageId !== image.id)) continue;
+      if (frame && !relatedSet.has(image.id) && (frame.stableShotId !== id || frame.latestImageId !== image.id)) continue;
       items.set(`image:${image.id}`, { ...asImage(image, imageRole(shot, image.id)), frame });
     }
     for (const revision of revisions)
@@ -216,13 +291,10 @@ export function buildWarehouseShotGroups(input: {
           );
         usedImages.add(image.imageId);
       }
-    const timelineItem = state?.timeline?.items.find(item => item.stableShotId === id);
-    const timelineTakeIds = new Set([timelineItem?.primaryVideoEdit?.takeId, ...(timelineItem?.visualClips ?? []).map(clip => clip.takeId)]);
-    for (const take of allTakes.values())
-      if (take.stableShotId === id || timelineTakeIds.has(take.id)) {
-        items.set(`video:${take.id}`, asVideo(take));
-        usedTakes.add(take.id);
-      }
+    for (const take of shotTakes) {
+      items.set(`video:${take.id}`, asVideo(take));
+      usedTakes.add(take.id);
+    }
     groups.push({
       id,
       shotCode: displayShotCode(shot),
@@ -307,5 +379,44 @@ export const OPEN_SHOT_WAREHOUSE = "dt:open-shot-warehouse";
 export function openShotWarehouse(storyId: number, groupId: string) {
   window.dispatchEvent(
     new CustomEvent(OPEN_SHOT_WAREHOUSE, { detail: { storyId, groupId } })
+  );
+}
+
+export const SYNC_WAREHOUSE_SHOT = "dt:sync-warehouse-shot";
+let latestSyncedWarehouseShot: {
+  storyId: number;
+  groupId: string | null;
+  shotNo?: number | null;
+} | null = null;
+
+/** Read the currently active editing shot (e.g. from the chat Todo card) when Warehouse mounts. */
+export function getSyncedWarehouseShot(storyId: number | null | undefined): string | null {
+  if (!storyId || !latestSyncedWarehouseShot || latestSyncedWarehouseShot.storyId !== storyId) {
+    return null;
+  }
+  return latestSyncedWarehouseShot.groupId;
+}
+
+export function getSyncedWarehouseShotDetail(
+  storyId: number | null | undefined
+): { groupId: string | null; shotNo?: number | null } | null {
+  if (!storyId || !latestSyncedWarehouseShot || latestSyncedWarehouseShot.storyId !== storyId) {
+    return null;
+  }
+  return {
+    groupId: latestSyncedWarehouseShot.groupId,
+    shotNo: latestSyncedWarehouseShot.shotNo,
+  };
+}
+
+/** Quietly align the warehouse's active shot filter without forcing the drawer open. */
+export function syncWarehouseShot(
+  storyId: number,
+  groupId: string | null,
+  shotNo?: number | null
+) {
+  latestSyncedWarehouseShot = groupId || shotNo ? { storyId, groupId, shotNo } : null;
+  window.dispatchEvent(
+    new CustomEvent(SYNC_WAREHOUSE_SHOT, { detail: { storyId, groupId, shotNo } })
   );
 }
