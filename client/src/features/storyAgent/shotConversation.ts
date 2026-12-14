@@ -86,6 +86,11 @@ type Message = {
   imageRevision?: { storyId: number; stableShotId: string };
   frameReferences?: Array<{ storyId: number; stableShotId: string }>;
   frameReview?: { storyId: number; stableShotId: string };
+  editingTransitionCandidate?: {
+    storyId: number;
+    source: { stableShotId: string };
+    target: { stableShotId: string };
+  };
 };
 /** Old assistant replies lack a quote; inherit only inside the same user turn. */
 export function shotConversationMessages<T extends Message>(
@@ -96,6 +101,13 @@ export function shotConversationMessages<T extends Message>(
 ): T[] {
   let belongs = false;
   return messages.filter(message => {
+    const matchesTransition = Boolean(
+      message.editingTransitionCandidate &&
+        message.editingTransitionCandidate.storyId === storyId &&
+        (message.editingTransitionCandidate.source.stableShotId === stableShotId ||
+          message.editingTransitionCandidate.target.stableShotId === stableShotId)
+    );
+    if (matchesTransition) return true;
     const target = message.selectionQuote ?? message.frameReview ?? message.frameReferences?.[0] ?? message.imageRevision;
     if (message.role === "user")
       belongs = target

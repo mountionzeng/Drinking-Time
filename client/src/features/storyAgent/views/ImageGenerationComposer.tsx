@@ -9,7 +9,17 @@ import { needsProviderImageCopy } from '@shared/providerImageUrl';
 import { requestsStrictReferenceFidelity, type ShotRenderReferences } from '@shared/shotImageRender';
 import type { StoryMaterialState } from '@shared/storyMaterial';
 import { InlineImagePrompt, type InlineImagePromptHandle } from './InlineImagePrompt';
-import { compileImageDraft, composerImages, initialImagePrompt, type ComposerImage, type ImageGenerationDraft } from './imageGenerationDraft';
+import {
+  compileImageDraft,
+  composeInstructionWithCarryover,
+  composerImages,
+  extractImageRevisionHistory,
+  initialImagePrompt,
+  promptParts,
+  type ComposerImage,
+  type ImageGenerationDraft,
+  type ImageRevisionRound,
+} from './imageGenerationDraft';
 import { shotImageContinuityNotice } from './shotImageContinuityNotice';
 
 export type ImportedExternalImageResult = {
@@ -27,6 +37,8 @@ export type ImageGenerationComposerRequest = {
   /** Optional model switch (MJ 4 candidates vs GPT Image 1 image). */
   allowProviderSwitch?: boolean;
   defaultProvider?: 'midjourney' | 'gpt-image';
+  /** Optional extra prior revision rounds to display and carry over automatically. */
+  previousFeedbackRounds?: ImageRevisionRound[];
   /** Optional external image import handler (auto-normalizes for models & binds to this shot's warehouse). */
   onImportImage?: (file: {
     fileName: string;
@@ -67,6 +79,7 @@ export function ImageGenerationComposer({ request, onResolve }: {
   const [provider, setProvider] = useState<'midjourney' | 'gpt-image'>(request.defaultProvider ?? 'midjourney');
   const [gptQuality, setGptQuality] = useState<'medium' | 'high'>('medium');
   const [userPickedModel, setUserPickedModel] = useState(false);
+  const [carryPreviousFeedback, setCarryPreviousFeedback] = useState(true);
   const [importedImageIds, setImportedImageIds] = useState<number[]>([]);
   const [preview, setPreview] = useState<{ image: ComposerImage; anchor?: DOMRect } | null>(null);
   const [dimensions, setDimensions] = useState('');
@@ -84,7 +97,34 @@ export function ImageGenerationComposer({ request, onResolve }: {
       : t('部分参考已失效，请删除对应标签后重新选择。', 'A reference is unavailable. Remove its chip and choose again.');
   }
   const refs = draft?.references;
-  const count = refs ? refs.imageIds.length + Object.keys(refs.assets).length : 0;
+  const fallbackRefs = useMemo(() => {
+    const keys = [
+      ...new Set(promptParts(document).filter(part => part.key !== undefined).map(part => part.key!)),
+    ];
+    const imageIds: number[] = [];
+    let assetCount = 0;
+    for (const key of keys) {
+      const option = images.find(item => item.key === key);
+      if (option?.kind) assetCount += 1;
+      else if (option?.imageId) imageIds.push(option.imageId);
+    }
+    return { imageIds, assetCount };
+  }, [document, images]);
+  const activeImageIds = refs?.imageIds ?? fallbackRefs.imageIds;
+  const count = refs
+    ? refs.imageIds.length + Object.keys(refs.assets).length
+    : fallbackRefs.imageIds.length + fallbackRefs.assetCount;
+  const primaryImageId = activeImageIds[0] ?? request.references.imageIds[0];
+  const priorRounds = useMemo(() => {
+    const derived = extractImageRevisionHistory(request.material, primaryImageId, request.language);
+    const extra = request.previousFeedbackRounds ?? [];
+    if (extra.length === 0) return derived;
+    const seen = new Set(derived.map(round => `${round.imageId}:${round.feedback}`));
+    return [
+      ...derived,
+      ...extra.filter(round => round.feedback.trim() && !seen.has(`${round.imageId}:${round.feedback}`)),
+    ];
+  }, [request.material, primaryImageId, request.language, request.previousFeedbackRounds]);
   const notice = refs ? shotImageContinuityNotice(request.material, refs, request.language) : '';
   const settle = (value: ImageGenerationDraft | null) => {
     if (resolved.current) return;
@@ -183,10 +223,10 @@ export function ImageGenerationComposer({ request, onResolve }: {
   const style = request.material.filmStyleReference;
   const referencedImages = useMemo(
     () =>
-      (refs?.imageIds ?? [])
+      activeImageIds
         .map(id => images.find(img => img.key === `image:${id}`))
         .filter((img): img is ComposerImage => Boolean(img)),
-    [refs?.imageIds, images]
+    [activeImageIds, images]
   );
   const hasUserImportedRef = useMemo(
     () =>
@@ -245,8 +285,15 @@ export function ImageGenerationComposer({ request, onResolve }: {
         value.references.allowPublicHosting = true;
       }
     }
+    const finalInstruction = composeInstructionWithCarryover(
+      value.instruction,
+      priorRounds,
+      carryPreviousFeedback,
+      request.language,
+    );
     settle({
       ...value,
+      instruction: finalInstruction,
       referenceUrls,
       imageProvider: provider,
       ...(isGpt ? { gptImageQuality: gptQuality } : {}),
@@ -299,6 +346,34 @@ export function ImageGenerationComposer({ request, onResolve }: {
               {t('当前未附参考图（0/4）：如需改人脸或基于原图修改，请先点击右侧仓库图片（如 0318、0327）插入后再生成。', 'No reference images attached (0/4). Click images on the right to attach them before editing a face or scene.')}
             </p>
           ) : null}
+          {priorRounds.length > 0 && (
+            <div
+              data-testid="previous-feedback-carryover"
+              className="space-y-1.5 rounded-md border border-border/80 bg-muted/40 p-2.5 text-xs"
+            >
+              <label className="flex cursor-pointer items-center gap-2 font-medium text-foreground">
+                <input
+                  type="checkbox"
+                  checked={carryPreviousFeedback}
+                  onChange={event => setCarryPreviousFeedback(event.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-border"
+                />
+                <span>
+                  {t(
+                    `自动沿用前 ${priorRounds.length} 轮修改意见（本轮只需写新调整，无需重复说明）`,
+                    `Auto-carry ${priorRounds.length} prior revision note(s) (type only new changes below)`
+                  )}
+                </span>
+              </label>
+              <ul className="max-h-24 space-y-1 overflow-y-auto pl-5 text-[11px] leading-4 text-muted-foreground">
+                {priorRounds.map((round, index) => (
+                  <li key={`${round.imageId}-${index}`} className="list-disc break-words">
+                    <span className="font-medium text-foreground/85">{round.versionLabel}</span>：{round.feedback}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <InlineImagePrompt ref={editor} initialValue={document} images={images} label={t('生成描述', 'Image description')} onChange={value => { setDocument(value); setFeedback(''); }} onPreview={showPreview} />
           <p className="text-xs text-muted-foreground">{t('选中图片标签后可按删除键移除；本次修改只用于这次生成。', 'Select a chip and press Delete to remove it. These edits apply to this generation only.')}</p>
           {style?.image && <div className="flex items-center gap-3 rounded-md bg-muted/60 p-3">

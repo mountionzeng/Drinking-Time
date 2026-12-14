@@ -39,6 +39,7 @@ export type ChatChipSeekDetail = {
   timelineFrame?: number;
   stableShotId?: string;
   shotTimeSec?: number;
+  autoPlay?: boolean;
 };
 
 const rememberedFrameSeekDetails = new Map<number, ChatChipSeekDetail>();

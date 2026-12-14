@@ -12,8 +12,16 @@ import {
   estimateViduQ2TransitionCny,
   estimateViduQ2TransitionCost,
   hardCutToLastFrame,
+  refresh302V2Transition,
+  refreshDirectViduTransition,
   refreshViduTransition,
+  refreshWanTransition,
+  refreshWavespeedViduTransition,
+  submit302V2TransitionVideo,
+  submitDirectViduTransition,
   submitViduTransition,
+  submitWanTransitionVideo,
+  submitWavespeedViduTransition,
   uploadFileTo302,
   uploadFileToVidu,
   viduSubmissionStateForHttpStatus,
@@ -23,6 +31,8 @@ import {
 const saved = {
   api302Key: ENV.api302Key,
   api302BaseUrl: ENV.api302BaseUrl,
+  viduApiKey: ENV.viduApiKey,
+  viduBaseUrl: ENV.viduBaseUrl,
 };
 
 afterEach(() => {
@@ -30,6 +40,8 @@ afterEach(() => {
   vi.restoreAllMocks();
   ENV.api302Key = saved.api302Key;
   ENV.api302BaseUrl = saved.api302BaseUrl;
+  ENV.viduApiKey = saved.viduApiKey;
+  ENV.viduBaseUrl = saved.viduBaseUrl;
 });
 
 describe("videoTransition302", () => {
@@ -300,6 +312,61 @@ describe("videoTransition302", () => {
     expect(fetcher.mock.calls[2]?.[0]).toBe(
       "https://api.302.ai/302/upload-file"
     );
+  });
+
+  it("falls back to the generic 302 upload when Vidu session creation returns HTTP 404", async () => {
+    ENV.api302Key = "test-302-key";
+    ENV.api302BaseUrl = "https://api.302ai.cn";
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      if (fetcher.mock.calls.length === 1) {
+        return new Response(JSON.stringify({ error: "Not Found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({ data: "https://file.302ai.cn/vidu-frame-fallback.png" }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    });
+
+    await expect(
+      uploadFileToVidu(
+        { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" },
+        { fetcher }
+      )
+    ).resolves.toBe("https://file.302ai.cn/vidu-frame-fallback.png");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[0]?.[0]).toBe(
+      "https://api.302ai.cn/vidu/tools/v2/files/uploads"
+    );
+    expect(fetcher.mock.calls[1]?.[0]).toBe(
+      "https://api.302ai.cn/302/upload-file"
+    );
+  });
+
+  it("falls back to an inline base64 data URI when both Vidu upload (404) and 302 upload (502) fail", async () => {
+    ENV.api302Key = "test-302-key";
+    ENV.api302BaseUrl = "https://api.302ai.cn";
+    const fetcher = vi.fn<typeof fetch>(async url => {
+      if (String(url).includes("/vidu/tools/v2/files/uploads")) {
+        return new Response(JSON.stringify({ error: "Not Found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "Bad Gateway" }), {
+        status: 502,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    await expect(
+      uploadFileToVidu(
+        { bytes: new Uint8Array([1, 2, 3]), contentType: "image/png" },
+        { fetcher }
+      )
+    ).resolves.toBe("data:image/png;base64,AQID");
   });
 
   it("rejects unsafe Vidu upload URLs before sending image bytes", async () => {
@@ -729,5 +796,437 @@ describe("videoTransition302", () => {
       )
     ).rejects.toThrow();
     await expect(fs.readFile(outputPath, "utf8")).resolves.toBe("old-final");
+  });
+
+  it("treats HTTP 404 plain text from Vidu submit as not_submitted instead of SyntaxError", async () => {
+    ENV.api302Key = "test-302-key";
+    ENV.api302BaseUrl = "https://api.302ai.cn";
+    const fetcher = vi.fn<typeof fetch>(
+      async () => new Response("404 page not found", { status: 404 })
+    );
+
+    await expect(
+      submitViduTransition(
+        {
+          prompt: "smooth transition",
+          firstImageUrl: "https://file.302.ai/first.png",
+          lastImageUrl: "https://file.302.ai/last.png",
+          durationSec: 4,
+          resolution: "720p",
+        },
+        { fetcher }
+      )
+    ).rejects.toMatchObject({
+      message: "404 page not found",
+      submissionState: "not_submitted",
+    });
+  });
+
+  it("submits first and last frames to /302/submit/wan-2.2-i2v-fast and extracts taskId", async () => {
+    ENV.api302Key = "test-302-key";
+    ENV.api302BaseUrl = "https://api.302ai.cn";
+    const fetcher = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify({ id: "wan-task-42", status: "starting" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+    );
+
+    const res = await submitWanTransitionVideo(
+      {
+        prompt: "镜头从最左边的人物视角推进",
+        firstImageUrl: "data:image/png;base64,AAA",
+        lastImageUrl: "data:image/png;base64,BBB",
+        durationSec: 4,
+        resolution: "720p",
+      },
+      { fetcher }
+    );
+    expect(res.taskId).toBe("wan-task-42");
+    expect(res.submitUrl).toBe("https://api.302ai.cn/302/submit/wan-2.2-i2v-fast");
+    expect(res.submittedParameters).toMatchObject({
+      image: "data:image/png;base64,AAA",
+      last_image: "data:image/png;base64,BBB",
+      resolution: "720p",
+      frames_per_second: 20,
+      num_frames: 81,
+    });
+  });
+
+  it("polls /302/task/{taskId}/fetch via refreshWanTransition", async () => {
+    ENV.api302Key = "test-302-key";
+    ENV.api302BaseUrl = "https://api.302ai.cn";
+    const responses = [
+      new Response(JSON.stringify({ status: "starting" }), { status: 200 }),
+      new Response(
+        JSON.stringify({
+          status: "succeeded",
+          output: "https://file.302ai.cn/wan-result.mp4",
+        }),
+        { status: 200 }
+      ),
+    ];
+    const fetcher = vi.fn<typeof fetch>(async () => responses.shift()!);
+
+    await expect(
+      refreshWanTransition("wan-task-42", {
+        fetcher,
+        baseUrl: "https://api.302ai.cn",
+      })
+    ).resolves.toEqual({ status: "processing", taskId: "wan-task-42" });
+
+    await expect(
+      refreshWanTransition("wan-task-42", {
+        fetcher,
+        baseUrl: "https://api.302ai.cn",
+      })
+    ).resolves.toEqual({
+      status: "available",
+      taskId: "wan-task-42",
+      videoUrl: "https://file.302ai.cn/wan-result.mp4",
+    });
+  });
+
+  it("submits first and last frames to /302/v2/video/create and extracts taskId + nested error messages", async () => {
+    ENV.api302Key = "test-302-key";
+    ENV.api302BaseUrl = "https://api.302ai.cn";
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ task_id: "v2-task-88", status: "pending" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: { message: "bad param", message_cn: "不支持尾帧" },
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    const res = await submit302V2TransitionVideo(
+      {
+        prompt: "镜头从最左边的人物视角推进",
+        firstImageUrl: "data:image/png;base64,AAA",
+        lastImageUrl: "data:image/png;base64,BBB",
+        durationSec: 4,
+        resolution: "720p",
+        v2Model: "viduq2-turbo",
+      },
+      { fetcher }
+    );
+    expect(res.taskId).toBe("v2-task-88");
+    expect(res.submitUrl).toBe("https://api.302ai.cn/302/v2/video/create");
+    expect(res.submittedParameters).toMatchObject({
+      model: "viduq2-turbo",
+      image: "data:image/png;base64,AAA",
+      end_image: "data:image/png;base64,BBB",
+      duration: 4,
+      resolution: "720p",
+      aspect_ratio: "1:1",
+    });
+
+    await expect(
+      submit302V2TransitionVideo(
+        {
+          prompt: "镜头从最左边的人物视角推进",
+          firstImageUrl: "data:image/png;base64,AAA",
+          lastImageUrl: "data:image/png;base64,BBB",
+          durationSec: 4,
+          resolution: "720p",
+          v2Model: "viduq2-turbo",
+        },
+        { fetcher }
+      )
+    ).rejects.toMatchObject({
+      message: "不支持尾帧",
+      submissionState: "not_submitted",
+    });
+
+    fetcher.mockResolvedValueOnce(
+      new Response(
+        "500, message='HTTP Error 500: Internal Server Error', url='https://dash-api.302.ai/gpt/api/upload/gpts/image'",
+        { status: 500, headers: { "Content-Type": "text/plain" } }
+      )
+    );
+    await expect(
+      submit302V2TransitionVideo(
+        {
+          prompt: "镜头从最左边的人物视角推进",
+          firstImageUrl: "data:image/png;base64,AAA",
+          lastImageUrl: "data:image/png;base64,BBB",
+          durationSec: 4,
+          resolution: "720p",
+          v2Model: "viduq2-turbo",
+        },
+        { fetcher }
+      )
+    ).rejects.toMatchObject({
+      submissionState: "not_submitted",
+    });
+  });
+
+  it("polls /302/v2/video/fetch/{taskId} via refresh302V2Transition", async () => {
+    ENV.api302Key = "test-302-key";
+    ENV.api302BaseUrl = "https://api.302ai.cn";
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ data: { status: "pending" } }), {
+          status: 200,
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: {
+              task_id: "v2-task-88",
+              status: "completed",
+              video_url: "https://file.302ai.cn/v2-result.mp4",
+            },
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: "succeeded",
+            output: ["https://file.302ai.cn/v2-output.mp4"],
+          }),
+          { status: 200 }
+        )
+      );
+
+    await expect(
+      refresh302V2Transition("v2-task-88", { fetcher })
+    ).resolves.toEqual({ status: "processing", taskId: "v2-task-88" });
+
+    await expect(
+      refresh302V2Transition("v2-task-88", { fetcher })
+    ).resolves.toEqual({
+      status: "available",
+      taskId: "v2-task-88",
+      videoUrl: "https://file.302ai.cn/v2-result.mp4",
+    });
+
+    await expect(
+      refresh302V2Transition("v2-task-88", { fetcher })
+    ).resolves.toEqual({
+      status: "available",
+      taskId: "v2-task-88",
+      videoUrl: "https://file.302ai.cn/v2-output.mp4",
+    });
+  });
+
+  it("submits and polls direct official Vidu API with Authorization Token", async () => {
+    ENV.viduApiKey = "vidu-secret-key";
+    ENV.viduBaseUrl = "https://api.vidu.cn";
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ task_id: "vidu-official-99" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            state: "success",
+            creations: [{ url: "https://cdn.vidu.cn/result-99.mp4" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    const submitted = await submitDirectViduTransition(
+      {
+        prompt: "镜头缓缓推进",
+        firstImageUrl: "https://oss.example.test/a.png",
+        lastImageUrl: "https://oss.example.test/b.png",
+        durationSec: 4,
+        resolution: "720p",
+      },
+      { fetcher }
+    );
+    expect(submitted.taskId).toBe("vidu-official-99");
+    expect(submitted.submitUrl).toBe("https://api.vidu.cn/ent/v2/start-end2video");
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
+      method: "POST",
+      headers: {
+        Authorization: "Token vidu-secret-key",
+        "Content-Type": "application/json",
+      },
+    });
+
+    await expect(
+      refreshDirectViduTransition("vidu-official-99", { fetcher })
+    ).resolves.toEqual({
+      status: "available",
+      taskId: "vidu-official-99",
+      videoUrl: "https://cdn.vidu.cn/result-99.mp4",
+    });
+    expect(String(fetcher.mock.calls[1]?.[0])).toBe(
+      "https://api.vidu.cn/ent/v2/tasks/vidu-official-99/creations"
+    );
+    expect(fetcher.mock.calls[1]?.[1]).toMatchObject({
+      method: "GET",
+      headers: {
+        Authorization: "Token vidu-secret-key",
+      },
+    });
+  });
+
+  it("formats clear Chinese message and not_submitted when 302 Vidu channel returns 404 or 503", async () => {
+    ENV.api302Key = "test-302-key";
+    ENV.api302BaseUrl = "https://api.302ai.cn";
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              message:
+                "404, message='HTTP Error 404: 404 page not found', url='https://api.302.ai/vidu/ent/v2/start-end2video'",
+            },
+          }),
+          { status: 404, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              err_code: -10008,
+              message: "No available channels currently",
+            },
+          }),
+          { status: 503, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    for (let i = 0; i < 2; i += 1) {
+      await expect(
+        submit302V2TransitionVideo(
+          {
+            prompt: "test",
+            firstImageUrl: "https://oss.example.test/a.png",
+            lastImageUrl: "https://oss.example.test/b.png",
+            durationSec: 4,
+            resolution: "720p",
+            v2Model: "viduq2-turbo",
+          },
+          { fetcher }
+        )
+      ).rejects.toMatchObject({
+        submissionState: "not_submitted",
+        message: expect.stringContaining("VIDU_API_KEY"),
+      });
+    }
+  });
+
+  it("submits and polls 302 Wavespeed Vidu Q2 Turbo endpoint with bgm:false and last_image", async () => {
+    ENV.api302Key = "test-302-key";
+    ENV.api302BaseUrl = "https://api.302ai.cn";
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 200,
+            message: "success",
+            data: { id: "ws-req-77", status: "created" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 200,
+            data: { id: "ws-req-77", status: "processing", outputs: [] },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 200,
+            data: {
+              id: "ws-req-77",
+              status: "completed",
+              outputs: ["https://cdn.wavespeed.test/out-77.mp4"],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 200,
+            data: {
+              id: "ws-req-78",
+              status: "failed",
+              error: "invalid aspect ratio",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    const submitted = await submitWavespeedViduTransition(
+      {
+        prompt: "镜头从右边推向左边",
+        firstImageUrl: "https://oss.example.test/a.png",
+        lastImageUrl: "https://oss.example.test/b.png",
+        durationSec: 4,
+        resolution: "720p",
+      },
+      { fetcher }
+    );
+    expect(submitted.taskId).toBe("ws-req-77");
+    expect(submitted.submitUrl).toBe(
+      "https://api.302ai.cn/ws/api/v3/vidu/start-end-to-video-q2-turbo"
+    );
+    expect(submitted.submittedParameters).toEqual({
+      prompt: "镜头从右边推向左边",
+      image: "https://oss.example.test/a.png",
+      last_image: "https://oss.example.test/b.png",
+      duration: 4,
+      resolution: "720p",
+      bgm: false,
+      movement_amplitude: "auto",
+    });
+
+    await expect(
+      refreshWavespeedViduTransition("ws-req-77", { fetcher })
+    ).resolves.toEqual({ status: "processing", taskId: "ws-req-77" });
+
+    await expect(
+      refreshWavespeedViduTransition("ws-req-77", { fetcher })
+    ).resolves.toEqual({
+      status: "available",
+      taskId: "ws-req-77",
+      videoUrl: "https://cdn.wavespeed.test/out-77.mp4",
+    });
+    expect(String(fetcher.mock.calls[2]?.[0])).toBe(
+      "https://api.302ai.cn/ws/api/v3/predictions/ws-req-77/result"
+    );
+
+    await expect(
+      refreshWavespeedViduTransition("ws-req-78", { fetcher })
+    ).resolves.toEqual({
+      status: "task_failed",
+      taskId: "ws-req-78",
+      message: "invalid aspect ratio",
+      providerCode: undefined,
+    });
   });
 });

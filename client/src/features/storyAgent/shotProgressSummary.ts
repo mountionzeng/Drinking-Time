@@ -3,6 +3,7 @@ import type { StoryMaterialState, StoryTimelineItem } from "@shared/storyMateria
 import { normalizeAudioState } from "@shared/timelineAudioModel";
 import { normalizeSubtitleState } from "@shared/timelineSubtitleModel";
 import type { VideoTakeAsset } from "@shared/videoAsset";
+import type { CreationEditorShot } from "@/features/creationEditor/types";
 import { overlappingBaseShotIds } from "@/features/creationEditor/warehouseShotMedia";
 import {
   buildKeyframeGaps,
@@ -11,6 +12,11 @@ import {
   type TimelineImageClipSnapshot,
 } from "./sceneVisualHook";
 import { shotConversationImages } from "./shotConversation";
+import {
+  storyboardFrameRoleConfig,
+  storyboardFrameRoleForImage,
+  storyboardShotFrameImages,
+} from "./views/storyboardReviewModel";
 
 export type ShotInlineWarehouseMedia = {
   key: string;
@@ -19,6 +25,13 @@ export type ShotInlineWarehouseMedia = {
   url: string;
   inUse: boolean;
   label: string;
+};
+
+export type ShotReadyFrame = {
+  imageId: number;
+  imageUrl: string;
+  role: "first" | "reference" | "last";
+  roleLabel: "首帧" | "中间参考" | "尾帧";
 };
 
 export type ShotProgressSummary = {
@@ -32,6 +45,10 @@ export type ShotProgressSummary = {
     plannedCount: number;
     placedCount: number;
     bridgeableGapCount: number;
+    readyFrames: ShotReadyFrame[];
+    firstFrameImageId: number | null;
+    lastFrameImageId: number | null;
+    referenceFrameImageIds: number[];
   };
   video: {
     status: "adopted" | "rendering" | "candidates_ready" | "none";
@@ -51,6 +68,7 @@ export type ShotProgressSummary = {
 };
 
 type ProgressShotInput = {
+  shotKey?: string;
   stableShotId?: string | null;
   shotIdentity?: string | null;
   shotNo: number;
@@ -58,7 +76,10 @@ type ProgressShotInput = {
   subject?: string | null;
   dialogue?: string | null;
   sound?: string | null;
+  imageId?: number | null;
   imageUrl?: string | null;
+  generationParams?: string | null;
+  imageVersions?: CreationEditorShot["imageVersions"];
   videoTakes?: readonly VideoTakeAsset[];
   timelineItem?: StoryTimelineItem | null;
 };
@@ -154,9 +175,77 @@ export function buildShotProgressSummary(input: {
     shotDurationFrames: durationFrames ?? undefined,
   });
   const gaps = buildKeyframeGaps(syncedKeyframes);
-  const placedCount = syncedKeyframes.filter(k => k.onTimeline).length;
-  const plannedCount = syncedKeyframes.length;
-  const bridgeableGapCount = gaps.filter(g => g.canBridge).length;
+
+  const ROLE_LABEL: Record<"first" | "reference" | "last", "首帧" | "中间参考" | "尾帧"> = {
+    first: "首帧",
+    reference: "中间参考",
+    last: "尾帧",
+  };
+  const boardFrames = storyboardShotFrameImages(shot as CreationEditorShot);
+  const roleCfg = storyboardFrameRoleConfig(shot.generationParams, boardFrames);
+  const resolvedFrames: ShotReadyFrame[] = boardFrames.map(img => {
+    const role = storyboardFrameRoleForImage(shot.generationParams, boardFrames, img.id);
+    return {
+      imageId: img.id,
+      imageUrl: img.imageUrl,
+      role,
+      roleLabel: ROLE_LABEL[role],
+    };
+  });
+  const roleRank: Record<"first" | "reference" | "last", number> = {
+    first: 0,
+    reference: 1,
+    last: 2,
+  };
+  resolvedFrames.sort((a, b) => {
+    const diff = roleRank[a.role] - roleRank[b.role];
+    if (diff !== 0) return diff;
+    if (a.role === "reference" && roleCfg.referenceImageIds.length > 0) {
+      const ia = roleCfg.referenceImageIds.indexOf(a.imageId);
+      const ib = roleCfg.referenceImageIds.indexOf(b.imageId);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+    }
+    return a.imageId - b.imageId;
+  });
+  for (const clip of syncedKeyframes) {
+    if (!clip.onTimeline || !clip.imageId || !clip.imageUrl) continue;
+    if (resolvedFrames.some(f => f.imageId === clip.imageId)) continue;
+    const role: "first" | "reference" | "last" =
+      resolvedFrames.length === 0
+        ? "first"
+        : resolvedFrames.length === 1 && !resolvedFrames.some(f => f.role === "last")
+          ? "last"
+          : "reference";
+    resolvedFrames.push({
+      imageId: clip.imageId,
+      imageUrl: clip.imageUrl,
+      role,
+      roleLabel: ROLE_LABEL[role],
+    });
+  }
+  const firstFrameImageId =
+    resolvedFrames.find(f => f.role === "first")?.imageId ??
+    resolvedFrames[0]?.imageId ??
+    null;
+  const lastFrameImageId =
+    resolvedFrames.length >= 2
+      ? (resolvedFrames.find(f => f.role === "last")?.imageId ??
+          resolvedFrames[resolvedFrames.length - 1]?.imageId ??
+          null)
+      : null;
+  const referenceFrameImageIds = resolvedFrames
+    .filter(f => f.imageId !== firstFrameImageId && f.imageId !== lastFrameImageId)
+    .map(f => f.imageId);
+
+  const placedCount = Math.max(
+    syncedKeyframes.filter(k => k.onTimeline).length,
+    resolvedFrames.length
+  );
+  const plannedCount = Math.max(syncedKeyframes.length, resolvedFrames.length);
+  const bridgeableGapCount = Math.max(
+    gaps.filter(g => g.canBridge).length,
+    resolvedFrames.length >= 2 ? resolvedFrames.length - 1 : 0
+  );
 
   // Video takes belonging to this shot
   const materialShot = materialState?.shots.find(
@@ -322,7 +411,11 @@ export function buildShotProgressSummary(input: {
   // Next-action guidance in plain Chinese
   let nextActionHint =
     "可直接在下方说你想看到的画面，或从仓库挑图放到剪辑栏";
-  if (bridgeableGapCount > 0 && videoStatus !== "adopted") {
+  if (videoStatus !== "adopted" && videoStatus !== "rendering" && resolvedFrames.length >= 2) {
+    nextActionHint = `已就绪 ${resolvedFrames.length} 张参考帧（${resolvedFrames.map(f => f.roleLabel).join(" · ")}），直接点第 3 步进入视频方案`;
+  } else if (videoStatus !== "adopted" && videoStatus !== "rendering" && resolvedFrames.length === 1) {
+    nextActionHint = `已就绪首帧 #${resolvedFrames[0].imageId}，可直接点第 3 步进入视频方案，或继续补尾帧/中间参考`;
+  } else if (bridgeableGapCount > 0 && videoStatus !== "adopted") {
     nextActionHint = "已放好前后关键帧，可直接把中间空白连成视频";
   } else if (plannedCount > placedCount) {
     nextActionHint = `关键帧已放上剪辑栏 ${placedCount}/${plannedCount} 张，补齐后即可连成视频`;
@@ -345,6 +438,10 @@ export function buildShotProgressSummary(input: {
       plannedCount,
       placedCount,
       bridgeableGapCount,
+      readyFrames: resolvedFrames,
+      firstFrameImageId,
+      lastFrameImageId,
+      referenceFrameImageIds,
     },
     video: {
       status: videoStatus,

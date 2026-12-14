@@ -24,8 +24,48 @@ describe("buildShortFilmProgressionPlan", () => {
     expect(plan!.stage).toBe("visuals");
     expect(plan!.metrics.videoShots).toBe(1);
     expect(plan!.metrics.totalShots).toBe(2);
+    expect(plan!.shotStatuses).toEqual([
+      {
+        shotNo: 1,
+        code: "01",
+        stableShotId: "shot-1",
+        hasVideo: true,
+        readyFrameCount: 0,
+        timelineFrame: undefined,
+        subject: "开场",
+      },
+      {
+        shotNo: 2,
+        code: "02",
+        stableShotId: "shot-2",
+        hasVideo: false,
+        readyFrameCount: 0,
+        timelineFrame: undefined,
+        subject: "攻城冲突",
+      },
+    ]);
     expect(plan!.actions[0].kind).toBe("resume_parked");
     expect(plan!.actions[1].label).toContain("补齐第 02 镜视频");
+  });
+
+  it("prioritizes a missing-video shot whose reference frames are already ready", () => {
+    const shot3 = {
+      ...makeShot(3, false, "新增镜头"),
+      imageVersions: [
+        { id: 301, imageUrl: "/301.png", status: "selected" },
+        { id: 302, imageUrl: "/302.png", status: "selected" },
+        { id: 303, imageUrl: "/303.png", status: "selected" },
+      ],
+    } as unknown as CreationEditorShot;
+    const plan = buildShortFilmProgressionPlan({
+      shots: [makeShot(1, true, "开场"), shot3],
+      parkedCount: 1,
+    });
+    expect(plan).not.toBeNull();
+    expect(plan!.shotStatuses?.[1].readyFrameCount).toBe(3);
+    expect(plan!.actions[0].id).toBe("fill-shot-3");
+    expect(plan!.actions[0].primary).toBe(true);
+    expect(plan!.actions[0].description).toContain("画面已齐（3 张参考帧）");
   });
 
   it("celebrates a just-completed shot and suggests the next shot, tail gap, rhythm check, and full preview", () => {

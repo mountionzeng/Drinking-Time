@@ -29,6 +29,16 @@ export type ShortFilmNextAction = {
   prefill?: string;
 };
 
+export type ShortFilmShotStatus = {
+  shotNo: number;
+  code: string;
+  stableShotId?: string;
+  hasVideo: boolean;
+  readyFrameCount?: number;
+  timelineFrame?: number;
+  subject?: string;
+};
+
 export type ShortFilmProgressionPlan = {
   stage: "visuals" | "audio" | "polish" | "ready";
   headline: string;
@@ -41,6 +51,7 @@ export type ShortFilmProgressionPlan = {
     hasSubtitles: boolean;
     tailGapSec: number;
   };
+  shotStatuses?: ShortFilmShotStatus[];
   actions: ShortFilmNextAction[];
 };
 
@@ -86,6 +97,41 @@ function shotHasReadyVideo(
   return false;
 }
 
+function shotReadyFrameCount(
+  shot: CreationEditorShot,
+  materialState?: StoryMaterialState | null
+): number {
+  const id = shot.stableShotId ?? shot.shotIdentity;
+  const ids = new Set<number>();
+  for (const img of shot.imageVersions ?? []) {
+    if (img.id > 0 && img.imageUrl && img.status !== "rejected" && !img.referenceOnly) {
+      ids.add(img.id);
+    }
+  }
+  if (shot.imageId && shot.imageId > 0 && shot.imageUrl) {
+    ids.add(shot.imageId);
+  }
+  const mat = id
+    ? materialState?.shots.find(s => s.stableShotId === id)
+    : undefined;
+  if (ids.size === 0) {
+    for (const img of mat?.imageVersions ?? []) {
+      if (img.id > 0 && img.imageUrl && img.availability !== "missing") {
+        ids.add(img.id);
+      }
+    }
+  }
+  const item = id
+    ? materialState?.timeline?.items?.find(r => r.stableShotId === id)
+    : undefined;
+  for (const clip of item?.imageClips ?? []) {
+    if (clip.imageId > 0 && clip.imageUrl) {
+      ids.add(clip.imageId);
+    }
+  }
+  return ids.size;
+}
+
 function timelineFrameForShot(
   stableShotId: string | undefined,
   materialState?: StoryMaterialState | null
@@ -111,6 +157,18 @@ export function buildShortFilmProgressionPlan(input: {
   if (!shots.length) return null;
 
   const sortedShots = [...shots].sort((a, b) => a.shotNo - b.shotNo);
+  const shotStatuses: ShortFilmShotStatus[] = sortedShots.map(shot => {
+    const stableShotId = shot.stableShotId ?? shot.shotIdentity ?? undefined;
+    return {
+      shotNo: shot.shotNo,
+      code: padShot(shot.shotNo),
+      stableShotId,
+      hasVideo: shotHasReadyVideo(shot, materialState),
+      readyFrameCount: shotReadyFrameCount(shot, materialState),
+      timelineFrame: timelineFrameForShot(stableShotId, materialState),
+      subject: shot.subject?.trim() || undefined,
+    };
+  });
   const missingVideoShots = sortedShots.filter(
     shot => !shotHasReadyVideo(shot, materialState)
   );
@@ -186,6 +244,37 @@ export function buildShortFilmProgressionPlan(input: {
 
   const actions: ShortFilmNextAction[] = [];
 
+  const firstMissing = missingVideoShots[0];
+  const firstMissingReadyFrames = firstMissing
+    ? shotReadyFrameCount(firstMissing, materialState)
+    : 0;
+
+  const pushFirstMissing = () => {
+    if (!firstMissing) return;
+    const id = firstMissing.stableShotId ?? firstMissing.shotIdentity ?? undefined;
+    const code = padShot(firstMissing.shotNo);
+    actions.push({
+      id: `fill-shot-${firstMissing.shotNo}`,
+      kind: "focus_shot",
+      label: `补齐第 ${code} 镜视频`,
+      description:
+        firstMissingReadyFrames > 0
+          ? `画面已齐（${firstMissingReadyFrames} 张参考帧）· 打开第 ${code} 镜 Todo 直接进入视频环节`
+          : firstMissing.subject?.trim()
+            ? `定位到第 ${code} 镜：${firstMissing.subject.trim().slice(0, 22)}`
+            : `定位到第 ${code} 镜并梳理画面/视频方案`,
+      primary: actions.length === 0 || firstMissingReadyFrames > 0,
+      shotNo: firstMissing.shotNo,
+      stableShotId: id,
+      timelineFrame: timelineFrameForShot(id, materialState),
+      prefill: `帮我看看第 ${code} 镜，梳理一下这一镜的画面和动态方案，准备生成视频`,
+    });
+  };
+
+  if (firstMissing && firstMissingReadyFrames > 0) {
+    pushFirstMissing();
+  }
+
   // 1. Resume parked shot todo if any
   if (parkedCount > 0) {
     actions.push({
@@ -193,29 +282,14 @@ export function buildShortFilmProgressionPlan(input: {
       kind: "resume_parked",
       label: `继续已保留的镜头进度（${parkedCount}）`,
       description: "接上刚才挂起的画面/视频制作进度",
-      primary: true,
+      primary: actions.length === 0,
     });
   }
 
-  // 2. Next shot to refine (either first missing video shot, or shotNo + 1 after lastCompleted)
-  const firstMissing = missingVideoShots[0];
-  if (firstMissing) {
-    const id = firstMissing.stableShotId ?? firstMissing.shotIdentity ?? undefined;
-    const code = padShot(firstMissing.shotNo);
-    actions.push({
-      id: `fill-shot-${firstMissing.shotNo}`,
-      kind: "focus_shot",
-      label: `补齐第 ${code} 镜视频`,
-      description: firstMissing.subject?.trim()
-        ? `定位到第 ${code} 镜：${firstMissing.subject.trim().slice(0, 22)}`
-        : `定位到第 ${code} 镜并梳理画面/视频方案`,
-      primary: actions.length === 0,
-      shotNo: firstMissing.shotNo,
-      stableShotId: id,
-      timelineFrame: timelineFrameForShot(id, materialState),
-      prefill: `帮我看看第 ${code} 镜，梳理一下这一镜的画面和动态方案，准备生成视频`,
-    });
-  } else {
+  // 2. Next shot to refine (either first missing video shot without ready frames, or shotNo + 1 after lastCompleted)
+  if (firstMissing && firstMissingReadyFrames === 0) {
+    pushFirstMissing();
+  } else if (!firstMissing) {
     const nextShot = lastCompleted?.shotNo
       ? sortedShots.find(s => s.shotNo > lastCompleted.shotNo!) ??
         sortedShots.find(s => s.shotNo !== lastCompleted.shotNo)
@@ -278,8 +352,8 @@ export function buildShortFilmProgressionPlan(input: {
   actions.push({
     id: "preview-film",
     kind: "preview_film",
-    label: "从头预演全片",
-    description: "播放头回到 00:00 通看一遍，满意后即可导出成片",
+    label: "从头播放预演",
+    description: "立刻从 00:00 自动播放全片，满意后可右上角导出",
     timelineFrame: 0,
   });
 
@@ -295,6 +369,7 @@ export function buildShortFilmProgressionPlan(input: {
       hasSubtitles,
       tailGapSec,
     },
-    actions: actions.slice(0, 4),
+    shotStatuses,
+    actions: actions.slice(0, 5),
   };
 }

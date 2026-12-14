@@ -81,10 +81,15 @@ it("dispatches dt:chat-chip-seek via seekChatReference", () => {
   });
   try {
     seekChatReference({ atMs: 9000, timelineFrame: 270, imageId: 99 });
+    seekChatReference({ timelineFrame: 0, autoPlay: true });
     expect(received).toEqual([
       {
         type: CHAT_CHIP_SEEK_EVENT,
         detail: { atMs: 9000, timelineFrame: 270, imageId: 99 },
+      },
+      {
+        type: CHAT_CHIP_SEEK_EVENT,
+        detail: { timelineFrame: 0, autoPlay: true },
       },
     ]);
   } finally {

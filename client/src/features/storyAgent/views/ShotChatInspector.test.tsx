@@ -86,7 +86,15 @@ it("renders live shot progress and inline warehouse strip with active badge", ()
     startSec: 18,
     endSec: 27,
     durationSec: 9,
-    keyframes: { plannedCount: 2, placedCount: 1, bridgeableGapCount: 0 },
+    keyframes: {
+      plannedCount: 2,
+      placedCount: 1,
+      bridgeableGapCount: 0,
+      readyFrames: [],
+      firstFrameImageId: null,
+      lastFrameImageId: null,
+      referenceFrameImageIds: [],
+    },
     video: {
       status: "adopted",
       adoptedTakeId: 1761,
@@ -149,4 +157,55 @@ it("renders live shot progress and inline warehouse strip with active badge", ()
   expect(html).toContain("改图");
   expect(html).toContain("上轨");
   expect(html).toContain("在仓库展开全部");
+});
+
+it("highlights step 3 with 当前一步 and 进入视频方案 when shot frames are ready", () => {
+  vi.stubGlobal("React", React);
+  const progress: ShotProgressSummary = {
+    stableShotId: "shot-3",
+    displayCode: "03",
+    trackLabel: "V2 上层",
+    startSec: 18,
+    endSec: 21,
+    durationSec: 3,
+    keyframes: {
+      plannedCount: 3,
+      placedCount: 3,
+      bridgeableGapCount: 2,
+      readyFrames: [
+        { imageId: 428, imageUrl: "/428.png", role: "first", roleLabel: "首帧" },
+        { imageId: 429, imageUrl: "/429.png", role: "reference", roleLabel: "中间参考" },
+        { imageId: 430, imageUrl: "/430.png", role: "last", roleLabel: "尾帧" },
+      ],
+      firstFrameImageId: 428,
+      referenceFrameImageIds: [429],
+      lastFrameImageId: 430,
+    },
+    video: {
+      status: "none",
+      adoptedTakeId: null,
+      succeededCount: 0,
+      renderingCount: 0,
+      summary: "尚未生成视频",
+    },
+    tracks: { hasDialogue: true, hasNarration: true, hasMusic: true },
+    warehouseMedia: [],
+    totalWarehouseCount: 0,
+    nextActionHint: "已就绪 3 张参考帧（首帧 · 中间参考 · 尾帧），直接点第 3 步进入视频方案",
+  };
+  const html = renderToStaticMarkup(
+    <ShotChatInspector
+      storyId={1226}
+      shot={{ shotNo: 3, stableShotId: "shot-3", subject: "新增镜头" }}
+      fields={emptyStoryboardFieldVersions()}
+      progress={progress}
+      onStartKeyframePlan={() => {}}
+      onOpenImageProducer={() => {}}
+      onStartVideoBridge={() => {}}
+    />
+  );
+  expect(html).toContain('data-testid="shot-todo-recommended-badge"');
+  expect(html).toContain("当前一步");
+  expect(html).toContain("已识别 首帧 → 中间参考 → 尾帧");
+  expect(html).toContain("进入视频方案");
 });

@@ -526,6 +526,7 @@ export async function applyStoryTimelineOverlayAtomic(input: {
   nextTimelineOverlays?: unknown;
   nextVisualLayerState?: unknown;
   overlay?: StoryTimelineOverlay;
+  replaceExistingTimelineItem?: boolean;
 }): Promise<{
   applied: boolean;
   story: Story;
@@ -627,27 +628,31 @@ export async function applyStoryTimelineOverlayAtomic(input: {
                 body: input.nextStoryBody as StoryBody,
                 updatedAt: current,
               };
-          const nextTimeline =
-            timelineItemExists && overlayExists
-              ? timeline
-              : {
-                  ...timeline,
-                  items: encodeStoryTimelinePayload({
-                    items: timelineItemExists
-                      ? payload.items
-                      : input.nextTimelineItems,
-                    overlays:
-                      input.nextTimelineOverlays ??
-                      (overlayExists
-                        ? overlays
-                        : [...overlays, input.overlay!]),
-                    visualLayerState:
-                      input.nextVisualLayerState ?? payload.visualLayerState,
-                    extensions: payload.extensions,
-                  }),
-                  version: timeline.version + 1,
-                  updatedAt: current,
-                };
+          const shouldUpdateTimeline =
+            !timelineItemExists ||
+            !overlayExists ||
+            Boolean(input.replaceExistingTimelineItem);
+          const nextTimeline = !shouldUpdateTimeline
+            ? timeline
+            : {
+                ...timeline,
+                items: encodeStoryTimelinePayload({
+                  items:
+                    !timelineItemExists || input.replaceExistingTimelineItem
+                      ? input.nextTimelineItems
+                      : payload.items,
+                  overlays:
+                    input.nextTimelineOverlays ??
+                    (overlayExists
+                      ? overlays
+                      : [...overlays, input.overlay!]),
+                  visualLayerState:
+                    input.nextVisualLayerState ?? payload.visualLayerState,
+                  extensions: payload.extensions,
+                }),
+                version: timeline.version + 1,
+                updatedAt: current,
+              };
           const nextTake = {
             ...take,
             parameterSnapshot: snapshotWithApplied(take),
@@ -775,7 +780,11 @@ export async function applyStoryTimelineOverlayAtomic(input: {
           and(eq(stories.id, input.storyId), eq(stories.userId, input.userId))
         );
     }
-    if (!timelineItemExists || !overlayExists) {
+    const shouldUpdateTimeline =
+      !timelineItemExists ||
+      !overlayExists ||
+      Boolean(input.replaceExistingTimelineItem);
+    if (shouldUpdateTimeline) {
       if (
         !timelineItemExists &&
         !timelineContainsStableShotId(
@@ -789,7 +798,10 @@ export async function applyStoryTimelineOverlayAtomic(input: {
         .update(storyTimelines)
         .set({
           items: encodeStoryTimelinePayload({
-            items: timelineItemExists ? payload.items : input.nextTimelineItems,
+            items:
+              !timelineItemExists || input.replaceExistingTimelineItem
+                ? input.nextTimelineItems
+                : payload.items,
             overlays:
               input.nextTimelineOverlays ??
               (overlayExists ? overlays : [...overlays, input.overlay!]),
@@ -840,6 +852,7 @@ export function applyGeneratedVisualShotAtomic(input: {
   nextTimelineItems: unknown;
   nextTimelineOverlays?: unknown;
   nextVisualLayerState?: unknown;
+  replaceExistingTimelineItem?: boolean;
 }) {
   return applyStoryTimelineOverlayAtomic(input);
 }

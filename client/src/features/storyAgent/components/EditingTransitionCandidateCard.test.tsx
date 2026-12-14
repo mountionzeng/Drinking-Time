@@ -45,7 +45,10 @@ describe("EditingTransitionCandidateCard", () => {
     expect(html).toContain("女性快速转身");
     expect(html).toContain("2 秒");
     expect(html).toContain("720P");
-    expect(html).toContain("Vidu Q2");
+    expect(html).toContain('data-testid="transition-model-select"');
+    expect(html).toContain("Vidu Q2 Turbo");
+    expect(html).toContain("Wan 2.7 首尾帧");
+    expect(html).toContain("Seedance 2.0 Fast");
     expect(html).not.toContain("credits");
     expect(html).toContain("0.70 算力");
     expect(html).toContain("确认后才会提交 302");

@@ -16,6 +16,29 @@ export function frameVersionName(frame: ShotKeyframe, imageId: number) {
   return frame.code + " · V" + String(frame.versions.indexOf(imageId) + 1).padStart(2, "0");
 }
 
+/**
+ * Formats a human-readable shot/slot/version label (e.g. "第 03 镜 · 图31 · V01")
+ * instead of concatenating shot+slot into a 4-digit code like "0331 · V01".
+ */
+export function formatHumanFrameLabel(
+  frame: ShotKeyframe,
+  imageId: number,
+  language = "zh-CN",
+): string {
+  const versionIndex = frame.versions.indexOf(imageId);
+  const versionText = `V${String((versionIndex >= 0 ? versionIndex : 0) + 1).padStart(2, "0")}`;
+  const match = /^(\d{2})(\d{2})$/.exec(frame.code.trim());
+  if (!match) {
+    return frameVersionName(frame, imageId);
+  }
+  const [, shotNo, slotNo] = match;
+  const slotNum = Number(slotNo);
+  const zh = language.toLowerCase().startsWith("zh");
+  return zh
+    ? `第 ${shotNo} 镜 · 图${slotNum} · ${versionText}`
+    : `Shot ${shotNo} · Img ${slotNum} · ${versionText}`;
+}
+
 export function keyframesByImage(frames: readonly ShotKeyframe[] = []) {
   const index = new Map<number, ShotKeyframe>();
   for (const frame of frames) for (const id of frame.versions) index.set(id, frame);

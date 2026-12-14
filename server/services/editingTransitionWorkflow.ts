@@ -29,6 +29,11 @@ import { planExtractedFrameTargetLayer } from "../../shared/timelineVisualLayers
 import { getStoryRevision, prepareStoryBody } from "./storySync";
 import { getStoryImageAssets, localImagePathForUrl } from "./imageAssets";
 import { getStoryMaterialState } from "./storyMaterials";
+import {
+  ossConfigFromEnv,
+  publicReferenceKey,
+  putPublicReference,
+} from "./publicReferenceHost";
 import { localVideoDir } from "./videoMedia";
 import { probeVideoFileMetadata } from "./videoConform";
 import { selectVideoTimelineSegment } from "./videoTimeline";
@@ -44,9 +49,19 @@ import {
   estimateViduQ2TransitionCny,
   estimateViduQ2TransitionCost,
   hardCutToLastFrame,
+  hasDirectViduConfig,
+  submit302V2TransitionVideo,
+  submitDirectViduTransition,
+  submitWanTransitionVideo,
+  submitWavespeedViduTransition,
+  type Unified302V2Model,
   uploadFileToVidu,
   ViduSubmissionError,
+  waitFor302V2Transition,
+  waitForDirectViduTransition,
   waitForViduTransition,
+  waitForWanTransition,
+  waitForWavespeedViduTransition,
 } from "./videoTransition302";
 import { displayShotCode } from "../../shared/shotIdentity";
 
@@ -175,6 +190,35 @@ function normalizeCandidateEndpoint(
   throw new Error("衔接首尾素材无效，请重新生成确认卡");
 }
 
+function v2ModelForEngine(
+  engine?: TimelineTransitionCandidate["modelEngine"]
+): Unified302V2Model | null {
+  if (engine === "vidu-q2-v2") return "viduq2-turbo";
+  if (engine === "wan-2.7") return "wan2.7-i2v";
+  if (engine === "seedance-2.0") return "doubao-seedance-2.0-fast";
+  return null;
+}
+
+function isPreSubmissionImageUploadError(take: VideoTake): boolean {
+  return (
+    !take.taskId &&
+    take.status === "unfollowable" &&
+    /dash-api\.302\.ai\/gpt\/api\/upload\//i.test(take.errorMessage ?? "")
+  );
+}
+
+function transitionIdempotencyKey(candidate: TimelineTransitionCandidate): string {
+  if (
+    candidate.modelEngine === "vidu-q2-v2" ||
+    candidate.modelEngine === "wan-2.7" ||
+    candidate.modelEngine === "seedance-2.0" ||
+    candidate.modelEngine === "wan-2.2"
+  ) {
+    return `editing-transition:${candidate.candidateId}:${candidate.modelEngine}`;
+  }
+  return `editing-transition:${candidate.candidateId}`;
+}
+
 function normalizeCandidate(
   candidate: TimelineTransitionCandidate
 ): TimelineTransitionCandidate {
@@ -300,12 +344,14 @@ function overlayCandidateMatchesCanonical(
       requested.target.imageId === canonical.target.imageId
     );
   }
+  const { modelEngine: _reqEngine, ...requestedCore } = requested;
+  const { modelEngine: _canEngine, ...canonicalCore } = canonical;
   const requestedWithTrustedFields = {
-    ...requested,
-    source: { ...requested.source, imageUrl: canonical.source.imageUrl },
-    target: { ...requested.target, imageUrl: canonical.target.imageUrl },
+    ...requestedCore,
+    source: { ...requestedCore.source, imageUrl: canonicalCore.source.imageUrl },
+    target: { ...requestedCore.target, imageUrl: canonicalCore.target.imageUrl },
   };
-  return isDeepStrictEqual(requestedWithTrustedFields, canonical);
+  return isDeepStrictEqual(requestedWithTrustedFields, canonicalCore);
 }
 
 function storedCandidateForTake(
@@ -337,6 +383,14 @@ function storedCandidateForTake(
     return {
       ...normalized,
       expectedTimelineVersion: requested.expectedTimelineVersion,
+      source:
+        normalized.source.stableShotId === requested.source.stableShotId
+          ? { ...normalized.source, shotNo: requested.source.shotNo }
+          : normalized.source,
+      target:
+        normalized.target.stableShotId === requested.target.stableShotId
+          ? { ...normalized.target, shotNo: requested.target.shotNo }
+          : normalized.target,
     };
   }
   return normalized;
@@ -390,7 +444,9 @@ async function validateBeforePaidSubmission(
     if (!overlayCandidateMatchesCanonical(candidate, canonical, false)) {
       throw new Error("覆盖视频参数已经变化，请重新生成确认卡");
     }
-    return canonical;
+    return candidate.modelEngine
+      ? { ...canonical, modelEngine: candidate.modelEngine }
+      : canonical;
   }
   // Persisted paid legacy overlay candidates retain their original recovery
   // path. New proposals are never created with this placement kind.
@@ -943,21 +999,89 @@ async function applyGeneratedTransition(
     const existing = shots.find(shot => stableShotIdOf(shot) === candidate.provisionalStableShotId);
     const existingItem = material.timeline.items.find(item => item.stableShotId === candidate.provisionalStableShotId);
     if (existing && existingItem) {
-      return { storyShots: shots, storyRevision: getStoryRevision(story.body), timelineVersion: material.timeline.version, applied: false, overlay: false };
+      if (existingItem.primaryVideoEdit?.takeId === take.id) {
+        return { storyShots: shots, storyRevision: getStoryRevision(story.body), timelineVersion: material.timeline.version, applied: false, overlay: false };
+      }
+      const minLayer =
+        Math.max(placement.left.visualLayer, placement.right.visualLayer) + 1;
+      const updatedItems = material.timeline.items.map(item => {
+        const nextImageClips = item.imageClips?.map(clip => {
+          if (clip.id === placement.left.clipId && clip.imageId === placement.left.imageId) {
+            return { ...clip, timelineStartFrame: placement.left.timelineFrame };
+          }
+          if (clip.id === placement.right.clipId && clip.imageId === placement.right.imageId) {
+            return { ...clip, timelineStartFrame: mediaEndFrame };
+          }
+          return clip;
+        });
+        if (item.stableShotId !== candidate.provisionalStableShotId) {
+          return nextImageClips ? { ...item, imageClips: nextImageClips } : item;
+        }
+        return {
+          ...item,
+          ...(nextImageClips ? { imageClips: nextImageClips } : {}),
+          plannedDurationMs: Math.max(100, Math.round(actualDurationSec * 1_000)),
+          durationFrames,
+          timelineStartFrame: placement.left.timelineFrame,
+          visualLayer: Math.max(item.visualLayer ?? 0, minLayer),
+          primaryVideoEdit: {
+            takeId: take.id,
+            sourceStartSec: 0,
+            sourceEndSec: actualDurationSec,
+            effects: item.primaryVideoEdit?.effects ?? { ...DEFAULT_TIMELINE_VIDEO_EFFECTS },
+          },
+        };
+      });
+      const saved = await applyGeneratedVisualShotAtomic({
+        storyId: candidate.storyId,
+        userId,
+        takeId: take.id,
+        stableShotId: candidate.provisionalStableShotId,
+        expectedStoryRevision: getStoryRevision(story.body),
+        expectedVersion: candidate.expectedTimelineVersion,
+        nextStoryBody: story.body,
+        nextTimelineItems: updatedItems,
+        nextTimelineOverlays: material.timeline.overlays,
+        nextVisualLayerState: material.timeline.visualLayerState,
+        replaceExistingTimelineItem: true,
+      });
+      return { storyShots: storyShots(saved.story.body), storyRevision: getStoryRevision(saved.story.body), timelineVersion: saved.timeline.version, applied: saved.applied, overlay: false };
     }
-    const sourceIndex = shots.findIndex(shot => stableShotIdOf(shot) === candidate.source.stableShotId);
-    const targetIndex = shots.findIndex(shot => stableShotIdOf(shot) === candidate.target.stableShotId);
+    const supersededShotIds = new Set(
+      material.timeline.items
+        .filter(
+          item =>
+            item.stableShotId !== candidate.provisionalStableShotId &&
+            item.stableShotId.startsWith("transition-shot-") &&
+            typeof item.timelineStartFrame === "number" &&
+            Math.abs(item.timelineStartFrame - placement.left.timelineFrame) <= 2 &&
+            (item.visualLayer ?? 0) >= 1
+        )
+        .map(item => item.stableShotId)
+    );
+    const activeShots =
+      supersededShotIds.size > 0
+        ? shots.filter(shot => !supersededShotIds.has(stableShotIdOf(shot)))
+        : shots;
+    const activeTimelineItems =
+      supersededShotIds.size > 0
+        ? material.timeline.items.filter(
+            item => !supersededShotIds.has(item.stableShotId)
+          )
+        : material.timeline.items;
+    const sourceIndex = activeShots.findIndex(shot => stableShotIdOf(shot) === candidate.source.stableShotId);
+    const targetIndex = activeShots.findIndex(shot => stableShotIdOf(shot) === candidate.target.stableShotId);
     if (sourceIndex < 0 || targetIndex < 0) throw new Error("视频已生成，但来源图片所属镜头已经不存在");
-    const startByStableId = new Map(buildTimelineLayout(material.timeline.items).map(row => [row.item.stableShotId, row.startFrame] as const));
-    const laterShotIndex = shots.findIndex(shot => (startByStableId.get(stableShotIdOf(shot)) ?? Number.POSITIVE_INFINITY) > placement.left.timelineFrame);
-    const insertionIndex = laterShotIndex < 0 ? shots.length : laterShotIndex;
-    const inserted = insertedTransitionShot({ candidate, source: shots[sourceIndex], target: shots[targetIndex], shotNo: insertionIndex + 1, takeId: take.id });
-    const nextShots = existing ? shots : [...shots.slice(0, insertionIndex), inserted, ...shots.slice(insertionIndex)]
+    const startByStableId = new Map(buildTimelineLayout(activeTimelineItems).map(row => [row.item.stableShotId, row.startFrame] as const));
+    const laterShotIndex = activeShots.findIndex(shot => (startByStableId.get(stableShotIdOf(shot)) ?? Number.POSITIVE_INFINITY) > placement.left.timelineFrame);
+    const insertionIndex = laterShotIndex < 0 ? activeShots.length : laterShotIndex;
+    const inserted = insertedTransitionShot({ candidate, source: activeShots[sourceIndex], target: activeShots[targetIndex], shotNo: insertionIndex + 1, takeId: take.id });
+    const nextShots = (existing ? activeShots : [...activeShots.slice(0, insertionIndex), inserted, ...activeShots.slice(insertionIndex)])
       .map((shot, index) => ({ ...shot, shotNo: index + 1 }));
-    const nextBody = existing ? story.body : prepareStoryBody({ ...body, shots: nextShots }, getStoryRevision(story.body) + 1, story.body);
+    const nextBody = existing && supersededShotIds.size === 0 ? story.body : prepareStoryBody({ ...body, shots: nextShots }, getStoryRevision(story.body) + 1, story.body);
     const operationLayer = Math.max(placement.left.visualLayer, placement.right.visualLayer);
     const layerPlan = planExtractedFrameTargetLayer({
-      items: material.timeline.items,
+      items: activeTimelineItems,
       overlays: material.timeline.overlays,
       state: material.timeline.visualLayerState,
       operationLayer,
@@ -974,7 +1098,7 @@ async function applyGeneratedTransition(
         }
         if (clip.id === placement.right.clipId && clip.imageId === placement.right.imageId) {
           foundRight = true;
-          return { ...clip, timelineStartFrame: mediaEndFrame - 1 };
+          return { ...clip, timelineStartFrame: mediaEndFrame };
         }
         return clip;
       }),
@@ -1363,7 +1487,10 @@ async function finishAndApply(params: {
         if (refreshed.status !== "ok" || !overlayCandidateMatchesCanonical(candidate, refreshed.proposal, true)) {
           throw new Error(refreshed.status === "blocked" ? refreshed.reply : "图片视频位置已经变化，请重新选择抽帧");
         }
-        candidate = normalizeCandidate(refreshed.proposal);
+        const normalizedRefreshed = normalizeCandidate(refreshed.proposal);
+        candidate = candidate.modelEngine
+          ? { ...normalizedRefreshed, modelEngine: candidate.modelEngine }
+          : normalizedRefreshed;
       }
     } else if (candidate.placement?.kind === "timeline-overlay") {
       const material = await getStoryMaterialState(
@@ -1416,7 +1543,7 @@ async function finishAndApply(params: {
     const persistedTake = await findVideoTakeByIdempotencyKey(
       candidate.storyId,
       params.userId,
-      `editing-transition:${candidate.candidateId}`
+      transitionIdempotencyKey(candidate)
     );
     const alreadyApplied = persistedTake
       ? currentSnapshot(persistedTake).appliedToTimeline === true
@@ -1438,7 +1565,7 @@ async function runConfirmation(
 ): Promise<ConfirmEditingTransitionResult> {
   candidate = normalizeCandidate(candidate);
   verifyCandidateShape(candidate);
-  const idempotencyKey = `editing-transition:${candidate.candidateId}`;
+  const idempotencyKey = transitionIdempotencyKey(candidate);
   let take = await findVideoTakeByIdempotencyKey(
     candidate.storyId,
     userId,
@@ -1463,7 +1590,9 @@ async function runConfirmation(
       promptCompilationId: null,
       status: "submitted",
       provider: "302",
-      model: "viduq2-turbo",
+      model:
+        v2ModelForEngine(candidate.modelEngine) ??
+        (candidate.modelEngine === "wan-2.2" ? "wan-2.2-i2v-fast" : "viduq2-turbo"),
       prompt: candidate.prompt,
       subtitle: candidate.instruction,
       durationSec: candidate.durationSec,
@@ -1513,9 +1642,19 @@ async function runConfirmation(
       submissionUnknown: true,
     };
   }
+  if (isPreSubmissionImageUploadError(take)) {
+    take = await patchTake(
+      take,
+      userId,
+      { status: "submitted", errorMessage: null },
+      { submissionState: "not_submitted" }
+    );
+  }
+  const snapshotAfterUploadCheck = currentSnapshot(take);
   if (
     !take.taskId &&
-    (take.status === "unfollowable" || snapshot.submissionState === "unknown")
+    (take.status === "unfollowable" ||
+      snapshotAfterUploadCheck.submissionState === "unknown")
   ) {
     return {
       status: "error",
@@ -1562,27 +1701,186 @@ async function runConfirmation(
       // 本机代理会把 302 域名解析到 fake-IP；并发建立两条 TLS 连接时，
       // 两张图容易一起在握手阶段断开。上传不计视频任务费用，串行后可复用
       // keep-alive 连接，也避免两次即时重试形成惊群。
-      const firstImageUrl = await uploadFileToVidu(frames.firstFrame);
-      const lastImageUrl = await uploadFileToVidu(frames.lastFrame);
+      const summarizeMediaRef = (url: unknown): unknown => {
+        if (typeof url === "string" && url.startsWith("data:")) {
+          return `inline-data:${url.length}b`;
+        }
+        if (Array.isArray(url)) return url.map(summarizeMediaRef);
+        if (url && typeof url === "object") {
+          return Object.fromEntries(
+            Object.entries(url as Record<string, unknown>).map(([k, v]) => [
+              k,
+              summarizeMediaRef(v),
+            ])
+          );
+        }
+        return url;
+      };
+      const useDirectVidu =
+        (candidate.modelEngine === "vidu-q2-v2" ||
+          candidate.modelEngine === "vidu-q2" ||
+          !candidate.modelEngine) &&
+        hasDirectViduConfig();
+      const useWavespeedVidu =
+        !useDirectVidu && candidate.modelEngine === "vidu-q2-v2";
+      const v2Model =
+        useDirectVidu || useWavespeedVidu
+          ? null
+          : v2ModelForEngine(candidate.modelEngine);
+      const useWanDirect =
+        !useDirectVidu &&
+        !useWavespeedVidu &&
+        candidate.modelEngine === "wan-2.2";
+      const takeId = take.id;
+      const toDataUri = (frame: { bytes: Uint8Array; contentType: string }) =>
+        `data:${frame.contentType};base64,${Buffer.from(frame.bytes).toString("base64")}`;
+      const uploadFrameFor302V2 = async (
+        frame: { bytes: Uint8Array; contentType: string },
+        label: "first" | "last"
+      ): Promise<string> => {
+        const ossConfig = ossConfigFromEnv();
+        if (!ossConfig) return toDataUri(frame);
+        const ext =
+          frame.contentType === "image/jpeg"
+            ? "jpg"
+            : frame.contentType === "image/webp"
+              ? "webp"
+              : "png";
+        const bytes = Buffer.from(frame.bytes);
+        const publicUrl = await putPublicReference({
+          key: publicReferenceKey(`transition-${takeId}-${label}.${ext}`, bytes),
+          bytes,
+          contentType: frame.contentType,
+          config: ossConfig,
+        });
+        if (publicUrl && /^https:\/\//i.test(publicUrl)) {
+          return publicUrl;
+        }
+        throw new ViduSubmissionError(
+          "OSS 上传首尾帧未返回公网地址，本次未提交付费任务",
+          "not_submitted"
+        );
+      };
+      const needsPublicFrameUrl =
+        Boolean(v2Model) || useDirectVidu || useWavespeedVidu;
+      const firstImageUrl = needsPublicFrameUrl
+        ? await uploadFrameFor302V2(frames.firstFrame, "first")
+        : useWanDirect
+          ? toDataUri(frames.firstFrame)
+          : await uploadFileToVidu(frames.firstFrame);
+      const lastImageUrl = needsPublicFrameUrl
+        ? await uploadFrameFor302V2(frames.lastFrame, "last")
+        : useWanDirect
+          ? toDataUri(frames.lastFrame)
+          : await uploadFileToVidu(frames.lastFrame);
+      let pollProvider:
+        | "vidu-direct"
+        | "302-wavespeed"
+        | "302-v2"
+        | "wan"
+        | "vidu" = useDirectVidu
+        ? "vidu-direct"
+        : useWavespeedVidu
+          ? "302-wavespeed"
+          : v2Model
+            ? "302-v2"
+            : useWanDirect
+              ? "wan"
+              : "vidu";
       take = await patchTake(
         take,
         userId,
         { status: "submitted", errorMessage: null },
         {
           submissionState: "submitting",
-          uploadedFirstImage: firstImageUrl,
-          uploadedLastImage: lastImageUrl,
+          pollProvider,
+          uploadedFirstImage: summarizeMediaRef(firstImageUrl),
+          uploadedLastImage: summarizeMediaRef(lastImageUrl),
           durableLastFrameKey: path.basename(durableLastFramePath(take.id)),
         }
       );
-      const submitted = await submitRender("video.vidu-q2-turbo-start-end", { spec: {
-        prompt: candidate.prompt,
-        firstImageUrl,
-        lastImageUrl,
-        durationSec: candidate.durationSec,
-        resolution: candidate.resolution,
-        movementAmplitude: candidate.movementAmplitude ?? "auto",
-      } });
+      let submitted: {
+        taskId: string;
+        submitUrl: string;
+        submittedParameters: Record<string, unknown>;
+      };
+      if (useDirectVidu) {
+        submitted = await submitDirectViduTransition({
+          prompt: candidate.prompt,
+          firstImageUrl,
+          lastImageUrl,
+          durationSec: candidate.durationSec,
+          resolution: candidate.resolution,
+          movementAmplitude: candidate.movementAmplitude ?? "auto",
+        });
+      } else if (useWavespeedVidu) {
+        submitted = await submitWavespeedViduTransition({
+          prompt: candidate.prompt,
+          firstImageUrl,
+          lastImageUrl,
+          durationSec: candidate.durationSec,
+          resolution: candidate.resolution,
+          movementAmplitude: candidate.movementAmplitude ?? "auto",
+        });
+      } else if (v2Model) {
+        submitted = await submit302V2TransitionVideo({
+          prompt: candidate.prompt,
+          firstImageUrl,
+          lastImageUrl,
+          durationSec: candidate.durationSec,
+          resolution: candidate.resolution,
+          movementAmplitude: candidate.movementAmplitude ?? "auto",
+          v2Model,
+        });
+      } else if (useWanDirect) {
+        submitted = await submitWanTransitionVideo({
+          prompt: candidate.prompt,
+          firstImageUrl,
+          lastImageUrl,
+          durationSec: candidate.durationSec,
+          resolution: candidate.resolution,
+          movementAmplitude: candidate.movementAmplitude ?? "auto",
+        });
+      } else {
+        try {
+          submitted = await submitRender("video.vidu-q2-turbo-start-end", {
+            spec: {
+              prompt: candidate.prompt,
+              firstImageUrl,
+              lastImageUrl,
+              durationSec: candidate.durationSec,
+              resolution: candidate.resolution,
+              movementAmplitude: candidate.movementAmplitude ?? "auto",
+            },
+          });
+        } catch (viduErr) {
+          if (
+            viduErr instanceof ViduSubmissionError &&
+            viduErr.submissionState === "not_submitted" &&
+            /404/.test(viduErr.message)
+          ) {
+            pollProvider = "302-wavespeed";
+            const fallbackFirstUrl = await uploadFrameFor302V2(
+              frames.firstFrame,
+              "first"
+            );
+            const fallbackLastUrl = await uploadFrameFor302V2(
+              frames.lastFrame,
+              "last"
+            );
+            submitted = await submitWavespeedViduTransition({
+              prompt: candidate.prompt,
+              firstImageUrl: fallbackFirstUrl,
+              lastImageUrl: fallbackLastUrl,
+              durationSec: candidate.durationSec,
+              resolution: candidate.resolution,
+              movementAmplitude: candidate.movementAmplitude ?? "auto",
+            });
+          } else {
+            throw viduErr;
+          }
+        }
+      }
       taskId = submitted.taskId;
       take = await patchTake(
         take,
@@ -1590,8 +1888,9 @@ async function runConfirmation(
         { status: "processing", taskId, errorMessage: null },
         {
           submissionState: "accepted",
+          pollProvider,
           submitUrl: submitted.submitUrl,
-          submittedParameters: submitted.submittedParameters,
+          submittedParameters: summarizeMediaRef(submitted.submittedParameters),
           taskId,
         }
       );
@@ -1646,7 +1945,17 @@ async function runConfirmation(
     }
   }
 
-  const refreshed = await waitForViduTransition(taskId);
+  const pollProviderSnapshot = currentSnapshot(take).pollProvider;
+  const refreshed =
+    pollProviderSnapshot === "vidu-direct"
+      ? await waitForDirectViduTransition(taskId)
+      : pollProviderSnapshot === "302-wavespeed"
+        ? await waitForWavespeedViduTransition(taskId)
+        : pollProviderSnapshot === "302-v2"
+          ? await waitFor302V2Transition(taskId)
+          : pollProviderSnapshot === "wan"
+            ? await waitForWanTransition(taskId)
+            : await waitForViduTransition(taskId);
   if (refreshed.status === "available") {
     return finishAndApply({
       candidate,
@@ -1694,7 +2003,7 @@ export function confirmEditingTransition(
   candidate: TimelineTransitionCandidate,
   userId: number
 ): Promise<ConfirmEditingTransitionResult> {
-  const lockKey = `${userId}:${candidate.storyId}:${candidate.candidateId}`;
+  const lockKey = `${userId}:${candidate.storyId}:${candidate.candidateId}:${candidate.modelEngine ?? "default"}`;
   const active = activeConfirmations.get(lockKey);
   if (active) return active;
   const promise = runConfirmation(candidate, userId).finally(() => {

@@ -6,6 +6,7 @@ import {
   explainRenderFailure,
   isSceneVisualRequest,
   parkSceneVisualHook,
+  planGapDurationAdjustment,
   reconcileKeyframesWithTimeline,
   resumeSceneVisualHook,
   updateSceneStep,
@@ -174,4 +175,65 @@ it("reconciles planned multi-keyframes with live timeline imageClips and builds 
   expect(gaps[1]).toMatchObject({ canBridge: true, requestedDurationSec: 2 });
   // Third gap has an unplaced right frame, so cannot bridge yet
   expect(gaps[2]).toMatchObject({ canBridge: false });
+});
+
+it("plans gap duration edits with 1-8s clamping and downstream non-overlapping shifts", () => {
+  const kf1 = {
+    index: 1,
+    clipId: "c1",
+    label: "第 1 张",
+    summary: "",
+    imagePrompt: "",
+    timelineFrame: 585,
+    atSec: 19.5,
+    imageId: 2742,
+    imageUrl: "/a.png",
+    visualLayer: 1,
+    onTimeline: true,
+  };
+  const kf2 = {
+    index: 2,
+    clipId: "c2",
+    label: "第 2 张",
+    summary: "",
+    imagePrompt: "",
+    timelineFrame: 704,
+    atSec: 23.47,
+    imageId: 2739,
+    imageUrl: "/b.png",
+    visualLayer: 1,
+    onTimeline: true,
+  };
+  const kf3 = {
+    index: 3,
+    clipId: "c3",
+    label: "第 3 张",
+    summary: "",
+    imagePrompt: "",
+    timelineFrame: 750,
+    atSec: 25,
+    imageId: 2740,
+    imageUrl: "/c.png",
+    visualLayer: 1,
+    onTimeline: true,
+  };
+  const keyframes = [kf1, kf2, kf3];
+  const [gap1] = buildKeyframeGaps(keyframes);
+  expect(gap1.requestedDurationSec).toBe(3);
+
+  const plan5 = planGapDurationAdjustment(keyframes, gap1, 5);
+  expect(plan5.durationSec).toBe(5);
+  expect(plan5.newRightFrame).toBe(735);
+  expect(plan5.newRightAtSec).toBe(24.5);
+  expect(plan5.updates.map(u => [u.slot.clipId, u.nextTimelineFrame, u.nextAtSec])).toEqual([
+    ["c2", 735, 24.5],
+    ["c3", 781, 26.03],
+  ]);
+
+  expect(planGapDurationAdjustment(keyframes, gap1, 0).durationSec).toBe(1);
+  expect(planGapDurationAdjustment(keyframes, gap1, 12)).toMatchObject({
+    durationSec: 8,
+    newRightFrame: 825,
+    newRightAtSec: 27.5,
+  });
 });

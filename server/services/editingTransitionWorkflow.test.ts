@@ -49,6 +49,14 @@ vi.mock("./videoMedia", () => ({
   localVideoDir: () => "/tmp/editing-transition-workflow-test",
 }));
 
+const ossMocks = vi.hoisted(() => ({
+  ossConfigFromEnv: vi.fn<() => Record<string, string> | undefined>(() => undefined),
+  publicReferenceKey: vi.fn((fileName: string) => `visual-asset-refs/${fileName}`),
+  putPublicReference: vi.fn(),
+}));
+
+vi.mock("./publicReferenceHost", () => ossMocks);
+
 const videoMocks = vi.hoisted(() => {
   class MockViduSubmissionError extends Error {
     submissionState: "not_submitted" | "unknown";
@@ -66,9 +74,18 @@ const videoMocks = vi.hoisted(() => {
   return {
     downloadVideoToFile: vi.fn(),
     hardCutToLastFrame: vi.fn(),
+    hasDirectViduConfig: vi.fn(() => false),
+    submit302V2TransitionVideo: vi.fn(),
+    submitDirectViduTransition: vi.fn(),
     submitViduTransition: vi.fn(),
+    submitWanTransitionVideo: vi.fn(),
+    submitWavespeedViduTransition: vi.fn(),
     uploadFileToVidu: vi.fn(),
+    waitFor302V2Transition: vi.fn(),
+    waitForDirectViduTransition: vi.fn(),
     waitForViduTransition: vi.fn(),
+    waitForWanTransition: vi.fn(),
+    waitForWavespeedViduTransition: vi.fn(),
     ViduSubmissionError: MockViduSubmissionError,
     estimateViduQ2TransitionCost: vi.fn(({ durationSec }: { durationSec: number }) => ({
       credits: durationSec === 1 ? 8 : (durationSec - 1) * 10,
@@ -477,17 +494,57 @@ beforeEach(() => {
     durationSec: 2,
   });
   timelineMocks.selectVideoTimelineSegment.mockResolvedValue({});
+  ossMocks.ossConfigFromEnv.mockReturnValue(undefined);
+  ossMocks.putPublicReference.mockReset();
   videoMocks.uploadFileToVidu
     .mockResolvedValueOnce("ssupload:?id=first")
     .mockResolvedValueOnce("ssupload:?id=last");
+  videoMocks.submit302V2TransitionVideo.mockResolvedValue({
+    taskId: "v2-task-1",
+    submitUrl: "https://api.302ai.cn/302/v2/video/create",
+    submittedParameters: { model: "viduq2-turbo" },
+  });
   videoMocks.submitViduTransition.mockResolvedValue({
     taskId: "vidu-task-1",
     submitUrl: "https://api.302.ai/vidu/v2/img2video",
     submittedParameters: { model: "viduq2-turbo" },
   });
+  videoMocks.submitWanTransitionVideo.mockResolvedValue({
+    taskId: "wan-task-1",
+    submitUrl: "https://api.302ai.cn/302/submit/wan-2.2-i2v-fast",
+    submittedParameters: { model: "wan-2.2-i2v-fast" },
+  });
+  videoMocks.waitFor302V2Transition.mockResolvedValue({
+    status: "available",
+    videoUrl: "https://cdn.example.test/v2-transition.mp4",
+  });
   videoMocks.waitForViduTransition.mockResolvedValue({
     status: "available",
     videoUrl: "https://cdn.example.test/transition.mp4",
+  });
+  videoMocks.waitForWanTransition.mockResolvedValue({
+    status: "available",
+    videoUrl: "https://cdn.example.test/wan-transition.mp4",
+  });
+  videoMocks.hasDirectViduConfig.mockReturnValue(false);
+  videoMocks.submitDirectViduTransition.mockResolvedValue({
+    taskId: "vidu-direct-1",
+    submitUrl: "https://api.vidu.cn/ent/v2/start-end2video",
+    submittedParameters: { model: "viduq2-turbo" },
+  });
+  videoMocks.waitForDirectViduTransition.mockResolvedValue({
+    status: "available",
+    videoUrl: "https://cdn.example.test/vidu-direct.mp4",
+  });
+  videoMocks.submitWavespeedViduTransition.mockResolvedValue({
+    taskId: "ws-vidu-task-1",
+    submitUrl:
+      "https://api.302ai.cn/ws/api/v3/vidu/start-end-to-video-q2-turbo",
+    submittedParameters: { resolution: "720p", bgm: false },
+  });
+  videoMocks.waitForWavespeedViduTransition.mockResolvedValue({
+    status: "available",
+    videoUrl: "https://cdn.example.test/ws-vidu-transition.mp4",
   });
   videoMocks.downloadVideoToFile.mockResolvedValue(undefined);
   videoMocks.hardCutToLastFrame.mockResolvedValue(undefined);
@@ -1221,5 +1278,583 @@ describe("confirmEditingTransition", () => {
     ).rejects.toThrow("状态持久化失败");
 
     expect(videoMocks.submitViduTransition).not.toHaveBeenCalled();
+  });
+
+  it("modelEngine 为 wan-2.2 时通过 story-shot 校验并走 Wan 2.2 提交与轮询", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    conformMocks.probeVideoFileMetadata.mockResolvedValue({
+      width: 720,
+      height: 720,
+      durationSec: 3,
+    });
+    videoMocks.downloadVideoToFile.mockImplementationOnce(
+      async (_url: string, rawPath: string) => {
+        await fs.promises.mkdir(path.dirname(rawPath), { recursive: true });
+        await fs.promises.writeFile(rawPath, "wan-mp4");
+        return rawPath;
+      }
+    );
+    const base = await canonicalStoryShotCandidate();
+    const requested: TimelineTransitionCandidate = {
+      ...base,
+      modelEngine: "wan-2.2",
+    };
+
+    const result = await confirmEditingTransition(requested, USER_ID);
+
+    expect(result.status).toBe("applied");
+    expect(dbMocks.createVideoTakeIdempotently).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: "wan-2.2-i2v-fast",
+        idempotencyKey: `editing-transition:${base.candidateId}:wan-2.2`,
+        parameterSnapshot: expect.objectContaining({
+          candidate: expect.objectContaining({
+            modelEngine: "wan-2.2",
+          }),
+        }),
+      })
+    );
+    expect(videoMocks.uploadFileToVidu).not.toHaveBeenCalled();
+    expect(videoMocks.submitViduTransition).not.toHaveBeenCalled();
+    expect(videoMocks.submitWanTransitionVideo).toHaveBeenCalledOnce();
+    expect(videoMocks.waitForWanTransition).toHaveBeenCalledWith("wan-task-1");
+  });
+
+  it("modelEngine 为 vidu-q2-v2 时走 302 Wavespeed Vidu Q2 Turbo 与 predictions 轮询", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    conformMocks.probeVideoFileMetadata.mockResolvedValue({
+      width: 720,
+      height: 720,
+      durationSec: 3,
+    });
+    videoMocks.downloadVideoToFile.mockImplementationOnce(
+      async (_url: string, rawPath: string) => {
+        await fs.promises.mkdir(path.dirname(rawPath), { recursive: true });
+        await fs.promises.writeFile(rawPath, "ws-vidu-mp4");
+        return rawPath;
+      }
+    );
+    const base = await canonicalStoryShotCandidate();
+    const requested: TimelineTransitionCandidate = {
+      ...base,
+      modelEngine: "vidu-q2-v2",
+    };
+
+    const result = await confirmEditingTransition(requested, USER_ID);
+
+    expect(result.status).toBe("applied");
+    expect(dbMocks.createVideoTakeIdempotently).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: "viduq2-turbo",
+        idempotencyKey: `editing-transition:${base.candidateId}:vidu-q2-v2`,
+        parameterSnapshot: expect.objectContaining({
+          candidate: expect.objectContaining({
+            modelEngine: "vidu-q2-v2",
+          }),
+        }),
+      })
+    );
+    expect(videoMocks.uploadFileToVidu).not.toHaveBeenCalled();
+    expect(videoMocks.submitViduTransition).not.toHaveBeenCalled();
+    expect(videoMocks.submit302V2TransitionVideo).not.toHaveBeenCalled();
+    expect(videoMocks.submitWavespeedViduTransition).toHaveBeenCalledWith(
+      expect.objectContaining({
+        durationSec: 3,
+        resolution: "720p",
+      })
+    );
+    expect(videoMocks.waitForWavespeedViduTransition).toHaveBeenCalledWith(
+      "ws-vidu-task-1"
+    );
+  });
+
+  it("配置了 OSS 时将首尾帧上传为公网 HTTPS URL 传给 302 Wavespeed Vidu，并允许从 302 图床 500 恢复重试", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    conformMocks.probeVideoFileMetadata.mockResolvedValue({
+      width: 720,
+      height: 720,
+      durationSec: 3,
+    });
+    videoMocks.downloadVideoToFile.mockImplementationOnce(
+      async (_url: string, rawPath: string) => {
+        await fs.promises.mkdir(path.dirname(rawPath), { recursive: true });
+        await fs.promises.writeFile(rawPath, "ws-oss-mp4");
+        return rawPath;
+      }
+    );
+    ossMocks.ossConfigFromEnv.mockReturnValue({
+      region: "oss-cn-hangzhou",
+      bucket: "test-bucket",
+      accessKeyId: "ak",
+      accessKeySecret: "sk",
+    });
+    ossMocks.putPublicReference
+      .mockResolvedValueOnce("https://test-bucket.oss-cn-hangzhou.aliyuncs.com/first.png")
+      .mockResolvedValueOnce("https://test-bucket.oss-cn-hangzhou.aliyuncs.com/last.png");
+
+    const base = await canonicalStoryShotCandidate();
+    const requested: TimelineTransitionCandidate = {
+      ...base,
+      modelEngine: "vidu-q2-v2",
+    };
+    storedTake = videoTake({
+      stableShotId: requested.provisionalStableShotId,
+      status: "unfollowable",
+      taskId: null,
+      model: "viduq2-turbo",
+      errorMessage:
+        "500, message='HTTP Error 500: Internal Server Error', url='https://dash-api.302.ai/gpt/api/upload/gpts/image'",
+      parameterSnapshot: {
+        kind: "editing-transition",
+        candidate: requested,
+        submissionState: "unknown",
+        appliedToTimeline: false,
+      },
+      idempotencyKey: `editing-transition:${requested.candidateId}:vidu-q2-v2`,
+    });
+
+    const result = await confirmEditingTransition(requested, USER_ID);
+
+    expect(result.status).toBe("applied");
+    expect(ossMocks.putPublicReference).toHaveBeenCalledTimes(2);
+    expect(videoMocks.submitWavespeedViduTransition).toHaveBeenCalledWith(
+      expect.objectContaining({
+        firstImageUrl: "https://test-bucket.oss-cn-hangzhou.aliyuncs.com/first.png",
+        lastImageUrl: "https://test-bucket.oss-cn-hangzhou.aliyuncs.com/last.png",
+      })
+    );
+  });
+
+  it("modelEngine 为 wan-2.7 时仍走 /302/v2/video/create (wan2.7-i2v) 与 302-v2 轮询", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    conformMocks.probeVideoFileMetadata.mockResolvedValue({
+      width: 720,
+      height: 720,
+      durationSec: 3,
+    });
+    videoMocks.downloadVideoToFile.mockImplementationOnce(
+      async (_url: string, rawPath: string) => {
+        await fs.promises.mkdir(path.dirname(rawPath), { recursive: true });
+        await fs.promises.writeFile(rawPath, "wan27-mp4");
+        return rawPath;
+      }
+    );
+    const base = await canonicalStoryShotCandidate();
+    const requested: TimelineTransitionCandidate = {
+      ...base,
+      modelEngine: "wan-2.7",
+    };
+
+    const result = await confirmEditingTransition(requested, USER_ID);
+
+    expect(result.status).toBe("applied");
+    expect(videoMocks.submit302V2TransitionVideo).toHaveBeenCalledWith(
+      expect.objectContaining({ v2Model: "wan2.7-i2v" })
+    );
+    expect(videoMocks.waitFor302V2Transition).toHaveBeenCalledWith("v2-task-1");
+    expect(videoMocks.submitWavespeedViduTransition).not.toHaveBeenCalled();
+  });
+
+  it("重渲同一空白段时替换旧的 transition-shot-* 且尾帧精确对齐 mediaEndFrame", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    conformMocks.probeVideoFileMetadata.mockResolvedValue({
+      width: 720,
+      height: 720,
+      durationSec: 3,
+    });
+    videoMocks.downloadVideoToFile.mockImplementationOnce(
+      async (_url: string, rawPath: string) => {
+        await fs.promises.mkdir(path.dirname(rawPath), { recursive: true });
+        await fs.promises.writeFile(rawPath, "rerender-mp4");
+        return rawPath;
+      }
+    );
+    const oldTransitionShotId = "transition-shot-old0000000000001";
+    const baseMaterial = materialState();
+    const materialWithOldTransition = {
+      ...baseMaterial,
+      shots: [
+        baseMaterial.shots[0],
+        { stableShotId: oldTransitionShotId, shotNo: 2 },
+        { ...baseMaterial.shots[1], shotNo: 3 },
+      ],
+      timeline: {
+        ...baseMaterial.timeline,
+        items: [
+          baseMaterial.timeline.items[0],
+          {
+            ...timelineItem(oldTransitionShotId, 1),
+            timelineStartFrame: 30,
+            durationFrames: 90,
+            visualLayer: 2,
+          },
+          { ...baseMaterial.timeline.items[1], position: 2 },
+        ],
+      },
+    };
+    const baseStory = storyBody();
+    dbMocks.getStoryById.mockResolvedValue({
+      id: STORY_ID,
+      userId: USER_ID,
+      body: {
+        ...baseStory,
+        shots: [
+          baseStory.shots[0],
+          {
+            stableShotId: oldTransitionShotId,
+            shotIdentity: oldTransitionShotId,
+            shotKey: oldTransitionShotId,
+            shotNo: 2,
+            sceneNo: "SC01",
+            subject: "旧版衔接",
+          },
+          { ...baseStory.shots[1], shotNo: 3 },
+        ],
+      },
+    });
+    materialMocks.getStoryMaterialState.mockResolvedValue(
+      materialWithOldTransition
+    );
+
+    const proposed = await proposeExtractedFrameTransition({
+      storyId: STORY_ID,
+      userId: USER_ID,
+      leftImageId: 101,
+      rightImageId: 102,
+      leftClipId: "clip-left",
+      rightClipId: "clip-right",
+      instruction: "新版重渲衔接",
+    });
+    if (proposed.status !== "ok") throw new Error(proposed.reply);
+    const requested: TimelineTransitionCandidate = {
+      ...proposed.proposal,
+      modelEngine: "wan-2.7",
+    };
+
+    const result = await confirmEditingTransition(requested, USER_ID);
+
+    expect(result.status).toBe("applied");
+    expect(dbMocks.applyGeneratedVisualShotAtomic).toHaveBeenCalledTimes(1);
+    const appliedCall = dbMocks.applyGeneratedVisualShotAtomic.mock.calls[0][0];
+    const appliedShots = (
+      appliedCall.nextStoryBody as { shots: Array<{ stableShotId: string; shotNo: number }> }
+    ).shots;
+    const appliedItems = appliedCall.nextTimelineItems as StoryTimelineItem[];
+    expect(appliedShots.map(s => s.stableShotId)).toEqual([
+      "shot-a",
+      requested.provisionalStableShotId,
+      "shot-b",
+    ]);
+    expect(appliedShots.map(s => s.shotNo)).toEqual([1, 2, 3]);
+    expect(appliedItems.some(item => item.stableShotId === oldTransitionShotId)).toBe(false);
+    expect(appliedItems.some(item => item.stableShotId === requested.provisionalStableShotId)).toBe(true);
+    const rightClip = appliedItems
+      .flatMap(item => item.imageClips ?? [])
+      .find(clip => clip.id === "clip-right");
+    expect(rightClip?.timelineStartFrame).toBe(120);
+  });
+
+  it("配置 VIDU_API_KEY 时 vidu-q2-v2 直连 Vidu 官方接口并记录 pollProvider=vidu-direct", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    conformMocks.probeVideoFileMetadata.mockResolvedValue({
+      width: 720,
+      height: 720,
+      durationSec: 3,
+    });
+    videoMocks.downloadVideoToFile.mockImplementationOnce(
+      async (_url: string, rawPath: string) => {
+        await fs.promises.mkdir(path.dirname(rawPath), { recursive: true });
+        await fs.promises.writeFile(rawPath, "vidu-direct-mp4");
+        return rawPath;
+      }
+    );
+    videoMocks.hasDirectViduConfig.mockReturnValue(true);
+    ossMocks.ossConfigFromEnv.mockReturnValue({
+      region: "oss-cn-hangzhou",
+      bucket: "test-bucket",
+      accessKeyId: "ak",
+      accessKeySecret: "sk",
+    });
+    ossMocks.putPublicReference
+      .mockResolvedValueOnce("https://test-bucket.oss-cn-hangzhou.aliyuncs.com/first.png")
+      .mockResolvedValueOnce("https://test-bucket.oss-cn-hangzhou.aliyuncs.com/last.png");
+
+    const base = await canonicalStoryShotCandidate();
+    const requested: TimelineTransitionCandidate = {
+      ...base,
+      modelEngine: "vidu-q2-v2",
+    };
+
+    const result = await confirmEditingTransition(requested, USER_ID);
+
+    expect(result.status).toBe("applied");
+    expect(videoMocks.submitDirectViduTransition).toHaveBeenCalledWith(
+      expect.objectContaining({
+        firstImageUrl: "https://test-bucket.oss-cn-hangzhou.aliyuncs.com/first.png",
+        lastImageUrl: "https://test-bucket.oss-cn-hangzhou.aliyuncs.com/last.png",
+      })
+    );
+    expect(videoMocks.waitForDirectViduTransition).toHaveBeenCalledWith("vidu-direct-1");
+    expect(videoMocks.submit302V2TransitionVideo).not.toHaveBeenCalled();
+    expect(dbMocks.updateVideoTake).toHaveBeenCalledWith(
+      41,
+      USER_ID,
+      expect.objectContaining({
+        parameterSnapshot: expect.objectContaining({
+          pollProvider: "vidu-direct",
+        }),
+      })
+    );
+  });
+
+  it("同一 stableShotId 换模型出新 Take 时更新已有时间线项的 primaryVideoEdit.takeId", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    conformMocks.probeVideoFileMetadata.mockResolvedValue({
+      width: 720,
+      height: 720,
+      durationSec: 3,
+    });
+    videoMocks.downloadVideoToFile.mockImplementationOnce(
+      async (_url: string, rawPath: string) => {
+        await fs.promises.mkdir(path.dirname(rawPath), { recursive: true });
+        await fs.promises.writeFile(rawPath, "switch-model-mp4");
+        return rawPath;
+      }
+    );
+
+    const initialProposal = await proposeExtractedFrameTransition({
+      storyId: STORY_ID,
+      userId: USER_ID,
+      leftImageId: 101,
+      rightImageId: 102,
+      leftClipId: "clip-left",
+      rightClipId: "clip-right",
+      instruction: "以右边人的视角推进",
+    });
+    if (initialProposal.status !== "ok") throw new Error(initialProposal.reply);
+    const sameStableShotId = initialProposal.proposal.provisionalStableShotId;
+
+    const baseMaterial = materialState();
+    const baseStory = storyBody();
+    dbMocks.getStoryById.mockResolvedValue({
+      id: STORY_ID,
+      userId: USER_ID,
+      body: {
+        ...baseStory,
+        shots: [
+          baseStory.shots[0],
+          {
+            stableShotId: sameStableShotId,
+            shotIdentity: sameStableShotId,
+            shotKey: sameStableShotId,
+            shotNo: 2,
+            sceneNo: "SC01",
+            subject: "旧模型衔接",
+          },
+          { ...baseStory.shots[1], shotNo: 3 },
+        ],
+      },
+    });
+    materialMocks.getStoryMaterialState.mockResolvedValue({
+      ...baseMaterial,
+      shots: [
+        baseMaterial.shots[0],
+        { stableShotId: sameStableShotId, shotNo: 2 },
+        { ...baseMaterial.shots[1], shotNo: 3 },
+      ],
+      timeline: {
+        ...baseMaterial.timeline,
+        items: [
+          baseMaterial.timeline.items[0],
+          {
+            ...timelineItem(sameStableShotId, 1),
+            timelineStartFrame: 30,
+            durationFrames: 90,
+            visualLayer: 2,
+            primaryVideoEdit: {
+              takeId: 999,
+              sourceStartSec: 0,
+              sourceEndSec: 3,
+              effects: { playbackRate: 1, volume: 1, muted: false },
+            },
+          },
+          { ...baseMaterial.timeline.items[1], position: 2 },
+        ],
+      },
+    });
+
+    const proposed = await proposeExtractedFrameTransition({
+      storyId: STORY_ID,
+      userId: USER_ID,
+      leftImageId: 101,
+      rightImageId: 102,
+      leftClipId: "clip-left",
+      rightClipId: "clip-right",
+      instruction: "以右边人的视角推进",
+    });
+    if (proposed.status !== "ok") throw new Error(proposed.reply);
+
+    const result = await confirmEditingTransition(
+      { ...proposed.proposal, modelEngine: "vidu-q2-v2" },
+      USER_ID
+    );
+
+    expect(result.status).toBe("applied");
+    expect(dbMocks.applyGeneratedVisualShotAtomic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        takeId: 41,
+        stableShotId: sameStableShotId,
+        replaceExistingTimelineItem: true,
+        nextTimelineItems: expect.arrayContaining([
+          expect.objectContaining({
+            stableShotId: sameStableShotId,
+            primaryVideoEdit: expect.objectContaining({ takeId: 41 }),
+          }),
+        ]),
+      })
+    );
+  });
+
+  it("未提交失败 Take 在上游删镜导致 shotNo 重编后仍可重提并对齐上层轨", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    conformMocks.probeVideoFileMetadata.mockResolvedValue({
+      width: 720,
+      height: 720,
+      durationSec: 3,
+    });
+    videoMocks.downloadVideoToFile.mockImplementationOnce(
+      async (_url: string, rawPath: string) => {
+        await fs.promises.mkdir(path.dirname(rawPath), { recursive: true });
+        await fs.promises.writeFile(rawPath, "retry-shotno-mp4");
+        return rawPath;
+      }
+    );
+
+    const currentProposal = await proposeExtractedFrameTransition({
+      storyId: STORY_ID,
+      userId: USER_ID,
+      leftImageId: 101,
+      rightImageId: 102,
+      leftClipId: "clip-left",
+      rightClipId: "clip-right",
+      instruction: "以右边人的视角推进",
+    });
+    if (currentProposal.status !== "ok") throw new Error(currentProposal.reply);
+    const sameStableShotId = currentProposal.proposal.provisionalStableShotId;
+
+    const oldStoredCandidate: TimelineTransitionCandidate = {
+      ...currentProposal.proposal,
+      source: { ...currentProposal.proposal.source, shotNo: 4 },
+      target: { ...currentProposal.proposal.target, shotNo: 4 },
+      expectedTimelineVersion: 2,
+      modelEngine: "vidu-q2-v2",
+    };
+
+    const baseMaterial = materialState();
+    const baseStory = storyBody();
+    dbMocks.getStoryById.mockResolvedValue({
+      id: STORY_ID,
+      userId: USER_ID,
+      body: {
+        ...baseStory,
+        shots: [
+          baseStory.shots[0],
+          {
+            stableShotId: sameStableShotId,
+            shotIdentity: sameStableShotId,
+            shotKey: sameStableShotId,
+            shotNo: 2,
+            sceneNo: "SC01",
+            subject: "旧模型衔接",
+          },
+          { ...baseStory.shots[1], shotNo: 3 },
+        ],
+      },
+    });
+    materialMocks.getStoryMaterialState.mockResolvedValue({
+      ...baseMaterial,
+      shots: [
+        baseMaterial.shots[0],
+        { stableShotId: sameStableShotId, shotNo: 2 },
+        { ...baseMaterial.shots[1], shotNo: 3 },
+      ],
+      timeline: {
+        ...baseMaterial.timeline,
+        items: [
+          baseMaterial.timeline.items[0],
+          {
+            ...timelineItem(sameStableShotId, 1),
+            timelineStartFrame: 224,
+            durationFrames: 90,
+            visualLayer: 1,
+            primaryVideoEdit: {
+              takeId: 999,
+              sourceStartSec: 0,
+              sourceEndSec: 3,
+              effects: { playbackRate: 1, volume: 1, muted: false },
+            },
+          },
+          { ...baseMaterial.timeline.items[1], position: 2 },
+        ],
+      },
+    });
+
+    const refreshedProposal = await proposeExtractedFrameTransition({
+      storyId: STORY_ID,
+      userId: USER_ID,
+      leftImageId: 101,
+      rightImageId: 102,
+      leftClipId: "clip-left",
+      rightClipId: "clip-right",
+      instruction: "以右边人的视角推进",
+    });
+    if (refreshedProposal.status !== "ok") throw new Error(refreshedProposal.reply);
+
+    storedTake = videoTake({
+      id: 41,
+      stableShotId: sameStableShotId,
+      status: "failed",
+      taskId: null,
+      model: "viduq2-turbo",
+      errorMessage: "Insufficient account balance",
+      parameterSnapshot: {
+        kind: "editing-transition",
+        candidate: oldStoredCandidate,
+        submissionState: "not_submitted",
+        appliedToTimeline: false,
+      },
+      idempotencyKey: `editing-transition:${refreshedProposal.proposal.candidateId}:vidu-q2-v2`,
+    });
+
+    const result = await confirmEditingTransition(
+      { ...refreshedProposal.proposal, modelEngine: "vidu-q2-v2" },
+      USER_ID
+    );
+
+    expect(result.status).toBe("applied");
+    expect(videoMocks.submitWavespeedViduTransition).toHaveBeenCalledOnce();
+    expect(dbMocks.applyGeneratedVisualShotAtomic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        takeId: 41,
+        stableShotId: sameStableShotId,
+        replaceExistingTimelineItem: true,
+        nextTimelineItems: expect.arrayContaining([
+          expect.objectContaining({
+            stableShotId: sameStableShotId,
+            timelineStartFrame: 30,
+            visualLayer: 3,
+            primaryVideoEdit: expect.objectContaining({ takeId: 41 }),
+          }),
+        ]),
+      })
+    );
   });
 });

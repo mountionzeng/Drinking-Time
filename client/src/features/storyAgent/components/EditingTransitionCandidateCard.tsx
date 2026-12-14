@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { formatComputeQuote } from "@shared/computeMoney";
 import {
   ArrowRight,
@@ -19,12 +20,20 @@ export type EditingTransitionCandidateStatus =
   | "rejected"
   | "failed";
 
+export type TransitionModelEngine =
+  | "vidu-q2-v2"
+  | "wan-2.7"
+  | "seedance-2.0"
+  | "wan-2.2"
+  | "vidu-q2";
+
 export interface EditingTransitionCandidate {
   sourceShotNo: number | string;
   targetShotNo: number | string;
   firstImageUrl: string;
   lastImageUrl: string;
   instruction: string;
+  modelEngine?: TransitionModelEngine;
   movementAmplitude?: "auto" | "small" | "medium" | "large";
   prompt: string;
   durationSec: number;
@@ -38,7 +47,7 @@ export interface EditingTransitionCandidate {
 
 export interface EditingTransitionCandidateCardProps {
   candidate: EditingTransitionCandidate;
-  onConfirm: () => void | Promise<void>;
+  onConfirm: (modelEngine?: TransitionModelEngine) => void | Promise<void>;
   onReject: () => void;
   onModify: () => void;
   busy?: boolean;
@@ -97,8 +106,10 @@ function ActionButton({
 
 function StatusNotice({
   candidate,
+  engineLabel,
 }: {
   candidate: EditingTransitionCandidate;
+  engineLabel: string;
 }) {
   if (candidate.status === "pending") {
     return (
@@ -131,7 +142,7 @@ function StatusNotice({
       >
         <Loader2 className="h-3 w-3 shrink-0 animate-spin text-nayin-bright" />
         <span>
-          302 已提交，Vidu Q2 正在生成；完成后会自动创建可继续剪辑的普通镜头。
+          302 已提交，{engineLabel} 正在生成；完成后会自动创建可继续剪辑的普通镜头。
         </span>
       </div>
     );
@@ -190,6 +201,21 @@ export default function EditingTransitionCandidateCard({
 }: EditingTransitionCandidateCardProps) {
   const sourceLabel = formatShotNo(candidate.sourceShotNo);
   const targetLabel = formatShotNo(candidate.targetShotNo);
+  const normalizeEngine = (
+    engine?: TransitionModelEngine
+  ): "vidu-q2-v2" | "wan-2.7" | "seedance-2.0" => {
+    if (engine === "vidu-q2-v2" || engine === "seedance-2.0") return engine;
+    return "wan-2.7";
+  };
+  const [selectedEngine, setSelectedEngine] = useState<
+    "vidu-q2-v2" | "wan-2.7" | "seedance-2.0"
+  >(() => normalizeEngine(candidate.modelEngine));
+  const engineLabel =
+    selectedEngine === "wan-2.7"
+      ? "Wan 2.7 首尾帧"
+      : selectedEngine === "seedance-2.0"
+        ? "Seedance 2.0 Fast"
+        : "Vidu Q2 Turbo";
   const isLocked = busy || candidate.status === "generating";
 
   return (
@@ -216,12 +242,27 @@ export default function EditingTransitionCandidateCard({
             </p>
           </div>
         </div>
-        <span
-          className="shrink-0 rounded-full border px-1.5 py-0.5 text-[8.5px] text-muted-foreground"
+        <select
+          data-testid="transition-model-select"
+          aria-label="选择转场视频模型"
+          disabled={
+            isLocked ||
+            candidate.status === "applied" ||
+            candidate.status === "rejected"
+          }
+          value={selectedEngine}
+          onChange={e =>
+            setSelectedEngine(
+              normalizeEngine(e.target.value as TransitionModelEngine)
+            )
+          }
+          className="shrink-0 rounded-full border bg-background px-1.5 py-0.5 text-[9.5px] font-medium text-foreground outline-none transition focus-visible:ring-2 focus-visible:ring-[var(--nayin-accent)]/40 disabled:cursor-not-allowed disabled:opacity-60"
           style={{ borderColor: "var(--panel-border)" }}
         >
-          Vidu Q2
-        </span>
+          <option value="wan-2.7">Wan 2.7 首尾帧</option>
+          <option value="seedance-2.0">Seedance 2.0 Fast</option>
+          <option value="vidu-q2-v2">Vidu Q2 Turbo</option>
+        </select>
       </header>
 
       <div className="space-y-2 p-2.5">
@@ -311,14 +352,14 @@ export default function EditingTransitionCandidateCard({
           </details>
         ) : null}
 
-        <StatusNotice candidate={candidate} />
+        <StatusNotice candidate={candidate} engineLabel={engineLabel} />
 
         {candidate.status === "pending" ? (
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
             <ActionButton
               kind="primary"
               disabled={isLocked}
-              onClick={() => void onConfirm()}
+              onClick={() => void onConfirm(selectedEngine)}
             >
               {busy ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -351,7 +392,7 @@ export default function EditingTransitionCandidateCard({
               <ActionButton
                 kind="primary"
                 disabled={isLocked}
-                onClick={() => void onConfirm()}
+                onClick={() => void onConfirm(selectedEngine)}
               >
                 {busy ? (
                   <Loader2 className="h-3 w-3 animate-spin" />

@@ -1,5 +1,13 @@
 import { expect, it } from 'vitest';
-import { compileImageDraft, initialImagePrompt, referenceToken, composerImages } from './imageGenerationDraft';
+import {
+  compileImageDraft,
+  composeInstructionWithCarryover,
+  composerImages,
+  extractCleanUserFeedback,
+  extractImageRevisionHistory,
+  initialImagePrompt,
+  referenceToken,
+} from './imageGenerationDraft';
 import type { StoryMaterialState } from '@shared/storyMaterial';
 const options = [1, 2, 3, 4, 5].map(id => ({ key: `image:${id}`, imageId: id, imageUrl: `/image/${id}`, label: `Image ${id}` }));
 const token = (id: number) => referenceToken(`image:${id}`);
@@ -35,4 +43,70 @@ it('retains explicit asset versions and rejects two versions of one asset kind',
   const draft = compileImageDraft(`Person ${referenceToken('asset:v1')}`, assets, {imageIds:[],assets:{}});
   expect(draft.references.assets).toEqual({character:{assetId:'a',versionId:'v1'}});
   expect(() => compileImageDraft(`Person ${assets.map(a => referenceToken(a.key)).join(' ')}`, assets, {imageIds:[],assets:{}})).toThrow('duplicate-asset-kind');
+});
+
+it('extracts clean revision feedback across parentImageId lineage without snowballing', () => {
+  expect(extractCleanUserFeedback('在候选图 #2745 基础上修改画面（保留整体美术风格与构图基调，把想改的地方写在这里）：\n最右边的人往画外走\n\n参考图片按图1至图2的顺序提供，仅使用描述中要求的内容。')).toBe('最右边的人往画外走');
+  expect(extractCleanUserFeedback('历史修改要求（请继续保留未改动的设定）：\n1. [#2745] 旧要求\n\n本轮新增修改要求：\n手中不要拿担架\n\n参考图片按图1至图1的顺序提供，仅使用描述中要求的内容。')).toBe('手中不要拿担架');
+
+  const material = {
+    storyId: 1226,
+    shots: [
+      {
+        stableShotId: 'sh03',
+        shotNo: 3,
+        imageVersions: [
+          {
+            id: 2745,
+            storyId: 1226,
+            shotIdentity: 'sh03',
+            parentImageId: null,
+            imageUrl: '/2745.png',
+            prompt: '图1最右边的人往右边画外走\n\n参考图片按图1至图2的顺序提供，仅使用描述中要求的内容。',
+          },
+          {
+            id: 2746,
+            storyId: 1226,
+            shotIdentity: 'sh03',
+            parentImageId: 2745,
+            imageUrl: '/2746.png',
+            prompt: '图1担架在他的前方\n\n参考图片按图1至图2的顺序提供，仅使用描述中要求的内容。',
+          },
+          {
+            id: 2747,
+            storyId: 1226,
+            shotIdentity: 'sh03',
+            parentImageId: 2746,
+            imageUrl: '/2747.png',
+            prompt: '历史修改要求（请继续保留未改动的设定）：\n1. [#2745] 忽略旧头\n\n本轮新增修改要求：\n他手上不要拿其他的东西\n\n参考图片按图1至图1的顺序提供，仅使用描述中要求的内容。',
+          },
+        ],
+      },
+    ],
+    unassignedImages: [],
+    keyframeFamilies: [
+      { rootId: 2745, stableShotId: 'sh03', code: '0331', label: '', versions: [2745, 2746, 2747], latestImageId: 2747 },
+    ],
+  } as unknown as StoryMaterialState;
+
+  const history = extractImageRevisionHistory(material, 2747, 'zh-CN');
+  expect(history).toEqual([
+    { imageId: 2745, versionLabel: '第 03 镜 · 图31 · V01', feedback: '图1最右边的人往右边画外走' },
+    { imageId: 2746, versionLabel: '第 03 镜 · 图31 · V02', feedback: '图1担架在他的前方' },
+    { imageId: 2747, versionLabel: '第 03 镜 · 图31 · V03', feedback: '他手上不要拿其他的东西' },
+  ]);
+
+  const carried = composeInstructionWithCarryover(
+    '图1 人物表情更坚定\n\n参考图片按图1至图1的顺序提供，仅使用描述中要求的内容。',
+    history,
+    true,
+    'zh-CN',
+  );
+  expect(carried).toContain('历史修改要求');
+  expect(carried).toContain('[第 03 镜 · 图31 · V01] 图1最右边的人往右边画外走');
+  expect(carried).toContain('本轮新增修改要求：\n图1 人物表情更坚定');
+  expect(carried.endsWith('参考图片按图1至图1的顺序提供，仅使用描述中要求的内容。')).toBe(true);
+
+  const raw = '图1 人物表情更坚定\n\n参考图片按图1至图1的顺序提供，仅使用描述中要求的内容。';
+  expect(composeInstructionWithCarryover(raw, history, false, 'zh-CN')).toBe(raw);
 });

@@ -20,6 +20,10 @@ it("renders completion metrics and clickable next-step suggestions", () => {
       hasSubtitles: true,
       tailGapSec: 5.4,
     },
+    shotStatuses: [
+      { shotNo: 1, code: "01", stableShotId: "shot-1", hasVideo: true, timelineFrame: 0 },
+      { shotNo: 3, code: "03", stableShotId: "shot-3", hasVideo: false, timelineFrame: 570 },
+    ],
     actions: [
       {
         id: "refine-shot-6",
@@ -31,8 +35,8 @@ it("renders completion metrics and clickable next-step suggestions", () => {
       {
         id: "preview-film",
         kind: "preview_film",
-        label: "从头预演全片",
-        description: "播放头回到 00:00 通看一遍",
+        label: "从头播放预演",
+        description: "立刻从 00:00 自动播放全片",
       },
     ],
   };
@@ -43,7 +47,15 @@ it("renders completion metrics and clickable next-step suggestions", () => {
   expect(html).toContain("第 05 镜已完成（Take #1761 已入轨）");
   expect(html).toContain("视频 11/11");
   expect(html).toContain("片尾留白 5.4s");
+  expect(html).toContain('data-testid="progression-stage-path"');
+  expect(html).toContain("1 补齐缺镜视频");
+  expect(html).toContain("2 声画与尾端留白");
+  expect(html).toContain("3 预演与导出");
+  expect(html).toContain('data-testid="progression-shot-strip"');
+  expect(html).toContain('data-testid="progression-shot-03"');
   expect(html).toContain("顺着看第 06 镜");
-  expect(html).toContain("从头预演全片");
+  expect(html).toContain("进入制作 →");
+  expect(html).toContain("从头播放预演");
+  expect(html).toContain("立即播放 →");
   expect(html).toContain("收起推进建议");
 });

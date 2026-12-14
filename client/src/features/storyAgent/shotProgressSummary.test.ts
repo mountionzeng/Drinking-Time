@@ -202,7 +202,7 @@ describe("buildShotProgressSummary", () => {
     expect(summary.trackLabel).toBe("V2 上层");
     expect(summary.startSec).toBe(18);
     expect(summary.endSec).toBe(27);
-    expect(summary.keyframes).toEqual({
+    expect(summary.keyframes).toMatchObject({
       plannedCount: 2,
       placedCount: 2,
       bridgeableGapCount: 1,
@@ -243,7 +243,38 @@ describe("buildShotProgressSummary", () => {
 
     expect(summary.displayCode).toBe("04");
     expect(summary.video.status).toBe("none");
-    expect(summary.nextActionHint).toContain("连成视频");
+    expect(summary.nextActionHint).toContain("第 3 步");
+  });
+
+  it("recognizes ordered 首帧 / 中间参考 / 尾帧 from shot imageVersions and generationParams", () => {
+    const summary = buildShotProgressSummary({
+      shot: {
+        shotKey: "shot-3",
+        stableShotId: "shot-3",
+        shotNo: 3,
+        generationParams: JSON.stringify({
+          firstFrameImageId: 301,
+          referenceFrameImageIds: [302],
+          lastFrameImageId: 303,
+        }),
+        imageVersions: [
+          { id: 303, shotNo: 3, imageUrl: "/303.png", status: "selected" },
+          { id: 301, shotNo: 3, imageUrl: "/301.png", status: "selected" },
+          { id: 302, shotNo: 3, imageUrl: "/302.png", status: "selected" },
+        ],
+      },
+    });
+    expect(summary.keyframes.placedCount).toBe(3);
+    expect(summary.keyframes.bridgeableGapCount).toBe(2);
+    expect(summary.keyframes.firstFrameImageId).toBe(301);
+    expect(summary.keyframes.referenceFrameImageIds).toEqual([302]);
+    expect(summary.keyframes.lastFrameImageId).toBe(303);
+    expect(summary.keyframes.readyFrames.map(f => `${f.roleLabel}:${f.imageId}`)).toEqual([
+      "首帧:301",
+      "中间参考:302",
+      "尾帧:303",
+    ]);
+    expect(summary.nextActionHint).toContain("直接点第 3 步进入视频方案");
   });
 
   it("includes sourceImageId and overlapping V1 base shot images for V2 upper-layer shots", () => {

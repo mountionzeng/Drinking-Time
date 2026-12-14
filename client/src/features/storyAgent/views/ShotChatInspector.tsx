@@ -266,7 +266,35 @@ export function ShotChatInspector({
         )}
       </div>
 
-      {progress && (
+      {progress && (() => {
+        const readyFrames = progress.keyframes.readyFrames ?? [];
+        const hasAudioAll =
+          progress.tracks.hasDialogue &&
+          progress.tracks.hasNarration &&
+          progress.tracks.hasMusic;
+        const recommendedStep: 1 | 2 | 3 | 4 | null =
+          progress.keyframes.placedCount === 0 && progress.keyframes.plannedCount === 0
+            ? 1
+            : progress.keyframes.placedCount === 0 && progress.keyframes.plannedCount > 0
+              ? 2
+              : progress.keyframes.placedCount > 0 && progress.video.status !== "adopted"
+                ? 3
+                : progress.video.status === "adopted" && !hasAudioAll
+                  ? 4
+                  : null;
+        const stepClass = (step: 1 | 2 | 3 | 4) =>
+          recommendedStep === step
+            ? "flex w-full items-center justify-between gap-2 rounded border border-[var(--nayin-accent)]/70 bg-[var(--nayin-accent)]/5 px-2 py-1.5 text-left transition hover:border-[var(--nayin-accent)] hover:bg-[var(--nayin-accent)]/10 disabled:opacity-50"
+            : "flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-background px-2 py-1.5 text-left transition hover:border-[var(--nayin-accent)] hover:bg-muted/40 disabled:opacity-50";
+        const recommendedBadge = (
+          <span
+            data-testid="shot-todo-recommended-badge"
+            className="rounded-full bg-[var(--nayin-accent)]/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--nayin-accent)]"
+          >
+            当前一步
+          </span>
+        );
+        return (
         <div
           data-testid="shot-live-progress"
           className="mt-2 space-y-2 rounded-md border border-border/60 bg-background/80 p-2 text-[11px]"
@@ -274,19 +302,22 @@ export function ShotChatInspector({
           {/* Interactive 4-Step Shot Production Todo */}
           <div data-testid="shot-todo-steps" className="space-y-1">
             <div className="flex items-center justify-between text-[10px] text-muted-foreground">
-              <span>本镜制作清单 · 点击任意一步直接开做</span>
+              <span>本镜制作清单 · 点击任意一步直达对应环节</span>
             </div>
 
             {/* Step 1: Visual / Multi-keyframe planning */}
             {(() => {
-              const done = progress.keyframes.plannedCount > 0 || Boolean(hasActiveTodo);
+              const done =
+                progress.keyframes.plannedCount > 0 ||
+                progress.keyframes.placedCount > 0 ||
+                Boolean(hasActiveTodo);
               return (
                 <button
                   type="button"
                   data-testid="shot-todo-step-1"
                   disabled={busy || !onStartKeyframePlan}
                   onClick={() => onStartKeyframePlan?.()}
-                  className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-background px-2 py-1.5 text-left transition hover:border-[var(--nayin-accent)] hover:bg-muted/40 disabled:opacity-50"
+                  className={stepClass(1)}
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
                     {done ? (
@@ -295,18 +326,23 @@ export function ShotChatInspector({
                       <Circle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
                     )}
                     <div className="min-w-0">
-                      <p className="font-medium text-foreground">
-                        1. 确定画面与关键帧
-                      </p>
+                      <div className="flex items-center gap-1.5">
+                        <p className="font-medium text-foreground">
+                          1. 确定画面与关键帧
+                        </p>
+                        {recommendedStep === 1 && recommendedBadge}
+                      </div>
                       <p className="truncate text-[10px] text-muted-foreground">
-                        {done
-                          ? `已规划 ${progress.keyframes.plannedCount} 张关键帧（已在下方展开）`
-                          : "点击自动拆分本镜需要几张图，并同步时间点"}
+                        {readyFrames.length > 0
+                          ? `已确定 ${readyFrames.map(f => f.roleLabel).join(" · ")}（共 ${readyFrames.length} 张）`
+                          : done
+                            ? `已规划 ${progress.keyframes.plannedCount} 张关键帧（已在下方展开）`
+                            : "点击自动拆分本镜需要几张图，并同步时间点"}
                       </p>
                     </div>
                   </div>
                   <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-[var(--nayin-accent)]">
-                    {done ? "查看" : "进入规划"}
+                    {done ? "重新规划" : "进入规划"}
                     <ChevronRight className="h-3 w-3" />
                   </span>
                 </button>
@@ -325,7 +361,7 @@ export function ShotChatInspector({
                   data-testid="shot-todo-step-2"
                   disabled={busy || !onOpenImageProducer}
                   onClick={() => onOpenImageProducer?.()}
-                  className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-background px-2 py-1.5 text-left transition hover:border-[var(--nayin-accent)] hover:bg-muted/40 disabled:opacity-50"
+                  className={stepClass(2)}
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
                     {placed ? (
@@ -334,20 +370,25 @@ export function ShotChatInspector({
                       <Circle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
                     )}
                     <div className="min-w-0">
-                      <p className="font-medium text-foreground">
-                        2. 制作 / 改图并放上剪辑栏
-                      </p>
+                      <div className="flex items-center gap-1.5">
+                        <p className="font-medium text-foreground">
+                          2. 制作 / 改图并放上剪辑栏
+                        </p>
+                        {recommendedStep === 2 && recommendedBadge}
+                      </div>
                       <p className="truncate text-[10px] text-muted-foreground">
-                        {placed
-                          ? `剪辑栏已放 ${progress.keyframes.placedCount}/${Math.max(1, progress.keyframes.plannedCount)} 张关键帧，可随时改图`
-                          : imageCount > 0
-                            ? `已有 ${imageCount} 张关联图，可直接点开生图/改图界面或下方点「上轨」`
-                            : "点击直接打开生图/改图界面（可拖入外部参考图）"}
+                        {readyFrames.length > 0
+                          ? `已就绪：${readyFrames.map(f => `${f.roleLabel} #${f.imageId}`).join(" / ")} · 可随时改图`
+                          : placed
+                            ? `剪辑栏已放 ${progress.keyframes.placedCount}/${Math.max(1, progress.keyframes.plannedCount)} 张关键帧，可随时改图`
+                            : imageCount > 0
+                              ? `已有 ${imageCount} 张关联图，可直接点开生图/改图界面或下方点「上轨」`
+                              : "点击直接打开生图/改图界面（可拖入外部参考图）"}
                       </p>
                     </div>
                   </div>
                   <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-[var(--nayin-accent)]">
-                    去生图/改图
+                    {placed ? "继续改图" : "去生图/改图"}
                     <ChevronRight className="h-3 w-3" />
                   </span>
                 </button>
@@ -359,13 +400,14 @@ export function ShotChatInspector({
               const adopted = progress.video.status === "adopted";
               const rendering = progress.video.status === "rendering";
               const canBridge = progress.keyframes.bridgeableGapCount > 0;
+              const canMakeVideo = readyFrames.length >= 1 || canBridge;
               return (
                 <button
                   type="button"
                   data-testid="shot-todo-step-3"
                   disabled={busy || !onStartVideoBridge}
                   onClick={() => onStartVideoBridge?.()}
-                  className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-background px-2 py-1.5 text-left transition hover:border-[var(--nayin-accent)] hover:bg-muted/40 disabled:opacity-50"
+                  className={stepClass(3)}
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
                     {adopted ? (
@@ -373,31 +415,46 @@ export function ShotChatInspector({
                     ) : rendering ? (
                       <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-amber-600" />
                     ) : (
-                      <Circle className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" />
+                      <Circle
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          recommendedStep === 3
+                            ? "text-[var(--nayin-accent)]"
+                            : "text-muted-foreground/70"
+                        }`}
+                      />
                     )}
                     <div className="min-w-0">
-                      <p className="font-medium text-foreground">
-                        3. 把关键帧连成视频
-                      </p>
+                      <div className="flex items-center gap-1.5">
+                        <p className="font-medium text-foreground">
+                          3. 把关键帧连成视频
+                        </p>
+                        {recommendedStep === 3 && recommendedBadge}
+                      </div>
                       <p className="truncate text-[10px] text-muted-foreground">
                         {adopted
                           ? progress.video.summary
                           : rendering
                             ? progress.video.summary
-                            : canBridge
-                              ? `已放好前后图（${progress.keyframes.bridgeableGapCount} 段），点此生成视频方案`
-                              : progress.video.status === "candidates_ready"
-                                ? `${progress.video.summary}（点此去仓库采用）`
-                                : "先放好前后 2 张关键帧，再把中间空白连成视频"}
+                            : readyFrames.length >= 2
+                              ? `已识别 ${readyFrames.map(f => f.roleLabel).join(" → ")}，点击直接进入视频方案（不回图片阶段）`
+                              : readyFrames.length === 1
+                                ? `已识别首帧 #${readyFrames[0].imageId}，点击直接进入视频方案（不回图片阶段）`
+                                : canBridge
+                                  ? `已放好前后图（${progress.keyframes.bridgeableGapCount} 段），点此生成视频方案`
+                                  : progress.video.status === "candidates_ready"
+                                    ? `${progress.video.summary}（点此去仓库采用）`
+                                    : "先放好前后 2 张关键帧，再把中间空白连成视频"}
                       </p>
                     </div>
                   </div>
                   <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-[var(--nayin-accent)]">
-                    {canBridge
-                      ? "连成视频"
+                    {adopted
+                      ? "重新生成"
                       : progress.video.status === "candidates_ready"
                         ? "去采用"
-                        : "去准备"}
+                        : canMakeVideo
+                          ? "进入视频方案"
+                          : "去准备"}
                     <ChevronRight className="h-3 w-3" />
                   </span>
                 </button>
@@ -406,10 +463,7 @@ export function ShotChatInspector({
 
             {/* Step 4: Dialogue / narration / music */}
             {(() => {
-              const allReady =
-                progress.tracks.hasDialogue &&
-                progress.tracks.hasNarration &&
-                progress.tracks.hasMusic;
+              const allReady = hasAudioAll;
               return (
                 <div className="space-y-1">
                   <button
@@ -417,7 +471,7 @@ export function ShotChatInspector({
                     data-testid="shot-todo-step-4"
                     aria-expanded={showAudioTools}
                     onClick={() => setShowAudioTools(v => !v)}
-                    className="flex w-full items-center justify-between gap-2 rounded border border-border/60 bg-background px-2 py-1.5 text-left transition hover:border-[var(--nayin-accent)] hover:bg-muted/40"
+                    className={stepClass(4)}
                   >
                     <div className="flex min-w-0 items-center gap-1.5">
                       {allReady ? (
@@ -615,7 +669,8 @@ export function ShotChatInspector({
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
       {!progress && (
         <div className="mt-2 flex flex-col items-start gap-1 text-xs">
           <button

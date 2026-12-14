@@ -288,6 +288,7 @@ const timelineTransitionCandidateInput = z.object({
   source: timelineTransitionEndpointInput,
   target: timelineTransitionEndpointInput,
   instruction: z.string().trim().min(1).max(500),
+  modelEngine: z.enum(["vidu-q2-v2", "wan-2.7", "seedance-2.0", "wan-2.2", "vidu-q2"]).optional(),
   movementAmplitude: z.enum(["auto", "small", "medium", "large"]).optional(),
   prompt: z.string().trim().min(1).max(5_000),
   durationSec: z.number().int().min(1).max(8),

@@ -99,6 +99,7 @@ export type SceneVisualHookState = {
   startImageUrl?: string | null;
   endImageId?: number | null;
   endImageUrl?: string | null;
+  middleReferenceFrames?: Array<{ imageId: number; imageUrl: string }>;
   endFrameCandidates?: Array<{ imageId: number; imageUrl: string; label: string }>;
   /** Human-readable video plan shown to the user (separate from model prompt). */
   videoUserSummary?: string;
@@ -462,4 +463,74 @@ export function buildKeyframeGaps(
     });
   }
   return gaps;
+}
+
+export interface PlannedGapDurationUpdate {
+  slot: SyncedKeyframeItem;
+  nextTimelineFrame: number;
+  nextAtSec: number;
+}
+
+export interface GapDurationAdjustmentPlan {
+  durationSec: number;
+  newRightFrame: number;
+  newRightAtSec: number;
+  updates: PlannedGapDurationUpdate[];
+}
+
+export function planGapDurationAdjustment(
+  keyframes: readonly SyncedKeyframeItem[],
+  gap: KeyframeGapItem,
+  targetDurationSec: number
+): GapDurationAdjustmentPlan {
+  const durationSec = Math.max(
+    1,
+    Math.min(
+      8,
+      Number.isFinite(targetDurationSec)
+        ? Math.round(targetDurationSec)
+        : Math.max(1, gap.requestedDurationSec || 3)
+    )
+  );
+  const rightIdx = keyframes.findIndex(k => k.clipId === gap.right.clipId);
+  if (rightIdx < 0) {
+    return {
+      durationSec,
+      newRightFrame: gap.right.timelineFrame,
+      newRightAtSec: gap.right.atSec,
+      updates: [],
+    };
+  }
+  const newRightFrame = Math.max(
+    0,
+    Math.round(gap.left.timelineFrame + durationSec * 30)
+  );
+  const newRightAtSec = +(newRightFrame / 30).toFixed(2);
+  const deltaFrames = newRightFrame - gap.right.timelineFrame;
+  const updates: PlannedGapDurationUpdate[] = [
+    {
+      slot: keyframes[rightIdx],
+      nextTimelineFrame: newRightFrame,
+      nextAtSec: newRightAtSec,
+    },
+  ];
+  let prevFrame = newRightFrame;
+  for (let i = rightIdx + 1; i < keyframes.length; i++) {
+    const cur = keyframes[i];
+    if (cur.timelineFrame < prevFrame + 30) {
+      const shifted = Math.max(
+        prevFrame + 30,
+        cur.timelineFrame + Math.max(0, deltaFrames)
+      );
+      updates.push({
+        slot: cur,
+        nextTimelineFrame: shifted,
+        nextAtSec: +(shifted / 30).toFixed(2),
+      });
+      prevFrame = shifted;
+    } else {
+      prevFrame = cur.timelineFrame;
+    }
+  }
+  return { durationSec, newRightFrame, newRightAtSec, updates };
 }

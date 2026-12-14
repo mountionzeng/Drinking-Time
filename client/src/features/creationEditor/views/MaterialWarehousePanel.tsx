@@ -51,7 +51,7 @@ import {
 import { toast } from "sonner";
 import type { ImageAsset } from "@shared/imageAsset";
 import { displayImageMentions } from "@/features/storyAgent/views/shotImageNames";
-import { frameVersionName, keyframesByImage } from "@shared/storyKeyframes";
+import { formatHumanFrameLabel, keyframesByImage } from "@shared/storyKeyframes";
 import type { SelectionContext } from "@shared/selectionContext";
 import type { StoryMaterialState } from "@shared/storyMaterial";
 import type { VideoTakeAsset } from "@shared/videoAsset";
@@ -948,8 +948,8 @@ export default function MaterialWarehousePanel({
   }, [materialState, variant, focus?.takeId]);
   const imageNames = useMemo(() => new Map(imageItems.map(item => {
     const frame = framesByImage.get(item.image.id);
-    return [item.image.id, frame ? frameVersionName(frame, item.image.id) : warehouseImageRefLabel(item)];
-  })), [imageItems, framesByImage]);
+    return [item.image.id, frame ? formatHumanFrameLabel(frame, item.image.id, warehouseLanguage) : warehouseImageRefLabel(item)];
+  })), [imageItems, framesByImage, warehouseLanguage]);
   const visualAssetImages = useMemo(
     () => {
       const rows = imageItems.map(item => ({
@@ -1454,7 +1454,7 @@ export default function MaterialWarehousePanel({
                             if (hasHistory) {
                             event.preventDefault(); cancelPreviewClose(); historyAnchor.current = item.image.id; setHistoryImageId(item.image.id); setPreviewImage(item);
                           } else if (videoActions) { event.preventDefault(); selectImageMaterial(item); } else setPreviewImage(item); }}
-                          aria-label={_ui(videoActions ? "编辑图片 / Edit image {0}" : "预览图片 {0}", [frame ? frameVersionName(frame, item.image.id) : item.image.id])}
+                          aria-label={_ui(videoActions ? "编辑图片 / Edit image {0}" : "预览图片 {0}", [frame ? formatHumanFrameLabel(frame, item.image.id, warehouseLanguage) : item.image.id])}
                           className="h-[84px] w-full shrink-0 overflow-hidden bg-muted/30 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
                         >
                           <img
@@ -1484,7 +1484,7 @@ export default function MaterialWarehousePanel({
                           <span className="sr-only">
                             {displayImageMentions(item.image.prompt?.trim() || caption || _ui("图片"), imageNames)}
                           </span>
-                        {!videoActions && !bookWarehouse && <button type="button" aria-label={_ui("使用图片 {0}", [frame ? frameVersionName(frame, item.image.id) : item.image.id])} onClick={() => selectImageMaterial(item)} className="shrink-0 rounded px-2 py-1 text-xs text-primary hover:bg-primary/10">{_ui("使用")}</button>}
+                        {!videoActions && !bookWarehouse && <button type="button" aria-label={_ui("使用图片 {0}", [frame ? formatHumanFrameLabel(frame, item.image.id, warehouseLanguage) : item.image.id])} onClick={() => selectImageMaterial(item)} className="shrink-0 rounded px-2 py-1 text-xs text-primary hover:bg-primary/10">{_ui("使用")}</button>}
                           {videoActions && <button
                             type="button"
                             onClick={() => void bindImage(item.image)}
@@ -1508,10 +1508,10 @@ export default function MaterialWarehousePanel({
                         onCloseAutoFocus={event => event.preventDefault()}
                         onInteractOutside={event => {if(previewLocked.current) event.preventDefault();}}
                         className="w-[460px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-24px)] overflow-y-auto p-2 space-y-2" aria-label={_ui("仓库图片预览")}>
-              {frame && <div className="flex items-center gap-2 text-xs"><span className="min-w-0 flex-1">{frame.code} {frame.label}</span>
+              {frame && <div className="flex items-center gap-2 text-xs"><span className="min-w-0 flex-1">{formatHumanFrameLabel(frame, preview.image.id, warehouseLanguage)} {frame.label}</span>
                 {hasHistory && <select aria-label={frame.code + " 图片版本"} value={preview.image.id} onChange={event => {
                   historyAnchor.current = item.image.id; setHistoryImageId(Number(event.target.value));
-                }} className="max-w-40 rounded border bg-background px-1 py-1">{[...frame.versions].reverse().map(id => <option key={id} value={id} disabled={!imageItems.some(i => i.image.id === id)}>{frameVersionName(frame,id)}{id === frame.latestImageId ? "（最新）" : ""}</option>)}</select>}</div>}
+                }} className="max-w-44 rounded border bg-background px-1 py-1">{[...frame.versions].reverse().map(id => <option key={id} value={id} disabled={!imageItems.some(i => i.image.id === id)}>{formatHumanFrameLabel(frame, id, warehouseLanguage)}{id === frame.latestImageId ? "（最新）" : ""}</option>)}</select>}</div>}
               <img src={preview.image.imageUrl} alt={imageNames.get(preview.image.id) ?? _ui("所选图片")} data-thumbnail-preview-own
                 className="mx-auto block w-full max-h-[min(62vh,440px)] rounded object-contain" draggable
                 onDragStart={event => writeStoryImageDragPayload(event.dataTransfer,{imageId:preview.image.id,imageUrl:preview.image.imageUrl,label:imageNames.get(preview.image.id) ?? warehouseImageRefLabel(preview)})}/>
@@ -1547,11 +1547,11 @@ export default function MaterialWarehousePanel({
     };
     const frame = framesByImage.get(media.id);
     return renderDrawerImage(shot ? { ...item, stableShotId: group.id, shotNo: shot.shotNo, cueCode: shot.cueCode ?? null } : item,
-      frame && drawerTab !== "book-shots" ? frameVersionName(frame, media.id) : name);
+      frame && drawerTab !== "book-shots" ? formatHumanFrameLabel(frame, media.id, warehouseLanguage) : name);
   };
   const imageCaption = (id: number) => {
     const frame = framesByImage.get(id);
-    if (frame) return frameVersionName(frame,id);
+    if (frame) return formatHumanFrameLabel(frame, id, warehouseLanguage);
     const group = grouped.groups.find(g => g.items.some(item => item.key === `image:${id}`));
     const media = group?.items.find(item => item.key === `image:${id}`);
     return group && media ? warehouseMediaName(group, media, _ui) : _ui("未归类");

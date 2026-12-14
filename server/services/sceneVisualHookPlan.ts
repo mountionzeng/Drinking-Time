@@ -110,6 +110,7 @@ export type SceneVideoPlanResult = {
   startImageUrl: string | null;
   endImageId: number | null;
   endImageUrl: string | null;
+  referenceFrames?: Array<{ imageId: number; imageUrl: string }>;
   endFrameCandidates: EndFrameCandidate[];
   userSummary: string;
   videoPrompt: string;
@@ -469,6 +470,7 @@ export async function proposeSceneVideoPlan(input: {
   stableShotId: string;
   selectedImageId: number;
   endImageId?: number | null;
+  referenceImageIds?: number[];
   instruction: string;
   visualSummary?: string;
 }): Promise<SceneVideoPlanResult> {
@@ -556,25 +558,52 @@ export async function proposeSceneVideoPlan(input: {
     resolvedEndUrl = endFrameCandidates[0].imageUrl;
   }
 
-  const [startDataUrl, endDataUrl] = await Promise.all([
+  const middleCandidateIds = Array.from(
+    new Set(
+      (input.referenceImageIds ?? []).filter(
+        id => id > 0 && id !== input.selectedImageId && id !== resolvedEndId
+      )
+    )
+  ).slice(0, 2);
+
+  const [startDataUrl, endDataUrl, middleLoaded] = await Promise.all([
     loadSmallVisionDataUrl(startImageUrl, input.userId),
     loadSmallVisionDataUrl(resolvedEndUrl, input.userId),
+    Promise.all(
+      middleCandidateIds.map(async id => {
+        const rec = await getGeneratedImageById(id).catch(() => null);
+        if (!rec?.imageUrl || rec.storyId !== input.storyId) return null;
+        const dataUrl = await loadSmallVisionDataUrl(rec.imageUrl, input.userId);
+        return { imageId: rec.id, imageUrl: rec.imageUrl, dataUrl };
+      })
+    ),
   ]);
+  const referenceFrames = middleLoaded
+    .filter((m): m is { imageId: number; imageUrl: string; dataUrl: string | null } => Boolean(m))
+    .map(({ imageId, imageUrl }) => ({ imageId, imageUrl }));
+  const middleDataUrls = middleLoaded
+    .filter((m): m is { imageId: number; imageUrl: string; dataUrl: string } => Boolean(m?.dataUrl))
+    .map(m => m.dataUrl);
 
   let userSummary = "";
   let rawPrompt = "";
 
   try {
     const hasEndFrame = Boolean(resolvedEndId && endDataUrl);
+    const hasMiddleFrames = referenceFrames.length > 0;
+    const middleHint = hasMiddleFrames
+      ? `中间参考帧：${referenceFrames.map(r => `#${r.imageId}`).join("、")}（见中间附图，表示过渡中段需要经过的状态/视角）`
+      : "";
     const userContentParts: MessageContent[] = [
       {
         type: "text",
         text: [
           `目标镜头：第 ${String(target.shotNo).padStart(2, "0")} 镜 · ${target.title}（${durationSec}秒）`,
           `首帧图片：#${input.selectedImageId}${startDataUrl ? "（见图1）" : ""}`,
+          middleHint,
           hasEndFrame
-            ? `尾帧图片：#${resolvedEndId}（见图2）——请认真观察图1（起点）和图2（终点）的画面构图、人物站位/动作/表情与光线差异，推导出如何用 ${durationSec} 秒把图1自然连贯地过渡、演进到图2，讲清楚这段情节！`
-            : "尾帧：未指定（单首帧演进）——请认真观察图1（首帧）里的具体人物、道具、环境与情绪，结合本镜台词和前后镜衔接，设计具体的表演与运镜。",
+            ? `尾帧图片：#${resolvedEndId}（见最后一张图）——请认真观察首帧${hasMiddleFrames ? "、中间参考帧" : ""}和尾帧的画面构图、人物站位/动作/表情与光线差异，推导出如何用 ${durationSec} 秒把首帧${hasMiddleFrames ? "经过中间参考" : ""}自然连贯地过渡、演进到尾帧，讲清楚这段情节！`
+            : "尾帧：未指定（单首帧演进）——请认真观察首帧里的具体人物、道具、环境与情绪，结合本镜台词和前后镜衔接，设计具体的表演与运镜。",
           `用户原始需求：${input.instruction}`,
           input.visualSummary ? `已确认画面说明：${input.visualSummary}` : "",
           target.contextText ? `\n${target.contextText}` : "",
@@ -585,6 +614,9 @@ export async function proposeSceneVideoPlan(input: {
     ];
     if (startDataUrl) {
       userContentParts.push({ type: "image_url", image_url: { url: startDataUrl } });
+    }
+    for (const midUrl of middleDataUrls) {
+      userContentParts.push({ type: "image_url", image_url: { url: midUrl } });
     }
     if (endDataUrl) {
       userContentParts.push({ type: "image_url", image_url: { url: endDataUrl } });
@@ -685,6 +717,7 @@ export async function proposeSceneVideoPlan(input: {
     startImageUrl,
     endImageId: resolvedEndId,
     endImageUrl: resolvedEndUrl,
+    ...(referenceFrames.length > 0 ? { referenceFrames } : {}),
     endFrameCandidates,
     userSummary,
     videoPrompt,

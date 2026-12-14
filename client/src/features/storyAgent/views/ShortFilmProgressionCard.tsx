@@ -5,6 +5,21 @@ import type {
   ShortFilmProgressionPlan,
 } from "../shortFilmProgression";
 
+function actionVerb(kind: ShortFilmNextAction["kind"]): string {
+  switch (kind) {
+    case "focus_shot":
+      return "进入制作 →";
+    case "resume_parked":
+      return "立即恢复 →";
+    case "preview_film":
+      return "立即播放 →";
+    case "focus_gap":
+      return "跳到留白 →";
+    case "send_prompt":
+      return "免费诊断 →";
+  }
+}
+
 export function ShortFilmProgressionCard({
   plan,
   onSelectAction,
@@ -100,15 +115,90 @@ export function ShortFilmProgressionCard({
         )}
       </div>
 
+      <div
+        data-testid="progression-stage-path"
+        className="flex flex-wrap items-center gap-1 text-[10px]"
+      >
+        {[
+          { step: 1, label: "1 补齐缺镜视频", active: plan.stage === "visuals" },
+          {
+            step: 2,
+            label: "2 声画与尾端留白",
+            active: plan.stage === "audio" || plan.stage === "polish",
+          },
+          { step: 3, label: "3 预演与导出", active: plan.stage === "ready" },
+        ].map((stageItem, idx) => (
+          <div key={stageItem.step} className="inline-flex items-center gap-1">
+            <span
+              className={`rounded-md px-1.5 py-0.5 font-medium ${
+                stageItem.active
+                  ? "bg-[var(--nayin-accent)]/15 text-[var(--nayin-accent)] ring-1 ring-[var(--nayin-accent)]/40"
+                  : "bg-muted/60 text-muted-foreground"
+              }`}
+            >
+              {stageItem.label}
+            </span>
+            {idx < 2 && <span className="text-muted-foreground/60">→</span>}
+          </div>
+        ))}
+      </div>
+
       <p className="text-[11px] leading-relaxed text-muted-foreground">
         {plan.subline}
       </p>
+
+      {plan.shotStatuses && plan.shotStatuses.length > 0 && (
+        <div
+          data-testid="progression-shot-strip"
+          className="flex flex-wrap items-center gap-1 rounded-lg border border-border/60 bg-muted/25 px-2 py-1.5"
+        >
+          <span className="mr-0.5 text-[10px] font-medium text-muted-foreground">
+            直达镜头
+          </span>
+          {plan.shotStatuses.map(shot => (
+            <button
+              key={shot.stableShotId || `shot-${shot.shotNo}`}
+              type="button"
+              data-testid={`progression-shot-${shot.code}`}
+              title={
+                shot.hasVideo
+                  ? `第 ${shot.code} 镜：已生成视频${shot.subject ? `（${shot.subject}）` : ""} · 点击打开本镜进度与仓库`
+                  : (shot.readyFrameCount ?? 0) > 0
+                    ? `第 ${shot.code} 镜：已有 ${shot.readyFrameCount} 张画面，待连成视频${shot.subject ? `（${shot.subject}）` : ""} · 点击直接打开第 ${shot.code} 镜视频 Todo`
+                    : `第 ${shot.code} 镜：待生成视频${shot.subject ? `（${shot.subject}）` : ""} · 点击进入制作`
+              }
+              onClick={() =>
+                onSelectAction({
+                  id: `jump-shot-${shot.shotNo}`,
+                  kind: "focus_shot",
+                  label: `打开第 ${shot.code} 镜`,
+                  description: shot.subject || `定位到第 ${shot.code} 镜`,
+                  shotNo: shot.shotNo,
+                  stableShotId: shot.stableShotId,
+                  timelineFrame: shot.timelineFrame,
+                })
+              }
+              className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium transition ${
+                shot.hasVideo
+                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:border-emerald-500/60 hover:bg-emerald-500/20 dark:text-emerald-300"
+                  : "border-amber-500/45 bg-amber-500/10 text-amber-700 hover:border-amber-500/70 hover:bg-amber-500/20 dark:text-amber-300"
+              }`}
+            >
+              <span>{shot.code}</span>
+              <span className="text-[9px] opacity-80">
+                {shot.hasVideo ? "✓" : "○"}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-1.5">
         {plan.actions.map(action => (
           <button
             key={action.id}
             type="button"
+            data-testid={`progression-action-${action.id}`}
             onClick={() => onSelectAction(action)}
             className={`group flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left transition ${
               action.primary
@@ -127,8 +217,8 @@ export function ShortFilmProgressionCard({
                 {action.description}
               </p>
             </div>
-            <span className="shrink-0 text-[11px] font-medium text-[var(--nayin-accent)] opacity-80 group-hover:opacity-100">
-              去处理 →
+            <span className="shrink-0 text-[11px] font-medium text-[var(--nayin-accent)] opacity-85 group-hover:opacity-100">
+              {actionVerb(action.kind)}
             </span>
           </button>
         ))}

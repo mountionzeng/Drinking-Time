@@ -727,7 +727,7 @@ function positiveImageIds(value: unknown): number[] {
     : [];
 }
 
-function storyboardFrameRoleConfig(
+export function storyboardFrameRoleConfig(
   generationParams: string | null | undefined,
   images: readonly Pick<CreationEditorImage, "id" | "imageUrl">[]
 ): StoryboardFrameRoleConfig {

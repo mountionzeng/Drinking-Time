@@ -91,6 +91,7 @@ export type TimelineTransitionCandidate = {
   source: TimelineTransitionEndpoint;
   target: TimelineTransitionEndpoint;
   instruction: string;
+  modelEngine?: "vidu-q2-v2" | "wan-2.7" | "seedance-2.0" | "wan-2.2" | "vidu-q2";
   movementAmplitude?: "auto" | "small" | "medium" | "large";
   prompt: string;
   durationSec: number;

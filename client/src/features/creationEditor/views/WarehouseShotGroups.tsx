@@ -12,6 +12,7 @@ import { useStorySpine } from "@/features/storyAgent/spine/storySpine";
 import { WarehouseVideoThumbnail } from "./WarehouseVideoThumbnail";
 import { WarehouseAssetCard } from "./WarehouseAssetCard";
 import type { StoryMaterialState } from "@shared/storyMaterial";
+import { formatHumanFrameLabel } from "@shared/storyKeyframes";
 import type { CreationEditorShot } from "../types";
 import {
   buildWarehouseShotGroups,
@@ -181,7 +182,9 @@ export function WarehouseShotGroups({
       >
         {leading}
         {group && [...group.items].sort(warehouseMediaOrder).map(item => {
-          const name = warehouseMediaName(group, item, ui);
+          const name = item.frame
+            ? formatHumanFrameLabel(item.frame, item.id, language)
+            : warehouseMediaName(group, item, ui);
           return (
             <article
               key={item.key}

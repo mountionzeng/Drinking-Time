@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { storyKeyframes } from "./storyKeyframes";
+import { formatHumanFrameLabel } from "../../shared/storyKeyframes";
 import type { ImageAsset } from "../../shared/imageAsset";
 import { buildWarehouseShotGroups } from "../../client/src/features/creationEditor/warehouseShotMedia";
 import { resolveWarehouseConversationGroup } from "../../client/src/features/creationEditor/warehouseConversationFocus";
@@ -39,5 +40,21 @@ describe("keyframe versions", () => {
       { ...receipt("bad", [1,2]), text: "关键帧初稿（2 张）\n1 [[ref:invalid]]" },
     ]);
     expect(frames.map(f => f.versions)).toEqual([[1],[2],[3],[4],[5],[6]]);
+  });
+
+  it("walks ancestor parentImageId across deleted intermediate shots and formats human labels", () => {
+    const shots = [shot("sh03", 3)];
+    const images = [
+      image(100, "sh03"),
+      image(101, "deleted-temp-shot", 100),
+      image(102, "sh03", 101),
+    ];
+    const frames = storyKeyframes(7, shots, images, []);
+    expect(frames).toHaveLength(1);
+    expect(frames[0].code).toBe("0301");
+    expect(frames[0].versions).toEqual([100, 102]);
+    expect(formatHumanFrameLabel(frames[0], 100, "zh-CN")).toBe("第 03 镜 · 图1 · V01");
+    expect(formatHumanFrameLabel(frames[0], 102, "zh-CN")).toBe("第 03 镜 · 图1 · V02");
+    expect(formatHumanFrameLabel({ ...frames[0], code: "0331", versions: [100, 102] }, 102, "en")).toBe("Shot 03 · Img 31 · V02");
   });
 });

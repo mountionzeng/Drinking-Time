@@ -109,3 +109,20 @@ it("associates a returned frame with its original shot even after selection chan
   expect(shotConversationMessages(messages, 7, "shot-b")).toEqual([]);
   expect(shotConversationMessages(messages, 8, "shot-c")).toEqual([]);
 });
+
+it("retains editingTransitionCandidate messages whose source or target matches the active shot", () => {
+  const messages = [
+    {
+      role: "assistant",
+      content: "衔接提案",
+      editingTransitionCandidate: {
+        storyId: 1226,
+        source: { stableShotId: "shot-3" },
+        target: { stableShotId: "shot-4" },
+      },
+    },
+  ];
+  expect(shotConversationMessages(messages, 1226, "shot-3")).toEqual(messages);
+  expect(shotConversationMessages(messages, 1226, "shot-4")).toEqual(messages);
+  expect(shotConversationMessages(messages, 1226, "shot-5")).toEqual([]);
+});

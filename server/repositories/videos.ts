@@ -351,6 +351,16 @@ function editingTransitionSubmissionSlot(
   ) {
     return null;
   }
+  const placementLeft = jsonRecord(placement.left);
+  const placementRight = jsonRecord(placement.right);
+  const storyShotPlacementKey =
+    placement.kind === "story-shot" &&
+    typeof placementLeft.clipId === "string" &&
+    typeof placementRight.clipId === "string" &&
+    typeof placementLeft.imageId === "number" &&
+    typeof placementRight.imageId === "number"
+      ? `story-shot:${placementLeft.clipId}:${placementRight.clipId}:${placementLeft.imageId}:${placementRight.imageId}`
+      : undefined;
   return {
     candidateId: candidate.candidateId,
     expectedTimelineVersion: candidate.expectedTimelineVersion,
@@ -369,7 +379,9 @@ function editingTransitionSubmissionSlot(
             placement.rightImageId,
           ].join(":"),
         }
-      : {}),
+      : storyShotPlacementKey
+        ? { placementKey: storyShotPlacementKey }
+        : {}),
   };
 }
 
@@ -452,6 +464,22 @@ export async function claimEditingTransitionSubmission(input: {
     }
     const blocker = takes.find(other => {
       if (other.id === take.id || !hasEditingTransitionSubmissionClaim(other)) {
+        return false;
+      }
+      if (other.status === "available" || other.status === "failed") {
+        return false;
+      }
+      const otherEngine = String(
+        jsonRecord(jsonRecord(other.parameterSnapshot).candidate).modelEngine ??
+          other.model ??
+          ""
+      );
+      const takeEngine = String(
+        jsonRecord(jsonRecord(take.parameterSnapshot).candidate).modelEngine ??
+          take.model ??
+          ""
+      );
+      if (other.status === "unfollowable" && !other.taskId && otherEngine !== takeEngine) {
         return false;
       }
       const otherSlot = editingTransitionSubmissionSlot(other);

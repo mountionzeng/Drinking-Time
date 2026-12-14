@@ -237,9 +237,16 @@ export function buildWarehouseShotGroups(input: {
       ...(material?.imageVersions ?? []),
       ...(material?.relatedImages ?? []),
     ].map(i => i.id);
-    if (material?.currentImage?.id) related.push(material.currentImage.id);
+    const pinned: number[] = [];
+    if (material?.currentImage?.id) {
+      related.push(material.currentImage.id);
+      pinned.push(material.currentImage.id);
+    }
     for (const take of shotTakes) {
-      if (take.sourceImageId && take.sourceImageId > 0) related.push(take.sourceImageId);
+      if (take.sourceImageId && take.sourceImageId > 0) {
+        related.push(take.sourceImageId);
+        pinned.push(take.sourceImageId);
+      }
     }
     for (const baseId of overlappingBaseShotIds(state?.timeline?.items, id)) {
       const baseShot = input.shots.find(
@@ -261,11 +268,18 @@ export function buildWarehouseShotGroups(input: {
         related.push(coImg.id);
       }
       related.push(...baseIds);
+      if (baseMaterial?.currentImage?.id) pinned.push(baseMaterial.currentImage.id);
+      pinned.push(...baseExplicit);
     }
-    related.push(...(state?.keyframeFamilies ?? []).flatMap(f => f.stableShotId === id && f.latestImageId != null ? [f.latestImageId] : []));
-    related.push(...shotExplicitImageIds(shot));
+    const latestFamilyIds = (state?.keyframeFamilies ?? []).flatMap(f =>
+      f.stableShotId === id && f.latestImageId != null ? [f.latestImageId] : []
+    );
+    related.push(...latestFamilyIds);
+    const explicitShotIds = shotExplicitImageIds(shot);
+    related.push(...explicitShotIds);
+    pinned.push(...latestFamilyIds, ...explicitShotIds);
     related.push(...revisions.flatMap(r => r.candidates.map(c => c.imageId)));
-    const relatedSet = new Set(related);
+    const pinnedSet = new Set(pinned);
     const items = new Map<string, WarehouseMedia>();
     for (const image of shotConversationImages(
       [...images.values()],
@@ -274,7 +288,7 @@ export function buildWarehouseShotGroups(input: {
     )) {
       usedImages.add(image.id);
       const frame = frames.get(image.id);
-      if (frame && !relatedSet.has(image.id) && (frame.stableShotId !== id || frame.latestImageId !== image.id)) continue;
+      if (frame && !pinnedSet.has(image.id) && (frame.stableShotId !== id || frame.latestImageId !== image.id)) continue;
       items.set(`image:${image.id}`, { ...asImage(image, imageRole(shot, image.id)), frame });
     }
     for (const revision of revisions)

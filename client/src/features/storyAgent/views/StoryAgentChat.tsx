@@ -822,6 +822,7 @@ export default function StoryAgentChat({
   const sceneVisualHook = useSceneVisualHook({
     storyId: activeStoryId,
     timelineItems: creationEditor?.materialState?.timeline?.items ?? null,
+    warehouseImages: creationEditor?.materialState?.warehouseImages ?? null,
     selectedTimelineClipId:
       activeSelection?.sourceType === "storyboard-image" &&
       activeSelection.sourceId
@@ -836,6 +837,22 @@ export default function StoryAgentChat({
       ? (activeSelectedChatShot?.shotNo ?? null)
       : null,
     onProposeGapTransition: proposeExtractedFrameTransitionCard,
+    onGapTransitionCreated: replyMessageId => {
+      readingHistory.current = true;
+      setTimeout(() => {
+        const node = replyMessageId
+          ? messageNodes.current.get(replyMessageId)
+          : null;
+        if (node) {
+          node.scrollIntoView({ behavior: "smooth", block: "center" });
+        } else {
+          scrollRef.current?.scrollTo({
+            top: scrollRef.current.scrollHeight,
+            behavior: "smooth",
+          });
+        }
+      }, 80);
+    },
     onSynced: async () => {
       if (activeStoryId) {
         await loadStory(activeStoryId, { silent: true, expectedActiveStoryId: activeStoryId }).catch(() => undefined);
@@ -1575,6 +1592,13 @@ export default function StoryAgentChat({
     const key = `${accountId}:${activeStoryId}:${shotHistoryKey}:${showingShotHistory}:${shotFocusRevision}`;
     if (historyMode.current === key) return;
     historyMode.current = key;
+    if (showingShotHistory) {
+      readingHistory.current = true;
+      requestAnimationFrame(() =>
+        scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" })
+      );
+      return;
+    }
     readingHistory.current = false;
     scrollToLatestMessage();
   }, [accountId, activeStoryId, shotHistoryKey, showingShotHistory, shotFocusRevision, scrollToLatestMessage]);
@@ -4715,7 +4739,44 @@ export default function StoryAgentChat({
               });
             }}
             onStartVideoBridge={() => {
-              if (selectedShotProgress?.keyframes.bridgeableGapCount) {
+              const readyFrames = selectedShotProgress?.keyframes.readyFrames ?? [];
+              if (readyFrames.length >= 1) {
+                const first =
+                  readyFrames.find(f => f.role === "first") ?? readyFrames[0];
+                const last =
+                  readyFrames.length >= 2
+                    ? (readyFrames.find(f => f.role === "last") ??
+                        readyFrames[readyFrames.length - 1])
+                    : null;
+                const middles = readyFrames.filter(
+                  f => f.imageId !== first.imageId && f.imageId !== last?.imageId
+                );
+                void sceneVisualHook.startVideoPlanForShot({
+                  stableShotId: selectedShotStableId,
+                  shotNo: selectedChatShot.shotNo,
+                  title: selectedChatShot.subject || undefined,
+                  instruction:
+                    selectedChatShot.scriptText?.trim() ||
+                    selectedChatShot.dialogue?.trim() ||
+                    selectedChatShot.subject?.trim() ||
+                    `结合第 ${String(selectedChatShot.shotNo).padStart(2, "0")} 镜已选参考帧生成连贯动态视频`,
+                  firstImageId: first.imageId,
+                  firstImageUrl: first.imageUrl,
+                  endImageId: last ? last.imageId : null,
+                  endImageUrl: last ? last.imageUrl : null,
+                  middleReferenceFrames: middles.map(m => ({
+                    imageId: m.imageId,
+                    imageUrl: m.imageUrl,
+                  })),
+                  durationSec: selectedShotProgress?.durationSec ?? undefined,
+                });
+                requestAnimationFrame(() =>
+                  scrollRef.current?.scrollTo({
+                    top: scrollRef.current.scrollHeight,
+                    behavior: "smooth",
+                  })
+                );
+              } else if (selectedShotProgress?.keyframes.bridgeableGapCount) {
                 sceneVisualHook.bridgeFirstGap();
               } else if (selectedShotProgress?.video.status === "candidates_ready") {
                 openShotWarehouse(activeStoryId, selectedShotStableId);
@@ -5324,6 +5385,7 @@ export default function StoryAgentChat({
                         lastImageUrl:
                           m.editingTransitionCandidate.target.imageUrl,
                         instruction: m.editingTransitionCandidate.instruction,
+                        modelEngine: m.editingTransitionCandidate.modelEngine,
                         movementAmplitude:
                           m.editingTransitionCandidate.movementAmplitude,
                         prompt: m.editingTransitionCandidate.prompt,
@@ -5336,7 +5398,9 @@ export default function StoryAgentChat({
                         error: m.editingTransitionCandidate.error,
                         retryable: m.editingTransitionCandidate.retryable,
                       }}
-                      onConfirm={() => confirmEditingTransitionCandidate(m.id)}
+                      onConfirm={modelEngine =>
+                        confirmEditingTransitionCandidate(m.id, { modelEngine })
+                      }
                       onReject={() =>
                         void rejectEditingTransitionCandidate(m.id)
                       }
@@ -5631,28 +5695,83 @@ export default function StoryAgentChat({
                   sceneVisualHook.resumeFirstSaved();
                   return;
                 }
-                if (shotHistoryKey) setClosedShotHistory(shotHistoryKey);
-                if (action.shotNo && creationEditor?.setSelectedShotNo) {
-                  creationEditor.setSelectedShotNo(action.shotNo);
-                }
-                if (action.timelineFrame != null || action.stableShotId) {
-                  seekChatReference({
-                    timelineFrame: action.timelineFrame,
-                    stableShotId: action.stableShotId,
-                  });
-                }
                 if (action.kind === "preview_film") {
-                  toast.info(
-                    _ui(
-                      "已回到片头 00:00，点击播放即可全片预演，满意后可点右上角「导出成片」"
-                    )
-                  );
+                  seekChatReference({ timelineFrame: 0, autoPlay: true });
+                  toast.success(_ui("已从 00:00 开始播放全片预演"));
                   return;
                 }
-                if (action.prefill) {
-                  setInput(action.prefill);
-                  resizeAndFocusInput();
+                if (action.kind === "focus_gap") {
+                  seekChatReference({
+                    timelineFrame: action.timelineFrame ?? 0,
+                    autoPlay: false,
+                  });
+                  if (action.prefill) {
+                    setInput(action.prefill);
+                    resizeAndFocusInput();
+                  }
+                  toast.info(_ui("已跳到末尾留白位置，可在下方直接发送讨论"));
+                  return;
                 }
+                if (action.kind === "send_prompt") {
+                  if (action.prefill && !isReplying && !pendingMedia.length) {
+                    void sendMessage(action.prefill, undefined, undefined, {
+                      workspaceContext: "video",
+                      selection: null,
+                    });
+                    return;
+                  }
+                  if (action.prefill) {
+                    setInput(action.prefill);
+                    resizeAndFocusInput();
+                  }
+                  return;
+                }
+                const targetShot =
+                  (action.stableShotId
+                    ? creationEditor?.shots.find(
+                        s => (s.stableShotId ?? s.shotIdentity) === action.stableShotId
+                      )
+                    : undefined) ??
+                  (action.shotNo != null
+                    ? creationEditor?.shots.find(s => s.shotNo === action.shotNo)
+                    : undefined);
+                const targetId =
+                  action.stableShotId ??
+                  targetShot?.stableShotId ??
+                  targetShot?.shotIdentity ??
+                  undefined;
+                const targetShotNo = targetShot?.shotNo ?? action.shotNo;
+                if (
+                  sceneVisualHook.state &&
+                  targetId &&
+                  sceneVisualHook.state.stableShotId !== targetId
+                ) {
+                  sceneVisualHook.parkCurrent();
+                }
+                if (targetShotNo != null && creationEditor?.setSelectedShotNo) {
+                  creationEditor.setSelectedShotNo(targetShotNo);
+                }
+                if (targetId && activeStoryId) {
+                  openConversationShot(targetId);
+                  if (targetShotNo != null) {
+                    syncWarehouseShot(activeStoryId, targetId, targetShotNo);
+                  }
+                } else if (shotHistoryKey) {
+                  setClosedShotHistory(shotHistoryKey);
+                }
+                if (action.timelineFrame != null || targetId) {
+                  seekChatReference({
+                    timelineFrame: action.timelineFrame,
+                    stableShotId: targetId,
+                    autoPlay: false,
+                  });
+                }
+                requestAnimationFrame(() =>
+                  scrollRef.current?.scrollTo({
+                    top: 0,
+                    behavior: "smooth",
+                  })
+                );
               }}
             />
           )}

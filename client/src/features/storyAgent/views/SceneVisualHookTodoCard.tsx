@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { formatComputeQuote } from "@shared/computeMoney";
+import { estimateViduQ2TransitionCny } from "@shared/videoRenderCost";
 import {
   AlertCircle,
   Bookmark,
@@ -45,12 +47,17 @@ export function SceneVisualHookTodoCard({
   busy,
   syncedKeyframes = [],
   keyframeGaps = [],
+  warehouseImages = [],
+  existingGapTakes = {},
+  gapRenderStatus = {},
   onFocusKeyframe,
   onEditKeyframe,
   onPlaceImageOnKeyframe,
   onAddKeyframe,
   onRemoveKeyframe,
   onBridgeKeyframeGap,
+  onRenderGapDirectly,
+  onChangeGapDuration,
   onEditImagePrompt,
   onConfirmRenderImage,
   onRetryTextStyleOnly,
@@ -75,6 +82,12 @@ export function SceneVisualHookTodoCard({
   busy: boolean;
   syncedKeyframes?: SyncedKeyframeItem[];
   keyframeGaps?: KeyframeGapItem[];
+  warehouseImages?: Array<{
+    imageId: number;
+    imageUrl: string;
+    label: string;
+    isCurrentShot?: boolean;
+  }>;
   onFocusKeyframe?: (clipId: string) => void;
   onEditKeyframe?: (slot: SyncedKeyframeItem) => void;
   onPlaceImageOnKeyframe?: (
@@ -85,6 +98,23 @@ export function SceneVisualHookTodoCard({
   onAddKeyframe?: () => void;
   onRemoveKeyframe?: (slot: SyncedKeyframeItem) => void;
   onBridgeKeyframeGap?: (gap: KeyframeGapItem, instruction?: string) => void;
+  onRenderGapDirectly?: (
+    gap: KeyframeGapItem,
+    options: {
+      instruction?: string;
+      modelEngine: "wan-2.7" | "seedance-2.0" | "vidu-q2-v2";
+    }
+  ) => void;
+  existingGapTakes?: Record<string, { takeId: number; stableShotId: string }>;
+  gapRenderStatus?: Record<
+    string,
+    {
+      status: "rendering" | "applied" | "error";
+      message?: string;
+      takeId?: number;
+    }
+  >;
+  onChangeGapDuration?: (gap: KeyframeGapItem, durationSec: number) => void;
   onEditImagePrompt: (prompt: string) => void;
   onConfirmRenderImage: () => void;
   onRetryTextStyleOnly?: () => void;
@@ -106,7 +136,15 @@ export function SceneVisualHookTodoCard({
   onDismiss: () => void;
 }) {
   const [swapPickerClipId, setSwapPickerClipId] = useState<string | null>(null);
+  const [swapSearch, setSwapSearch] = useState("");
   const [gapNotes, setGapNotes] = useState<Record<string, string>>({});
+  const [gapDurationDrafts, setGapDurationDrafts] = useState<
+    Record<string, string>
+  >({});
+  const [gapModels, setGapModels] = useState<
+    Record<string, "wan-2.7" | "seedance-2.0" | "vidu-q2-v2">
+  >({});
+  const [confirmingGapId, setConfirmingGapId] = useState<string | null>(null);
   const doneCount = state.steps.filter(s => s.status === "done").length;
   const imagePlanStep = state.steps.find(s => s.id === "plan_image");
   const renderImageStep = state.steps.find(s => s.id === "render_image");
@@ -120,13 +158,17 @@ export function SceneVisualHookTodoCard({
 
   // Pool of existing images that can be swapped onto any keyframe slot in 1 click.
   const swappableImages = (() => {
-    const map = new Map<number, { imageId: number; imageUrl: string; label: string }>();
+    const map = new Map<
+      number,
+      { imageId: number; imageUrl: string; label: string; isCurrentShot?: boolean }
+    >();
     for (const c of state.candidates) {
       if (c.imageId && c.imageUrl) {
         map.set(c.imageId, {
           imageId: c.imageId,
           imageUrl: c.imageUrl,
-          label: `候选 #${c.imageId}`,
+          label: `本轮候选 #${c.imageId}`,
+          isCurrentShot: true,
         });
       }
     }
@@ -135,7 +177,25 @@ export function SceneVisualHookTodoCard({
         map.set(e.imageId, e);
       }
     }
+    for (const w of warehouseImages) {
+      if (w.imageId && w.imageUrl && !map.has(w.imageId)) {
+        map.set(w.imageId, w);
+      }
+    }
     return [...map.values()];
+  })();
+
+  const filteredSwapImages = (() => {
+    const query = swapSearch.trim().toLowerCase();
+    const list = query
+      ? swappableImages.filter(
+          img =>
+            `#${img.imageId}`.includes(query) ||
+            String(img.imageId).includes(query) ||
+            img.label.toLowerCase().includes(query)
+        )
+      : swappableImages;
+    return list.slice(0, 40);
   })();
 
   return (
@@ -295,6 +355,16 @@ export function SceneVisualHookTodoCard({
         );
       })()}
 
+      {state.error && !state.steps.some(s => s.status === "error") && (
+        <div
+          role="alert"
+          data-testid="scene-hook-inline-error"
+          className="rounded-lg border border-destructive/30 bg-destructive/5 px-2.5 py-2 text-[11px] text-destructive"
+        >
+          {state.error}
+        </div>
+      )}
+
       {/* Unified Image-First Keyframe Track (1:1 synced with editing timeline V2 imageClips) */}
       {syncedKeyframes.length > 0 && (
         <div
@@ -414,12 +484,14 @@ export function SceneVisualHookTodoCard({
                               {slot.imageUrl ? "改这张" : "生成这张"}
                             </button>
                           )}
-                          {onPlaceImageOnKeyframe && swappableImages.length > 0 && (
+                          {onPlaceImageOnKeyframe && (
                             <button
                               type="button"
+                              data-testid={`swap-keyframe-btn-${slot.index}`}
                               disabled={busy}
                               onClick={e => {
                                 e.stopPropagation();
+                                setSwapSearch("");
                                 setSwapPickerClipId(isSwapping ? null : slot.clipId);
                               }}
                               className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-[11px] text-foreground hover:bg-muted disabled:opacity-40"
@@ -449,85 +521,339 @@ export function SceneVisualHookTodoCard({
 
                     {isSwapping && onPlaceImageOnKeyframe && (
                       <div
+                        data-testid={`swap-keyframe-picker-${slot.index}`}
                         onClick={e => e.stopPropagation()}
-                        className="mt-2 space-y-1 border-t border-border/60 pt-2"
+                        className="mt-2 space-y-1.5 border-t border-border/60 pt-2"
                       >
-                        <p className="text-[10px] text-muted-foreground">
-                          点选任意一张图，立即放到剪辑栏 {slot.atSec}s（{slot.label}）：
-                        </p>
-                        <div className="flex gap-1.5 overflow-x-auto pb-0.5">
-                          {swappableImages.map(img => (
-                            <button
-                              key={img.imageId}
-                              type="button"
-                              disabled={busy}
-                              onClick={() => {
-                                onPlaceImageOnKeyframe(slot, img.imageId, img.imageUrl);
-                                setSwapPickerClipId(null);
-                              }}
-                              className="flex shrink-0 flex-col items-center gap-0.5 rounded border border-border bg-background p-1 hover:border-[var(--nayin-accent)] disabled:opacity-40"
-                            >
-                              <img
-                                src={img.imageUrl}
-                                alt={img.label}
-                                className="h-10 w-10 rounded object-cover"
-                              />
-                              <span className="max-w-[56px] truncate text-[10px] text-muted-foreground">
-                                #{img.imageId}
-                              </span>
-                            </button>
-                          ))}
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <p className="text-[10px] text-muted-foreground">
+                            点选仓库图片，立即放到剪辑栏 {slot.atSec}s（{slot.label}）：
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setSwapPickerClipId(null)}
+                            className="text-[10px] text-muted-foreground hover:text-foreground"
+                          >
+                            收起
+                          </button>
                         </div>
+                        {swappableImages.length > 6 && (
+                          <input
+                            type="text"
+                            value={swapSearch}
+                            onChange={e => setSwapSearch(e.target.value)}
+                            placeholder="按 #编号 或镜号筛选…"
+                            aria-label="筛选可替换的仓库图片"
+                            className="w-full rounded border border-border bg-background px-2 py-0.5 text-[11px] text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-1 focus:ring-[var(--nayin-accent)]"
+                          />
+                        )}
+                        {filteredSwapImages.length > 0 ? (
+                          <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                            {filteredSwapImages.map(img => {
+                              const isCurrentImg = img.imageId === slot.imageId;
+                              return (
+                                <button
+                                  key={img.imageId}
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    onPlaceImageOnKeyframe(
+                                      slot,
+                                      img.imageId,
+                                      img.imageUrl
+                                    );
+                                    setSwapPickerClipId(null);
+                                  }}
+                                  className={`relative flex shrink-0 flex-col items-center gap-0.5 rounded border p-1 hover:border-[var(--nayin-accent)] disabled:opacity-40 ${
+                                    isCurrentImg
+                                      ? "border-[var(--nayin-accent)] bg-[var(--nayin-glow)]"
+                                      : "border-border bg-background"
+                                  }`}
+                                >
+                                  {img.isCurrentShot && (
+                                    <span className="absolute right-0.5 top-0.5 rounded bg-emerald-600/90 px-1 text-[8px] leading-3 text-white">
+                                      本镜
+                                    </span>
+                                  )}
+                                  <img
+                                    src={img.imageUrl}
+                                    alt={img.label}
+                                    className="h-10 w-10 rounded object-cover"
+                                  />
+                                  <span className="max-w-[56px] truncate text-[10px] text-muted-foreground">
+                                    #{img.imageId}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-[10px] text-muted-foreground">
+                            {swappableImages.length === 0
+                              ? "仓库暂无可用图片，可先点「改这张」生成或拖入本地图片"
+                              : "没有匹配的仓库图片"}
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>
 
-                  {/* Gap-to-Video Bridge Connector (reuses editing timeline's proposeExtractedFrameTransition) */}
-                  {gapAfter && onBridgeKeyframeGap && (
-                    <div
-                      data-testid={`keyframe-gap-${idx + 1}`}
-                      className="ml-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-border/80 bg-background/70 px-2.5 py-1.5 text-[11px]"
-                    >
-                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                        <Film className="h-3 w-3 shrink-0 text-muted-foreground" />
-                        <span className="font-mono text-[10px] text-muted-foreground">
-                          {gapAfter.left.atSec}s → {gapAfter.right.atSec}s
-                          {gapAfter.requestedDurationSec >= 1
-                            ? `（${gapAfter.requestedDurationSec}s）`
-                            : `（${gapAfter.intervalSec}s）`}
-                        </span>
-                        {gapAfter.canBridge ? (
-                          <input
-                            type="text"
-                            disabled={busy}
-                            placeholder="可选：补充这两张图之间的动作/转场描述…"
-                            value={gapNotes[gapAfter.id] ?? ""}
-                            onChange={e =>
-                              setGapNotes(prev => ({
-                                ...prev,
-                                [gapAfter.id]: e.target.value,
-                              }))
-                            }
-                            className="min-w-[140px] flex-1 rounded border border-border/70 bg-background px-2 py-0.5 text-[11px] text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-1 focus:ring-[var(--nayin-accent)]"
-                          />
-                        ) : (
-                          <span className="text-[10px] text-muted-foreground">
-                            先放好前后两张图到剪辑栏（间隔 ≥ 1 秒），即可把这段空白连成视频
-                          </span>
+                  {/* Gap-to-Video Bridge Connector (one-step inline confirm & rerender) */}
+                  {gapAfter && (onRenderGapDirectly || onBridgeKeyframeGap) && (() => {
+                    const currentSec =
+                      gapAfter.requestedDurationSec >= 1
+                        ? gapAfter.requestedDurationSec
+                        : Math.max(
+                            1,
+                            Math.min(
+                              8,
+                              Math.round(gapAfter.intervalSec || 3)
+                            )
+                          );
+                    const draftRaw = gapDurationDrafts[gapAfter.id];
+                    const parsedDraft =
+                      draftRaw !== undefined ? Number(draftRaw) : Number.NaN;
+                    const previewSec =
+                      Number.isFinite(parsedDraft) && parsedDraft >= 1
+                        ? Math.max(1, Math.min(8, Math.round(parsedDraft)))
+                        : currentSec;
+                    const previewEndSec =
+                      draftRaw !== undefined
+                        ? +(gapAfter.left.atSec + previewSec).toFixed(2)
+                        : gapAfter.right.atSec;
+                    const selectedModel = gapModels[gapAfter.id] ?? "wan-2.7";
+                    const engineLabel =
+                      selectedModel === "seedance-2.0"
+                        ? "Seedance 2.0 Fast"
+                        : selectedModel === "vidu-q2-v2"
+                          ? "Vidu Q2 Turbo"
+                          : "Wan 2.7 首尾帧";
+                    const quoteLabel = formatComputeQuote(
+                      estimateViduQ2TransitionCny({
+                        durationSec: previewSec,
+                        resolution: "720p",
+                        uploadCount: 2,
+                      }).estimatedCny
+                    );
+                    const existingTake = existingGapTakes[gapAfter.id];
+                    const gapStatus = gapRenderStatus[gapAfter.id];
+                    const isConfirming = confirmingGapId === gapAfter.id;
+                    const commitDuration = (rawValue: string) => {
+                      setGapDurationDrafts(prev => {
+                        const next = { ...prev };
+                        delete next[gapAfter.id];
+                        return next;
+                      });
+                      if (!onChangeGapDuration) return;
+                      const num = Number(rawValue);
+                      if (!Number.isFinite(num)) return;
+                      const clamped = Math.max(1, Math.min(8, Math.round(num)));
+                      const expectedFrame = Math.round(
+                        gapAfter.left.timelineFrame + clamped * 30
+                      );
+                      if (
+                        clamped !== currentSec ||
+                        gapAfter.right.timelineFrame !== expectedFrame
+                      ) {
+                        onChangeGapDuration(gapAfter, clamped);
+                      }
+                    };
+                    return (
+                      <div
+                        data-testid={`keyframe-gap-${idx + 1}`}
+                        className="ml-4 space-y-1.5 rounded-md border border-dashed border-border/80 bg-background/70 px-2.5 py-2 text-[11px]"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Film className="h-3 w-3 shrink-0 text-muted-foreground" />
+                            <span
+                              data-testid={`gap-range-label-${idx + 1}`}
+                              className="font-mono text-[10px] text-muted-foreground"
+                            >
+                              {gapAfter.left.atSec}s → {previewEndSec}s
+                            </span>
+                            {onChangeGapDuration ? (
+                              <span className="font-mono text-[10px] text-muted-foreground">
+                                (
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={8}
+                                  step={1}
+                                  data-testid={`gap-duration-input-${idx + 1}`}
+                                  aria-label={`调整第 ${idx + 1} 段视频时长（秒）`}
+                                  title="点击修改视频渲染秒数（1–8 秒，回车或失焦生效）"
+                                  disabled={busy}
+                                  value={draftRaw ?? String(currentSec)}
+                                  onFocus={e => e.currentTarget.select()}
+                                  onChange={e =>
+                                    setGapDurationDrafts(prev => ({
+                                      ...prev,
+                                      [gapAfter.id]: e.target.value,
+                                    }))
+                                  }
+                                  onBlur={e => commitDuration(e.target.value)}
+                                  onKeyDown={e => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      commitDuration(e.currentTarget.value);
+                                      e.currentTarget.blur();
+                                    } else if (e.key === "Escape") {
+                                      setGapDurationDrafts(prev => {
+                                        const next = { ...prev };
+                                        delete next[gapAfter.id];
+                                        return next;
+                                      });
+                                      e.currentTarget.blur();
+                                    }
+                                  }}
+                                  className="w-3.5 cursor-text rounded-sm bg-transparent p-0 text-center font-mono text-[10px] text-foreground underline decoration-dotted underline-offset-2 focus:bg-background focus:no-underline focus:outline-none focus:ring-1 focus:ring-[var(--nayin-accent)] [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                                />
+                                s)
+                              </span>
+                            ) : (
+                              <span className="font-mono text-[10px] text-muted-foreground">
+                                ({currentSec}s)
+                              </span>
+                            )}
+                            {existingTake && (
+                              <span
+                                data-testid={`gap-existing-take-${idx + 1}`}
+                                className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-700"
+                              >
+                                已有成片 #{existingTake.takeId}
+                              </span>
+                            )}
+                          </div>
+                          {onRenderGapDirectly && gapAfter.canBridge && (
+                            <select
+                              data-testid={`gap-model-select-${idx + 1}`}
+                              aria-label={`选择第 ${idx + 1} 段衔接视频模型`}
+                              disabled={busy}
+                              value={selectedModel}
+                              onChange={e =>
+                                setGapModels(prev => ({
+                                  ...prev,
+                                  [gapAfter.id]: e.target.value as
+                                    | "wan-2.7"
+                                    | "seedance-2.0"
+                                    | "vidu-q2-v2",
+                                }))
+                              }
+                              className="rounded border border-border/80 bg-background px-1.5 py-0.5 text-[10px] text-foreground focus:outline-none focus:ring-1 focus:ring-[var(--nayin-accent)]"
+                            >
+                              <option value="wan-2.7">Wan 2.7 首尾帧</option>
+                              <option value="seedance-2.0">Seedance 2.0 Fast</option>
+                              <option value="vidu-q2-v2">Vidu Q2 Turbo</option>
+                            </select>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {gapAfter.canBridge ? (
+                            <input
+                              type="text"
+                              disabled={busy}
+                              placeholder="补充这两张图之间的动作/运镜描述…"
+                              value={gapNotes[gapAfter.id] ?? ""}
+                              onChange={e =>
+                                setGapNotes(prev => ({
+                                  ...prev,
+                                  [gapAfter.id]: e.target.value,
+                                }))
+                              }
+                              className="min-w-[140px] flex-1 rounded border border-border/70 bg-background px-2 py-1 text-[11px] text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-1 focus:ring-[var(--nayin-accent)]"
+                            />
+                          ) : (
+                            <span className="flex-1 text-[10px] text-muted-foreground">
+                              先放好前后两张图到剪辑栏（间隔 ≥ 1 秒），即可把这段空白连成视频
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            data-testid={`bridge-gap-btn-${idx + 1}`}
+                            disabled={busy || !gapAfter.canBridge}
+                            onClick={() => {
+                              if (onRenderGapDirectly) {
+                                setConfirmingGapId(prev =>
+                                  prev === gapAfter.id ? null : gapAfter.id
+                                );
+                              } else {
+                                onBridgeKeyframeGap?.(gapAfter, gapNotes[gapAfter.id]);
+                              }
+                            }}
+                            className="shrink-0 rounded-md bg-[var(--nayin-accent)] px-2.5 py-1 text-[11px] font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
+                          >
+                            {gapStatus?.status === "rendering" ? (
+                              <>
+                                <Loader2 className="mr-1 inline h-3 w-3 animate-spin" />
+                                生成中…
+                              </>
+                            ) : onRenderGapDirectly ? (
+                              existingTake
+                                ? `改好重渲 · 约 ${quoteLabel}`
+                                : `生成视频 · 约 ${quoteLabel}`
+                            ) : (
+                              "把这段空白连成视频"
+                            )}
+                          </button>
+                        </div>
+
+                        {isConfirming && onRenderGapDirectly && gapAfter.canBridge && (
+                          <div
+                            data-testid={`gap-inline-confirm-${idx + 1}`}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[10.5px]"
+                          >
+                            <span className="text-foreground">
+                              首帧 #{gapAfter.left.imageId} → 尾帧 #{gapAfter.right.imageId} ·{" "}
+                              {currentSec}s · {engineLabel} · 预计 {quoteLabel}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                data-testid={`gap-confirm-render-btn-${idx + 1}`}
+                                disabled={busy}
+                                onClick={() => {
+                                  setConfirmingGapId(null);
+                                  onRenderGapDirectly(gapAfter, {
+                                    instruction: gapNotes[gapAfter.id],
+                                    modelEngine: selectedModel,
+                                  });
+                                }}
+                                className="rounded bg-emerald-600 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
+                              >
+                                确认扣费并生成
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`gap-cancel-confirm-btn-${idx + 1}`}
+                                disabled={busy}
+                                onClick={() => setConfirmingGapId(null)}
+                                className="rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+                              >
+                                取消
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {gapStatus?.message && (
+                          <p
+                            data-testid={`gap-render-status-${idx + 1}`}
+                            className={`text-[10.5px] ${
+                              gapStatus.status === "error"
+                                ? "text-destructive"
+                                : gapStatus.status === "applied"
+                                  ? "text-emerald-700"
+                                  : "text-muted-foreground"
+                            }`}
+                          >
+                            {gapStatus.message}
+                          </p>
                         )}
                       </div>
-                      <button
-                        type="button"
-                        disabled={busy || !gapAfter.canBridge}
-                        onClick={() =>
-                          onBridgeKeyframeGap(gapAfter, gapNotes[gapAfter.id])
-                        }
-                        className="shrink-0 rounded-md bg-[var(--nayin-accent)] px-2.5 py-1 text-[11px] font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
-                      >
-                        把这段空白连成视频
-                      </button>
-                    </div>
-                  )}
+                    );
+                  })()}
                 </div>
               );
             })}
@@ -742,7 +1068,9 @@ export function SceneVisualHookTodoCard({
           <div className="space-y-1.5 rounded-md border border-border/70 bg-background/80 p-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-medium text-foreground">
-                首尾参考帧（AI 按两张图推导情节衔接）
+                {state.middleReferenceFrames?.length
+                  ? `参考帧序列（首帧${state.middleReferenceFrames.length ? ` + ${state.middleReferenceFrames.length} 张中间参考` : ""} + 尾帧）`
+                  : "首尾参考帧（AI 按两张图推导情节衔接）"}
               </span>
               {onRederiveVideoPlan && (
                 <button
@@ -755,7 +1083,13 @@ export function SceneVisualHookTodoCard({
                 </button>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div
+              className={
+                state.middleReferenceFrames?.length
+                  ? "grid grid-cols-2 gap-1.5"
+                  : "flex items-center gap-2"
+              }
+            >
               <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded border border-border/60 bg-muted/30 p-1">
                 {(state.startImageUrl || state.candidates.find(c => c.imageId === state.selectedImageId)?.imageUrl) ? (
                   <img
@@ -769,7 +1103,26 @@ export function SceneVisualHookTodoCard({
                   <div className="truncate text-[10px] text-muted-foreground">#{state.selectedImageId}</div>
                 </div>
               </div>
-              <span className="shrink-0 text-xs font-semibold text-muted-foreground">→</span>
+              {!state.middleReferenceFrames?.length && (
+                <span className="shrink-0 text-xs font-semibold text-muted-foreground">→</span>
+              )}
+              {state.middleReferenceFrames?.map(mid => (
+                <div
+                  key={`mid-ref-${mid.imageId}`}
+                  data-testid={`video-plan-middle-frame-${mid.imageId}`}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 rounded border border-border/60 bg-muted/30 p-1"
+                >
+                  <img
+                    src={mid.imageUrl}
+                    alt={`中间参考 #${mid.imageId}`}
+                    className="h-11 w-11 shrink-0 rounded object-cover"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-medium text-foreground">中间参考</div>
+                    <div className="truncate text-[10px] text-muted-foreground">#{mid.imageId}</div>
+                  </div>
+                </div>
+              ))}
               <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded border border-border/60 bg-muted/30 p-1">
                 {state.endImageUrl ? (
                   <img

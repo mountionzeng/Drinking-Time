@@ -60,8 +60,19 @@ export function storyKeyframes(storyId: number, shots: Shot[], assets: ImageAsse
     const owner = image.shotIdentity || (image.libraryShotIds?.length === 1 ? image.libraryShotIds[0] : undefined);
     let slot = byImage.get(image.id);
     if (!slot && image.parentImageId) {
-      const parent = byImage.get(image.parentImageId);
-      if (parent && (!owner || owner === parent.owner || owner === parent.sourceShotId)) slot = parent;
+      let ancestorId: number | null | undefined = image.parentImageId;
+      const visited = new Set<number>([image.id]);
+      while (ancestorId && !visited.has(ancestorId)) {
+        visited.add(ancestorId);
+        const candidateSlot = byImage.get(ancestorId);
+        if (candidateSlot) {
+          if (!owner || owner === candidateSlot.owner || owner === candidateSlot.sourceShotId) {
+            slot = candidateSlot;
+          }
+          break;
+        }
+        ancestorId = available.get(ancestorId)?.parentImageId;
+      }
     }
     if (!slot && owner) slot = register(owner, { imageId: image.id, label: "" });
     if (slot) { byImage.set(image.id, slot); slot.ids.push(image.id); }

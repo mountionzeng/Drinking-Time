@@ -99,4 +99,69 @@ describe("claimEditingTransitionSubmission", () => {
       expect.objectContaining({ reason: "slot_occupied" }),
     ]);
   });
+
+  it("不同模型的死掉 unfollowable 无 taskId 任务不阻塞切换模型重提", async () => {
+    const deadViduTake = await createVideoTake({
+      ...takeInput("candidate-a"),
+      status: "unfollowable",
+      taskId: null,
+      model: "viduq2-turbo",
+      parameterSnapshot: {
+        ...transitionSnapshot("candidate-a"),
+        submissionState: "unknown",
+      },
+    });
+    const wanTake = await createVideoTake({
+      ...takeInput("candidate-b"),
+      status: "submitted",
+      taskId: null,
+      model: "wan-2.2-i2v-fast",
+      parameterSnapshot: {
+        ...transitionSnapshot("candidate-b"),
+        submissionState: "not_started",
+      },
+    });
+
+    const claim = await claimEditingTransitionSubmission({
+      takeId: wanTake.id,
+      storyId: wanTake.storyId,
+      userId: USER_ID,
+    });
+
+    expect(deadViduTake.id).not.toBe(wanTake.id);
+    expect(claim.claimed).toBe(true);
+  });
+
+  it("同一槽位已有 available 成片时允许修改文案或模型重渲，不报 slot_occupied", async () => {
+    await createVideoTake({
+      ...takeInput("candidate-a"),
+      status: "available",
+      taskId: "wan27-task-1",
+      model: "wan2.7-i2v",
+      videoKey: "take-1767.mp4",
+      videoUrl: "/api/videos/take-1767.mp4",
+      parameterSnapshot: {
+        ...transitionSnapshot("candidate-a"),
+        submissionState: "accepted",
+      },
+    });
+    const rerenderTake = await createVideoTake({
+      ...takeInput("candidate-b"),
+      status: "submitted",
+      taskId: null,
+      model: "wan2.7-i2v",
+      parameterSnapshot: {
+        ...transitionSnapshot("candidate-b"),
+        submissionState: "not_started",
+      },
+    });
+
+    const claim = await claimEditingTransitionSubmission({
+      takeId: rerenderTake.id,
+      storyId: rerenderTake.storyId,
+      userId: USER_ID,
+    });
+
+    expect(claim.claimed).toBe(true);
+  });
 });

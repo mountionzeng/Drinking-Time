@@ -23,6 +23,15 @@ const VIDU_UPLOAD_FINISH_PATH =
   "/vidu/tools/v2/files/uploads/{resourceId}/finish";
 const VIDU_SUBMIT_PATH = "/vidu/ent/v2/start-end2video";
 const VIDU_FETCH_PATH = "/vidu/ent/v2/tasks/{taskId}/creations";
+const DIRECT_VIDU_SUBMIT_PATH = "/ent/v2/start-end2video";
+const DIRECT_VIDU_FETCH_PATH = "/ent/v2/tasks/{taskId}/creations";
+export const WAN_TRANSITION_SUBMIT_PATH = "/302/submit/wan-2.2-i2v-fast";
+export const WAN_TRANSITION_FETCH_PATH = "/302/task/{taskId}/fetch";
+export const VIDEO_V2_CREATE_PATH = "/302/v2/video/create";
+export const VIDEO_V2_FETCH_PATH = "/302/v2/video/fetch/{taskId}";
+export const WAVESPEED_VIDU_START_END_PATH =
+  "/ws/api/v3/vidu/start-end-to-video-q2-turbo";
+export const WAVESPEED_POLL_PATH = "/ws/api/v3/predictions/{taskId}/result";
 /** Known 302 origin for historical Vidu polls with no stored host. Not the current API302_BASE_URL. */
 export const DEFAULT_302_BASE_URL = "https://api.302.ai";
 
@@ -96,6 +105,26 @@ function requireApiKey() {
   }
 }
 
+export function hasDirectViduConfig(): boolean {
+  return Boolean(ENV.viduApiKey.trim());
+}
+
+function directViduBaseUrl() {
+  return (ENV.viduBaseUrl || "https://api.vidu.cn").replace(/\/+$/, "");
+}
+
+function directViduHeaders(contentType?: string): Record<string, string> {
+  const apiKey = ENV.viduApiKey.trim();
+  if (!apiKey) {
+    throw new Error("VIDU_API_KEY 未配置，无法直连 Vidu 官方接口");
+  }
+  const headers: Record<string, string> = {
+    Authorization: `Token ${apiKey}`,
+  };
+  if (contentType) headers["Content-Type"] = contentType;
+  return headers;
+}
+
 function jsonRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object"
     ? (value as Record<string, unknown>)
@@ -104,9 +133,19 @@ function jsonRecord(value: unknown): Record<string, unknown> {
 
 function failureMessage(value: unknown, fallback: string) {
   const record = jsonRecord(value);
-  for (const key of ["message", "description", "err_msg", "error"]) {
-    const message = record[key];
-    if (typeof message === "string" && message.trim()) return message.trim();
+  const nestedErr = jsonRecord(record.error);
+  for (const candidate of [
+    nestedErr.message_cn,
+    nestedErr.message,
+    nestedErr.detail,
+    record.message_cn,
+    record.message,
+    record.description,
+    record.err_msg,
+    record.detail,
+    record.error,
+  ]) {
+    if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
   }
   return fallback;
 }
@@ -293,6 +332,37 @@ export async function uploadFileToVidu(
     (options.fetcher ?? globalThis.fetch) as Fetcher
   );
   const timeoutMs = options.timeoutMs ?? 60_000;
+  const fallbackUpload = async (
+    primaryMessage: string,
+    allowInlineFallback: boolean
+  ) => {
+    const extension =
+      input.contentType === "image/jpeg"
+        ? "jpg"
+        : input.contentType === "image/webp"
+          ? "webp"
+          : "png";
+    try {
+      return await uploadFileTo302(
+        {
+          fileName: `vidu-frame.${extension}`,
+          bytes: input.bytes,
+          contentType: input.contentType,
+        },
+        { fetcher, timeoutMs }
+      );
+    } catch (fallbackError) {
+      if (allowInlineFallback && !(fallbackError instanceof ComputeAccessError)) {
+        return `data:${input.contentType};base64,${Buffer.from(input.bytes).toString("base64")}`;
+      }
+      throw new Error(
+        `${primaryMessage}；备用通用上传失败：${providerErrorMessage(
+          fallbackError,
+          "网络请求失败"
+        )}`
+      );
+    }
+  };
   let createResponse: Response;
   let createJson: unknown;
   try {
@@ -315,38 +385,20 @@ export async function uploadFileToVidu(
     }));
   } catch (error) {
     if (!(error instanceof UploadTransportError)) throw error;
-    try {
-      const extension =
-        input.contentType === "image/jpeg"
-          ? "jpg"
-          : input.contentType === "image/webp"
-            ? "webp"
-            : "png";
-      return await uploadFileTo302(
-        {
-          fileName: `vidu-frame.${extension}`,
-          bytes: input.bytes,
-          contentType: input.contentType,
-        },
-        { fetcher, timeoutMs }
-      );
-    } catch (fallbackError) {
-      throw new Error(
-        `${providerErrorMessage(error, "Vidu 图片上传失败")}；` +
-          `备用通用上传失败：${providerErrorMessage(
-            fallbackError,
-            "网络请求失败"
-          )}`
-      );
-    }
+    return await fallbackUpload(
+      providerErrorMessage(error, "Vidu 图片上传失败"),
+      false
+    );
   }
   if (!createResponse.ok) {
-    throw new Error(
-      failureMessage(
-        createJson,
-        `Vidu 创建图片上传会话失败 HTTP ${createResponse.status}`
-      )
+    const msg = failureMessage(
+      createJson,
+      `Vidu 创建图片上传会话失败 HTTP ${createResponse.status}`
     );
+    if ([404, 405, 501, 502, 503, 504].includes(createResponse.status)) {
+      return await fallbackUpload(msg, true);
+    }
+    throw new Error(msg);
   }
 
   const session = uploadRecord(createJson);
@@ -439,26 +491,33 @@ export async function uploadFileToVidu(
   return String(uri).trim();
 }
 
-export async function submitViduTransition(
-  input: ViduTransitionSpec,
-  options: { fetcher?: Fetcher; timeoutMs?: number } = {}
-) {
-  requireApiKey();
+async function submitViduJsonTransition(input: {
+  spec: ViduTransitionSpec;
+  targetUrl: string;
+  headers: Record<string, string>;
+  options?: { fetcher?: Fetcher; timeoutMs?: number };
+}) {
   const fetcher = guardComputeFetch(
-    (options.fetcher ?? globalThis.fetch) as Fetcher
+    (input.options?.fetcher ?? globalThis.fetch) as Fetcher
   );
-  const body = buildViduTransitionBody(input);
+  const body = buildViduTransitionBody(input.spec);
   let response: Response;
   let json: unknown;
-  const deadline = requestDeadline(options.timeoutMs ?? 45_000);
+  let rawText = "";
+  const deadline = requestDeadline(input.options?.timeoutMs ?? 45_000);
   try {
-    response = await fetcher(endpoint(VIDU_SUBMIT_PATH).toString(), {
+    response = await fetcher(input.targetUrl, {
       method: "POST",
-      headers: bearerHeaders("application/json"),
+      headers: input.headers,
       body: JSON.stringify(body),
       signal: deadline.signal,
     });
-    json = await response.json();
+    rawText = await response.text();
+    try {
+      json = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      json = {};
+    }
   } catch (error) {
     throw new ViduSubmissionError(
       providerErrorMessage(error, "Vidu 提交请求失败"),
@@ -468,8 +527,12 @@ export async function submitViduTransition(
     deadline.clear();
   }
   if (!response.ok) {
+    const trimmedText = rawText.trim().slice(0, 120);
     throw new ViduSubmissionError(
-      failureMessage(json, `Vidu 提交失败 HTTP ${response.status}`),
+      failureMessage(
+        json,
+        trimmedText || `Vidu 提交失败 HTTP ${response.status}`
+      ),
       viduSubmissionStateForHttpStatus(response.status)
     );
   }
@@ -486,9 +549,130 @@ export async function submitViduTransition(
   }
   return {
     taskId: normalizedTaskId,
-    submitUrl: endpoint(VIDU_SUBMIT_PATH).toString(),
+    submitUrl: input.targetUrl,
     submittedParameters: body,
   };
+}
+
+export async function submitViduTransition(
+  input: ViduTransitionSpec,
+  options: { fetcher?: Fetcher; timeoutMs?: number } = {}
+) {
+  requireApiKey();
+  return submitViduJsonTransition({
+    spec: input,
+    targetUrl: endpoint(VIDU_SUBMIT_PATH).toString(),
+    headers: bearerHeaders("application/json"),
+    options,
+  });
+}
+
+export async function submitDirectViduTransition(
+  input: ViduTransitionSpec,
+  options: { fetcher?: Fetcher; timeoutMs?: number; baseUrl?: string } = {}
+) {
+  const baseUrl = (options.baseUrl?.trim() || directViduBaseUrl()).replace(
+    /\/+$/,
+    ""
+  );
+  const targetUrl = new URL(
+    DIRECT_VIDU_SUBMIT_PATH.replace(/^\/+/, ""),
+    `${baseUrl}/`
+  ).toString();
+  return submitViduJsonTransition({
+    spec: input,
+    targetUrl,
+    headers: directViduHeaders("application/json"),
+    options,
+  });
+}
+
+async function fetchViduCreationsRefresh(input: {
+  taskId: string;
+  baseUrl: string;
+  pollPath: string;
+  headers: Record<string, string>;
+  options?: { fetcher?: Fetcher; timeoutMs?: number };
+}): Promise<ViduTransitionRefreshResult> {
+  const fetcher = guardComputeFetch(
+    (input.options?.fetcher ?? globalThis.fetch) as Fetcher
+  );
+  const url = new URL(
+    input.pollPath
+      .replace("{taskId}", encodeURIComponent(input.taskId))
+      .replace(/^\/+/, ""),
+    `${input.baseUrl}/`
+  );
+  const deadline = requestDeadline(input.options?.timeoutMs ?? 20_000);
+  let response: Response;
+  let json: unknown;
+  try {
+    response = await fetcher(url.toString(), {
+      method: "GET",
+      headers: input.headers,
+      signal: deadline.signal,
+    });
+    json = await response.json();
+  } catch (error) {
+    return {
+      status: "retryable",
+      taskId: input.taskId,
+      message: error instanceof Error ? error.message : "Vidu 任务查询请求失败",
+    };
+  } finally {
+    deadline.clear();
+  }
+  if (!response.ok) {
+    const retryable =
+      response.status === 408 ||
+      response.status === 429 ||
+      response.status >= 500;
+    return {
+      status: retryable ? "retryable" : "query_error",
+      taskId: input.taskId,
+      message: failureMessage(
+        json,
+        `Vidu 任务查询失败 HTTP ${response.status}`
+      ),
+      providerCode: providerCode(json),
+    };
+  }
+  const record = jsonRecord(json);
+  const creations = Array.isArray(record.creations) ? record.creations : [];
+  for (const creation of creations) {
+    const videoUrl = jsonRecord(creation).url;
+    if (typeof videoUrl === "string" && videoUrl.trim()) {
+      return {
+        status: "available",
+        taskId: input.taskId,
+        videoUrl: videoUrl.trim(),
+      };
+    }
+  }
+  const state =
+    typeof record.state === "string" ? record.state.toLowerCase() : "";
+  if (["failed", "failure", "error", "cancelled", "canceled"].includes(state)) {
+    return {
+      status: "task_failed",
+      ...(["cancelled", "canceled"].includes(state)
+        ? { cancelled: true as const }
+        : {}),
+      taskId: input.taskId,
+      message: ["cancelled", "canceled"].includes(state)
+        ? failureMessage(json, "Vidu 任务已取消")
+        : viduTaskFailure(record),
+      providerCode: providerCode(json),
+    };
+  }
+  if (state === "success") {
+    return {
+      status: "query_error",
+      taskId: input.taskId,
+      message: "Vidu 任务显示成功，但没有返回视频 URL",
+      providerCode: providerCode(json),
+    };
+  }
+  return { status: "processing", taskId: input.taskId };
 }
 
 export async function refreshViduTransition(
@@ -496,11 +680,209 @@ export async function refreshViduTransition(
   options: { fetcher?: Fetcher; timeoutMs?: number; baseUrl?: string; pollPath?: string } = {}
 ): Promise<ViduTransitionRefreshResult> {
   requireApiKey();
+  const baseUrl = (options.baseUrl?.trim() || DEFAULT_302_BASE_URL).replace(/\/+$/, "");
+  const pollPath = (options.pollPath?.trim() || VIDU_FETCH_PATH).replace(/\/+$/, "") || VIDU_FETCH_PATH;
+  return fetchViduCreationsRefresh({
+    taskId,
+    baseUrl,
+    pollPath,
+    headers: bearerHeaders(),
+    options,
+  });
+}
+
+export async function refreshDirectViduTransition(
+  taskId: string,
+  options: { fetcher?: Fetcher; timeoutMs?: number; baseUrl?: string; pollPath?: string } = {}
+): Promise<ViduTransitionRefreshResult> {
+  const baseUrl = (options.baseUrl?.trim() || directViduBaseUrl()).replace(/\/+$/, "");
+  const pollPath =
+    (options.pollPath?.trim() || DIRECT_VIDU_FETCH_PATH).replace(/\/+$/, "") ||
+    DIRECT_VIDU_FETCH_PATH;
+  return fetchViduCreationsRefresh({
+    taskId,
+    baseUrl,
+    pollPath,
+    headers: directViduHeaders(),
+    options,
+  });
+}
+
+async function pollUntilViduSettled(
+  taskId: string,
+  refresh: (taskId: string) => Promise<ViduTransitionRefreshResult>,
+  options: {
+    pollMs?: number;
+    timeoutMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+  } = {}
+) {
+  const startedAt = Date.now();
+  const pollMs = options.pollMs ?? 3_000;
+  const timeoutMs = options.timeoutMs ?? 300_000;
+  const sleep =
+    options.sleep ??
+    ((ms: number) => new Promise(resolve => setTimeout(resolve, ms)));
+  while (Date.now() - startedAt < timeoutMs) {
+    const result = await refresh(taskId);
+    if (result.status !== "processing" && result.status !== "retryable") {
+      return result;
+    }
+    await sleep(pollMs);
+  }
+  return {
+    status: "timed_out" as const,
+    taskId,
+    message: "Vidu 视频生成等待超时；任务可能仍在运行，禁止自动重提",
+  };
+}
+
+export async function waitForViduTransition(
+  taskId: string,
+  options: {
+    fetcher?: Fetcher;
+    pollMs?: number;
+    timeoutMs?: number;
+    requestTimeoutMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+  } = {}
+) {
+  return pollUntilViduSettled(
+    taskId,
+    id =>
+      refreshViduTransition(id, {
+        fetcher: options.fetcher,
+        timeoutMs: options.requestTimeoutMs,
+      }),
+    options
+  );
+}
+
+export async function waitForDirectViduTransition(
+  taskId: string,
+  options: {
+    fetcher?: Fetcher;
+    pollMs?: number;
+    timeoutMs?: number;
+    requestTimeoutMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+  } = {}
+) {
+  return pollUntilViduSettled(
+    taskId,
+    id =>
+      refreshDirectViduTransition(id, {
+        fetcher: options.fetcher,
+        timeoutMs: options.requestTimeoutMs,
+      }),
+    options
+  );
+}
+
+export function buildWanTransitionBody(input: ViduTransitionSpec) {
+  if (!input.firstImageUrl.trim() || !input.lastImageUrl.trim()) {
+    throw new Error("首帧和尾帧 URL 都不能为空");
+  }
+  const prompt = input.prompt.trim().slice(0, 2_000);
+  if (!prompt) {
+    throw new Error("视频提示词不能为空");
+  }
+  const fps = input.durationSec <= 6 ? 20 : 12;
+  const numFrames = Math.max(81, Math.min(121, Math.round(input.durationSec * fps + 1)));
+  return {
+    image: input.firstImageUrl,
+    last_image: input.lastImageUrl,
+    prompt,
+    resolution: input.resolution === "720p" ? "720p" : "480p",
+    frames_per_second: fps,
+    num_frames: numFrames,
+    interpolate_output: false,
+  };
+}
+
+export async function submitWanTransitionVideo(
+  input: ViduTransitionSpec,
+  options: { fetcher?: Fetcher; timeoutMs?: number } = {}
+) {
+  requireApiKey();
   const fetcher = guardComputeFetch(
     (options.fetcher ?? globalThis.fetch) as Fetcher
   );
-  const baseUrl = (options.baseUrl?.trim() || DEFAULT_302_BASE_URL).replace(/\/+$/, "");
-  const pollPath = (options.pollPath?.trim() || VIDU_FETCH_PATH).replace(/\/+$/, "") || VIDU_FETCH_PATH;
+  const body = buildWanTransitionBody(input);
+  let response: Response;
+  let json: unknown;
+  let rawText = "";
+  const deadline = requestDeadline(options.timeoutMs ?? 60_000);
+  try {
+    response = await fetcher(endpoint(WAN_TRANSITION_SUBMIT_PATH).toString(), {
+      method: "POST",
+      headers: bearerHeaders("application/json"),
+      body: JSON.stringify(body),
+      signal: deadline.signal,
+    });
+    rawText = await response.text();
+    try {
+      json = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      json = {};
+    }
+  } catch (error) {
+    throw new ViduSubmissionError(
+      providerErrorMessage(error, "Wan 2.2 提交请求失败"),
+      error instanceof ComputeAccessError ? "not_submitted" : "unknown"
+    );
+  } finally {
+    deadline.clear();
+  }
+  if (!response.ok) {
+    const trimmedText = rawText.trim().slice(0, 120);
+    throw new ViduSubmissionError(
+      failureMessage(
+        json,
+        trimmedText || `Wan 2.2 提交失败 HTTP ${response.status}`
+      ),
+      viduSubmissionStateForHttpStatus(response.status)
+    );
+  }
+  const top = jsonRecord(json);
+  const data = jsonRecord(top.data);
+  const prediction = jsonRecord(top.prediction ?? data.prediction);
+  const rawId =
+    top.task_id ??
+    top.id ??
+    top.taskId ??
+    data.task_id ??
+    data.id ??
+    prediction.id;
+  const normalizedTaskId =
+    typeof rawId === "string" || typeof rawId === "number"
+      ? String(rawId).trim()
+      : "";
+  if (!normalizedTaskId) {
+    throw new ViduSubmissionError(
+      "Wan 2.2 已响应但没有返回 task_id，为避免重复扣费已禁止自动重提",
+      "unknown"
+    );
+  }
+  return {
+    taskId: normalizedTaskId,
+    submitUrl: endpoint(WAN_TRANSITION_SUBMIT_PATH).toString(),
+    submittedParameters: body,
+  };
+}
+
+export async function refreshWanTransition(
+  taskId: string,
+  options: { fetcher?: Fetcher; timeoutMs?: number; baseUrl?: string; pollPath?: string } = {}
+): Promise<ViduTransitionRefreshResult> {
+  requireApiKey();
+  const fetcher = guardComputeFetch(
+    (options.fetcher ?? globalThis.fetch) as Fetcher
+  );
+  const baseUrl = (options.baseUrl?.trim() || normalizedBaseUrl()).replace(/\/+$/, "");
+  const pollPath =
+    (options.pollPath?.trim() || WAN_TRANSITION_FETCH_PATH).replace(/\/+$/, "") ||
+    WAN_TRANSITION_FETCH_PATH;
   const url = new URL(
     pollPath.replace("{taskId}", encodeURIComponent(taskId)).replace(/^\/+/, ""),
     `${baseUrl}/`
@@ -514,12 +896,17 @@ export async function refreshViduTransition(
       headers: bearerHeaders(),
       signal: deadline.signal,
     });
-    json = await response.json();
+    const rawText = await response.text();
+    try {
+      json = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      json = {};
+    }
   } catch (error) {
     return {
       status: "retryable",
       taskId,
-      message: error instanceof Error ? error.message : "Vidu 任务查询请求失败",
+      message: error instanceof Error ? error.message : "Wan 2.2 任务查询请求失败",
     };
   } finally {
     deadline.clear();
@@ -534,43 +921,41 @@ export async function refreshViduTransition(
       taskId,
       message: failureMessage(
         json,
-        `Vidu 任务查询失败 HTTP ${response.status}`
+        `Wan 2.2 任务查询失败 HTTP ${response.status}`
       ),
       providerCode: providerCode(json),
     };
   }
-  const record = jsonRecord(json);
-  const creations = Array.isArray(record.creations) ? record.creations : [];
-  for (const creation of creations) {
-    const videoUrl = jsonRecord(creation).url;
-    if (typeof videoUrl === "string" && videoUrl.trim()) {
-      return { status: "available", taskId, videoUrl: videoUrl.trim() };
-    }
-  }
-  const state =
-    typeof record.state === "string" ? record.state.toLowerCase() : "";
-  if (["failed", "failure", "error", "cancelled", "canceled"].includes(state)) {
+  const top = jsonRecord(json);
+  const data = jsonRecord(top.data);
+  const body = Object.keys(data).length > 0 ? data : top;
+  const state = String(body.status ?? body.state ?? "").toLowerCase();
+  if (["failed", "failure", "error", "canceled", "cancelled", "expired"].includes(state)) {
     return {
       status: "task_failed",
-      ...(["cancelled", "canceled"].includes(state) ? { cancelled: true as const } : {}),
+      ...(/cancel/.test(state) ? { cancelled: true as const } : {}),
       taskId,
-      message: ["cancelled", "canceled"].includes(state)
-        ? failureMessage(json, "Vidu 任务已取消") : viduTaskFailure(record),
+      message: failureMessage(json, `Wan 2.2 任务失败（${state}）`),
       providerCode: providerCode(json),
     };
   }
-  if (state === "success") {
+  if (["success", "succeeded", "completed"].includes(state)) {
+    const output = body.output;
+    const rawUrl = Array.isArray(output) ? output[0] : output;
+    if (typeof rawUrl === "string" && /^https?:\/\//i.test(rawUrl.trim())) {
+      return { status: "available", taskId, videoUrl: rawUrl.trim() };
+    }
     return {
       status: "query_error",
       taskId,
-      message: "Vidu 任务显示成功，但没有返回视频 URL",
+      message: "Wan 2.2 任务显示成功，但缺少视频链接",
       providerCode: providerCode(json),
     };
   }
   return { status: "processing", taskId };
 }
 
-export async function waitForViduTransition(
+export async function waitForWanTransition(
   taskId: string,
   options: {
     fetcher?: Fetcher;
@@ -587,7 +972,7 @@ export async function waitForViduTransition(
     options.sleep ??
     ((ms: number) => new Promise(resolve => setTimeout(resolve, ms)));
   while (Date.now() - startedAt < timeoutMs) {
-    const result = await refreshViduTransition(taskId, {
+    const result = await refreshWanTransition(taskId, {
       fetcher: options.fetcher,
       timeoutMs: options.requestTimeoutMs,
     });
@@ -599,8 +984,478 @@ export async function waitForViduTransition(
   return {
     status: "timed_out" as const,
     taskId,
-    message: "Vidu 视频生成等待超时；任务可能仍在运行，禁止自动重提",
+    message: "Wan 2.2 视频生成等待超时；任务可能仍在运行，禁止自动重提",
   };
+}
+
+export type Unified302V2Model =
+  | "viduq2-turbo"
+  | "wan2.7-i2v"
+  | "doubao-seedance-2.0-fast";
+
+export function build302V2VideoBody(
+  input: ViduTransitionSpec & { v2Model: Unified302V2Model }
+) {
+  if (!input.firstImageUrl.trim() || !input.lastImageUrl.trim()) {
+    throw new Error("首帧和尾帧 URL 都不能为空");
+  }
+  const prompt = input.prompt.trim().slice(0, 2_000);
+  if (!prompt) {
+    throw new Error("视频提示词不能为空");
+  }
+  return {
+    model: input.v2Model,
+    prompt,
+    image: input.firstImageUrl,
+    end_image: input.lastImageUrl,
+    duration: input.durationSec,
+    resolution: input.resolution,
+    aspect_ratio: "1:1",
+  };
+}
+
+export async function submit302V2TransitionVideo(
+  input: ViduTransitionSpec & { v2Model: Unified302V2Model },
+  options: { fetcher?: Fetcher; timeoutMs?: number } = {}
+) {
+  requireApiKey();
+  const fetcher = guardComputeFetch(
+    (options.fetcher ?? globalThis.fetch) as Fetcher
+  );
+  const body = build302V2VideoBody(input);
+  let response: Response;
+  let json: unknown;
+  let rawText = "";
+  const deadline = requestDeadline(options.timeoutMs ?? 60_000);
+  try {
+    response = await fetcher(endpoint(VIDEO_V2_CREATE_PATH).toString(), {
+      method: "POST",
+      headers: bearerHeaders("application/json"),
+      body: JSON.stringify(body),
+      signal: deadline.signal,
+    });
+    rawText = await response.text();
+    try {
+      json = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      json = {};
+    }
+  } catch (error) {
+    throw new ViduSubmissionError(
+      providerErrorMessage(error, "302 V2 视频提交请求失败"),
+      error instanceof ComputeAccessError ? "not_submitted" : "unknown"
+    );
+  } finally {
+    deadline.clear();
+  }
+  if (!response.ok) {
+    const trimmedText = rawText.trim().slice(0, 120);
+    const rawErrorMessage = failureMessage(
+      json,
+      trimmedText || `302 V2 视频提交失败 HTTP ${response.status}`
+    );
+    const isViduChannelUnavailable =
+      input.v2Model.startsWith("vidu") &&
+      ((response.status === 404 && /\/vidu\/ent\/v2\//i.test(rawErrorMessage)) ||
+        response.status === 503 ||
+        /No available channels currently|-10008/i.test(rawErrorMessage));
+    const errorMessage = isViduChannelUnavailable
+      ? "302.ai 的 Vidu 通道当前不可用（返回 404 / 无可用通道，属 302 服务端故障，未扣费）。可改选 Wan 2.7 首尾帧，或在 .env 配置 VIDU_API_KEY 直连 Vidu 官方接口。"
+      : rawErrorMessage;
+    const submissionState =
+      isViduChannelUnavailable ||
+      /dash-api\.302\.ai\/gpt\/api\/upload\/|\/gpt\/api\/upload\//i.test(
+        rawErrorMessage
+      )
+        ? "not_submitted"
+        : viduSubmissionStateForHttpStatus(response.status);
+    throw new ViduSubmissionError(errorMessage, submissionState);
+  }
+  const top = jsonRecord(json);
+  const data = jsonRecord(top.data);
+  const prediction = jsonRecord(top.prediction ?? data.prediction);
+  const rawId =
+    top.task_id ??
+    top.id ??
+    top.taskId ??
+    data.task_id ??
+    data.id ??
+    data.taskId ??
+    prediction.id;
+  const normalizedTaskId =
+    typeof rawId === "string" || typeof rawId === "number"
+      ? String(rawId).trim()
+      : "";
+  if (!normalizedTaskId) {
+    throw new ViduSubmissionError(
+      "302 V2 已响应但没有返回 task_id，为避免重复扣费已禁止自动重提",
+      "unknown"
+    );
+  }
+  return {
+    taskId: normalizedTaskId,
+    submitUrl: endpoint(VIDEO_V2_CREATE_PATH).toString(),
+    submittedParameters: body,
+  };
+}
+
+function extract302V2VideoUrl(
+  body: Record<string, unknown>,
+  top: Record<string, unknown>
+): string | null {
+  const outputObj = jsonRecord(body.output);
+  const resultObj = jsonRecord(body.result);
+  const videoObj = jsonRecord(body.video);
+  const videosFirst = Array.isArray(body.videos) ? jsonRecord(body.videos[0]) : {};
+  const creationsFirst = Array.isArray(body.creations) ? jsonRecord(body.creations[0]) : {};
+  const outputArrayFirst = Array.isArray(body.output) ? body.output[0] : undefined;
+  const candidates: unknown[] = [
+    body.video_url,
+    body.url,
+    typeof body.output === "string" ? body.output : undefined,
+    typeof outputArrayFirst === "string" ? outputArrayFirst : jsonRecord(outputArrayFirst).url,
+    outputObj.video_url,
+    outputObj.url,
+    resultObj.video_url,
+    resultObj.url,
+    videoObj.url,
+    videosFirst.url,
+    creationsFirst.url,
+    top.video_url,
+    top.url,
+  ];
+  for (const item of candidates) {
+    if (typeof item === "string" && /^https?:\/\//i.test(item.trim())) {
+      return item.trim();
+    }
+  }
+  return null;
+}
+
+export async function refresh302V2Transition(
+  taskId: string,
+  options: { fetcher?: Fetcher; timeoutMs?: number; baseUrl?: string; pollPath?: string } = {}
+): Promise<ViduTransitionRefreshResult> {
+  requireApiKey();
+  const fetcher = guardComputeFetch(
+    (options.fetcher ?? globalThis.fetch) as Fetcher
+  );
+  const baseUrl = (options.baseUrl?.trim() || normalizedBaseUrl()).replace(/\/+$/, "");
+  const pollPath =
+    (options.pollPath?.trim() || VIDEO_V2_FETCH_PATH).replace(/\/+$/, "") ||
+    VIDEO_V2_FETCH_PATH;
+  const url = new URL(
+    pollPath.replace("{taskId}", encodeURIComponent(taskId)).replace(/^\/+/, ""),
+    `${baseUrl}/`
+  );
+  const deadline = requestDeadline(options.timeoutMs ?? 20_000);
+  let response: Response;
+  let json: unknown;
+  try {
+    response = await fetcher(url.toString(), {
+      method: "GET",
+      headers: bearerHeaders(),
+      signal: deadline.signal,
+    });
+    const rawText = await response.text();
+    try {
+      json = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      json = {};
+    }
+  } catch (error) {
+    return {
+      status: "retryable",
+      taskId,
+      message: error instanceof Error ? error.message : "302 V2 任务查询请求失败",
+    };
+  } finally {
+    deadline.clear();
+  }
+  if (!response.ok) {
+    const retryable =
+      response.status === 408 ||
+      response.status === 429 ||
+      response.status >= 500;
+    return {
+      status: retryable ? "retryable" : "query_error",
+      taskId,
+      message: failureMessage(
+        json,
+        `302 V2 任务查询失败 HTTP ${response.status}`
+      ),
+      providerCode: providerCode(json),
+    };
+  }
+  const top = jsonRecord(json);
+  const data = jsonRecord(top.data);
+  const body = Object.keys(data).length > 0 ? data : top;
+  const state = String(body.status ?? body.state ?? top.status ?? top.state ?? "").toLowerCase();
+  if (["failed", "failure", "error", "canceled", "cancelled", "expired"].includes(state)) {
+    return {
+      status: "task_failed",
+      ...(/cancel/.test(state) ? { cancelled: true as const } : {}),
+      taskId,
+      message: failureMessage(json, `302 V2 任务失败（${state}）`),
+      providerCode: providerCode(json),
+    };
+  }
+  if (["completed", "succeeded", "success", "finished"].includes(state)) {
+    const videoUrl = extract302V2VideoUrl(body, top);
+    if (videoUrl) {
+      return { status: "available", taskId, videoUrl };
+    }
+    return {
+      status: "query_error",
+      taskId,
+      message: "302 V2 任务显示成功，但缺少视频链接",
+      providerCode: providerCode(json),
+    };
+  }
+  return { status: "processing", taskId };
+}
+
+export async function waitFor302V2Transition(
+  taskId: string,
+  options: {
+    fetcher?: Fetcher;
+    pollMs?: number;
+    timeoutMs?: number;
+    requestTimeoutMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+  } = {}
+) {
+  const startedAt = Date.now();
+  const pollMs = options.pollMs ?? 3_000;
+  const timeoutMs = options.timeoutMs ?? 300_000;
+  const sleep =
+    options.sleep ??
+    ((ms: number) => new Promise(resolve => setTimeout(resolve, ms)));
+  while (Date.now() - startedAt < timeoutMs) {
+    const result = await refresh302V2Transition(taskId, {
+      fetcher: options.fetcher,
+      timeoutMs: options.requestTimeoutMs,
+    });
+    if (result.status !== "processing" && result.status !== "retryable") {
+      return result;
+    }
+    await sleep(pollMs);
+  }
+  return {
+    status: "timed_out" as const,
+    taskId,
+    message: "302 V2 视频生成等待超时；任务可能仍在运行，禁止自动重提",
+  };
+}
+
+export function buildWavespeedViduBody(input: ViduTransitionSpec) {
+  if (!input.firstImageUrl.trim() || !input.lastImageUrl.trim()) {
+    throw new Error("首帧和尾帧 URL 都不能为空");
+  }
+  const prompt = input.prompt.trim().slice(0, 2_000);
+  if (!prompt) {
+    throw new Error("视频提示词不能为空");
+  }
+  if (!Number.isInteger(input.durationSec) || input.durationSec < 1 || input.durationSec > 8) {
+    throw new Error("Vidu 首尾帧时长必须是 1 到 8 秒的整数");
+  }
+  return {
+    prompt,
+    image: input.firstImageUrl,
+    last_image: input.lastImageUrl,
+    duration: input.durationSec,
+    resolution: input.resolution === "1080p" ? "1080p" : "720p",
+    bgm: false,
+    movement_amplitude: input.movementAmplitude ?? "auto",
+  };
+}
+
+export async function submitWavespeedViduTransition(
+  input: ViduTransitionSpec,
+  options: { fetcher?: Fetcher; timeoutMs?: number } = {}
+) {
+  requireApiKey();
+  const fetcher = guardComputeFetch(
+    (options.fetcher ?? globalThis.fetch) as Fetcher
+  );
+  const body = buildWavespeedViduBody(input);
+  const targetUrl = endpoint(WAVESPEED_VIDU_START_END_PATH).toString();
+  let response: Response;
+  let json: unknown;
+  let rawText = "";
+  const deadline = requestDeadline(options.timeoutMs ?? 60_000);
+  try {
+    response = await fetcher(targetUrl, {
+      method: "POST",
+      headers: bearerHeaders("application/json"),
+      body: JSON.stringify(body),
+      signal: deadline.signal,
+    });
+    rawText = await response.text();
+    try {
+      json = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      json = {};
+    }
+  } catch (error) {
+    throw new ViduSubmissionError(
+      providerErrorMessage(error, "302 Wavespeed Vidu 提交请求失败"),
+      error instanceof ComputeAccessError ? "not_submitted" : "unknown"
+    );
+  } finally {
+    deadline.clear();
+  }
+  const top = jsonRecord(json);
+  const topCode = typeof top.code === "number" ? top.code : null;
+  if (!response.ok || (topCode !== null && topCode >= 400)) {
+    const httpStatus = response.ok
+      ? topCode !== null && topCode >= 500
+        ? 500
+        : 400
+      : response.status;
+    const trimmedText = rawText.trim().slice(0, 120);
+    throw new ViduSubmissionError(
+      failureMessage(
+        json,
+        trimmedText || `302 Wavespeed Vidu 提交失败 HTTP ${httpStatus}`
+      ),
+      viduSubmissionStateForHttpStatus(httpStatus)
+    );
+  }
+  const data = jsonRecord(top.data);
+  const rawId = data.id ?? top.id ?? top.task_id;
+  const normalizedTaskId =
+    typeof rawId === "string" || typeof rawId === "number"
+      ? String(rawId).trim()
+      : "";
+  if (!normalizedTaskId) {
+    throw new ViduSubmissionError(
+      "302 Wavespeed Vidu 已响应但没有返回 task_id，为避免重复扣费已禁止自动重提",
+      "unknown"
+    );
+  }
+  return {
+    taskId: normalizedTaskId,
+    submitUrl: targetUrl,
+    submittedParameters: body,
+  };
+}
+
+export async function refreshWavespeedViduTransition(
+  taskId: string,
+  options: { fetcher?: Fetcher; timeoutMs?: number; baseUrl?: string; pollPath?: string } = {}
+): Promise<ViduTransitionRefreshResult> {
+  requireApiKey();
+  const fetcher = guardComputeFetch(
+    (options.fetcher ?? globalThis.fetch) as Fetcher
+  );
+  const baseUrl = (options.baseUrl?.trim() || normalizedBaseUrl()).replace(/\/+$/, "");
+  const pollPath =
+    (options.pollPath?.trim() || WAVESPEED_POLL_PATH).replace(/\/+$/, "") ||
+    WAVESPEED_POLL_PATH;
+  const url = new URL(
+    pollPath.replace("{taskId}", encodeURIComponent(taskId)).replace(/^\/+/, ""),
+    `${baseUrl}/`
+  );
+  const deadline = requestDeadline(options.timeoutMs ?? 20_000);
+  let response: Response;
+  let json: unknown;
+  try {
+    response = await fetcher(url.toString(), {
+      method: "GET",
+      headers: bearerHeaders(),
+      signal: deadline.signal,
+    });
+    const rawText = await response.text();
+    try {
+      json = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      json = {};
+    }
+  } catch (error) {
+    return {
+      status: "retryable",
+      taskId,
+      message: error instanceof Error ? error.message : "302 Wavespeed Vidu 任务查询请求失败",
+    };
+  } finally {
+    deadline.clear();
+  }
+  const top = jsonRecord(json);
+  const topCode = typeof top.code === "number" ? top.code : null;
+  if (!response.ok || (topCode !== null && topCode >= 400)) {
+    const httpStatus = response.ok
+      ? topCode !== null && topCode >= 500
+        ? 500
+        : 400
+      : response.status;
+    const retryable =
+      httpStatus === 408 || httpStatus === 429 || httpStatus >= 500;
+    return {
+      status: retryable ? "retryable" : "query_error",
+      taskId,
+      message: failureMessage(
+        json,
+        `302 Wavespeed Vidu 任务查询失败 HTTP ${httpStatus}`
+      ),
+      providerCode: providerCode(json),
+    };
+  }
+  const data = jsonRecord(top.data);
+  const body = Object.keys(data).length > 0 ? data : top;
+  const state = String(body.status ?? body.state ?? top.status ?? "").toLowerCase();
+  if (["failed", "failure", "error", "canceled", "cancelled", "expired"].includes(state)) {
+    const bodyError =
+      typeof body.error === "string" && body.error.trim()
+        ? body.error.trim()
+        : "";
+    return {
+      status: "task_failed",
+      ...(/cancel/.test(state) ? { cancelled: true as const } : {}),
+      taskId,
+      message: bodyError || failureMessage(json, `302 Wavespeed Vidu 任务失败（${state}）`),
+      providerCode: providerCode(json),
+    };
+  }
+  if (["completed", "succeeded", "success", "finished"].includes(state)) {
+    const outputsFirst = Array.isArray(body.outputs) ? body.outputs[0] : undefined;
+    const directOutputUrl =
+      typeof outputsFirst === "string" && /^https?:\/\//i.test(outputsFirst.trim())
+        ? outputsFirst.trim()
+        : null;
+    const videoUrl = directOutputUrl ?? extract302V2VideoUrl(body, top);
+    if (videoUrl) {
+      return { status: "available", taskId, videoUrl };
+    }
+    return {
+      status: "query_error",
+      taskId,
+      message: "302 Wavespeed Vidu 任务显示成功，但缺少视频链接",
+      providerCode: providerCode(json),
+    };
+  }
+  return { status: "processing", taskId };
+}
+
+export async function waitForWavespeedViduTransition(
+  taskId: string,
+  options: {
+    fetcher?: Fetcher;
+    pollMs?: number;
+    timeoutMs?: number;
+    requestTimeoutMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+  } = {}
+) {
+  return pollUntilViduSettled(
+    taskId,
+    id =>
+      refreshWavespeedViduTransition(id, {
+        fetcher: options.fetcher,
+        timeoutMs: options.requestTimeoutMs,
+      }),
+    options
+  );
 }
 
 export async function downloadVideoToFile(
