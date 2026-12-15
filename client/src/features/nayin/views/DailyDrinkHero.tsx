@@ -15,6 +15,10 @@ interface DailyDrinkHeroProps {
   pour?: {
     open: boolean;
     onToggle: () => void;
+    /** 鼠标移到大 Logo 上时展开；触屏的模拟悬停会被忽略，仍靠轻触切换。 */
+    onHoverOpen?: () => void;
+    /** 登录页专用：杯子更大、品牌字跟五行配色、去掉环口动词、展开时圆环换成波浪。 */
+    variant?: "login";
     contentId: string;
   };
 }
@@ -28,6 +32,7 @@ export default function DailyDrinkHero({
   brandName,
   pour,
 }: DailyDrinkHeroProps) {
+  const login = pour?.variant === "login";
   const presentation = getDailyDrinkPresentation(today.element);
   const title = brandName ? `${brandName} · Drinking Time` : presentation.title;
   const [titleCn, titleEn] = title.split(" · ");
@@ -47,9 +52,24 @@ export default function DailyDrinkHero({
       aria-labelledby="daily-drink-title"
     >
       <div
-        className={`relative flex items-center justify-center ${
+        onPointerEnter={
+          pour?.onHoverOpen
+            ? event => {
+                if (event.pointerType === "mouse") pour.onHoverOpen?.();
+              }
+            : undefined
+        }
+        className={`relative flex items-center justify-center transition-[margin] duration-500 ${
           pour
-            ? "h-[19rem] w-[19rem] -mb-12 translate-y-6 sm:h-96 sm:w-96 sm:-mb-14 sm:translate-y-0"
+            ? `rounded-full translate-y-6 sm:translate-y-0 ${
+                login && pour.open && today.element === "fire"
+                  ? "teapot-cup-open"
+                  : "-mb-12 sm:-mb-14"
+              } ${
+                login
+                  ? "h-[23rem] w-[23rem] sm:h-[28rem] sm:w-[28rem]"
+                  : "h-[19rem] w-[19rem] sm:h-96 sm:w-96"
+              }`
             : compact
               ? "h-24 w-24 sm:h-28 sm:w-28"
               : "h-36 w-36 sm:h-44 sm:w-44"
@@ -87,10 +107,18 @@ export default function DailyDrinkHero({
               strokeWidth="1.4"
               strokeLinecap="round"
               style={{ transformOrigin: "192px 192px" }}
-              animate={pour.open ? { rotate: 0 } : { rotate: [0, 2, -2, 0] }}
-              transition={{ duration: 8, repeat: Infinity, ease: "easeInOut" }}
+              animate={{
+                ...(pour.open ? { rotate: 0 } : { rotate: [0, 2, -2, 0] }),
+                opacity: login && pour.open ? 0 : 1,
+              }}
+              transition={{
+                rotate: { duration: 8, repeat: Infinity, ease: "easeInOut" },
+                opacity: { duration: 0.5, ease: easing },
+              }}
             />
 
+            {login ? null : (
+              <>
             {/* 动词：嵌在环口里，颜色跟着五行走 */}
             <text
               fill="var(--nayin-accent)"
@@ -102,6 +130,8 @@ export default function DailyDrinkHero({
                 {pour.open ? "收起来" : WUXING_POUR_VERB[today.element]}
               </textPath>
             </text>
+              </>
+            )}
             {/* 点开时品牌字跟着弹一下：像被杯子的动作带了一把 */}
             <g className="translate-x-2 sm:translate-x-0">
               <motion.g
@@ -117,8 +147,7 @@ export default function DailyDrinkHero({
                 transition={{ type: "spring", stiffness: 260, damping: 13 }}
               >
                 <text
-                  fill="currentColor"
-                  className="text-foreground"
+                  fill="var(--nayin-accent)"
                   style={{ fontFamily: brandTitleFont, letterSpacing: 0 }}
                   fontSize="69"
                 >
@@ -131,8 +160,7 @@ export default function DailyDrinkHero({
                   </textPath>
                 </text>
                 <text
-                  fill="currentColor"
-                  className="text-muted-foreground"
+                  fill="var(--nayin-accent-dim)"
                   style={{ fontFamily: brandTitleFont }}
                   fontSize="24"
                 >
@@ -186,6 +214,7 @@ export default function DailyDrinkHero({
                 open={pour.open}
                 onToggle={pour.onToggle}
                 contentId={pour.contentId}
+                hideBody={login && today.element === "fire"}
                 className="h-full w-full"
               />
             </div>

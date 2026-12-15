@@ -16,9 +16,10 @@ describe("DailyDrinkHero 登录品牌标识", () => {
     expect(source).toContain('fontSize="24"');
     expect(source).toContain('startOffset="25%"');
     expect(source).toContain('startOffset="78%"');
-    expect(source).toContain(
-      '"h-[19rem] w-[19rem] -mb-12 translate-y-6 sm:h-96 sm:w-96 sm:-mb-14 sm:translate-y-0"'
-    );
+    // 非登录页（GuidedLanding）的杯子尺寸和位移保持原样；登录页另有放大版。
+    expect(source).toContain('"h-[19rem] w-[19rem] sm:h-96 sm:w-96"');
+    expect(source).toContain('"-mb-12 sm:-mb-14"');
+    expect(source).toContain("rounded-full translate-y-6 sm:translate-y-0");
     expect(source).toContain('translate-x-2 sm:translate-x-0');
     expect(source).toContain('translate-x-1 sm:translate-x-0');
   });

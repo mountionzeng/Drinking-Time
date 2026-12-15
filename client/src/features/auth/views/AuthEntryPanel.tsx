@@ -18,6 +18,36 @@ import {
   PhoneIllustration,
   WechatIllustration,
 } from "./LoginMethodIllustrations";
+import {
+  CoconutEmailIcon,
+  CoconutGoogleIcon,
+  CoconutPhoneIcon,
+  CoconutWechatIcon,
+} from "./CoconutLoginIcons";
+import {
+  TeapotWechatIcon,
+  TeapotGoogleIcon,
+  TeapotEmailIcon,
+  TeapotPhoneIcon,
+} from "./TeapotLoginIcons";
+import {
+  BeerWechatIcon,
+  BeerGoogleIcon,
+  BeerEmailIcon,
+  BeerPhoneIcon,
+} from "./BeerLoginIcons";
+import {
+  TeaWechatIcon,
+  TeaGoogleIcon,
+  TeaEmailIcon,
+  TeaPhoneIcon,
+} from "./TeaLoginIcons";
+import {
+  CoffeeWechatIcon,
+  CoffeeGoogleIcon,
+  CoffeeEmailIcon,
+  CoffeePhoneIcon,
+} from "./CoffeeLoginIcons";
 import WechatCodeLogin from "./WechatCodeLogin";
 import PhoneLoginPanel from "./PhoneLoginPanel";
 
@@ -30,6 +60,10 @@ type AuthEntryPanelProps = {
   variant?: "legacy" | "email" | "pairing";
   /** 仅用于测试和预览：直接展开某个入口。 */
   initialMethod?: LoginMethod | null;
+  /** 纳音登录页按今日饮品换一套更小、更简洁的图标；不传沿用拾光水彩。 */
+  iconSet?: "coconut" | "teapot" | "beer" | "tea" | "coffee";
+  /** 纳音登录页不展示“用其他设备的配对码登录”入口，登录逻辑保留。 */
+  hidePairingEntry?: boolean;
 };
 
 const REMEMBERED_EMAIL_KEY = "dt:rememberedLoginEmail";
@@ -51,6 +85,8 @@ export default function AuthEntryPanel({
   returnPath = null,
   variant = "legacy",
   initialMethod = null,
+  iconSet,
+  hidePairingEntry,
 }: AuthEntryPanelProps) {
   const _ui = useDesktopUiText();
   const compact = variant !== "legacy";
@@ -344,10 +380,10 @@ export default function AuthEntryPanel({
           )}
 
           {menuMode && (
-            <ul className="shiguang-login-menu" aria-label={_ui("选择登录方式")}>
+            <ul className={`shiguang-login-menu${iconSet ? ` is-themed is-${iconSet}` : ""}`} aria-label={_ui("选择登录方式")}>
               <li>
                 <LoginMenuRow
-                  icon={<WechatIllustration />}
+                  icon={iconSet === "coconut" ? <CoconutWechatIcon /> : iconSet === "teapot" ? <TeapotWechatIcon /> : iconSet === "beer" ? <BeerWechatIcon /> : iconSet === "tea" ? <TeaWechatIcon /> : iconSet === "coffee" ? <CoffeeWechatIcon /> : <WechatIllustration />}
                   title={_ui("微信登录")}
                   hint={_ui("用微信扫一扫，一步进入")}
                   active={method === "wechat"}
@@ -358,7 +394,7 @@ export default function AuthEntryPanel({
               </li>
               <li>
                 <LoginMenuRow
-                  icon={<GoogleIllustration />}
+                  icon={iconSet === "coconut" ? <CoconutGoogleIcon /> : iconSet === "teapot" ? <TeapotGoogleIcon /> : iconSet === "beer" ? <BeerGoogleIcon /> : iconSet === "tea" ? <TeaGoogleIcon /> : iconSet === "coffee" ? <CoffeeGoogleIcon /> : <GoogleIllustration />}
                   title={_ui("Google 登录")}
                   hint={_ui("使用 Google 账号")}
                   active={method === "google"}
@@ -369,7 +405,7 @@ export default function AuthEntryPanel({
               </li>
               <li>
                 <LoginMenuRow
-                  icon={<EmailIllustration />}
+                  icon={iconSet === "coconut" ? <CoconutEmailIcon /> : iconSet === "teapot" ? <TeapotEmailIcon /> : iconSet === "beer" ? <BeerEmailIcon /> : iconSet === "tea" ? <TeaEmailIcon /> : iconSet === "coffee" ? <CoffeeEmailIcon /> : <EmailIllustration />}
                   title={_ui("邮箱登录")}
                   hint={_ui("邮箱验证码，免记密码")}
                   active={method === "email"}
@@ -380,7 +416,7 @@ export default function AuthEntryPanel({
               </li>
               <li>
                 <LoginMenuRow
-                  icon={<PhoneIllustration />}
+                  icon={iconSet === "coconut" ? <CoconutPhoneIcon /> : iconSet === "teapot" ? <TeapotPhoneIcon /> : iconSet === "beer" ? <BeerPhoneIcon /> : iconSet === "tea" ? <TeaPhoneIcon /> : iconSet === "coffee" ? <CoffeePhoneIcon /> : <PhoneIllustration />}
                   title={_ui("手机登录")}
                   hint={_ui("短信验证码，未注册自动创建")}
                   active={method === "phone"}
@@ -578,7 +614,7 @@ export default function AuthEntryPanel({
           <details
             open={pairingOnly ? true : compact ? undefined : true}
             className="group"
-            hidden={menuMode && method !== null}
+            hidden={menuMode && (method !== null || Boolean(hidePairingEntry))}
           >
             <summary
               className={

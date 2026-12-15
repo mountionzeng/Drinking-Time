@@ -51,6 +51,13 @@ function AuthGuard({
 function LoginEntry() {
   const { user, isAuthenticated, loading } = useAuth();
   if (loading) return null;
+  if (
+    import.meta.env.DEV &&
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("preview") === "1"
+  ) {
+    return <LoginPage />;
+  }
   if (isAuthenticated) {
     const returnPath =
       typeof window === "undefined"

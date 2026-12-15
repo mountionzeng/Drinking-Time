@@ -4029,8 +4029,20 @@
             "client/src/features/storyAgent/timelineFeedbackLocation.mancheng.test.ts"
           ]
         },
-        {"date":"2026-11-30","kind":"fix","summary":"隔离测试站验证配乐服务缺配置时拒绝新报价；持旧报价首次确认时给出导入本地音频提示，且在预占前停止。已提交请求仍沿原回执恢复。","evidence":["server/services/storyAudioGeneration.test.ts","docs/qa/2026-11-28-wechat-story-collaboration.md"]},
-        {"date": "2026-11-23", "kind": "fix", "summary": "声音片段按指针帧切开、向两侧修剪、单段删除并支持撤销。键盘菜单使用播放头位置，绑定字幕的旁白需先解绑才能切割。"},
+        {
+          "date": "2026-11-30",
+          "kind": "fix",
+          "summary": "隔离测试站验证配乐服务缺配置时拒绝新报价；持旧报价首次确认时给出导入本地音频提示，且在预占前停止。已提交请求仍沿原回执恢复。",
+          "evidence": [
+            "server/services/storyAudioGeneration.test.ts",
+            "docs/qa/2026-11-28-wechat-story-collaboration.md"
+          ]
+        },
+        {
+          "date": "2026-11-23",
+          "kind": "fix",
+          "summary": "声音片段按指针帧切开、向两侧修剪、单段删除并支持撤销。键盘菜单使用播放头位置，绑定字幕的旁白需先解绑才能切割。"
+        },
         {
           "date": "2026-11-23",
           "kind": "fix",
@@ -9449,14 +9461,21 @@
         "docs/qa/2026-10-11-memory-driven-production.md",
         "server/repositories/boundaries.test.ts",
         "client/src/features/auth/views/PhoneLoginPanel.test.tsx",
-        "docs/qa/2026-11-09-phone-login-repair.md"
+        "docs/qa/2026-11-09-phone-login-repair.md",
+        "client/src/features/auth/views/CoconutLoginIcons.tsx",
+        "client/src/features/auth/views/TeapotLoginIcons.tsx",
+        "client/src/features/auth/views/BeerLoginIcons.tsx",
+        "client/src/features/auth/views/TeaLoginIcons.tsx",
+        "client/src/features/auth/views/CoffeeLoginIcons.tsx",
+        "client/src/features/nayin/views/TeapotBodyArt.tsx",
+        "client/src/features/nayin/views/DailyDrinkHero.test.ts"
       ],
       "invariants": [
         "手机号必须先通过验证码验证，才可建立账号或会话；不自动合并邮箱、Google、微信账号或赠送算力。",
         "验证码五分钟有效、一次性使用、五次错误锁住当前挑战；只存带独立密钥的摘要，重发替换旧挑战。",
         "供应商明确接受后才激活验证码；失败或超时不假报成功、不自动重试收费，不记录明文验证码或供应商凭据。",
         "每手机号、IP 和全站发送/验证限流须持久化；MySQL 消费使用行锁防止跨进程重放。",
-        "原邮箱/Google及设备配对码能力继续保留；按用户2026-12-09明确要求，登录页改为微信、Google、邮箱、手机四个入口菜单，悬停停留或点击某一入口即在图标行下方展开对应内容（取代2026-10-19的仅邮箱标签限制）；各入口原有的验证码、限流、微信扫码和未开放提示全部保留，配对码入口只在菜单页显示。手机号服务端仍复用30天HttpOnly和会话版本校验，跳转沿用现有返回白名单。",
+        "原邮箱/Google及设备配对码能力继续保留；按用户2026-12-09明确要求，登录页改为微信、Google、邮箱、手机四个入口菜单，悬停停留或点击某一入口即在图标行下方展开对应内容（取代2026-10-19的仅邮箱标签限制）；各入口原有的验证码、限流、微信扫码和未开放提示全部保留，配对码入口只在菜单页显示（纳音五行主题的菜单页按2026-12-15登录页改版暂时隐藏该入口，能力与代码保留，拾光旧主题仍显示）。手机号服务端仍复用30天HttpOnly和会话版本校验，跳转沿用现有返回白名单。",
         "配置缺失或开关关闭时明确提示未开放；生产环境需要真实数据库，不能回退本机数据完成手机号登录。"
       ],
       "dependencies": [
@@ -9467,7 +9486,8 @@
       "replaces": [],
       "knownGaps": [
         "首版仅支持中国大陆+86手机号；手机号绑定已有账号、换号/找回和国际号码尚未提供。",
-        "2026-11-09线上已能发短信，但首次建号openId长度错误导致验证后失败；本地修复待发布，受影响号码仍受每日两次限制，真实手机号端到端登录待验收。"
+        "2026-11-09线上已能发短信，但首次建号openId长度错误导致验证后失败；本地修复待发布，受影响号码仍受每日两次限制，真实手机号端到端登录待验收。",
+        "2026-12-15纳音登录页改版：触屏设备、各五行主题的完整展开流程与 GuidedLanding 引导页的杯子外观尚未逐一人工验收；纳音主题下配对码入口已隐藏，需确认是否长期如此。"
       ],
       "history": [
         {
@@ -9514,6 +9534,11 @@
           "date": "2026-12-09",
           "kind": "feature",
           "summary": "按用户要求只改登录页的四个入口界面和Drinking Time字标：AuthEntryPanel的email变体先显示微信/Google/邮箱/手机四幅水彩插画（LoginMethodIllustrations）横向排成一行，鼠标悬停或键盘聚焦停留约150ms即切换，点击/轻触立即切换，下方原地直接展开对应内容（微信二维码、邮箱/手机表单），鼠标移开保留最后选择、不再收起；Google也同样悬停/点击后在下方展开“使用 Google 账号登录”入口，再点该入口才跳转授权（returnTo照旧带上），触屏图标下直接显示名称；不跳转新界面、无返回按钮；登录卡片去掉边框与上下条纹；欢迎页legacy布局和pairing变体不变；微信入口点入后自动出码。字标改为一张图（scripts/make-login-logo.py 合成：手写字、水彩晕染，已按用户要求去掉枝条且无小鸟，图高642使下方内容上提），放大并下移。服务端只在微信出码处（server/services/wechatLoginQr.ts）每次裁掉小程序码四周自带的白边（裁得过小则保留原图），页面不再给二维码加白底和内边距；未改任何认证、短信、限流逻辑。定向测试40项通过，tsc仅余本机缺qrcode.react的既有错误；浏览器验证横排菜单、悬停微信/邮箱/手机即切换并在下方展开、手机号未开放提示和无横向溢出（悬停计时器行为仅浏览器实测，未写自动化测试），真实微信出码与短信未验证。"
+        },
+        {
+          "date": "2026-12-15",
+          "kind": "feature",
+          "summary": "按用户要求只改纳音五行主题的 /login 视觉，不改任何登录逻辑：杯子放大、悬停杯子即展开四个入口（无需点击）；去掉杯外圆环缺口动词、圆环线与横线；选中图标弹性上浮放大，标题改品牌手写体；五行各有一套随杯型设计的入口图标（水椰子、火茶壶、金啤酒、木茶碗、土咖啡，新增 *LoginIcons.tsx，由 AuthEntryPanel 的 iconSet 选用）；火主题茶壶展开时壶身淡出并在日期行下方弹性落下（TeapotBodyArt 与 WuxingPourReveal 共用同一壶身）。注意：纳音主题菜单页现通过 hidePairingEntry 隐藏“用其他设备的配对码登录”入口，handlePairingLogin、配对表单与 pairing 变体、旧版布局均未改动，能力保留；拾光旧主题仍显示该入口。DailyDrinkHero 的杯子放大仅作用于 login 变体，GuidedLanding 尺寸不变（测试断言已相应拆分）。仅开发环境的 ?preview=1 可绕过自动登录以预览登录页。验证：pnpm check 通过；vitest 登录/auth/nayin/app 相关 15 个文件 91 项通过；五行图标与火主题动画已在浏览器预览人工查看。"
         }
       ]
     },
@@ -17481,5 +17506,5 @@
     }
   ],
   "schemaVersion": 1,
-  "updatedAt": "2026-12-10"
+  "updatedAt": "2026-12-15"
 }

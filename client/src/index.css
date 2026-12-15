@@ -1937,6 +1937,135 @@ select option {
   transition: transform 0.25s cubic-bezier(0.2, 0.72, 0.24, 1);
 }
 
+/* 纳音·椰子：图标缩到一半，菜单内容更紧凑。 */
+.shiguang-login-menu.is-themed .shiguang-login-menu-icon {
+  max-width: 2.5rem;
+}
+
+/* 纳音·椰子：选中的图标带弹性上浮放大，其余变淡；标题用品牌手写体 + 水色，提示和按钮改成细线风格。 */
+.shiguang-login-menu.is-themed .shiguang-login-menu-icon {
+  transition:
+    transform 0.55s cubic-bezier(0.34, 1.56, 0.64, 1),
+    opacity 0.35s ease;
+}
+
+.shiguang-login-menu.is-themed .shiguang-login-menu-row:hover .shiguang-login-menu-icon,
+.shiguang-login-menu.is-themed .shiguang-login-menu-row:focus-visible .shiguang-login-menu-icon {
+  transform: translateY(-4px) scale(1.12);
+}
+
+.shiguang-login-menu.is-themed .shiguang-login-menu-row.is-active .shiguang-login-menu-icon {
+  transform: translateY(-10px) scale(1.3);
+}
+
+.shiguang-login-menu.is-themed:has(.is-active) .shiguang-login-menu-row:not(.is-active):not(:hover) .shiguang-login-menu-icon {
+  opacity: 0.4;
+}
+
+.shiguang-login-menu.is-themed .shiguang-login-menu-row.is-active .shiguang-login-menu-icon svg {
+  animation: coconut-icon-bob 3.2s ease-in-out 0.6s infinite;
+}
+
+@keyframes coconut-icon-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+.shiguang-login-menu.is-themed .shiguang-login-menu-text b {
+  font-family: "Honglei Zhuoshu", "Noto Serif SC", "Songti SC", serif;
+  font-size: 1.45rem;
+  font-weight: 400;
+  letter-spacing: 0.14em;
+  line-height: 1.3;
+  color: var(--nayin-accent);
+}
+
+.shiguang-login-menu.is-themed .shiguang-login-menu-text small {
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  color: var(--nayin-accent-dim);
+}
+
+/* 展开区：去掉虚线框，提示文字居中显示为淡水色小字。 */
+.shiguang-login-menu.is-themed ~ .shiguang-login-pane .border-dashed {
+  border: 0;
+  background: none;
+  text-align: center;
+  color: var(--nayin-accent-dim);
+}
+
+.shiguang-login-menu.is-themed ~ .shiguang-login-pane [role="status"] {
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  color: var(--nayin-accent-dim);
+}
+
+/* 输入框：透明底 + 水色细线，去掉米色底。 */
+.shiguang-login-menu.is-themed ~ .shiguang-login-pane input {
+  background: transparent;
+  border-color: var(--nayin-border);
+  border-radius: 9999px;
+  padding-inline: 1rem;
+}
+
+.shiguang-login-menu.is-themed ~ .shiguang-login-pane input:focus {
+  border-color: var(--nayin-accent);
+}
+
+/* Google 按钮：水色细线圆角，透明底。 */
+.shiguang-login-menu.is-themed ~ .shiguang-login-pane .shiguang-auth-button-google {
+  height: 2.5rem;
+  border-radius: 9999px;
+  border: 1px solid var(--nayin-accent);
+  background: transparent;
+  color: var(--nayin-accent);
+  font-size: 0.85rem;
+  letter-spacing: 0.08em;
+}
+
+.shiguang-login-menu.is-themed ~ .shiguang-login-pane .shiguang-auth-button-google:hover {
+  background: color-mix(in oklab, var(--nayin-accent) 10%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shiguang-login-menu.is-themed .shiguang-login-menu-row.is-active .shiguang-login-menu-icon svg {
+    animation: none;
+  }
+}
+
+/* 纳音·茶壶展开：壶身挪到日期行下面后，把杯子下方原来留给壶身的空白收掉。 */
+.teapot-cup-open {
+  margin-bottom: -11rem;
+}
+
+@media (min-width: 640px) {
+  .teapot-cup-open {
+    margin-bottom: -12.5rem;
+  }
+}
+
+/* 茶壶：没有选中任何登录方式时，图标下面不留给文字的空白；选中后恢复原来的间距，文字才放得下。
+   只在有悬停的设备上收紧，触屏的名字是直接排在图标下面的。 */
+@media (hover: hover) {
+  .shiguang-login-menu.is-teapot:not(:has(.is-active)) {
+    padding-bottom: 0;
+  }
+
+  /* 还没选中时不显示悬停文字（悬停约 0.15 秒后就会自动选中），避免文字压在图标上。 */
+  .shiguang-login-menu.is-teapot:not(:has(.is-active)) .shiguang-login-menu-text {
+    opacity: 0;
+  }
+}
+
+.shiguang-login-menu.is-themed ~ .shiguang-login-pane:empty {
+  display: none;
+}
+
 .shiguang-login-menu-icon svg {
   width: 100%;
   height: 100%;

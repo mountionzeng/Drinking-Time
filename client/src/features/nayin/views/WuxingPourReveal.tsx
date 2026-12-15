@@ -19,6 +19,7 @@ import {
 } from "framer-motion";
 import type { ReactNode } from "react";
 import type { NayinElement } from "@/features/nayin/nayin";
+import { TeapotBodyPaths } from "./TeapotBodyArt";
 
 const easing = [0.22, 1, 0.36, 1] as const;
 const pourEase: Transition = { duration: 0.62, ease: easing };
@@ -41,7 +42,7 @@ const OPEN_VERB: Record<NayinElement, string> = {
   earth: "转开看看",
 };
 
-type DrinkProps = { open: boolean; still: boolean };
+type DrinkProps = { open: boolean; still: boolean; hideBody?: boolean };
 
 /* ── 金 · 冰啤：整杯倾斜，酒液从杯口流下 ─────────────────────── */
 function BeerMugPour({ open, still }: DrinkProps) {
@@ -95,7 +96,7 @@ function BeerMugPour({ open, still }: DrinkProps) {
 }
 
 /* ── 火 · 大红袍：壶盖掀起旋开，壶身微倾出汤 ─────────────────── */
-function TeapotOpen({ open, still }: DrinkProps) {
+function TeapotOpen({ open, still, hideBody }: DrinkProps) {
   return (
     <motion.svg
       viewBox="0 0 90 100"
@@ -140,40 +141,13 @@ function TeapotOpen({ open, still }: DrinkProps) {
         />
       </motion.g>
 
-      <path
-        d="M16,32 C14,52 18,72 32,80 C46,86 60,84 70,72 C78,62 78,46 74,32 Z"
-        fill="#D6604A"
-        strokeWidth="1.6"
-      />
-      <path
-        d="M14,40 C6,38 2,46 6,52 C10,52 14,50 16,46 Z"
-        fill="#D6604A"
-        strokeWidth="1.4"
-      />
-      <path d="M74,38 C84,40 86,58 76,62" strokeWidth="1.5" fill="none" />
-      <path d="M28,58 C40,62 56,62 66,58" strokeWidth="0.9" opacity=".5" />
-      <circle
-        cx="34"
-        cy="46"
-        r="1.2"
-        fill="#FAE5DD"
-        strokeWidth=".5"
-        opacity=".8"
-      />
-      <circle
-        cx="50"
-        cy="42"
-        r="1"
-        fill="#FAE5DD"
-        strokeWidth=".5"
-        opacity=".7"
-      />
-      <path
-        d="M44,90 c-2,-4 2,-6 0,-10 c4,4 6,2 4,8 c-1,4 -3,5 -4,2 z"
-        fill="#E89373"
-        strokeWidth=".9"
-        opacity=".7"
-      />
+      {/* 壶身：登录页展开时淡出，由页面在日期行下面单独画出来。 */}
+      <motion.g
+        animate={{ opacity: hideBody ? 0 : 1 }}
+        transition={{ duration: 0.4, ease: easing }}
+      >
+        <TeapotBodyPaths />
+      </motion.g>
     </motion.svg>
   );
 }
@@ -456,6 +430,8 @@ type PourTriggerProps = {
   size?: number;
   className?: string;
   contentId: string;
+  /** 展开时把壶身淡出（只对茶壶生效），登录页把壶身挪到下面单独画。 */
+  hideBody?: boolean;
 };
 
 /**
@@ -469,6 +445,7 @@ export function WuxingPourTrigger({
   size,
   className = "",
   contentId,
+  hideBody = false,
 }: PourTriggerProps) {
   const reduceMotion = useReducedMotion();
   const still = Boolean(reduceMotion);
@@ -484,7 +461,7 @@ export function WuxingPourTrigger({
       className={`group relative rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${className}`}
       style={size ? { width: size, height: size } : undefined}
     >
-      <Art open={open} still={still} />
+      <Art open={open} still={still} hideBody={hideBody && open} />
     </button>
   );
 }
@@ -496,11 +473,14 @@ export function WuxingPourContent({
   element,
   open,
   contentId,
+  divider = "line",
   children,
 }: {
   element: NayinElement;
   open: boolean;
   contentId: string;
+  /** line 是原来的横线；none 不画线，只留一段空白，登录页用。 */
+  divider?: "line" | "none";
   children: ReactNode;
 }) {
   const reduceMotion = useReducedMotion();
@@ -511,15 +491,17 @@ export function WuxingPourContent({
       {open && (
         <motion.div
           id={contentId}
-          className="w-full max-w-2xl overflow-hidden"
+          className={`w-full max-w-2xl overflow-hidden${divider === "none" ? " -mt-10" : ""}`}
           initial={{ height: 0, opacity: 0 }}
           animate={{ height: "auto", opacity: 1 }}
           exit={{ height: 0, opacity: 0 }}
           transition={{ duration: 0.4, ease: easing, delay: still ? 0 : 0.22 }}
         >
           <motion.div
-            className="mt-4 border-t pt-4"
-            style={{ borderColor: POUR_COLOR[element] }}
+            className={divider === "none" ? "mt-2 pt-1 pb-0" : "mt-4 border-t pt-4"}
+            style={
+              divider === "none" ? undefined : { borderColor: POUR_COLOR[element] }
+            }
             initial={{ opacity: 0, y: still ? 0 : -8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{
@@ -528,6 +510,7 @@ export function WuxingPourContent({
               delay: still ? 0 : 0.3,
             }}
           >
+            {divider === "none" ? <div className="h-6" aria-hidden="true" /> : null}
             {children}
           </motion.div>
         </motion.div>

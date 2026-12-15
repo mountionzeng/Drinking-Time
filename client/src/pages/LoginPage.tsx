@@ -1,18 +1,31 @@
 import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
 import { useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import AuthEntryPanel from "@/features/auth/views/AuthEntryPanel";
 import { readMobileReturnPath } from "@/features/auth/mobileReturnPath";
 import { useNayin } from "@/features/nayin/NayinContext";
+import type { NayinElement } from "@/features/nayin/nayin";
 import { formatTodayIdentity } from "@/features/nayin/dailyPresentation";
 import DailyDrinkHero from "@/features/nayin/views/DailyDrinkHero";
 import BeverageAmbience from "@/features/nayin/views/BeverageAmbience";
 import WuxingParticles from "@/features/nayin/views/WuxingParticles";
 import { WuxingPourContent } from "@/features/nayin/views/WuxingPourReveal";
+import { TeapotRestingBody } from "@/features/nayin/views/TeapotBodyArt";
+
+/** 纳音登录页：每个五行用自己那套小图标；五行都有各自的图标。 */
+const LOGIN_ICON_SET: Partial<Record<NayinElement, "coconut" | "teapot" | "beer" | "tea" | "coffee">> = {
+  water: "coconut",
+  fire: "teapot",
+  metal: "beer",
+  wood: "tea",
+  earth: "coffee",
+};
 
 export default function LoginPage() {
   const _ui = useDesktopUiText();
   const [aboutOpen, setAboutOpen] = useState(false);
   const { today, visualTheme } = useNayin();
+  const reduceMotion = useReducedMotion();
   const returnPath =
     typeof window === "undefined"
       ? null
@@ -32,6 +45,8 @@ export default function LoginPage() {
               pour={{
                 open: aboutOpen,
                 onToggle: () => setAboutOpen(open => !open),
+                onHoverOpen: () => setAboutOpen(true),
+                variant: "login",
                 contentId: "about-shiguang",
               }}
             />
@@ -40,15 +55,22 @@ export default function LoginPage() {
             element={today.element}
             open={aboutOpen}
             contentId="about-shiguang"
+            divider="none"
           >
-            <div className="space-y-2.5 text-left">
-              <p className="text-sm leading-relaxed text-foreground">
-                {_ui("在拾光，和聊聊说起一段经历。")}</p>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                {_ui("那些舍不得忘记的回忆，会慢慢变成可以看见的故事和画面。")}</p>
+            <div className="mx-auto w-full max-w-sm">
+              <AuthEntryPanel
+                returnPath={returnPath}
+                variant="email"
+                hidePairingEntry
+                iconSet={LOGIN_ICON_SET[today.element]}
+              />
             </div>
           </WuxingPourContent>
-          <div className="flex w-full max-w-5xl items-center gap-4">
+          <div
+            className={`flex w-full max-w-5xl items-center gap-4${
+              today.element === "fire" ? " mt-9 sm:mt-12" : ""
+            }`}
+          >
             <span
               className="h-px flex-1"
               style={{ background: "var(--nayin-border)" }}
@@ -61,9 +83,42 @@ export default function LoginPage() {
               style={{ background: "var(--nayin-border)" }}
             />
           </div>
-          <div className="w-full max-w-sm pb-8">
-            <AuthEntryPanel returnPath={returnPath} variant="email" />
-          </div>
+          {/* 茶壶展开后：壶盖和热气留在上面，壶身落在日期行下面，中间是四个图标。 */}
+          <AnimatePresence initial={false}>
+            {today.element === "fire" && aboutOpen ? (
+              <motion.div
+                key="teapot-resting-body"
+                className="-mt-5 flex justify-center pl-7"
+                style={{ originY: 0 }}
+                initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -150, scale: 0.7, rotate: -8 }}
+                animate={{
+                  opacity: 1,
+                  y: 0,
+                  scale: 1,
+                  rotate: 0,
+                  transition: reduceMotion ? { duration: 0.2 } : {
+                    opacity: { duration: 0.25, delay: 0.3 },
+                    y: { type: "spring", stiffness: 140, damping: 11, mass: 0.9, delay: 0.3 },
+                    scale: { type: "spring", stiffness: 220, damping: 12, delay: 0.3 },
+                    rotate: { type: "spring", stiffness: 160, damping: 9, delay: 0.3 },
+                  },
+                }}
+                exit={
+                  reduceMotion
+                    ? { opacity: 0, transition: { duration: 0.15 } }
+                    : {
+                        opacity: 0,
+                        y: -150,
+                        scale: 0.7,
+                        transition: { duration: 0.35, ease: [0.4, 0, 1, 1] },
+                      }
+                }
+              >
+                <TeapotRestingBody className="h-24 w-32" />
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
+          <div className="pb-8" />
         </main>
       </div>
     );
