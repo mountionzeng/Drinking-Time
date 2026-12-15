@@ -3135,8 +3135,6 @@ export const storyAgentRouter = router({
               bookReferenceDescription, Boolean(moduleStyle.sourceImage))
           : input.bookChatImageIds
           ? { prompt: input.prompt!, preservePrompt: true, longPrompt: true }
-          : input.remixEdit && input.imageProvider === "gpt-image" && input.explicitInstruction?.trim()
-          ? { prompt: input.explicitInstruction.trim(), preservePrompt: true, longPrompt: true }
           : gateContext;
         const result = await renderViaGate(finalContext, async (renderedPrompt, compiled) => {
           const finalAspectRatio = compiled.aspectRatio ?? (moduleImage ? bookRatio : storyboardRatio);

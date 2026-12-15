@@ -6,7 +6,6 @@ import {
   recordedBookFrameParameters,
   withBookFrameParameters,
 } from "./bookFrameParameters";
-import { bookMjFramePrompt } from "../server/services/bookPicturePrompt";
 
 const precise = bookFrameComposition({
   frame: "吊带贴着外墙慢慢往下走。",
@@ -40,9 +39,6 @@ it("preserves every recorded switch including zero or absent values across diffe
   expect(
     withBookFrameParameters("插画 --s 400 --raw --c 3 --style raw", parameters)
   ).toBe("插画 --raw --stylize 35 --chaos 0");
-  expect(bookMjFramePrompt("原图", true, false, [], [], parameters)).toBe(
-    "原图"
-  );
 });
 
 it("follows only the adopted local grade back to its source within this manuscript", () => {

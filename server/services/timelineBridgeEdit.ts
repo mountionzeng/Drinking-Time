@@ -27,7 +27,7 @@ import {
   type SubtitleCue,
   type TimelineSubtitleState,
 } from "../../shared/timelineSubtitleModel";
-import { updateStoryTimeline } from "../db";
+import { updateStoryTimeline } from "../repositories/timelines";
 import { quoteStoryNarration } from "./storyNarration";
 import { applyStoryShotFieldPatch } from "./storyShotFieldPatch";
 import type {

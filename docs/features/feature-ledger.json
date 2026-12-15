@@ -1521,6 +1521,17 @@
       ],
       "history": [
         {
+          "date": "2026-12-15",
+          "kind": "fix",
+          "summary": "修复 9202db07 之后新增的测试失败：①多图重组（remixEdit）走 gpt-image 时不再用 explicitInstruction 覆盖已拼好的「参考图清单+用户原话」提示词，恢复 图1/图2 清单和重组头部说明送进编辑端点（00c193e6 引入的覆盖分支使清单丢失）；②useShotImageRender 测试替身补 creationAgent.importStoryMaterial；③EditingNleWorkspace / StoryAgentContext 超热点行数基线，改为把聊天 chip 跳转、暂停帧上报、书稿定位、抽帧衔接提案卡抽成独立 hook，行为不变，未调整基线。",
+          "evidence": [
+            "server/routers.storyAgent.test.ts",
+            "server/services/chatImageEditRoutes.test.ts",
+            "client/src/features/storyAgent/views/useShotImageRender.test.tsx",
+            "client/src/architecture-boundaries.test.ts"
+          ]
+        },
+        {
           "date": "2026-11-23",
           "kind": "feature",
           "summary": "聊天草稿在开始输入或录音时读取播放时间。反馈可分别定位到同秒的画面、音乐或旁白，保留区间追问与保存后的引用回跳。"
@@ -4020,6 +4031,16 @@
       ],
       "history": [
         {
+          "date": "2026-12-15",
+          "kind": "fix",
+          "summary": "修复 9202db07 之后新增的测试失败：deleteSubtitleCue 现在只在清空「屏幕文字轨」时剪掉该轨，独立语言字幕轨清空后保留（原实现剪掉任何非主轨，使多语言轨及其位置设置丢失）；timelineBridgeEdit 改从 repositories/timelines 直接导入 updateStoryTimeline，不新增 server/db.ts 直连。无行为扩展。",
+          "evidence": [
+            "shared/timelineSubtitleMultitrack.test.ts",
+            "shared/timelineSubtitleModel.test.ts",
+            "client/src/architecture-boundaries.test.ts"
+          ]
+        },
+        {
           "date": "2026-12-10",
           "kind": "feature",
           "summary": "补齐聊天框自然语言剪辑路由：A) shared/timelineChatIntents + server/services/timelineBridgeEdit 支持按秒数定位画面空档（《满城》89–98s 延长镜10至540帧/18s，镜11保持98s不动），同步更新字幕 cue-22 与镜10台词并附旁白重录免费报价（不调付费TTS）；B) 解除 parseDialogueVisualSync 与 locateTimelineFeedback 对整镜节奏指令的误拦截，支持免选视频按镜号调整 playbackRate（有视频）或 durationFrames/durationMs（无视频如镜8：9s→12s，镜9顺延至2250帧零重叠）。3000 浏览器聊天框实测通过，剪辑修订 106→108，右键菜单与当前帧引用无回归。",
@@ -5218,6 +5239,14 @@
         "真实浏览器中『播放时点击调整画面 → 静帧出现 → 图片编辑器打开』仍需在拥有视频故事的账号下做端到端验收；同步时钟、同帧抽取编排和 Preview 抽帧渲染已有可执行回归覆盖。"
       ],
       "history": [
+        {
+          "date": "2026-12-15",
+          "kind": "fix",
+          "summary": "对齐测试与已取消常驻空白投放层的新语义：抽帧落层测试期望层数由 4 改为 3（显式 2 层 + 新插入 1 层）。只改测试，shared/timelineVisualLayers.ts 行为不变。",
+          "evidence": [
+            "server/services/visualClipEditing.test.ts"
+          ]
+        },
         {
           "date": "2026-11-19",
           "kind": "fix",
@@ -15190,6 +15219,14 @@
         "视频转书本地原片字幕路径已在3001生成、校对、采用V1并刷新验证；艺术字体OCR仍需校对，不代表完整旁白或约500字创作改编。付费改编operation255超时费用未知、旧预占1.56092算力待核对，禁止自动重购；Linux OCR/生产环境未验收。"
       ],
       "history": [
+        {
+          "date": "2026-12-15",
+          "kind": "fix",
+          "summary": "缩略图悬停预览恢复 12-05 已登记的行为：等比铺入缩略图旁可用空间最大的区域。合并 d482762e 与主线时保留了主线旧的 520px / 视口高度72% 上限，与同提交的测试（956/1446）及本卡 12-05 记录相冲突；按账本与测试修正 previewRect，去掉该上限。注意：线上 9202db07 仍带 520 上限，本次上线后悬停大图会变大。",
+          "evidence": [
+            "client/src/components/ui/thumbnail-preview.test.ts"
+          ]
+        },
         {
           "date": "2026-12-05",
           "kind": "improvement",

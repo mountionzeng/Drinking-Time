@@ -995,7 +995,9 @@ describe("durable extracted-frame placement", () => {
       targetLayer: 1,
     });
     const saved = await getStoryTimeline(storyId, USER_ID);
-    expect(saved?.visualLayerState).toEqual({ count: 4, hidden: [2] });
+    // 显式 2 层 + 新插入 1 层 = 3。不再常驻空白投放层（见 shared/timelineVisualLayers.ts），
+    // 原先期望的 4 把那条已取消的派生空层也算进去了。
+    expect(saved?.visualLayerState).toEqual({ count: 3, hidden: [2] });
     const document = {
       items: saved!.items as VisualEditDocument["items"],
       overlays: saved!.overlays as VisualEditDocument["overlays"],

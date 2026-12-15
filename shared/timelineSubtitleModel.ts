@@ -637,8 +637,9 @@ export function deleteSubtitleCue(
     return ok(state, false);
   }
   const remaining = cues.filter(candidate => candidate.id !== input.cueId);
+  // 只剪除清空后的屏幕文字轨；独立字幕语言轨（及其位置设置）清空后仍保留。
   if (
-    target.id !== SUBTITLE_TRACK_ID &&
+    target.id === SCREEN_TEXT_TRACK_ID &&
     state.tracks.length > 1 &&
     remaining.length === 0
   ) {

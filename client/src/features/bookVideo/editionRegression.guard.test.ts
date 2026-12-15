@@ -55,14 +55,18 @@ describe("video editor regression guards", () => {
 
   it("clicking an image chip in the composer seeks the timeline to that image", () => {
     expect(src("storyAgent/views/InlineChatComposer.tsx")).toContain("dt:chat-chip-seek");
-    expect(src("creationEditor/views/EditingNleWorkspace.tsx")).toContain('addEventListener("dt:chat-chip-seek"');
+    // 监听逻辑已抽到 useChatChipSeek（事件名常量 CHAT_CHIP_SEEK_EVENT = "dt:chat-chip-seek"），工作区必须仍然挂载它。
+    expect(src("creationEditor/frameNavigation.ts")).toContain('"dt:chat-chip-seek"');
+    expect(src("creationEditor/useChatChipSeek.ts")).toContain("addEventListener(CHAT_CHIP_SEEK_EVENT");
+    expect(src("creationEditor/views/EditingNleWorkspace.tsx")).toContain("useChatChipSeek(");
   });
 
   it("clicking a frame reference card seeks the timeline to that frame", () => {
     expect(src("storyAgent/usePausedFrameChat.tsx")).toContain("seekChatReference");
     expect(src("storyAgent/views/PausedFrameBadge.tsx")).toContain("seekChatReference");
     expect(src("storyAgent/views/ChatFrameReferences.tsx")).toContain("seekChatReference");
-    expect(src("creationEditor/views/EditingNleWorkspace.tsx")).toContain("resolveChatChipSeekMs");
+    expect(src("creationEditor/useChatChipSeek.ts")).toContain("resolveChatChipSeekMs");
+    expect(src("creationEditor/views/EditingNleWorkspace.tsx")).toContain("useChatChipSeek(");
   });
 
   it("empty composer + Enter pins the playhead frame; text + Enter still sends", () => {

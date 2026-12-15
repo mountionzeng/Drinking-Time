@@ -13,7 +13,7 @@ export function previewRect(anchor: Pick<DOMRect, "left" | "right" | "top" | "bo
   ];
   const [best] = regions.map(region => ({
     ...region,
-    size: Math.min(region.w, region.h * aspect, 520, height * 0.72 * aspect),
+    size: Math.min(region.w, region.h * aspect),
   })).sort((a, b) => b.size - a.size);
   if (best.size <= 0) return;
   const previewWidth = best.size;

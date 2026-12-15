@@ -5,6 +5,8 @@ const dbMocks = vi.hoisted(() => ({
   updateStoryTimeline: vi.fn(),
 }));
 vi.mock("../db", () => dbMocks);
+// timelineBridgeEdit 改为直接从 repositories/timelines 导入（不新增 server/db.ts 直连），同一份 mock 覆盖两条路径。
+vi.mock("../repositories/timelines", () => dbMocks);
 
 const materialMocks = vi.hoisted(() => ({
   getStoryMaterialState: vi.fn(),
