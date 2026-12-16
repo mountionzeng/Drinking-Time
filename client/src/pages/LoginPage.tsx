@@ -1,4 +1,7 @@
-import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
+import {
+  useUiLanguage,
+  useUiText as useDesktopUiText,
+} from "@/features/uiLanguage/UiLanguage";
 import { useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import AuthEntryPanel from "@/features/auth/views/AuthEntryPanel";
@@ -23,6 +26,7 @@ const LOGIN_ICON_SET: Partial<Record<NayinElement, "coconut" | "teapot" | "beer"
 
 export default function LoginPage() {
   const _ui = useDesktopUiText();
+  const { language } = useUiLanguage();
   const [aboutOpen, setAboutOpen] = useState(false);
   const { today, visualTheme } = useNayin();
   const reduceMotion = useReducedMotion();
@@ -42,6 +46,7 @@ export default function LoginPage() {
               today={today}
               compact
               brandName="拾光"
+              language={language === "en" ? "en" : "zh"}
               pour={{
                 open: aboutOpen,
                 onToggle: () => setAboutOpen(open => !open),

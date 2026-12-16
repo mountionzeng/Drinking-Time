@@ -11,6 +11,8 @@ interface DailyDrinkHeroProps {
   today: TodayNayin;
   compact?: boolean;
   brandName?: string;
+  /** 当前界面语言；英文时品牌字 English 在前。 */
+  language?: "zh" | "en";
   /** 登录页：杯子本身是「倒出来看看」的开关，此时图标放大且可点。 */
   pour?: {
     open: boolean;
@@ -30,12 +32,14 @@ export default function DailyDrinkHero({
   today,
   compact = false,
   brandName,
+  language = "zh",
   pour,
 }: DailyDrinkHeroProps) {
   const login = pour?.variant === "login";
   const presentation = getDailyDrinkPresentation(today.element);
   const title = brandName ? `${brandName} · Drinking Time` : presentation.title;
-  const [titleCn, titleEn] = title.split(" · ");
+  const parts = title.split(" · ");
+  const [titleCn, titleEn] = language === "en" ? [parts[1] ?? parts[0], parts[0]] : [parts[0], parts[1]];
   const subtitleLines = presentation.subtitle
     .split("\n")
     .map(line => line.trim())
@@ -156,7 +160,7 @@ export default function DailyDrinkHero({
                     startOffset="25%"
                     textAnchor="middle"
                   >
-                    {titleCn}
+                    {language === "en" ? titleEn : titleCn}
                   </textPath>
                 </text>
                 <text
@@ -169,7 +173,7 @@ export default function DailyDrinkHero({
                     startOffset="78%"
                     textAnchor="middle"
                   >
-                    Drinking Time
+                    {language === "en" ? titleCn : titleEn}
                   </textPath>
                 </text>
               </motion.g>

@@ -180,3 +180,42 @@ describe("AuthEntryPanel", () => {
     expect(resolvePostLoginDestination("%2Fm")).toBe("/editing");
   });
 });
+
+import { UiLanguageProvider } from "@/features/uiLanguage/UiLanguage";
+
+describe("login i18n + menu", () => {
+  beforeEach(() => {
+    vi.stubGlobal("React", React);
+    vi.stubGlobal("window", {
+      location: { search: "" },
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      setTimeout: vi.fn(() => 1), clearTimeout: vi.fn(),
+      setInterval: vi.fn(() => 1), clearInterval: vi.fn(),
+      AbortController,
+      navigator: { userAgent: "Mozilla/5.0 (Macintosh) Chrome/120" },
+    });
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+  });
+
+  it("zh shows Chinese login menu and an EN toggle", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(UiLanguageProvider, null,
+        React.createElement(AuthEntryPanel, { variant: "email" }))
+    );
+    expect(html).toContain("微信登录");
+    expect(html).toContain("选择登录方式");
+    expect(html).toContain(">EN<");
+  });
+
+  it("en shows English login menu and a 中文 toggle", () => {
+    (window.localStorage.getItem as unknown as { mockReturnValue(v: string): void }).mockReturnValue?.("en");
+    vi.stubGlobal("window", { ...window, localStorage: { getItem: () => "en", setItem: () => {}, removeItem: () => {} } });
+    const html = renderToStaticMarkup(
+      React.createElement(UiLanguageProvider, null,
+        React.createElement(AuthEntryPanel, { variant: "email" }))
+    );
+    expect(html).toContain("Sign in with WeChat");
+    expect(html).toContain("Choose how to sign in");
+    expect(html).toContain("中文");
+  });
+});

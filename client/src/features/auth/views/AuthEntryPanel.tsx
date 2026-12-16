@@ -1,4 +1,8 @@
-import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
+import {
+  useUiLanguage,
+  useUiText as useDesktopUiText,
+} from "@/features/uiLanguage/UiLanguage";
+import { motion, type Variants } from "framer-motion";
 /**
  * AuthEntryPanel - 可嵌入欢迎页的登录面板。
  * 登录页使用邮箱验证码；欢迎页保留已有的邀请码入口。
@@ -89,6 +93,7 @@ export default function AuthEntryPanel({
   hidePairingEntry,
 }: AuthEntryPanelProps) {
   const _ui = useDesktopUiText();
+  const { language, setLanguage } = useUiLanguage();
   const compact = variant !== "legacy";
   const pairingOnly = variant === "pairing";
   const menuMode = variant === "email";
@@ -380,8 +385,27 @@ export default function AuthEntryPanel({
           )}
 
           {menuMode && (
-            <ul className={`shiguang-login-menu${iconSet ? ` is-themed is-${iconSet}` : ""}`} aria-label={_ui("选择登录方式")}>
-              <li>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[11px] text-muted-foreground">{_ui("选择登录方式")}</span>
+              <button
+                type="button"
+                onClick={() => setLanguage(language === "en" ? "zh" : "en")}
+                className="shiguang-login-lang-toggle rounded-full border border-border px-3 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                aria-label={language === "en" ? "切换到中文" : "Switch to English"}
+              >
+                {language === "en" ? "中文" : "EN"}
+              </button>
+            </div>
+          )}
+          {menuMode && (
+            <motion.ul
+              className={`shiguang-login-menu${iconSet ? ` is-themed is-${iconSet}` : ""}`} aria-label={_ui("选择登录方式")}
+              variants={loginMenuListVariants}
+              initial="hidden"
+              animate="show"
+              key={language}
+            >
+              <motion.li variants={loginMenuItemVariants}>
                 <LoginMenuRow
                   icon={iconSet === "coconut" ? <CoconutWechatIcon /> : iconSet === "teapot" ? <TeapotWechatIcon /> : iconSet === "beer" ? <BeerWechatIcon /> : iconSet === "tea" ? <TeaWechatIcon /> : iconSet === "coffee" ? <CoffeeWechatIcon /> : <WechatIllustration />}
                   title={_ui("微信登录")}
@@ -391,8 +415,8 @@ export default function AuthEntryPanel({
                   onPreview={() => previewMethod("wechat")}
                   onPreviewEnd={cancelPreview}
                 />
-              </li>
-              <li>
+              </motion.li>
+              <motion.li variants={loginMenuItemVariants}>
                 <LoginMenuRow
                   icon={iconSet === "coconut" ? <CoconutGoogleIcon /> : iconSet === "teapot" ? <TeapotGoogleIcon /> : iconSet === "beer" ? <BeerGoogleIcon /> : iconSet === "tea" ? <TeaGoogleIcon /> : iconSet === "coffee" ? <CoffeeGoogleIcon /> : <GoogleIllustration />}
                   title={_ui("Google 登录")}
@@ -402,8 +426,8 @@ export default function AuthEntryPanel({
                   onPreview={() => previewMethod("google")}
                   onPreviewEnd={cancelPreview}
                 />
-              </li>
-              <li>
+              </motion.li>
+              <motion.li variants={loginMenuItemVariants}>
                 <LoginMenuRow
                   icon={iconSet === "coconut" ? <CoconutEmailIcon /> : iconSet === "teapot" ? <TeapotEmailIcon /> : iconSet === "beer" ? <BeerEmailIcon /> : iconSet === "tea" ? <TeaEmailIcon /> : iconSet === "coffee" ? <CoffeeEmailIcon /> : <EmailIllustration />}
                   title={_ui("邮箱登录")}
@@ -413,8 +437,8 @@ export default function AuthEntryPanel({
                   onPreview={() => previewMethod("email")}
                   onPreviewEnd={cancelPreview}
                 />
-              </li>
-              <li>
+              </motion.li>
+              <motion.li variants={loginMenuItemVariants}>
                 <LoginMenuRow
                   icon={iconSet === "coconut" ? <CoconutPhoneIcon /> : iconSet === "teapot" ? <TeapotPhoneIcon /> : iconSet === "beer" ? <BeerPhoneIcon /> : iconSet === "tea" ? <TeaPhoneIcon /> : iconSet === "coffee" ? <CoffeePhoneIcon /> : <PhoneIllustration />}
                   title={_ui("手机登录")}
@@ -424,8 +448,8 @@ export default function AuthEntryPanel({
                   onPreview={() => previewMethod("phone")}
                   onPreviewEnd={cancelPreview}
                 />
-              </li>
-            </ul>
+              </motion.li>
+            </motion.ul>
           )}
 
           <div
@@ -703,6 +727,21 @@ export default function AuthEntryPanel({
     </section>
   );
 }
+
+/** 四个登录入口的入场编排：整列轻错开浮入，让用户知道登录方式有这四样。 */
+const loginMenuListVariants: Variants = {
+  hidden: {},
+  show: { transition: { staggerChildren: 0.07, delayChildren: 0.04 } },
+};
+const loginMenuItemVariants: Variants = {
+  hidden: { opacity: 0, y: 8, scale: 0.97 },
+  show: {
+    opacity: 1,
+    y: 0,
+    scale: 1,
+    transition: { duration: 0.32, ease: [0.22, 1, 0.36, 1] },
+  },
+};
 
 /** 登录菜单的一行：插画在前，文字悬停时在整行下方浮出（触屏直接显示在图标下）；有 href 时是链接（Google），否则是按钮。 */
 function LoginMenuRow({
