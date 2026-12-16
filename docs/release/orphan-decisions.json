@@ -43,5 +43,20 @@
     "branch": "film-update-work/web",
     "tip": "b69cb55fcffc3d6e358b1e2a4e2a6847545b3fe3",
     "reason": "2026-12-16：该检出与主仓历史无关，其 11 个提交的改动已整理为 17c00925（feat/film-update-from-web）并入主线。汇总库别名 c10"
+  },
+  {
+    "branch": "origin/backup/feat-image-task-table-pre-rebase",
+    "tip": "d2ec80843657fd2f28d5e112d9f1fbe5b67fcf92",
+    "reason": "11-03 的 rebase 前备份；图片任务表（drizzle/0040）、imageGenerationTasks 仓库与服务在 main 上已存在，不再上线。"
+  },
+  {
+    "branch": "origin/codex/book-video-release-20261102",
+    "tip": "a557124e2244561218827ce390677300f19b9d73",
+    "reason": "11-02 的书稿视频复用图片/音乐改动；BookVideoChat 等文件此后在 main 上被多次整合重写（含 6fdaf035、42ee3e29），该提交已被后续版本取代，不上线。"
+  },
+  {
+    "branch": "origin/fix/billing-poll-snapshot",
+    "tip": "dcc6b3a27d6b9deef961d8edd44f811e9ea0bd0f",
+    "reason": "11-14 的渲染快照隔离与视频计费恢复；涉及的 mediaBillingRecovery、videoGen、gracefulShutdown 等在 main 上已存在并被后续提交改写，比 main 落后 170 个提交，已被取代，不上线。2026-12-16 经用户确认。"
   }
 ]
