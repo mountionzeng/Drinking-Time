@@ -491,7 +491,9 @@ export function WuxingPourContent({
       {open && (
         <motion.div
           id={contentId}
-          className={`w-full max-w-2xl overflow-hidden${divider === "none" ? " -mt-10" : ""}`}
+          // 登录页的杯子区（28rem 的圆）下沿压进内容区，铺满整圆的 absolute 层会盖住内容区顶部的按钮；
+          // 所以登录页变体把内容抬到杯子层之上。
+          className={`w-full max-w-2xl overflow-hidden${divider === "none" ? " relative z-10 -mt-10" : ""}`}
           initial={{ height: 0, opacity: 0 }}
           animate={{ height: "auto", opacity: 1 }}
           exit={{ height: 0, opacity: 0 }}
