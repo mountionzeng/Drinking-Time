@@ -19,6 +19,7 @@ import {
 } from "framer-motion";
 import type { ReactNode } from "react";
 import type { NayinElement } from "@/features/nayin/nayin";
+import { useUiText } from "@/features/uiLanguage/UiLanguage";
 import { TeapotBodyPaths } from "./TeapotBodyArt";
 
 const easing = [0.22, 1, 0.36, 1] as const;
@@ -450,6 +451,7 @@ export function WuxingPourTrigger({
   const reduceMotion = useReducedMotion();
   const still = Boolean(reduceMotion);
   const Art = POUR_ART[element];
+  const _ui = useUiText();
 
   return (
     <button
@@ -457,7 +459,7 @@ export function WuxingPourTrigger({
       onClick={onToggle}
       aria-expanded={open}
       aria-controls={contentId}
-      aria-label={open ? "收起介绍" : OPEN_VERB[element]}
+      aria-label={open ? _ui("收起介绍") : _ui(OPEN_VERB[element])}
       className={`group relative rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${className}`}
       style={size ? { width: size, height: size } : undefined}
     >

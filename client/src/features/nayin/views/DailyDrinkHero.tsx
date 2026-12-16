@@ -1,4 +1,5 @@
 import { motion } from "framer-motion";
+import { useUiText } from "@/features/uiLanguage/UiLanguage";
 import type { TodayNayin } from "@/features/nayin/nayin";
 import {
   formatTodayIdentity,
@@ -35,6 +36,7 @@ export default function DailyDrinkHero({
   language = "zh",
   pour,
 }: DailyDrinkHeroProps) {
+  const _ui = useUiText();
   const login = pour?.variant === "login";
   const presentation = getDailyDrinkPresentation(today.element);
   const title = brandName ? `${brandName} · Drinking Time` : presentation.title;
@@ -136,7 +138,7 @@ export default function DailyDrinkHero({
               fontWeight="500"
             >
               <textPath href="#verb-arc" startOffset="50%" textAnchor="middle">
-                {pour.open ? "收起来" : WUXING_POUR_VERB[today.element]}
+                {pour.open ? _ui("收起来") : _ui(WUXING_POUR_VERB[today.element])}
               </textPath>
             </text>
               </>
