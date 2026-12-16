@@ -51,6 +51,7 @@
     "eval:recurring": "tsx evals/run-recurring-analysis.ts",
     "eval:publishing-draft": "tsx evals/run-publishing-draft-prompt-contract.ts --offline",
     "release:audit": "node --import tsx scripts/release-inventory-audit.ts",
+    "release:orphans": "node --import tsx scripts/release-orphan-check.ts",
     "release:seal": "node --import tsx scripts/release-artifacts.ts seal",
     "release:verify": "node --import tsx scripts/release-artifacts.ts verify",
     "release:build": "node --import tsx scripts/release-build.ts"

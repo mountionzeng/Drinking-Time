@@ -68,6 +68,7 @@ curl -fsS http://127.0.0.1:3000/readyz || true
 
 1. 从明确的 main 提交准备独立源码快照，再整合本次已验证的功能。列出上线、暂缓和验收缺口，不能把“主仓已提交”当作其他工作树已全部合入。
 2. **所有日常发布统一使用 `release:audit → release:build → release:verify`**。在主仓运行 `node --import tsx <快照>/scripts/release-inventory-audit.ts <快照> [decisions.json]`。检查覆盖主仓全部受版本控制文件（含干净已提交文件）、双方未跟踪源码、其他登记工作树的独有提交与未提交改动；忽略凭据、业务数据和构建目录。
+2a. **发布前先跑孤儿检查**：在主仓运行 `pnpm release:orphans <发布分支> [orphan-decisions.json]`。它列出存在于其他本地/远端分支、但不在发布分支里的提交（已 cherry-pick 的等价提交不算）。有输出即退出码 1，需逐分支决定“上线”或写明“暂缓/已被替代”的理由；决定格式 `[{ "branch", "tip", "reason" }]`，绑定分支当前提交号，分支一动就失效。它检查已提交内容，未提交改动仍由 `release:audit` 覆盖。
 3. 首次失败应逐项审查，不得自动生成理由后直接通过。处理记录格式为 `{ "primary": [{ "path", "workspaceHash", "releaseHash", "reason" }], "worktrees": [{ "path", "fingerprint", "reason" }] }`。工作树指纹绑定 HEAD、独有提交和差异文件双方哈希；目录已丢失也要明确说明。等价实现可以记录为已整合/后续替代，不机械重复合并旧分支。
 4. 提交/类型检查/相关回归使用相同源码。最终提交后重新保存成功审计报告，再用 `node --import tsx <快照>/scripts/release-build.ts <audit.json> <manifest.json>` 构建。它在构建前和完成后检查范围未变化；任何变化都拒绝封存。`manifest.json` 绑定提交、完整源码指纹、所有 dist 产物，以及 bundle 外执行的 `scripts/frame-regions/*.py` 与依赖清单。模型权重/环境/数据库仍独立管理，不能漏发 Python 代码，也不能顺带覆盖模型和密钥。
 5. 上传前运行 `node --import tsx <快照>/scripts/release-artifacts.ts verify <audit.json> <manifest.json>`。源码、任何工作树或产物有变化均停止，重新核对，必要时重测重构建。远端再核对当前生产基线、获取发布锁、备份变更文件，按 manifest 精确上传；保留旧 hash 静态资源。后端/worker 改动需重启现有 PM2 并验证，纯前端无需重启。
