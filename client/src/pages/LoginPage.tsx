@@ -9,6 +9,7 @@ import { readMobileReturnPath } from "@/features/auth/mobileReturnPath";
 import { useNayin } from "@/features/nayin/NayinContext";
 import type { NayinElement } from "@/features/nayin/nayin";
 import { formatTodayIdentity } from "@/features/nayin/dailyPresentation";
+import { formatTodayIdentityEn } from "@/features/nayin/todayIdentityEn";
 import DailyDrinkHero from "@/features/nayin/views/DailyDrinkHero";
 import BeverageAmbience from "@/features/nayin/views/BeverageAmbience";
 import WuxingParticles from "@/features/nayin/views/WuxingParticles";
@@ -80,8 +81,17 @@ export default function LoginPage() {
               className="h-px flex-1"
               style={{ background: "var(--nayin-border)" }}
             />
-            <p className="text-center font-mono text-[11px] text-muted-foreground/80">
-              {formatTodayIdentity(today)}
+            <p className="text-balance text-center font-mono text-[11px] text-muted-foreground/80">
+              {language === "en"
+                ? formatTodayIdentityEn(today)
+                    .split(" · ")
+                    .map((part, i) => (
+                      <span key={part}>
+                        {i > 0 ? " · " : null}
+                        <span className="whitespace-nowrap">{part}</span>
+                      </span>
+                    ))
+                : formatTodayIdentity(today)}
             </p>
             <span
               className="h-px flex-1"

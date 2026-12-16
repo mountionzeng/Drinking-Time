@@ -415,7 +415,7 @@ export default function AuthEntryPanel({
                     <TooltipContent side="bottom" align="end" className="max-w-[17rem] leading-relaxed">
                       {nayin.visualTheme === "nayin"
                         ? _ui("沿用手机小程序「拾光家忆」的风格：纸张般的底色、手写字和柔和的插画。在电脑上，你看到的和手机上是同一个拾光。")
-                        : _ui("纳音是中国古人用五行（金木水火土）的流转来描述当下规律的方法。每一天都对应一种五行，页面的颜色和杯子里的饮品会跟着当天变化，让你更细致地感受自己正在度过的这一天。")}
+                        : _ui("纳音是中国古人用五行（金木水火土）的流转来描述当下规律的方法。每两天对应一种五行，页面的颜色和杯子里的饮品会跟着它变化，让你更细致地感受自己正在度过的时光。")}
                     </TooltipContent>
                   </Tooltip>
                 )}
