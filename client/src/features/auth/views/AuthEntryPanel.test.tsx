@@ -10,6 +10,11 @@ vi.mock("@/_core/hooks/useAuth", () => ({
   useAuth: () => ({ refresh: vi.fn() }),
 }));
 
+const nayinMock = vi.hoisted(() => ({ value: null as null | { visualTheme: string; setVisualTheme: () => void } }));
+vi.mock("@/features/nayin/NayinContext", () => ({
+  useOptionalNayin: () => nayinMock.value,
+}));
+
 vi.mock("wouter", () => ({
   useLocation: () => ["/login", vi.fn()],
 }));
@@ -217,5 +222,37 @@ describe("login i18n + menu", () => {
     expect(html).toContain("Sign in with WeChat");
     expect(html).toContain("Choose how to sign in");
     expect(html).toContain("中文");
+  });
+
+  it("offers a style toggle to Nayin when the shiguang style is active", () => {
+    nayinMock.value = { visualTheme: "shiguang", setVisualTheme: () => {} };
+    const html = renderToStaticMarkup(
+      React.createElement(UiLanguageProvider, null,
+        React.createElement(AuthEntryPanel, { variant: "email" }))
+    );
+    expect(html).toContain("纳音风格");
+    expect(html).toContain("切换到纳音风格");
+    nayinMock.value = null;
+  });
+
+  it("offers a style toggle back to Shiguang when the Nayin style is active", () => {
+    nayinMock.value = { visualTheme: "nayin", setVisualTheme: () => {} };
+    const html = renderToStaticMarkup(
+      React.createElement(UiLanguageProvider, null,
+        React.createElement(AuthEntryPanel, { variant: "email" }))
+    );
+    expect(html).toContain("拾光风格");
+    expect(html).toContain("切换到拾光风格");
+    nayinMock.value = null;
+  });
+
+  it("hides the style toggle when there is no Nayin provider", () => {
+    nayinMock.value = null;
+    const html = renderToStaticMarkup(
+      React.createElement(UiLanguageProvider, null,
+        React.createElement(AuthEntryPanel, { variant: "email" }))
+    );
+    expect(html).not.toContain("纳音风格");
+    expect(html).not.toContain("拾光风格");
   });
 });

@@ -39,7 +39,12 @@ export default function DailyDrinkHero({
   const presentation = getDailyDrinkPresentation(today.element);
   const title = brandName ? `${brandName} · Drinking Time` : presentation.title;
   const parts = title.split(" · ");
-  const [titleCn, titleEn] = language === "en" ? [parts[1] ?? parts[0], parts[0]] : [parts[0], parts[1]];
+  const [titleCn, titleEn] = [parts[0], parts[1]];
+  // 英文界面：英文大字在前，中文小字在后；没有英文副标题时保持原样。
+  const englishFirst = language === "en" && Boolean(titleEn);
+  const [titlePrimary, titleSecondary] = englishFirst
+    ? [titleEn, titleCn]
+    : [titleCn, titleEn];
   const subtitleLines = presentation.subtitle
     .split("\n")
     .map(line => line.trim())
@@ -152,15 +157,21 @@ export default function DailyDrinkHero({
               >
                 <text
                   fill="var(--nayin-accent)"
-                  style={{ fontFamily: brandTitleFont, letterSpacing: 0 }}
+                  style={{
+                    fontFamily: brandTitleFont,
+                    letterSpacing: 0,
+                    // 英文字标比中文长，字号收小；CSS 优先于下面的 fontSize 属性。
+                    ...(englishFirst ? { fontSize: 40 } : null),
+                  }}
                   fontSize="69"
                 >
                   <textPath
                     href="#brand-arc"
                     startOffset="25%"
+                    {...(englishFirst ? { startOffset: "38%" } : null)}
                     textAnchor="middle"
                   >
-                    {language === "en" ? titleEn : titleCn}
+                    {titlePrimary}
                   </textPath>
                 </text>
                 <text
@@ -171,9 +182,10 @@ export default function DailyDrinkHero({
                   <textPath
                     href="#brand-arc"
                     startOffset="78%"
+                    {...(englishFirst ? { startOffset: "90%" } : null)}
                     textAnchor="middle"
                   >
-                    {language === "en" ? titleCn : titleEn}
+                    {titleSecondary}
                   </textPath>
                 </text>
               </motion.g>
@@ -251,14 +263,14 @@ export default function DailyDrinkHero({
                 : "text-[4rem] sm:text-[5rem]"
             }`}
           >
-            {titleCn}
+            {titlePrimary}
           </span>
-          {titleEn ? (
+          {titleSecondary ? (
             <span
               aria-hidden="true"
               className="-mt-1 text-sm font-normal leading-none text-muted-foreground sm:text-base"
             >
-              {titleEn}
+              {titleSecondary}
             </span>
           ) : null}
         </h1>

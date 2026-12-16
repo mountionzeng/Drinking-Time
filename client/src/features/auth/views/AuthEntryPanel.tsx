@@ -2,7 +2,7 @@ import {
   useUiLanguage,
   useUiText as useDesktopUiText,
 } from "@/features/uiLanguage/UiLanguage";
-import { motion, type Variants } from "framer-motion";
+import { motion, useReducedMotion, type Variants } from "framer-motion";
 /**
  * AuthEntryPanel - 可嵌入欢迎页的登录面板。
  * 登录页使用邮箱验证码；欢迎页保留已有的邀请码入口。
@@ -10,6 +10,7 @@ import { motion, type Variants } from "framer-motion";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "wouter";
 import { useAuth } from "@/_core/hooks/useAuth";
+import { useOptionalNayin } from "@/features/nayin/NayinContext";
 import { resolvePostLoginDestination } from "../mobileReturnPath";
 import {
   clearRememberedMobileRecoveryOwner,
@@ -94,6 +95,8 @@ export default function AuthEntryPanel({
 }: AuthEntryPanelProps) {
   const _ui = useDesktopUiText();
   const { language, setLanguage } = useUiLanguage();
+  const nayin = useOptionalNayin();
+  const menuAnim = loginMenuVariants(iconSet ? 0.75 : 0.25, Boolean(useReducedMotion()));
   const compact = variant !== "legacy";
   const pairingOnly = variant === "pairing";
   const menuMode = variant === "email";
@@ -387,25 +390,44 @@ export default function AuthEntryPanel({
           {menuMode && (
             <div className="flex items-center justify-between gap-3">
               <span className="text-[11px] text-muted-foreground">{_ui("选择登录方式")}</span>
-              <button
-                type="button"
-                onClick={() => setLanguage(language === "en" ? "zh" : "en")}
-                className="shiguang-login-lang-toggle rounded-full border border-border px-3 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                aria-label={language === "en" ? "切换到中文" : "Switch to English"}
-              >
-                {language === "en" ? "中文" : "EN"}
-              </button>
+              <div className="flex items-center gap-2">
+                {nayin && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      nayin.setVisualTheme(
+                        nayin.visualTheme === "nayin" ? "shiguang" : "nayin"
+                      )
+                    }
+                    className="shiguang-login-lang-toggle rounded-full border border-border px-3 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    aria-label={
+                      nayin.visualTheme === "nayin"
+                        ? _ui("切换到拾光风格")
+                        : _ui("切换到纳音风格")
+                    }
+                  >
+                    {nayin.visualTheme === "nayin" ? _ui("拾光风格") : _ui("纳音风格")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLanguage(language === "en" ? "zh" : "en")}
+                  className="shiguang-login-lang-toggle rounded-full border border-border px-3 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  aria-label={language === "en" ? "切换到中文" : "Switch to English"}
+                >
+                  {language === "en" ? "中文" : "EN"}
+                </button>
+              </div>
             </div>
           )}
           {menuMode && (
             <motion.ul
               className={`shiguang-login-menu${iconSet ? ` is-themed is-${iconSet}` : ""}`} aria-label={_ui("选择登录方式")}
-              variants={loginMenuListVariants}
+              variants={menuAnim.list}
               initial="hidden"
               animate="show"
-              key={language}
             >
-              <motion.li variants={loginMenuItemVariants}>
+              <motion.li variants={menuAnim.item}>
                 <LoginMenuRow
                   icon={iconSet === "coconut" ? <CoconutWechatIcon /> : iconSet === "teapot" ? <TeapotWechatIcon /> : iconSet === "beer" ? <BeerWechatIcon /> : iconSet === "tea" ? <TeaWechatIcon /> : iconSet === "coffee" ? <CoffeeWechatIcon /> : <WechatIllustration />}
                   title={_ui("微信登录")}
@@ -416,7 +438,7 @@ export default function AuthEntryPanel({
                   onPreviewEnd={cancelPreview}
                 />
               </motion.li>
-              <motion.li variants={loginMenuItemVariants}>
+              <motion.li variants={menuAnim.item}>
                 <LoginMenuRow
                   icon={iconSet === "coconut" ? <CoconutGoogleIcon /> : iconSet === "teapot" ? <TeapotGoogleIcon /> : iconSet === "beer" ? <BeerGoogleIcon /> : iconSet === "tea" ? <TeaGoogleIcon /> : iconSet === "coffee" ? <CoffeeGoogleIcon /> : <GoogleIllustration />}
                   title={_ui("Google 登录")}
@@ -427,7 +449,7 @@ export default function AuthEntryPanel({
                   onPreviewEnd={cancelPreview}
                 />
               </motion.li>
-              <motion.li variants={loginMenuItemVariants}>
+              <motion.li variants={menuAnim.item}>
                 <LoginMenuRow
                   icon={iconSet === "coconut" ? <CoconutEmailIcon /> : iconSet === "teapot" ? <TeapotEmailIcon /> : iconSet === "beer" ? <BeerEmailIcon /> : iconSet === "tea" ? <TeaEmailIcon /> : iconSet === "coffee" ? <CoffeeEmailIcon /> : <EmailIllustration />}
                   title={_ui("邮箱登录")}
@@ -438,7 +460,7 @@ export default function AuthEntryPanel({
                   onPreviewEnd={cancelPreview}
                 />
               </motion.li>
-              <motion.li variants={loginMenuItemVariants}>
+              <motion.li variants={menuAnim.item}>
                 <LoginMenuRow
                   icon={iconSet === "coconut" ? <CoconutPhoneIcon /> : iconSet === "teapot" ? <TeapotPhoneIcon /> : iconSet === "beer" ? <BeerPhoneIcon /> : iconSet === "tea" ? <TeaPhoneIcon /> : iconSet === "coffee" ? <CoffeePhoneIcon /> : <PhoneIllustration />}
                   title={_ui("手机登录")}
@@ -728,20 +750,28 @@ export default function AuthEntryPanel({
   );
 }
 
-/** 四个登录入口的入场编排：整列轻错开浮入，让用户知道登录方式有这四样。 */
-const loginMenuListVariants: Variants = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.07, delayChildren: 0.04 } },
-};
-const loginMenuItemVariants: Variants = {
-  hidden: { opacity: 0, y: 8, scale: 0.97 },
-  show: {
-    opacity: 1,
-    y: 0,
-    scale: 1,
-    transition: { duration: 0.32, ease: [0.22, 1, 0.36, 1] },
-  },
-};
+/**
+ * 四个登录入口的入场编排：逐个弹出，让用户看出登录方式一共有四样。
+ * 纳音页的登录区放在倒杯展开层里（约 0.5 秒后才显现），所以主题页要等展开层之后再开始。
+ */
+function loginMenuVariants(delay: number, still: boolean) {
+  const list: Variants = {
+    hidden: {},
+    show: { transition: { staggerChildren: still ? 0 : 0.16, delayChildren: delay } },
+  };
+  const item: Variants = {
+    hidden: still ? { opacity: 0 } : { opacity: 0, y: -22, scale: 0.55 },
+    show: {
+      opacity: 1,
+      y: 0,
+      scale: 1,
+      transition: still
+        ? { duration: 0.2 }
+        : { type: "spring", stiffness: 340, damping: 14, mass: 0.8 },
+    },
+  };
+  return { list, item };
+}
 
 /** 登录菜单的一行：插画在前，文字悬停时在整行下方浮出（触屏直接显示在图标下）；有 href 时是链接（Google），否则是按钮。 */
 function LoginMenuRow({
