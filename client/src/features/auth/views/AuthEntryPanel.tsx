@@ -11,6 +11,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "wouter";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { useOptionalNayin } from "@/features/nayin/NayinContext";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { resolvePostLoginDestination } from "../mobileReturnPath";
 import {
   clearRememberedMobileRecoveryOwner,
@@ -392,22 +393,31 @@ export default function AuthEntryPanel({
               <span className="text-[11px] text-muted-foreground">{_ui("选择登录方式")}</span>
               <div className="flex items-center gap-2">
                 {nayin && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      nayin.setVisualTheme(
-                        nayin.visualTheme === "nayin" ? "shiguang" : "nayin"
-                      )
-                    }
-                    className="shiguang-login-lang-toggle rounded-full border border-border px-3 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    aria-label={
-                      nayin.visualTheme === "nayin"
-                        ? _ui("切换到拾光风格")
-                        : _ui("切换到纳音风格")
-                    }
-                  >
-                    {nayin.visualTheme === "nayin" ? _ui("拾光风格") : _ui("纳音风格")}
-                  </button>
+                  <Tooltip delayDuration={200}>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          nayin.setVisualTheme(
+                            nayin.visualTheme === "nayin" ? "shiguang" : "nayin"
+                          )
+                        }
+                        className="shiguang-login-lang-toggle rounded-full border border-border px-3 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        aria-label={
+                          nayin.visualTheme === "nayin"
+                            ? _ui("切换到拾光风格")
+                            : _ui("切换到纳音风格")
+                        }
+                      >
+                        {nayin.visualTheme === "nayin" ? _ui("拾光风格") : _ui("纳音风格")}
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom" align="end" className="max-w-[17rem] leading-relaxed">
+                      {nayin.visualTheme === "nayin"
+                        ? _ui("沿用手机小程序「拾光家忆」的风格：纸张般的底色、手写字和柔和的插画。在电脑上，你看到的和手机上是同一个拾光。")
+                        : _ui("纳音是中国古人用五行（金木水火土）的流转来描述当下规律的方法。每一天都对应一种五行，页面的颜色和杯子里的饮品会跟着当天变化，让你更细致地感受自己正在度过的这一天。")}
+                    </TooltipContent>
+                  </Tooltip>
                 )}
                 <button
                   type="button"
