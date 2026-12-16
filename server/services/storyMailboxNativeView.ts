@@ -103,6 +103,11 @@ export function nativeMailboxDocument(row: StoryMailboxHandoff, mine: boolean) {
       ...("completedAt" in m && m.completedAt ? { exportedAt: m.completedAt } : {}),
       ...("shotRanges" in m && m.shotRanges ? { shotRanges: m.shotRanges } : {}) } : {}) }] : [];
   });
+  const memory = pkg.memory && typeof pkg.memory.markdown === "string"
+    ? { version: Number(pkg.memory.version) || 1, markdown: String(pkg.memory.markdown),
+        added: Array.isArray(pkg.memory.added) ? pkg.memory.added.slice(0, 200) : [],
+        removed: Array.isArray(pkg.memory.removed) ? pkg.memory.removed.slice(0, 200) : [] }
+    : undefined;
   return {
     id: row.id,
     title: pkg.title,
@@ -110,6 +115,7 @@ export function nativeMailboxDocument(row: StoryMailboxHandoff, mine: boolean) {
     chapters,
     images,
     media,
+    ...(memory ? { memory } : {}),
     shared: Boolean(row.shareHash),
     ...(mine && row.snapshot.filmShareGeneration ? { filmShared: true as const } : {}),
     createdAt: row.createdAt.toISOString(),

@@ -14,6 +14,26 @@ export function readStoryFinishedFilm(value: unknown, storyId?: number, rounding
     ...(storyboard ? { storyboard } : {}) };
 }
 
+/**
+ * A finished film is a shared artifact. Publishing it to every thread this author
+ * already shares keeps recipients on the newest version without a manual re-send.
+ * Failures here must never roll back the export receipt itself.
+ */
+async function publishFinishedFilmToThreads(userId: number, storyId: number) {
+  try {
+    const { mailboxThreads } = await import("./storyMailbox");
+    const { refreshMailboxThread } = await import("./storyMailboxActions");
+    const threads = (await mailboxThreads(userId)).filter(
+      thread => thread.senderId === userId && thread.sourceStoryId === storyId
+    );
+    for (const thread of threads) {
+      await refreshMailboxThread(userId, thread.id).catch(() => {});
+    }
+  } catch {
+    // The export is already durable; sharing refreshes are best-effort.
+  }
+}
+
 export async function rememberStoryFinishedFilm(userId: number, storyId: number, film: StoryFinishedFilm) {
   for (let attempt = 0; attempt < 5; attempt++) {
     const story = await getStoryById(storyId, userId);
@@ -23,7 +43,10 @@ export async function rememberStoryFinishedFilm(userId: number, storyId: number,
     if (previous && previous.createdAt >= film.createdAt) return;
     const revision = typeof body._revision === "number" ? body._revision : 0;
     if (await updateStoryBodyIfRevision({ id: storyId, userId, expectedRevision: revision,
-      body: { ...body, latestTimelineExport: film, _revision: revision + 1 } })) return;
+      body: { ...body, latestTimelineExport: film, _revision: revision + 1 } })) {
+      await publishFinishedFilmToThreads(userId, storyId);
+      return;
+    }
   }
   throw new Error("Unable to record converged timeline export");
 }

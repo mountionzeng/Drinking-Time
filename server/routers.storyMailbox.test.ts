@@ -1323,3 +1323,66 @@ it("initializes a WeChat collaboration from exactly the selected material", asyn
   expect(saved.chapters.map(c => c.blocks.body)).toEqual(["可以共享的开场"]);
   expect(JSON.stringify(saved)).not.toContain("作者的私有结尾");
 });
+
+it("carries the sender's art style and aspect ratio in every published memory", async () => {
+  const alice = api(1);
+  const bob = api(2);
+  const aid = mailboxContactId(1, 2);
+  const bid = mailboxContactId(2, 1);
+  const { id } = await createStory({ userId: 1, title: "满城 · 画风", body: { _revision: 1 } });
+  const published = await alice.publishMemory({
+    storyId: id, contactId: aid, requestId: randomUUID(),
+    markdown: "## 书页\n合影从左往右看。",
+    brief: { artStyle: "暖色墨线插画", aspectRatio: "1:1" },
+  });
+  const entry = (await bob.history({ contactId: bid })).entries[0];
+  const memory = await bob.memoryVersion({ entryId: entry.id });
+  expect(published.version).toBe(1);
+  expect(memory.markdown).toContain("- 画风 · 暖色墨线插画");
+  expect(memory.markdown).toContain("- 画幅 · 1:1");
+  // The same brief must not add duplicate lines or bump the version again.
+  const repeated = await alice.publishMemory({
+    storyId: id, contactId: aid, requestId: randomUUID(),
+    markdown: memory.markdown,
+    brief: { artStyle: "暖色墨线插画", aspectRatio: "1:1" },
+  });
+  expect(repeated.version).toBe(1);
+});
+
+it("falls back to the story body's locked art recipe when no brief is sent", async () => {
+  const alice = api(1);
+  const bob = api(2);
+  const aid = mailboxContactId(1, 2);
+  const bid = mailboxContactId(2, 1);
+  const { id } = await createStory({ userId: 1, title: "满城 · 兜底", body: {
+    _revision: 1,
+    artDirection: { phase: "locked", recipe: { system: {
+      name: "水墨", aspectRatio: "9:16", confirmedAt: Date.now(),
+    } } },
+  } });
+  await alice.publishMemory({ storyId: id, contactId: aid, requestId: randomUUID(), markdown: "## 书页\n城门。" });
+  const entry = (await bob.history({ contactId: bid })).entries[0];
+  const memory = await bob.memoryVersion({ entryId: entry.id });
+  expect(memory.markdown).toContain("- 画风 · 水墨");
+  expect(memory.markdown).toContain("- 画幅 · 9:16");
+});
+
+it("keeps a newly exported film out of a shared Markdown notebook", async () => {
+  const alice = api(1);
+  const bob = api(2);
+  const aid = mailboxContactId(1, 2);
+  const bid = mailboxContactId(2, 1);
+  const { id } = await createStory({ userId: 1, title: "满城 · 新成片", body: { _revision: 1 } });
+  await alice.publishMemory({ storyId: id, contactId: aid, requestId: randomUUID(), markdown: "## 书页\n城门。" });
+  const before = (await bob.history({ contactId: bid })).entries.length;
+  const { rememberStoryFinishedFilm } = await import("./repositories/storyFinishedFilm");
+  const createdAt = Date.now();
+  await rememberStoryFinishedFilm(1, id, {
+    videoUrl: `/api/videos/export-${id}-${createdAt}.mp4`, durationSec: 5, createdAt,
+  });
+  // A memory-only thread receives explicitly published Markdown, never a film push.
+  // The finished film still reaches handoff/collaboration threads through the same refresh path.
+  const entries = (await bob.history({ contactId: bid })).entries;
+  expect(entries.length).toBe(before);
+  expect(JSON.stringify(entries)).not.toContain(`export-${id}-${createdAt}.mp4`);
+});

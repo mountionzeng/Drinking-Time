@@ -37,6 +37,7 @@ import { authorizeMailboxCollaboration, webFriendInvitation } from "../repositor
 import { receiveMailboxStory, joinMailboxCollaboration, existingCollaboratorCopy } from "../repositories/storyMailboxImport";
 import { AUDIO_TRACK_KINDS } from "../../shared/timelineAudioModel";
 import { adoptPeerAsset } from "../repositories/storyMailboxAdoptAsset";
+import { STORY_BRIEF_RATIOS } from "../../shared/storyBrief";
 import { adoptMailboxClip } from "../repositories/storyMailboxAdoptClip";
 import { publishMailboxMemory, readMailboxMemory } from "../repositories/storyMailboxMemory";
 const contact = z.object({ contactId: z.string().length(43) });
@@ -44,6 +45,8 @@ export const storyMailboxRouter = router({
   publishMemory: protectedProcedure.input(contact.extend({
     storyId: z.number().int().positive(),
     markdown: z.string().trim().min(1).max(12_000),
+    brief: z.object({ artStyle: z.string().trim().min(1).max(80).optional(),
+      aspectRatio: z.enum(STORY_BRIEF_RATIOS).optional() }).strict().optional(),
   }).and(z.union([
     z.object({ requestId: z.string().uuid(), threadId: z.never().optional() }),
     z.object({ threadId: z.string().uuid(), expectedVersion: z.number().int().positive(), requestId: z.never().optional() }),

@@ -341,6 +341,7 @@ export async function exportVideoWorkVersion(
     exportId: string;
     aspectRatio: "16:9" | "9:16" | "1:1";
     actor: VersionActor;
+    onStage?: (stage: import("./videoExport").TimelineExportStage) => void;
   }
 ) {
   let claimed = false;

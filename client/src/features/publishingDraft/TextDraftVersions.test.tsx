@@ -23,6 +23,10 @@ vi.mock("@/lib/trpc", () => ({
   trpc: {
     useUtils: () => ({}),
     bookWorkflow: { videoSource: { useQuery: () => ({ data: { available: false } }) } },
+    bookVideo: {
+      videoIntent: { useQuery: () => ({ data: null }) },
+      consumeVideoIntent: { useMutation: () => ({ mutate: vi.fn() }) },
+    },
     textSourceLineage: {
       impact: { useQuery: () => ({ data: { current: null } }) },
     },

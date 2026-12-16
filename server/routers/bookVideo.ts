@@ -24,6 +24,7 @@ import { bookProductionChapters } from "../../shared/bookShotFormat";
 import { syncLinkedShots } from "../services/bookShotSync";
 import { bookRenderPlacement, bookRenderPlacements, confirmBookRender, ensureBookShotVideoLink } from "../services/bookShotVideoLink";
 import { withVisualEditServiceLock } from "../services/visualClipEditing";
+import { consumeStoryVideoIntent, readStoryVideoIntent } from "../repositories/storyVideoIntent";
 
 const owner = z.object({ storyId: z.number().int().positive() });
 const record = owner.extend({ id: z.string().min(8).max(100) });
@@ -38,6 +39,12 @@ export const bookVideoRouter = router({
     expectedTakeId: z.number().int().positive().nullable(),
   })).mutation(({ctx,input}) => withVisualEditServiceLock(input.storyId, ctx.user.id,
     () => confirmBookRender({ ...input, userId: ctx.user.id }))),
+  /** The mini app leaves its video idea here; the generation UI reads it before asking again. */
+  videoIntent: protectedProcedure.input(owner).query(({ ctx, input }) =>
+    readStoryVideoIntent(ctx.user.id, input.storyId)
+  ),
+  consumeVideoIntent: protectedProcedure.input(owner.extend({ revision: z.number().int().positive() }))
+    .mutation(({ ctx, input }) => consumeStoryVideoIntent(ctx.user.id, input.storyId, input.revision)),
   ensureShotLink: protectedProcedure.input(owner.extend({ chapterId: z.number().int().positive(), moduleId: z.string().min(1).max(100),
     expectedChapterVersion: z.number().int().positive() })).mutation(({ctx,input}) => ensureBookShotVideoLink({ ...input, userId: ctx.user.id })),
   syncLinkedShots: protectedProcedure.input(owner).mutation(async ({ctx,input}) => {

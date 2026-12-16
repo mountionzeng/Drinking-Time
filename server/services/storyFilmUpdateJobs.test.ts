@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { FilmUpdatePlan } from "../../shared/storyFilmUpdate";
 import {
+  confirmStoryFilmUpdateJob,
   readStoryFilmUpdateJob,
   reloadStoryFilmUpdateJobsForTesting,
   resetStoryFilmUpdateJobsForTesting,
@@ -89,6 +90,30 @@ describe("story film update jobs", () => {
     expect(runs).toBe(0);
     await waitForStoryFilmUpdateJob(job.id);
     expect((await readStoryFilmUpdateJob({ storyId: 2, jobId: job.id }))?.status).toBe("awaiting_confirmation");
+  });
+
+  it("only starts a quoted job after the author accepts a sufficient ceiling", async () => {
+    let runs = 0;
+    const executor: StoryFilmUpdateExecutor = async () => {
+      runs += 1;
+      return { ok: true, filmCreatedAt: 905 };
+    };
+    const started = await startStoryFilmUpdateJob({
+      userId: 1, storyId: 2, baseFilmCreatedAt: 800, storyRevision: 3,
+      plan: plan({ requiresQuote: true, generatedMedia: ["video"] }), edits,
+      quote: { currency: "CNY", estimatedCny: 0.54, shotIds: ["stable-1"], media: ["video"] },
+    }, executor);
+    expect(started.status).toBe("awaiting_confirmation");
+    expect(await confirmStoryFilmUpdateJob({ storyId: 2, jobId: started.id, accepted: true, maxCny: 0.1 }, executor))
+      .toBeNull();
+    expect(runs).toBe(0);
+    const confirmed = await confirmStoryFilmUpdateJob({ storyId: 2, jobId: started.id, accepted: true, maxCny: 1 }, executor);
+    expect(confirmed?.status).toMatch(/queued|running/);
+    await waitForStoryFilmUpdateJob(started.id);
+    expect(await readStoryFilmUpdateJob({ storyId: 2, jobId: started.id })).toMatchObject({
+      status: "succeeded", filmCreatedAt: 905,
+    });
+    expect(runs).toBe(1);
   });
 
   it("keeps the failure and retries the same plan", async () => {

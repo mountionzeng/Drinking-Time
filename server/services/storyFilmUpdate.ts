@@ -26,13 +26,32 @@ import {
 import { getStoryTimeline } from "../repositories/timelines";
 import { applyStoryShotFieldPatch } from "./storyShotFieldPatch";
 import { getStoryRevision } from "./storySync";
-import { exportStoryTimeline } from "./videoExport";
+import { randomUUID } from "node:crypto";
+import { getVideoWorkflow, saveVideoWorkVersion, exportVideoWorkVersion } from "./videoWorkflow";
+import { getStoryMaterialState } from "./storyMaterials";
+import { generateImage } from "./imageGen";
+import { assignStoryImageToShot, createGeneratedImage } from "../repositories/images";
+import { estimateStoryboardImageCost } from "../../shared/imageRenderCost";
+import { startShotVideoJob, refreshVideoTakeStatus } from "./videoJobs";
+import { setVideoTimelineSelection } from "../repositories/videos";
+import { estimateShotVideoCost } from "../../shared/shotDirector";
+import { estimateStoryNarrationCostMinor } from "../../shared/narrationCost";
+import { toYuan } from "../../shared/computeMoney";
+import { normalizeSubtitleState } from "../../shared/timelineSubtitleModel";
+import { editSubtitleTextForStory } from "./timelineSubtitleEditing";
 import {
+  adoptStoryNarrationCandidate,
+  generateStoryNarrationCandidate,
+  quoteStoryNarration,
+} from "./storyNarration";
+import {
+  confirmStoryFilmUpdateJob,
   readStoryFilmUpdateJob,
   retryStoryFilmUpdateJob,
   startStoryFilmUpdateJob,
   type StoryFilmUpdateExecutor,
   type StoryFilmUpdateJob,
+  type StoryFilmUpdateQuote,
 } from "./storyFilmUpdateJobs";
 
 type Data = Record<string, unknown>;
@@ -53,6 +72,11 @@ export type StoryFilmVersion = {
   shotCount: number;
   /** The version carries stable shot ids, so it can be targeted by an update. */
   editable: boolean;
+  /** Author of this exported cut; absent on legacy latest-only exports. */
+  authorName?: string;
+  /** Export timestamp of the version this one was edited from. */
+  parentCreatedAt?: number;
+  source?: "local" | "peer";
 };
 
 export type StoryFilmDraft = {
@@ -69,7 +93,10 @@ export type StoryFilmState = {
   capabilities: FilmCapabilities;
 };
 
-function versionOf(film: StoryFinishedFilm): StoryFilmVersion {
+function versionOf(
+  film: StoryFinishedFilm,
+  meta?: { authorName?: string; parentCreatedAt?: number }
+): StoryFilmVersion {
   return {
     createdAt: film.createdAt,
     durationSec: film.durationSec,
@@ -77,7 +104,50 @@ function versionOf(film: StoryFinishedFilm): StoryFilmVersion {
     editable:
       Boolean(film.shotRanges?.length) &&
       film.shotRanges!.every(range => Boolean(range.shotId)),
+    ...(meta?.authorName ? { authorName: meta.authorName } : {}),
+    ...(meta?.parentCreatedAt ? { parentCreatedAt: meta.parentCreatedAt } : {}),
+    source: "local",
   };
+}
+
+/** Version exports already carry their author and parent chain in videoWorkflow. */
+function versionMetadata(body: unknown) {
+  const workflow = record(record(body).videoWorkflow);
+  const versions = Array.isArray(workflow.versions)
+    ? workflow.versions.map(record)
+    : [];
+  const meta = new Map<
+    string,
+    { authorName?: string; parentCreatedAt?: number }
+  >();
+  versions.forEach((version, index) => {
+    const author = record(version.author);
+    const authorName = typeof author.name === "string" ? author.name : undefined;
+    const previous = index > 0 ? versions[index - 1] : undefined;
+    const previousExport =
+      previous && Array.isArray(previous.exports)
+        ? previous.exports
+            .map(record)
+            .find(
+              item =>
+                item.status === "ready" && typeof item.videoUrl === "string"
+            )
+        : undefined;
+    const parentCreatedAt = previousExport
+      ? Number(/-(\d+)\.mp4$/.exec(String(previousExport.videoUrl))?.[1]) ||
+        undefined
+      : undefined;
+    if (!Array.isArray(version.exports)) return;
+    for (const exported of version.exports.map(record)) {
+      if (exported.status !== "ready" || typeof exported.videoUrl !== "string")
+        continue;
+      meta.set(exported.videoUrl, {
+        ...(authorName ? { authorName } : {}),
+        ...(parentCreatedAt ? { parentCreatedAt } : {}),
+      });
+    }
+  });
+  return meta;
 }
 
 export function readStoryShotDrafts(body: unknown): FilmShotDraft[] {
@@ -146,7 +216,8 @@ export async function readStoryFilmState(input: {
       ? (films[0] ?? null)
       : (films.find(candidate => candidate.createdAt === input.filmCreatedAt) ??
         null);
-  const versions = films.map(versionOf);
+  const metadata = versionMetadata(story.body);
+  const versions = films.map(film => versionOf(film, metadata.get(film.videoUrl)));
   if (!film) {
     const shots = readStoryShotDrafts(story.body);
     const timeline = await getStoryTimeline(input.storyId, input.userId);
@@ -275,6 +346,184 @@ export async function saveStoryFilmEdits(input: {
   return { status: "ok", storyRevision: currentRevision, plan };
 }
 
+async function quoteFilmUpdate(input: {
+  userId: number;
+  storyId: number;
+  plan: FilmUpdatePlan;
+}): Promise<{ quote?: StoryFilmUpdateQuote; error?: string }> {
+  const material = await getStoryMaterialState(input.storyId, input.userId);
+  if (!material) return { error: "无法读取这一版的素材。" };
+  let estimatedCny = 0;
+  const shotIds: string[] = [];
+  const media: string[] = [];
+  for (const action of input.plan.actions) {
+    if (action.kind === "voice") {
+      for (const shotId of action.shotIds) {
+        const text = input.plan.changes.find(change => change.shotId === shotId && change.field === "dialogue")?.after;
+        if (typeof text !== "string" || !text.trim()) return { error: "改后的台词为空，无法生成语音。" };
+        estimatedCny += toYuan(estimateStoryNarrationCostMinor(text));
+      }
+      action.shotIds.forEach(shotId => { if (!shotIds.includes(shotId)) shotIds.push(shotId); });
+      if (!media.includes("voice")) media.push("voice");
+      continue;
+    }
+    if (action.kind !== "picture") continue;
+    const redraw = action.fields.includes("promptDraft");
+    for (const shotId of action.shotIds) {
+      const shot = material.shots.find(candidate => candidate.stableShotId === shotId);
+      if (!shot?.currentImage?.id) return { error: `第 ${shot?.shotNo ?? "?"} 镜缺少主图，无法生成视频。` };
+      if (redraw) estimatedCny += estimateStoryboardImageCost().estimatedCny;
+      const durationSec = Math.max(1, Math.min(10, Math.round((shot.timelineItem?.plannedDurationMs ?? 5000) / 1000)));
+      const quote = estimateShotVideoCost({ durationSec, motion: "low", priceProfile: "vidu-economy" });
+      estimatedCny += quote.estimatedCny;
+      if (!shotIds.includes(shotId)) shotIds.push(shotId);
+    }
+    if (redraw && !media.includes("image")) media.push("image");
+    if (!media.includes("video")) media.push("video");
+  }
+  return { quote: {
+    currency: "CNY",
+    estimatedCny: Math.round(estimatedCny * 100) / 100,
+    shotIds,
+    media,
+  } };
+}
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+/**
+ * Confirmed paid path: regenerate one video per affected shot, adopt the new
+ * take into the timeline, then export a new version. Refuses before spending
+ * when the plan is outside the supported generation scope.
+ */
+const generateAndExportFilmUpdate: StoryFilmUpdateExecutor = async (job, onStage) => {
+
+  const material = await getStoryMaterialState(job.storyId, job.userId);
+  const story = await getStoryById(job.storyId, job.userId);
+  if (!material || !story) return { ok: false, error: "故事或素材已经不可读。" };
+  const body = record(story.body);
+  const rawShots = Array.isArray(body.shots) ? body.shots.map(record) : [];
+  onStage("generating");
+  for (const action of job.plan.actions) {
+    if (action.kind !== "voice") continue;
+    const subtitleState = normalizeSubtitleState(material.timeline.extensions?.subtitleTracks);
+    const cues = subtitleState.tracks.flatMap(track => track.cues);
+    for (const shotId of action.shotIds) {
+      const text = job.plan.changes.find(change => change.shotId === shotId && change.field === "dialogue")?.after;
+      if (typeof text !== "string" || !text.trim()) return { ok: false, error: "改后的台词为空，未提交语音。" };
+      const cue = cues.find(candidate => candidate.provenance.kind === "shot-dialogue" && candidate.provenance.stableShotId === shotId);
+      if (!cue) return { ok: false, error: "这一镜还没有字幕块，请先在网页生成字幕后重试。" };
+      const edited = await editSubtitleTextForStory({
+        storyId: job.storyId,
+        userId: job.userId,
+        cueId: cue.id,
+        text,
+        expectedTextRevision: cue.textRevision,
+        operation: { editorSessionEpoch: randomUUID(), operationId: `film-voice:${job.id}:${shotId}:text` },
+      });
+      if (edited.status !== "ok") return { ok: false, error: edited.error };
+      const quote = await quoteStoryNarration({
+        storyId: job.storyId,
+        userId: job.userId,
+        subtitleCueId: cue.id,
+      });
+      const generated = await generateStoryNarrationCandidate({
+        storyId: job.storyId,
+        userId: job.userId,
+        subtitleCueId: cue.id,
+        operationId: `film-voice:${job.id}:${shotId}`,
+        quoteToken: quote.quoteToken,
+      });
+      if (generated.status !== "candidate-ready") {
+        return { ok: false, error: generated.status === "error" ? generated.message : "语音生成未完成，请稍后重试。" };
+      }
+      const candidate = generated.candidate;
+      const adopted = await adoptStoryNarrationCandidate({
+        storyId: job.storyId,
+        userId: job.userId,
+        subtitleCueId: cue.id,
+        candidateAssetId: candidate.assetId,
+        expectedTextRevision: candidate.textRevision,
+        operation: { editorSessionEpoch: randomUUID(), operationId: `film-voice:${job.id}:${shotId}:adopt` },
+      });
+      if (adopted.status !== "ok") return { ok: false, error: adopted.error };
+    }
+  }
+  for (const action of job.plan.actions) {
+    if (action.kind !== "picture") continue;
+    for (const shotId of action.shotIds) {
+      const shot = material.shots.find(candidate => candidate.stableShotId === shotId);
+      let imageId = shot?.currentImage?.id;
+      if (!shot || !imageId) return { ok: false, error: `第 ${shot?.shotNo ?? "?"} 镜缺少主图，未提交付费任务。` };
+      const source = rawShots.find(candidate => shotIdentityFromShot(candidate) === shotId);
+      if (action.fields.includes("promptDraft")) {
+        const promptText = text(source?.promptDraft).trim();
+        if (!promptText) return { ok: false, error: "主图描述为空，未提交图片任务。" };
+        const drawn = await generateImage(promptText, { aspectRatio: "1:1" });
+        const drawnUrl = drawn.imageUrl ?? drawn.candidates?.[0]?.imageUrl;
+        if (drawn.status !== "ok" || !drawnUrl) {
+          return { ok: false, error: drawn.message ?? "主图生成失败，未提交视频任务。" };
+        }
+        const created = await createGeneratedImage({
+          storyId: job.storyId,
+          userId: job.userId,
+          shotNo: String(shot.shotNo),
+          shotIdentity: shotId,
+          imageKey: drawn.imageKey ?? null,
+          imageUrl: drawnUrl,
+          prompt: promptText,
+          isCurrent: true,
+        });
+        await assignStoryImageToShot({
+          imageId: created.id,
+          storyId: job.storyId,
+          userId: job.userId,
+          shotNo: String(shot.shotNo),
+          shotIdentity: shotId,
+          metadata: { source: "film-update", jobId: job.id },
+        });
+        imageId = created.id;
+      }
+      const prompt = text(source?.videoPrompt).trim() || shot.currentImage?.prompt || "按当前画面缓慢运镜";
+      const durationSec = Math.max(1, Math.min(10, Math.round((shot.timelineItem?.plannedDurationMs ?? 5000) / 1000)));
+      const started = await startShotVideoJob({
+        storyId: job.storyId,
+        shotNo: shot.shotNo,
+        stableShotId: shotId,
+        imageId,
+        prompt,
+        durationSec,
+        renderMode: "economy",
+        directorPromptApproved: true,
+        rerenderRequestId: `film-update:${job.id}:${shotId}`,
+      }, job.userId);
+      if (started.status !== "ok") return { ok: false, error: started.error };
+      let take = started.take;
+      for (let attempt = 0; attempt < 120; attempt++) {
+        await sleep(5000);
+        const refreshed = await refreshVideoTakeStatus(take.id, job.userId);
+        if (refreshed.status !== "ok") return { ok: false, error: refreshed.error };
+        take = refreshed.take;
+        if (take.status === "available") break;
+        if (take.status === "failed" || take.status === "unfollowable" || take.status === "timeout")
+          return { ok: false, error: take.errorMessage ?? "视频生成失败。" };
+      }
+      if (take.status !== "available" || !take.videoUrl)
+        return { ok: false, error: "视频生成超时，原片仍保留。" };
+      await setVideoTimelineSelection({
+        storyId: job.storyId,
+        userId: job.userId,
+        stableShotId: shotId,
+        takeId: take.id,
+        rangeId: null,
+        selectionType: "full_take",
+      });
+    }
+  }
+  onStage("preparing");
+  return exportStoryFilmUpdate(job, onStage);
+};
+
 export type StoryFilmUpdateStartResult =
   | StoryFilmEditResult
   | { status: "saved"; storyRevision: number; plan: FilmUpdatePlan }
@@ -287,12 +536,39 @@ export type StoryFilmUpdateStartResult =
  * existing quote flow stays the only way to spend the author's budget.
  */
 const exportStoryFilmUpdate: StoryFilmUpdateExecutor = async (job, onStage) => {
-  const result = await exportStoryTimeline({ storyId: job.storyId, userId: job.userId, onStage });
-  if (result.status !== "ok") return { ok: false, error: result.error };
-  if (result.mailboxRecorded === false) return { ok: false, error: "成片已生成但未能登记，请重试。" };
-  const state = await readStoryFilmState({ userId: job.userId, storyId: job.storyId });
-  const filmCreatedAt = state?.film?.createdAt;
-  return filmCreatedAt ? { ok: true, filmCreatedAt } : { ok: false, error: "成片登记缺失，请重试。" };
+  const workflow = await getVideoWorkflow({ storyId: job.storyId, userId: job.userId });
+  const previous = workflow.state.versions.at(-1);
+  const actor = previous?.author ?? { userId: job.userId, name: "作者" };
+  const intent = previous?.intent ?? {
+    purpose: "按镜头更新成片",
+    audience: "沿用原受众",
+    platform: "沿用原发布",
+  };
+  const versionId = randomUUID();
+  await saveVideoWorkVersion({
+    storyId: job.storyId,
+    userId: job.userId,
+    id: versionId,
+    actor,
+    intent,
+    summary: "按镜头更新生成",
+  });
+  const record = await exportVideoWorkVersion({
+    storyId: job.storyId,
+    userId: job.userId,
+    id: versionId,
+    exportId: randomUUID(),
+    aspectRatio: previous?.exports.at(-1)?.aspectRatio ?? "16:9",
+    actor,
+    onStage,
+  });
+  if (record.status !== "ready" || !record.videoUrl) {
+    return { ok: false, error: record.error ?? "导出未完成，原片仍保留。" };
+  }
+  const filmCreatedAt = Number(/-(\d+)\.mp4$/.exec(record.videoUrl)?.[1]);
+  return filmCreatedAt
+    ? { ok: true, filmCreatedAt }
+    : { ok: false, error: "成片登记缺失，请重试。" };
 };
 
 export async function startStoryFilmUpdate(
@@ -310,12 +586,25 @@ export async function startStoryFilmUpdate(
   if (!saved.plan.renderRequired) {
     return { status: "saved", storyRevision: saved.storyRevision, plan: saved.plan };
   }
+  let quote: StoryFilmUpdateQuote | undefined;
+  if (saved.plan.requiresQuote) {
+    const priced = await quoteFilmUpdate({ userId: input.userId, storyId: input.storyId, plan: saved.plan });
+    if (!priced.quote) {
+      return {
+        status: "clarify",
+        storyRevision: saved.storyRevision,
+        plan: { ...saved.plan, status: "clarify", clarification: priced.error ?? "暂时无法计算报价。" },
+      };
+    }
+    quote = priced.quote;
+  }
   const job = await startStoryFilmUpdateJob({
     userId: input.userId,
     storyId: input.storyId,
     baseFilmCreatedAt: input.filmCreatedAt,
     storyRevision: saved.storyRevision,
     plan: saved.plan,
+    ...(quote ? { quote } : {}),
     edits: input.edits,
   }, executor);
   return {
@@ -324,6 +613,13 @@ export async function startStoryFilmUpdate(
     plan: saved.plan,
     job,
   };
+}
+
+export async function confirmStoryFilmUpdate(
+  input: { userId: number; storyId: number; jobId: string; accepted: true; maxCny: number },
+  executor: StoryFilmUpdateExecutor = generateAndExportFilmUpdate
+): Promise<StoryFilmUpdateJob | null> {
+  return confirmStoryFilmUpdateJob(input, executor);
 }
 
 export async function readStoryFilmUpdateStatus(input: {

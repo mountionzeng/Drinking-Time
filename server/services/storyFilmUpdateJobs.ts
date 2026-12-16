@@ -23,10 +23,18 @@ export type StoryFilmUpdateJobStatus =
 
 export type StoryFilmUpdateStage =
   | "queued"
+  | "generating"
   | "preparing"
   | "picture"
   | "media"
   | "file";
+
+export type StoryFilmUpdateQuote = {
+  currency: "CNY";
+  estimatedCny: number;
+  shotIds: string[];
+  media: string[];
+};
 
 export type StoryFilmUpdateJobRecord = {
   id: string;
@@ -36,6 +44,7 @@ export type StoryFilmUpdateJobRecord = {
   storyRevision: number;
   fingerprint: string;
   plan: FilmUpdatePlan;
+  quote?: StoryFilmUpdateQuote;
   status: StoryFilmUpdateJobStatus;
   stage?: StoryFilmUpdateStage;
   filmCreatedAt?: number;
@@ -103,6 +112,13 @@ function isJob(value: unknown): value is StoryFilmUpdateJobRecord {
     Number.isSafeInteger(value.storyRevision) && (value.storyRevision as number) >= 0 &&
     typeof value.fingerprint === "string" && /^[a-f0-9]{64}$/.test(value.fingerprint) &&
     isRecord(value.plan) && typeof value.plan.status === "string" &&
+    (value.quote === undefined || (
+      isRecord(value.quote) && value.quote.currency === "CNY" &&
+      typeof value.quote.estimatedCny === "number" && Number.isFinite(value.quote.estimatedCny) &&
+      value.quote.estimatedCny >= 0 &&
+      Array.isArray(value.quote.shotIds) && value.quote.shotIds.every(id => typeof id === "string") &&
+      Array.isArray(value.quote.media) && value.quote.media.every(media => typeof media === "string")
+    )) &&
     typeof value.status === "string" &&
     ["awaiting_confirmation", "queued", "running", "succeeded", "failed", "interrupted"].includes(value.status) &&
     Number.isSafeInteger(value.attempt) && (value.attempt as number) > 0 &&
@@ -199,6 +215,7 @@ export async function startStoryFilmUpdateJob(input: {
   baseFilmCreatedAt: number;
   storyRevision: number;
   plan: FilmUpdatePlan;
+  quote?: StoryFilmUpdateQuote;
   edits: readonly FilmEdit[];
 }, executor: StoryFilmUpdateExecutor): Promise<StoryFilmUpdateJob> {
   await ensureLoaded();
@@ -219,6 +236,7 @@ export async function startStoryFilmUpdateJob(input: {
     storyRevision: input.storyRevision,
     fingerprint,
     plan: input.plan,
+    ...(input.quote ? { quote: input.quote } : {}),
     status: input.plan.requiresQuote ? "awaiting_confirmation" : "queued",
     stage: input.plan.requiresQuote ? undefined : "queued",
     attempt: (existing?.attempt ?? 0) + 1,
@@ -241,6 +259,34 @@ export async function readStoryFilmUpdateJob(input: {
   const job = jobs.get(input.jobId);
   if (!job || job.storyId !== input.storyId) return null;
   if (input.userId !== undefined && job.userId !== input.userId) return null;
+  return publicStoryFilmUpdateJob(job);
+}
+
+/**
+ * Move an awaiting job into generation after the author explicitly accepted
+ * the server-issued quote. A mismatched or missing acceptance never reaches a
+ * paid provider.
+ */
+export async function confirmStoryFilmUpdateJob(input: {
+  storyId: number;
+  jobId: string;
+  userId?: number;
+  accepted: true;
+  maxCny: number;
+}, executor: StoryFilmUpdateExecutor): Promise<StoryFilmUpdateJob | null> {
+  await ensureLoaded();
+  const job = jobs.get(input.jobId);
+  if (!job || job.storyId !== input.storyId) return null;
+  if (input.userId !== undefined && job.userId !== input.userId) return null;
+  if (job.status !== "awaiting_confirmation") return publicStoryFilmUpdateJob(job);
+  if (input.accepted !== true || !job.quote || job.quote.estimatedCny > input.maxCny + 1e-9) return null;
+  job.status = "queued";
+  job.stage = "queued";
+  job.error = undefined;
+  job.attempt += 1;
+  job.updatedAt = Date.now();
+  await persist();
+  launch(job, executor);
   return publicStoryFilmUpdateJob(job);
 }
 

@@ -7,9 +7,12 @@ import {
   memoryState,
   resetMemoryStateForTesting,
 } from "../repositories/runtime";
-import { createStory, getStoryById } from "../repositories/stories";
+import { createStory, getStoryById, updateStoryBodyIfRevision } from "../repositories/stories";
 import { rememberStoryFinishedFilm } from "../repositories/storyFinishedFilm";
+import { assignStoryImageToShot, createGeneratedImage } from "../repositories/images";
+import { DEFAULT_TIMELINE_TRANSFORM, timelineMsToFrames } from "../../shared/storyMaterial";
 import {
+  confirmStoryFilmUpdate,
   readStoryFilmState,
   readStoryFilmUpdateStatus,
   saveStoryFilmEdits,
@@ -81,7 +84,7 @@ describe("readStoryFilmState", () => {
     const state = await readStoryFilmState({ userId: 1, storyId });
     expect(state?.film?.createdAt).toBe(filmAt);
     expect(state?.versions).toEqual([
-      { createdAt: filmAt, durationSec: 9, shotCount: 3, editable: true },
+      { createdAt: filmAt, durationSec: 9, shotCount: 3, editable: true, source: "local" },
     ]);
     expect(state?.capabilities).toMatchObject({
       canPlay: true,
@@ -308,10 +311,63 @@ describe("startStoryFilmUpdate", () => {
     expect(result.status).toBe("quote_required");
     if (result.status !== "quote_required") return;
     expect(result.plan.generatedMedia).toEqual(["voice"]);
+    expect(result.job.quote?.media).toEqual(["voice"]);
+    expect(result.job.quote?.estimatedCny).toBeGreaterThan(0);
     expect(fake.calls).toEqual([]);
-    expect(await readStoryFilmUpdateStatus({ userId: 1, storyId, jobId: result.job.id })).toMatchObject({
-      status: "awaiting_confirmation",
+  });
+
+  it("quotes one picture change and only generates after explicit confirmation", async () => {
+    const storyId = await seed();
+    const image = await createGeneratedImage({ storyId, userId: 1, shotNo: "2", shotIdentity: "stable-2",
+      imageUrl: "/api/images/picture.png", imageKey: "picture.png", prompt: "窗边", isCurrent: true });
+    await assignStoryImageToShot({ imageId: image.id, storyId, userId: 1, shotNo: "2", shotIdentity: "stable-2" });
+    memoryState.storyTimelines.push({ id: 500, storyId, userId: 1, version: 1,
+      items: [{ stableShotId: "stable-2", included: true, position: 0, plannedDurationMs: 5000,
+        durationFrames: timelineMsToFrames(5000), transform: DEFAULT_TIMELINE_TRANSFORM }],
+      createdAt: new Date(), updatedAt: new Date() } as never);
+    const before = await readStoryFilmState({ userId: 1, storyId });
+    const fake = executor();
+    const started = await startStoryFilmUpdate({
+      userId: 1, storyId, expectedStoryRevision: before!.draft!.storyRevision, filmCreatedAt: filmAt,
+      edits: [{ shotId: "stable-2", field: "videoPrompt", value: "镜头缓慢推近" }],
+    }, fake.run);
+    expect(started.status).toBe("quote_required");
+    if (started.status !== "quote_required") return;
+    expect(started.job.quote?.estimatedCny).toBeCloseTo(0.54, 2);
+    expect(fake.calls).toEqual([]);
+    const rejected = await confirmStoryFilmUpdate({ userId: 1, storyId, jobId: started.job.id,
+      accepted: true, maxCny: 0.1 }, fake.run);
+    expect(rejected).toBeNull();
+    const confirmed = await confirmStoryFilmUpdate({ userId: 1, storyId, jobId: started.job.id,
+      accepted: true, maxCny: 10 }, fake.run);
+    expect(confirmed?.status).toMatch(/queued|running/);
+    await waitForStoryFilmUpdateJob(started.job.id);
+    expect(await readStoryFilmUpdateStatus({ userId: 1, storyId, jobId: started.job.id })).toMatchObject({
+      status: "succeeded", filmCreatedAt: filmAt + 1000,
     });
+    expect(fake.calls).toHaveLength(1);
+  });
+
+  it("quotes a prompt-only redraw as image plus video", async () => {
+    const storyId = await seed();
+    const image = await createGeneratedImage({ storyId, userId: 1, shotNo: "2", shotIdentity: "stable-2",
+      imageUrl: "/api/images/picture.png", imageKey: "picture.png", prompt: "窗边", isCurrent: true });
+    await assignStoryImageToShot({ imageId: image.id, storyId, userId: 1, shotNo: "2", shotIdentity: "stable-2" });
+    memoryState.storyTimelines.push({ id: 505, storyId, userId: 1, version: 1,
+      items: [{ stableShotId: "stable-2", included: true, position: 0, plannedDurationMs: 5000,
+        durationFrames: timelineMsToFrames(5000), transform: DEFAULT_TIMELINE_TRANSFORM }],
+      createdAt: new Date(), updatedAt: new Date() } as never);
+    const before = await readStoryFilmState({ userId: 1, storyId });
+    const fake = executor();
+    const started = await startStoryFilmUpdate({
+      userId: 1, storyId, expectedStoryRevision: before!.draft!.storyRevision, filmCreatedAt: filmAt,
+      edits: [{ shotId: "stable-2", field: "promptDraft", value: "木桌上多一只白瓷杯" }],
+    }, fake.run);
+    expect(started.status).toBe("quote_required");
+    if (started.status !== "quote_required") return;
+    expect(started.job.quote?.media).toEqual(["image", "video"]);
+    expect(started.job.quote?.estimatedCny).toBeGreaterThan(0.54);
+    expect(fake.calls).toEqual([]);
   });
 
   it("does not queue anything when another device already saved", async () => {
@@ -377,5 +433,30 @@ describe("first film generation", () => {
     const result = await startStoryFilmExport({ userId: 1, storyId,
       expectedStoryRevision: state!.draft!.storyRevision });
     expect(result.status).toBe("empty");
+  });
+});
+
+describe("film version metadata", () => {
+  it("labels a version with its author and parent export", async () => {
+    const { id } = await createStory({ userId: 1, title: "协作版本", body: { _revision: 1, shots: [shot(1)] } });
+    const first = filmAt - 1000, second = filmAt;
+    const ranges = [{ shotNo: 1, shotId: "stable-1", startMs: 0, endMs: 3000 }];
+    await updateStoryBodyIfRevision({ id, userId: 1, expectedRevision: 1, body: {
+      _revision: 2,
+      shots: [shot(1)],
+      videoWorkflow: { schemaVersion: 1, versions: [
+        { id: "v1", number: 1, author: { userId: 1, name: "作者A" }, exports: [
+          { status: "ready", videoUrl: `/api/videos/export-${id}-${first}.mp4`, durationSec: 3, shotRanges: ranges },
+        ] },
+        { id: "v2", number: 2, parentId: "v1", author: { userId: 2, name: "朋友B" }, exports: [
+          { status: "ready", videoUrl: `/api/videos/export-${id}-${second}.mp4`, durationSec: 3, shotRanges: ranges },
+        ] },
+      ] },
+    } });
+    const state = await readStoryFilmState({ userId: 1, storyId: id });
+    expect(state?.versions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ createdAt: first, authorName: "作者A", source: "local" }),
+      expect.objectContaining({ createdAt: second, authorName: "朋友B", parentCreatedAt: first }),
+    ]));
   });
 });

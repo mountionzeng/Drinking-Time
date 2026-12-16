@@ -177,6 +177,28 @@ export function TextDraftVersions({
   }, [storyId, blocked, busy]);
   useEffect(() => { setDirectionOpen(false); setPresentation(null); setNewThoughts(""); }, [storyId, spine.accountId]);
 
+  // A mini-app owner leaves a video idea on the web story. Open the generation
+  // dialog once for each revision, then mark it consumed so it is not asked twice.
+  const intentHandled = useRef("");
+  const videoIntentQuery = trpc.bookVideo.videoIntent.useQuery(
+    { storyId: storyId ?? 0 },
+    { enabled: storyId !== null && !blocked }
+  );
+  const consumeVideoIntent = trpc.bookVideo.consumeVideoIntent.useMutation();
+  useEffect(() => {
+    const intent = videoIntentQuery.data;
+    if (storyId === null || !intent || intent.consumedAtMs) return;
+    const key = `${storyId}:${intent.revision}`;
+    if (intentHandled.current === key) return;
+    intentHandled.current = key;
+    window.dispatchEvent(new CustomEvent<NewVersionRequest>(NEW_VERSION_EVENT, {
+      detail: { storyId, instruction: intent.text, presentation: "film", videoTextMethod: "rewrite" },
+    }));
+    consumeVideoIntent.mutate({ storyId, revision: intent.revision }, {
+      onSuccess: () => { void utils.bookVideo.videoIntent.invalidate({ storyId }); },
+    });
+  }, [storyId, videoIntentQuery.data, consumeVideoIntent]);
+
   function selectVersion(version: TextDraftVersion) {
     if (
       edited &&

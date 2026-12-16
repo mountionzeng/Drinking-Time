@@ -5,7 +5,9 @@ import { storyChapters } from "../../drizzle/schema";
 import { findWechatWalletOwner } from "../services/accountIdentity";
 import { localVideoDir } from "../services/videoMedia";
 import { getDb, memoryState } from "./runtime";
-import { getStoryById } from "./stories";
+import { getStoryById, updateStoryBodyIfRevision } from "./stories";
+import { persistedStoryBodyRevision } from "./storyValues";
+import { normalizeStoryBrief, type StoryBrief } from "../../shared/storyBrief";
 import { readStoryFinishedFilm, readVersionFilm } from "./storyFinishedFilm";
 import type { StoryFinishedFilm } from "../../shared/storyFinishedFilm";
 import { frozenExportStoryboard } from "../services/videoStoryboardManuscript";
@@ -130,4 +132,87 @@ export async function findNativeBookFilm(
       film => exportedAt === undefined || film.createdAt === exportedAt
     ) ?? null
   );
+}
+
+/** The mini app pushes its art style / aspect ratio here so every later web send carries it. */
+export async function saveNativeStoryBrief(
+  subject: string,
+  nativeStoryId: string,
+  brief: { artStyle?: string; aspectRatio?: string }
+) {
+  const normalized = normalizeStoryBrief(brief);
+  if (!normalized) throw new Error("invalid_input");
+  const resolved = await findNativeStory(subject, nativeStoryId);
+  if (!resolved) throw new Error("story_unavailable");
+  const story = await getStoryById(resolved.storyId, resolved.userId);
+  if (!story) throw new Error("story_unavailable");
+  const source = story.body && typeof story.body === "object" && !Array.isArray(story.body)
+    ? (story.body as Record<string, unknown>) : {};
+  const direction = source.artDirection && typeof source.artDirection === "object" && !Array.isArray(source.artDirection)
+    ? (source.artDirection as Record<string, unknown>) : {};
+  const recipe = direction.recipe && typeof direction.recipe === "object" && !Array.isArray(direction.recipe)
+    ? (direction.recipe as Record<string, unknown>) : {};
+  const system = recipe.system && typeof recipe.system === "object" && !Array.isArray(recipe.system)
+    ? (recipe.system as Record<string, unknown>) : {};
+  const nowMs = Date.now();
+  const nextSystem = {
+    ...system,
+    ...(normalized.artStyle ? { name: normalized.artStyle } : {}),
+    ...(normalized.aspectRatio ? { aspectRatio: normalized.aspectRatio } : {}),
+    confirmedAt: nowMs,
+    ...(typeof system.intent === "string" && system.intent ? {} : normalized.artStyle ? { intent: normalized.artStyle } : {}),
+  };
+  const nextBody = {
+    ...source,
+    _revision: persistedStoryBodyRevision(source) + 1,
+    artDirection: { ...direction, phase: "locked", recipe: { ...recipe, system: nextSystem, updatedAt: nowMs } },
+  };
+  const saved = await updateStoryBodyIfRevision({
+    id: resolved.storyId,
+    userId: resolved.userId,
+    expectedRevision: persistedStoryBodyRevision(source),
+    body: nextBody,
+  });
+  if (!saved) throw new Error("story_changed");
+  return { ok: true as const, storyId: resolved.storyId, brief: normalized };
+}
+
+/** The mini app records the owner's video idea on the linked web story for the existing conversion flow. */
+export async function saveNativeStoryVideoIntent(
+  subject: string,
+  nativeStoryId: string,
+  intent: { text: string; artStyle?: string; aspectRatio?: string }
+) {
+  const text = String(intent.text || "").trim().slice(0, 2000);
+  if (!text) throw new Error("invalid_input");
+  const brief: StoryBrief | undefined = normalizeStoryBrief({ artStyle: intent.artStyle, aspectRatio: intent.aspectRatio });
+  const resolved = await findNativeStory(subject, nativeStoryId);
+  if (!resolved) throw new Error("story_unavailable");
+  const story = await getStoryById(resolved.storyId, resolved.userId);
+  if (!story) throw new Error("story_unavailable");
+  const source = story.body && typeof story.body === "object" && !Array.isArray(story.body)
+    ? (story.body as Record<string, unknown>) : {};
+  const previous = source.videoIntent && typeof source.videoIntent === "object" && !Array.isArray(source.videoIntent)
+    ? (source.videoIntent as Record<string, unknown>) : {};
+  const revision = (Number(previous.revision) || 0) + 1;
+  const nextBody = {
+    ...source,
+    _revision: persistedStoryBodyRevision(source) + 1,
+    videoIntent: {
+      text,
+      ...(brief?.artStyle ? { artStyle: brief.artStyle } : {}),
+      ...(brief?.aspectRatio ? { aspectRatio: brief.aspectRatio } : {}),
+      source: "mini",
+      revision,
+      updatedAtMs: Date.now(),
+    },
+  };
+  const saved = await updateStoryBodyIfRevision({
+    id: resolved.storyId,
+    userId: resolved.userId,
+    expectedRevision: persistedStoryBodyRevision(source),
+    body: nextBody,
+  });
+  if (!saved) throw new Error("story_changed");
+  return { ok: true as const, storyId: resolved.storyId, revision, text };
 }

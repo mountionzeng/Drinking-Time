@@ -1,4 +1,5 @@
 import { nativeFilmProofPattern, prepareNativeFilmShare, readNativeFilmShare, resolveNativeFilmShare } from "../repositories/storyMailboxFilmShare";
+import { saveNativeStoryBrief, saveNativeStoryVideoIntent } from "../repositories/storyMailboxBookFilm";
 import { Router, json } from "express";
 import { z } from "zod";
 import { timingSafeEqual } from "node:crypto";
@@ -30,11 +31,13 @@ import { MAX_MAILBOX_AVATAR_BASE64, saveCollaborationAvatar } from "../repositor
 import { desktopCollaborationPath } from "../repositories/storyMailboxCollaboration";
 import { bookFilmFile, findNativeBookFilm, findNativeBookFilms, findNativeStory, finishedExports } from "../repositories/storyMailboxBookFilm";
 import { getStoryById } from "../repositories/stories";
+import { readVideoIntentFromBody } from "../repositories/storyVideoIntent";
 import { localVideoDir } from "../services/videoMedia";
 import { resolveManagedAudioPath } from "../services/audioMedia";
 import { nativeMailboxVideo } from "./storyMailboxNativeVideo";
 import { shelfCopyId, readShelfCopy } from "../repositories/storyMailboxShelfCopy";
 import {
+  confirmStoryFilmUpdate,
   readStoryFilmState,
   readStoryFilmUpdateStatus,
   retryStoryFilmUpdate,
@@ -52,6 +55,10 @@ const filmEditBatchSchema = z.array(z.object({
   value: z.union([z.string().max(8000), z.number().int().nonnegative()]),
 }).strict()).min(1).max(200);
 const nativeStoryIdSchema = z.string().regex(/^story-[a-z0-9-]{1,100}$/);
+const nativeBriefSchema = z.object({
+  artStyle: z.string().trim().min(1).max(80).optional(),
+  aspectRatio: z.enum(["1:1", "4:3", "3:4", "16:9", "9:16", "2:3", "3:2"]).optional(),
+}).strict();
 const requestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("receiveBook"), id: z.string().uuid(), token: receiptToken }).strict(),
   z.object({ action: z.literal("savedBook"), storyId: z.string().regex(/^story-received-[0-9a-f-]{36}-[0-9a-f]{44}$/) }).strict(),
@@ -67,10 +74,14 @@ const requestSchema = z.discriminatedUnion("action", [
       code: z.string().regex(/^[A-F0-9]{28}$/),
     })
     .strict(),
-  z.object({ action: z.literal("shareBookFilm"), storyId: z.string().regex(/^story-[a-z0-9-]{1,100}$/), exportedAt: z.number().int().positive(), withStoryboard: z.literal(true).optional() }).strict(),
+  z.object({ action: z.literal("shareBookFilm"), storyId: z.string().regex(/^story-[a-z0-9-]{1,100}$/), exportedAt: z.number().int().positive(), withStoryboard: z.literal(true).optional(), brief: nativeBriefSchema.optional() }).strict(),
   z.object({ action: z.literal("shareMailboxFilm"), id: z.string().uuid(),
-    token: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(), withStoryboard: z.literal(true).optional() }).strict(),
+    token: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(), withStoryboard: z.literal(true).optional(), brief: nativeBriefSchema.optional() }).strict(),
   z.object({ action: z.literal("readSharedFilm"), proof: z.string().regex(nativeFilmProofPattern) }).strict(),
+  z.object({ action: z.literal("saveStoryBrief"), storyId: nativeStoryIdSchema, brief: nativeBriefSchema }).strict(),
+  z.object({ action: z.literal("saveStoryVideoIntent"), storyId: nativeStoryIdSchema,
+    intent: z.object({ text: z.string().trim().min(1).max(2000),
+      artStyle: nativeBriefSchema.shape.artStyle, aspectRatio: nativeBriefSchema.shape.aspectRatio }).strict() }).strict(),
   z.object({ action: z.literal("list") }).strict(),
   z.object({ action: z.literal("bookFilm"), storyId: z.string().regex(/^story-[a-z0-9-]{1,100}$/),
     exportedAt: z.number().int().positive().optional() }).strict(),
@@ -94,6 +105,8 @@ const requestSchema = z.discriminatedUnion("action", [
     jobId: z.string().uuid() }).strict(),
   z.object({ action: z.literal("retryBookFilmUpdate"), storyId: nativeStoryIdSchema,
     jobId: z.string().uuid() }).strict(),
+  z.object({ action: z.literal("confirmBookFilmUpdate"), storyId: nativeStoryIdSchema,
+    jobId: z.string().uuid(), accepted: z.literal(true), maxCny: z.number().nonnegative() }).strict(),
   z
     .object({
       action: z.literal("read"),
@@ -130,6 +143,8 @@ export async function executeNativeMailbox(
   if (input.action === "shareBookFilm" || input.action === "shareMailboxFilm")
     return prepareNativeFilmShare(subject, input);
   if (input.action === "readSharedFilm") return readNativeFilmShare(input.proof, subject);
+  if (input.action === "saveStoryBrief") return saveNativeStoryBrief(subject, input.storyId, input.brief);
+  if (input.action === "saveStoryVideoIntent") return saveNativeStoryVideoIntent(subject, input.storyId, input.intent);
   if (input.action === "savedBook") {
     const row = await readShelfCopy(subject, input.storyId);
     if (!row) throw new Error("mailbox_unavailable");
@@ -167,10 +182,14 @@ export async function executeNativeMailbox(
       const state = native
         ? await readStoryFilmState({ userId: native.userId, storyId: native.storyId })
         : null;
+      const story = native ? await getStoryById(native.storyId, native.userId) : undefined;
+      const videoIntent = readVideoIntentFromBody(story?.body);
       if (state) {
-        return { film: null, versions: state.versions, draft: state.draft, capabilities: state.capabilities };
+        return { film: null, versions: state.versions, draft: state.draft, capabilities: state.capabilities,
+          ...(videoIntent ? { videoIntent } : {}) };
       }
-      return { film: null, versions: [], draft: null, capabilities: READ_ONLY_FILM_CAPABILITIES };
+      return { film: null, versions: [], draft: null, capabilities: READ_ONLY_FILM_CAPABILITIES,
+        ...(videoIntent ? { videoIntent } : {}) };
     }
     const state = await readStoryFilmState({ userId: film.userId, storyId: film.storyId, filmCreatedAt: film.createdAt });
     const expires = Date.now() + 20 * 60 * 1000;
@@ -217,6 +236,17 @@ export async function executeNativeMailbox(
       storyId: native.storyId,
       expectedStoryRevision: input.expectedStoryRevision,
     });
+  }
+  if (input.action === "confirmBookFilmUpdate") {
+    const film = await findNativeBookFilm(subject, input.storyId);
+    if (!film) return { job: null };
+    return { job: await confirmStoryFilmUpdate({
+      userId: film.userId,
+      storyId: film.storyId,
+      jobId: input.jobId,
+      accepted: true,
+      maxCny: input.maxCny,
+    }) };
   }
   if (input.action === "bookFilmUpdateStatus") {
     const film = await findNativeBookFilm(subject, input.storyId);

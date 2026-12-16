@@ -294,12 +294,13 @@ it("saves an update through the bridge and stops a paid voice change at the quot
   };
   expect(voice.status).toBe("quote_required");
   expect(voice.job.status).toBe("awaiting_confirmation");
-  const status = await (await post({ subject: owner, action: "bookFilmUpdateStatus", storyId: book,
-    jobId: voice.job.id }, randomUUID())).json() as { job: { status: string } | null };
-  expect(status.job?.status).toBe("awaiting_confirmation");
-  const strangerStatus = await (await post({ subject: stranger, action: "bookFilmUpdateStatus", storyId: book,
-    jobId: voice.job.id }, randomUUID())).json() as { job: unknown };
-  expect(strangerStatus.job).toBeNull();
+  expect((voice as unknown as { job: { quote: { media: string[]; estimatedCny: number } } }).job.quote)
+    .toMatchObject({ media: ["voice"] });
+  expect((voice as unknown as { job: { quote: { estimatedCny: number } } }).job.quote.estimatedCny).toBeGreaterThan(0);
+  const strangerState = await (await post({ subject: stranger, action: "bookFilm", storyId: book }, randomUUID())).json() as {
+    capabilities: Record<string, boolean>;
+  };
+  expect(strangerState.capabilities.canEdit).toBe(false);
 });
 
 it("forwards the same playable film and lets a collaborator preview only the friend's saved cut", async () => {

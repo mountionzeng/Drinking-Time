@@ -19,6 +19,7 @@ vi.mock("./FilmVersionDraft", () => ({ FilmVersionDraft: () => null }));
 vi.mock("@/lib/trpc", () => ({ trpc: {
   useUtils: () => ({ textDrafts: { read: { fetch: fixture.fetch, setData: vi.fn() } } }),
   bookWorkflow: { videoSource: { useQuery: () => ({ data: { available: false }, isSuccess: true }) } },
+  bookVideo: { videoIntent: { useQuery: () => ({ data: null }) }, consumeVideoIntent: { useMutation: () => ({ mutate: vi.fn() }) } },
   textSourceLineage: { impact: { useQuery: () => ({}) } },
   textDrafts: { read: { useQuery: () => ({data: {revision: 0, versions: []}}) }, generate: { useMutation: () => ({mutateAsync: fixture.generate}) }, adopt: { useMutation: () => ({}) }, setLearning: { useMutation: () => ({}) } },
 } }));

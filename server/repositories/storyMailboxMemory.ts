@@ -8,6 +8,7 @@ import {
   type StoryMailboxThread,
 } from "../../drizzle/schema";
 import type { MailboxMemoryVersion } from "../../shared/storyMailbox";
+import { mergeStoryBriefIntoMarkdown, normalizeStoryBrief, storyBriefFromBody } from "../../shared/storyBrief";
 import { withStoryMemory } from "../../shared/storyMemoryDocument";
 import { getDb, memoryState, nextMemoryId } from "./runtime";
 import {
@@ -103,7 +104,7 @@ function packageMemory(
 export async function publishMailboxMemory(
   userId: number,
   authorName: string,
-  input: { contactId: string; storyId: number; markdown: string } & (
+  input: { contactId: string; storyId: number; markdown: string; brief?: { artStyle?: string; aspectRatio?: string } } & (
     | { requestId: string; threadId?: never }
     | { threadId: string; expectedVersion: number; requestId?: never }
   )
@@ -112,7 +113,10 @@ export async function publishMailboxMemory(
   const story = await getStoryById(input.storyId, userId);
   if (!story) throw mailboxGone();
   const id = input.threadId ?? input.requestId;
-  const markdown = input.markdown.replace(/\r\n?/g, "\n").trim();
+  const brief = normalizeStoryBrief(input.brief) ?? storyBriefFromBody(story.body);
+  const markdown = mergeStoryBriefIntoMarkdown(
+    input.markdown.replace(/\r\n?/g, "\n").trim(), brief, story.title
+  ).markdown;
   const requestHash = mailboxDigest({
     peerId,
     userId,
