@@ -161,7 +161,16 @@ export function WechatCodeLoginView({ phase, created, secondsLeft, scanned = fal
     return (
       <div className="rounded-md border border-border p-4 text-center" aria-live="polite">
         <p className="text-sm">{scanned ? _ui("已扫码，请在微信中确认登录") : _ui("用微信扫一扫，在拾光家忆中确认登录")}</p>
-        {secondsLeft > 0 && <img className="mx-auto my-4 h-56 w-56 max-w-full rounded-full bg-transparent object-contain" src={created.qrDataUrl} alt={_ui("本次网页登录二维码")} width={224} height={224} />}
+        {secondsLeft > 0 && (
+          // 服务器只回透明底的深色码点；这里把它当蒙版，露出底下的五行渐变，
+          // 中间挖空的地方自然透出页面底色。渐变方向跟杯子一样取 135°，深浅两档都是当天的五行色。
+          <div
+            role="img"
+            aria-label={_ui("本次网页登录二维码")}
+            className="wechat-login-qr mx-auto my-4 h-56 w-56 max-w-full"
+            style={{ maskImage: `url(${created.qrDataUrl})`, WebkitMaskImage: `url(${created.qrDataUrl})` }}
+          />
+        )}
         <p className="text-[10px] text-muted-foreground">
           {created.clientHint} · {secondsLeft > 0 ? _ui("{0} 秒内有效，只能使用一次。", [secondsLeft]) : _ui("二维码已到期，正在接收已确认的登录…")}{_ui("请只确认你自己的设备。")}</p>
       </div>

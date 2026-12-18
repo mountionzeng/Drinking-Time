@@ -280,6 +280,25 @@
   );
 }
 
+/* ===== 微信登录码：透明底的深色码点当蒙版，露出当天的五行渐变 =====
+ * 服务器只回透明底的深色码点（中心挖空）。这里用一个等大的 div 铺上
+ * 五行深浅两档的渐变，再拿码图当 mask，码点处露出渐变、其余透明。
+ * mask 在 [data-nayin] 之外，渐变按当天五行切换；亮底上用最深的 --nayin-accent-dim 保证可扫。 */
+.wechat-login-qr {
+  mask-repeat: no-repeat;
+  -webkit-mask-repeat: no-repeat;
+  mask-position: center;
+  -webkit-mask-position: center;
+  mask-size: contain;
+  -webkit-mask-size: contain;
+  background: linear-gradient(
+    135deg,
+    var(--nayin-accent-dim),
+    var(--nayin-accent) 58%,
+    var(--nayin-accent-dim)
+  );
+}
+
 /* ===== 拾光家忆 · default illustration skin =====
  * The Nayin calculation keeps running underneath. This higher-specificity skin
  * replaces only presentation tokens, so switching back to Nayin restores the
