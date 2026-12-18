@@ -55,8 +55,6 @@ function baseProps(
   return {
     ui,
     multiSelect: false,
-    canMultiSelect: true,
-    onToggleMultiSelect: vi.fn(),
     batchPending: false,
     writePending: false,
     pendingAction: null,
@@ -185,6 +183,8 @@ describe("renderTimelineContextActionBar", () => {
       })
     );
     const html = renderToStaticMarkup(tree as React.ReactElement);
+    expect(html).not.toContain("多选画面");
+    expect(html).not.toContain("Select clips");
     expect(html).toContain("第 01 镜 · V1");
     expect(html).toContain("切一刀");
     expect(html).toContain("抽帧");
@@ -386,7 +386,6 @@ describe("renderTimelineContextActionBar", () => {
     const onOpenInCurrentCut = vi.fn();
     const roTree = renderTimelineContextActionBar(
       baseProps({
-        canMultiSelect: false,
         canDeleteSelectedVisualObjects: false,
         canEditVisuals: false,
         onOpenInCurrentCut,
@@ -396,5 +395,37 @@ describe("renderTimelineContextActionBar", () => {
     const roHtml = renderToStaticMarkup(roTree as React.ReactElement);
     expect(roHtml).toContain("预览版");
     expect(roHtml).toContain("在当前剪辑中编辑");
+  });
+
+  it("renders compact pure-Chinese controls only when multi-select mode is active", () => {
+    const onDeleteBatch = vi.fn();
+    const onCancelMultiSelect = vi.fn();
+    const img1 = { type: "image-clip" as const, clipId: "i1", ownerStableShotId: "shot-1" };
+    const img2 = { type: "image-clip" as const, clipId: "i2", ownerStableShotId: "shot-1" };
+    const tree = renderTimelineContextActionBar(
+      baseProps({
+        multiSelect: true,
+        selectableVisuals: [
+          { object: img1, layer: 1 },
+          { object: img2, layer: 1 },
+        ],
+        batchSelection: { layer: 1, objects: [img1, img2] },
+        onDeleteBatch,
+        onCancelMultiSelect,
+      })
+    );
+    const html = renderToStaticMarkup(tree as React.ReactElement);
+    expect(html).toContain("V2 · 已选 2 项");
+    expect(html).toContain("全选 V2");
+    expect(html).toContain("批量删除 (2)");
+    expect(html).toContain("取消");
+    expect(html).not.toContain("Select all");
+    expect(html).not.toContain("Cancel selection");
+
+    const buttons = collectNodes(tree).filter(n => n.type === "button");
+    buttons.find(b => b.props["data-testid"] === "context-bar-cancel-multi-select")!.props.onClick();
+    expect(onCancelMultiSelect).toHaveBeenCalledTimes(1);
+    buttons.find(b => String(collectNodes(b).map(x => x.props?.children)).includes("批量删除"))?.props.onClick();
+    expect(onDeleteBatch).toHaveBeenCalledTimes(1);
   });
 });

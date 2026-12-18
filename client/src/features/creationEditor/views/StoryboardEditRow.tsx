@@ -2441,13 +2441,29 @@ export function StoryboardEditRow({
         object.clipId === target.dataset.visualObjectId && object.ownerStableShotId === target.dataset.visualOwner));
     if (!match) return;
     target.focus({ preventScroll: true });
-    setMultiSelect(true);
-    setBatchSelection(current => {
-      const objects = current?.layer === match.layer ? current.objects : [];
-      const key = visualObjectRefKey(match.object);
-      return { layer: match.layer, objects: objects.some(object => visualObjectRefKey(object) === key)
-        ? objects.filter(object => visualObjectRefKey(object) !== key) : [...objects, match.object] };
-    });
+    const baseObjects =
+      batchSelection?.layer === match.layer
+        ? batchSelection.objects
+        : batchSelection == null &&
+            selectedVisualObject != null &&
+            selectedSingleLayer === match.layer &&
+            visualObjectRefKey(selectedVisualObject) !==
+              visualObjectRefKey(match.object)
+          ? [selectedVisualObject]
+          : [];
+    const key = visualObjectRefKey(match.object);
+    const nextObjects = baseObjects.some(
+      object => visualObjectRefKey(object) === key
+    )
+      ? baseObjects.filter(object => visualObjectRefKey(object) !== key)
+      : [...baseObjects, match.object];
+    if (nextObjects.length === 0) {
+      setBatchSelection(null);
+      setMultiSelect(false);
+    } else {
+      setMultiSelect(true);
+      setBatchSelection({ layer: match.layer, objects: nextObjects });
+    }
   };
   const deleteBatch = async (confirmed = false) => {
     const selection = confirmed ? confirmBatch : batchSelection;
@@ -3368,11 +3384,6 @@ export function StoryboardEditRow({
       {renderTimelineContextActionBar({
         ui: _ui,
         multiSelect,
-        canMultiSelect: Boolean(timeline.onDeleteSelectedVisualObjects),
-        onToggleMultiSelect: () => {
-          setMultiSelect(!multiSelect);
-          setBatchSelection(null);
-        },
         batchPending,
         writePending: timeline.writePending === true,
         pendingAction,

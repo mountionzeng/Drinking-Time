@@ -164,8 +164,6 @@ export type TimelineContextActionBarProps = {
     values?: readonly (string | number | null | undefined)[]
   ) => string;
   multiSelect: boolean;
-  canMultiSelect: boolean;
-  onToggleMultiSelect?: () => void;
   batchPending: boolean;
   writePending: boolean;
   pendingAction: StoryboardEditAction | null;
@@ -301,7 +299,6 @@ export function renderTimelineContextActionBar(
 
   if (
     domain === "idle" &&
-    !props.canMultiSelect &&
     !props.canPasteVisualObject &&
     !props.canAddMusicTrack
   ) {
@@ -332,14 +329,14 @@ export function renderTimelineContextActionBar(
   if (domain === "multi-select") {
     domainControls = (
       <>
-        <span className="shrink-0 whitespace-nowrap text-muted-foreground">
-          {props.batchSelection
+        {badge(
+          props.batchSelection
             ? ui("V{0} · 已选 {1} 项", [
                 props.batchSelection.layer + 1,
                 props.batchSelection.objects.length,
               ])
-            : ui("点击同一画面层的片段，可逐个选择或取消")}
-        </span>
+            : ui("多选模式")
+        )}
         {Array.from({ length: props.visualLayerCount }, (_, layer) => {
           const layerObjects = props.selectableVisuals
             .filter(item => item.layer === layer)
@@ -353,7 +350,7 @@ export function renderTimelineContextActionBar(
               disabled={props.batchPending || props.writePending}
               onClick={() => props.onSelectAllLayer?.(layer, layerObjects)}
             >
-              {ui("全选 V{0} / Select all", [layer + 1])}
+              {ui("全选 V{0}", [layer + 1])}
             </button>
           );
         })}
@@ -369,20 +366,18 @@ export function renderTimelineContextActionBar(
         >
           {props.batchPending
             ? ui("正在删除…")
-            : props.batchSelection
-              ? ui("删除所选 V{0} · {1} 项 / Delete", [
-                  props.batchSelection.layer + 1,
-                  props.batchSelection.objects.length,
-                ])
-              : ui("删除所选 / Delete selected")}
+            : props.batchSelection?.objects.length
+              ? ui("批量删除 ({0})", [props.batchSelection.objects.length])
+              : ui("批量删除")}
         </button>
         <button
           type="button"
+          data-testid="context-bar-cancel-multi-select"
           className={BTN_CLASS}
           disabled={props.batchPending}
           onClick={() => props.onCancelMultiSelect?.()}
         >
-          {ui("取消多选 / Cancel selection")}
+          {ui("取消")}
         </button>
       </>
     );
@@ -741,11 +736,12 @@ export function renderTimelineContextActionBar(
           <button
             type="button"
             data-testid="delete-selected-visual-object"
+            title={ui("删除 V{0} 所选片段", [layer + 1])}
             className={BTN_DANGER_CLASS}
             disabled={props.batchPending || props.writePending}
             onClick={() => props.onRequestSingleDelete?.(obj)}
           >
-            {ui("删除所选 V{0} · {1} 项 / Delete", [layer + 1, 1])}
+            {ui("删除")}
           </button>
         ) : null}
         {props.onClearVisualSelection ? (
@@ -972,17 +968,6 @@ export function renderTimelineContextActionBar(
       aria-label="画面多选操作"
     >
       <div className="sticky left-0 inline-flex min-h-9 w-max max-w-full flex-nowrap items-center gap-1 overflow-x-auto px-2 py-1">
-        {props.canMultiSelect ? (
-          <button
-            type="button"
-            aria-pressed={props.multiSelect}
-            className={BTN_CLASS}
-            disabled={props.batchPending}
-            onClick={() => props.onToggleMultiSelect?.()}
-          >
-            {ui("多选画面 / Select clips")}
-          </button>
-        ) : null}
         {domainControls}
         {showTrailingActions && props.canPasteVisualObject && props.onPasteAtPlayhead ? (
           <button
