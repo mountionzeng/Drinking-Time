@@ -3074,3 +3074,20 @@ select option {
     opacity: 0;
   }
 }
+
+/* ===== 左栏、创作面板的外框 =====
+ * 这几块是整页最大的框：四边描边、右侧阴影线、头部底线。全部去掉，
+ * 只留下纸面本身，栏与栏之间靠留白分开。 */
+[data-visual-theme="shiguang"] .monitor-panel,
+[data-visual-theme="shiguang"] .monitor-panel:hover,
+[data-visual-theme="shiguang"] .creation-board-panel,
+[data-visual-theme="shiguang"] .workspace-chat-column .monitor-panel {
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+[data-visual-theme="shiguang"] .monitor-panel-header,
+[data-visual-theme="shiguang"] .creation-board-panel-header {
+  border-bottom-color: transparent !important;
+  box-shadow: none !important;
+}
