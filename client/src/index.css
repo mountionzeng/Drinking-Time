@@ -2911,3 +2911,25 @@ select option {
   box-shadow: none;
   outline: none;
 }
+
+/* ===== 面板的边：一半是墨线，一半是水色 =====
+ * 左边和下边各压一笔墨线（起笔处最重，往另一头渐渐变淡变细，像毛笔收锋），
+ * 上边和右边不画线，颜色自己晕进纸里。和顶栏图标是同一种画法。 */
+[data-visual-theme="shiguang"] [data-slot="popover-content"] {
+  position: relative;
+}
+
+[data-visual-theme="shiguang"] [data-slot="popover-content"]::after,
+[data-visual-theme="shiguang"] [data-slot="dialog-content"]::after,
+[data-visual-theme="shiguang"] .shiguang-wash::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  border-style: solid;
+  border-color: oklch(0.3 0.03 155 / 82%);
+  border-width: 0 0 1.5px 2.4px;
+  -webkit-mask-image: linear-gradient(200deg, transparent 8%, #000 42%, #000 58%, transparent 96%);
+  mask-image: linear-gradient(200deg, transparent 8%, #000 42%, #000 58%, transparent 96%);
+}
