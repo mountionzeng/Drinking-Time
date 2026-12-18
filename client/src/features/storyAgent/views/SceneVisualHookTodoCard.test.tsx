@@ -95,4 +95,74 @@ describe("SceneVisualHookTodoCard", () => {
     expect(html).toContain("改好重渲");
     expect(html).toContain("1.38 算力");
   });
+
+  it("shows single-image generate-shot button and hides unbridgeable gap cards", () => {
+    const state = {
+      ...updateSceneStep(createSceneVisualHook("生成第 08 镜", "shot-8"), "plan_image", {
+        status: "done",
+      }),
+      shotNo: 8,
+      title: "有人喊话",
+      timelineSec: 50.13,
+      candidates: [],
+    };
+    const syncedKeyframes = [
+      {
+        index: 1,
+        clipId: "extracted-frame-1",
+        label: "抽帧 · #2748",
+        summary: "已在剪辑栏 50.13s 放好的图片（#2748）",
+        imagePrompt: "",
+        timelineFrame: 1504,
+        atSec: 50.13,
+        imageId: 2748,
+        imageUrl: "/2748.png",
+        visualLayer: 1,
+        onTimeline: true,
+      },
+      {
+        index: 2,
+        clipId: "kf-placeholder",
+        label: "第 2 张 · 落点画面",
+        summary: "待放图",
+        imagePrompt: "",
+        timelineFrame: 1620,
+        atSec: 54,
+        onTimeline: false,
+      },
+    ];
+    const keyframeGaps = [
+      {
+        id: "extracted-frame-1__kf-placeholder",
+        left: syncedKeyframes[0],
+        right: syncedKeyframes[1],
+        intervalSec: 3.9,
+        requestedDurationSec: 3,
+        canBridge: false,
+      },
+    ];
+
+    const html = renderToStaticMarkup(
+      <SceneVisualHookTodoCard
+        state={state}
+        busy={false}
+        syncedKeyframes={syncedKeyframes}
+        keyframeGaps={keyframeGaps}
+        onGenerateShotFromKeyframe={vi.fn()}
+        onPlaceImageOnKeyframe={vi.fn()}
+        onRenderGapDirectly={vi.fn()}
+        onEditImagePrompt={vi.fn()}
+        onConfirmRenderImage={vi.fn()}
+        onSelectCandidate={vi.fn()}
+        onEditVideoPrompt={vi.fn()}
+        onConfirmRenderVideo={vi.fn()}
+        onDismiss={vi.fn()}
+      />
+    );
+
+    expect(html).toContain('data-testid="keyframe-generate-shot-btn-1"');
+    expect(html).toContain("生成镜头");
+    expect(html).not.toContain("先放好前后两张图到剪辑栏");
+    expect(html).not.toContain('data-testid="bridge-gap-btn-1"');
+  });
 });

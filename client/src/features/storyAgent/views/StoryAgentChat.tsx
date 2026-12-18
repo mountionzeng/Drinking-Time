@@ -94,6 +94,7 @@ import { computeNextPlaybackRate, parseShotSpeedIntent } from "../shotSpeedChat"
 import {
   classifyActiveSceneChatMessage,
   isSceneVisualRequest,
+  isSingleImageNewShotRequest,
 } from "../sceneVisualHook";
 import { useSceneVisualHook } from "../useSceneVisualHook";
 import {
@@ -2175,13 +2176,24 @@ export default function StoryAgentChat({
           chatImageRefsStore.getState().storyId === activeStoryId
             ? chatImageRefsStore.getState().refs
             : [];
-        const activeRoute = sceneVisualHook.active
-          ? classifyActiveSceneChatMessage(
-              submittedInput,
-              sceneVisualHook.state,
-              pinnedRefs.length
-            )
-          : { kind: "other_topic" as const };
+        const effectiveRefIds = pinnedRefs.length
+          ? pinnedRefs.map(r => r.imageId)
+          : activeSelection?.sourceType === "storyboard-image" &&
+              typeof activeSelection.imageId === "number" &&
+              activeSelection.imageId > 0
+            ? [activeSelection.imageId]
+            : [];
+        const forceSingleShotStart =
+          effectiveRefIds.length === 1 &&
+          isSingleImageNewShotRequest(submittedInput, 1);
+        const activeRoute =
+          !forceSingleShotStart && sceneVisualHook.active
+            ? classifyActiveSceneChatMessage(
+                submittedInput,
+                sceneVisualHook.state,
+                pinnedRefs.length
+              )
+            : ({ kind: "other_topic" } as const);
         if (
           activeRoute.kind === "refine_candidate" ||
           activeRoute.kind === "refine_all"
@@ -2210,7 +2222,8 @@ export default function StoryAgentChat({
           return true;
         }
         if (
-          pinnedRefs.length > 0 ||
+          forceSingleShotStart ||
+          effectiveRefIds.length > 0 ||
           isSceneVisualRequest(
             submittedInput,
             Boolean(pausedFrameChat.hasManualFrame || pausedFrameChat.contextLabel)
@@ -2238,7 +2251,7 @@ export default function StoryAgentChat({
             instruction: submittedInput,
             stableShotId: activeSelection?.stableShotId ?? undefined,
             timelineFrame,
-            referenceImageIds: pinnedRefs.map(r => r.imageId),
+            referenceImageIds: effectiveRefIds,
           });
           return true;
         }

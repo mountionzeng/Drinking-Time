@@ -12,8 +12,10 @@ import { chatImageRefsStore, useChatImageRefs } from "./chatImageRefsStore";
 import {
   buildKeyframeGaps,
   createSceneVisualHook,
+  isSingleImageNewShotRequest,
   planGapDurationAdjustment,
   reconcileKeyframesWithTimeline,
+  resolveShotAtTimelineFrame,
   updateSceneStep,
   type KeyframeGapItem,
   type PlannedKeyframeSlot,
@@ -210,14 +212,22 @@ export function useSceneVisualHook(input: {
       it => it.stableShotId === (state.v2StableShotId ?? state.stableShotId)
     );
     const resolvedStartFrame =
-      state.shotStartFrame ?? shotItem?.timelineStartFrame ?? 0;
+      shotItem?.timelineStartFrame ?? state.shotStartFrame ?? 0;
     const resolvedDurationFrames =
+      (shotItem?.durationFrames && shotItem.durationFrames > 0
+        ? shotItem.durationFrames
+        : null) ??
       state.shotDurationFrames ??
       Math.max(30, Math.round(((shotItem?.plannedDurationMs ?? (state.durationSec ?? 8) * 1000) / 1000) * 30));
 
     let effectivePlanned = state.plannedFrames ?? [];
-    // Backfill keyframe slots for already-open persisted Todo cards created before multi-keyframe planning.
-    if (effectivePlanned.length === 0 && state.stableShotId) {
+    const hasClipsInSpan = liveTimelineClips.some(
+      clip =>
+        clip.timelineFrame >= Math.max(0, resolvedStartFrame - 15) &&
+        clip.timelineFrame <= resolvedStartFrame + resolvedDurationFrames + 15
+    );
+    // Backfill keyframe slots only when a persisted Todo card has neither plannedFrames nor real clips on the timeline.
+    if (effectivePlanned.length === 0 && !hasClipsInSpan && state.stableShotId) {
       const shotKey = state.stableShotId;
       const startImgUrl =
         state.startImageUrl ??
@@ -579,16 +589,44 @@ export function useSceneVisualHook(input: {
 
   // Auto-switch active Todo state when the user focuses a different shot on the timeline.
   // Progress for the previous shot stays automatically persisted under its own stableShotId.
+  const hooksByShotRef = useRef(hooksByShot);
+  hooksByShotRef.current = hooksByShot;
+  const startVideoPlanForShotRef = useRef<
+    ((params: {
+      stableShotId: string;
+      shotNo: number;
+      title?: string;
+      instruction?: string;
+      firstImageId: number;
+      firstImageUrl?: string | null;
+      endImageId?: number | null;
+      endImageUrl?: string | null;
+      middleReferenceFrames?: Array<{ imageId: number; imageUrl: string }>;
+      durationSec?: number;
+      anchorTimelineFrame?: number | null;
+    }) => Promise<boolean>) | null
+  >(null);
   const prevFocusedShotRef = useRef<string | null>(focusedStableShotId ?? null);
   useEffect(() => {
     const nextId = focusedStableShotId ?? null;
-    if (prevFocusedShotRef.current === nextId && !nextId) return;
+    const focusChanged = prevFocusedShotRef.current !== nextId;
     prevFocusedShotRef.current = nextId;
     if (!nextId) return;
 
     setState(curr => {
+      if (!focusChanged) {
+        if (
+          curr?.stableShotId === nextId &&
+          typeof focusedShotNo === "number" &&
+          focusedShotNo > 0 &&
+          curr.shotNo !== focusedShotNo
+        ) {
+          return { ...curr, shotNo: focusedShotNo };
+        }
+        return curr;
+      }
       const target =
-        curr?.stableShotId === nextId ? curr : hooksByShot[nextId] ?? null;
+        curr?.stableShotId === nextId ? curr : hooksByShotRef.current[nextId] ?? null;
       if (!target) return null;
       if (
         typeof focusedShotNo === "number" &&
@@ -599,7 +637,7 @@ export function useSceneVisualHook(input: {
       }
       return target;
     });
-  }, [focusedStableShotId, focusedShotNo, hooksByShot]);
+  }, [focusedStableShotId, focusedShotNo]);
 
   const parkCurrent = useCallback(() => {
     setState(prev => {
@@ -641,14 +679,61 @@ export function useSceneVisualHook(input: {
       referenceImageIds?: number[];
     }) => {
       if (!storyId || storyId <= 0) return false;
+      const refIds = (params.referenceImageIds ?? []).slice(0, 4);
+      const matchedClip =
+        refIds.length === 1
+          ? liveTimelineClips.find(c => c.imageId === refIds[0])
+          : undefined;
+      const anchorFrame = matchedClip?.timelineFrame ?? params.timelineFrame;
+      const anchorShot =
+        typeof anchorFrame === "number" && timelineItems?.length
+          ? resolveShotAtTimelineFrame(timelineItems, anchorFrame)
+          : null;
+      const resolvedShotId = anchorShot?.stableShotId ?? params.stableShotId;
+
+      if (refIds.length === 1 && isSingleImageNewShotRequest(params.instruction, 1)) {
+        const fallbackFirst = (timelineItems ?? [])[0];
+        const targetStableShotId =
+          resolvedShotId ?? fallbackFirst?.stableShotId ?? "";
+        const targetShotNo =
+          anchorShot?.shotNo ??
+          (targetStableShotId && timelineItems?.length
+            ? Math.max(
+                1,
+                timelineItems.findIndex(it => it.stableShotId === targetStableShotId) + 1
+              )
+            : 1);
+        const targetStartFrame =
+          typeof anchorFrame === "number"
+            ? anchorFrame
+            : anchorShot?.shotStartFrame ?? fallbackFirst?.timelineStartFrame ?? 0;
+        const warehouseMatch = (warehouseImages ?? []).find(
+          w => w.id === refIds[0]
+        );
+        const firstImageUrl =
+          matchedClip?.imageUrl ?? warehouseMatch?.imageUrl ?? null;
+        if (targetStableShotId && startVideoPlanForShotRef.current) {
+          const started = await startVideoPlanForShotRef.current({
+            stableShotId: targetStableShotId,
+            shotNo: targetShotNo,
+            firstImageId: refIds[0],
+            firstImageUrl,
+            endImageId: null,
+            anchorTimelineFrame: targetStartFrame,
+            instruction: params.instruction,
+          });
+          if (started) return true;
+        }
+      }
+
       // Preserve any existing shot progress before starting a new shot.
-      if (state && state.stableShotId && state.stableShotId !== params.stableShotId) {
+      if (state && state.stableShotId && state.stableShotId !== resolvedShotId) {
         setHooksByShot(map => ({ ...map, [state.stableShotId!]: state }));
       }
-      const refIds = (params.referenceImageIds ?? []).slice(0, 4);
       const initial = {
         ...createSceneVisualHook(params.instruction),
         ...(refIds.length ? { pinnedReferenceImageIds: refIds } : {}),
+        ...(typeof anchorFrame === "number" ? { anchorTimelineFrame: anchorFrame } : {}),
       };
       setState(initial);
       setBusy(true);
@@ -656,9 +741,9 @@ export function useSceneVisualHook(input: {
         const plan = await proposeVisualMut.mutateAsync({
           storyId,
           instruction: params.instruction,
-          ...(params.stableShotId ? { stableShotId: params.stableShotId } : {}),
-          ...(typeof params.timelineFrame === "number"
-            ? { timelineFrame: params.timelineFrame }
+          ...(resolvedShotId ? { stableShotId: resolvedShotId } : {}),
+          ...(typeof anchorFrame === "number"
+            ? { timelineFrame: anchorFrame }
             : {}),
         });
         const plannedFrames: PlannedKeyframeSlot[] = (plan.plannedFrames ?? []).map(
@@ -687,6 +772,8 @@ export function useSceneVisualHook(input: {
           timelineSec: plan.timelineSec,
           shotStartFrame: plan.shotStartFrame,
           shotDurationFrames: plan.shotDurationFrames,
+          anchorTimelineFrame:
+            typeof anchorFrame === "number" ? anchorFrame : undefined,
           targetImageUrl: plan.targetImageUrl,
           styleReferenceImageUrl: plan.styleReferenceImageUrl,
           filmStyleImageId: plan.filmStyleImageId,
@@ -714,7 +801,7 @@ export function useSceneVisualHook(input: {
         setBusy(false);
       }
     },
-    [storyId, state, proposeVisualMut]
+    [storyId, state, liveTimelineClips, timelineItems, warehouseImages, proposeVisualMut]
   );
 
   const refineWithFeedback = useCallback(
@@ -774,7 +861,7 @@ export function useSceneVisualHook(input: {
         setBusy(false);
       }
     },
-    [storyId, state, proposeVisualMut]
+    [storyId, state, liveTimelineClips, timelineItems, warehouseImages, proposeVisualMut]
   );
 
   const submitRenderImage = useCallback(
@@ -1283,6 +1370,7 @@ export function useSceneVisualHook(input: {
       endImageUrl?: string | null;
       middleReferenceFrames?: Array<{ imageId: number; imageUrl: string }>;
       durationSec?: number;
+      anchorTimelineFrame?: number | null;
     }) => {
       if (!storyId || storyId <= 0 || !params.stableShotId || !params.firstImageId) {
         return false;
@@ -1294,6 +1382,29 @@ export function useSceneVisualHook(input: {
         (state?.stableShotId === params.stableShotId ? state : null) ??
         hooksByShot[params.stableShotId] ??
         null;
+      const anchorFrame =
+        typeof params.anchorTimelineFrame === "number"
+          ? Math.max(0, Math.round(params.anchorTimelineFrame))
+          : existing?.anchorTimelineFrame ?? null;
+      const resolvedAnchorShot =
+        anchorFrame != null && timelineItems?.length
+          ? resolveShotAtTimelineFrame(timelineItems, anchorFrame)
+          : (timelineItems ?? []).find(
+              it => it.stableShotId === params.stableShotId
+            ) ?? null;
+      const shotStartFrame =
+        resolvedAnchorShot && "shotStartFrame" in resolvedAnchorShot
+          ? resolvedAnchorShot.shotStartFrame
+          : (resolvedAnchorShot?.timelineStartFrame ?? existing?.shotStartFrame);
+      const shotDurationFrames =
+        resolvedAnchorShot && "shotDurationFrames" in resolvedAnchorShot
+          ? resolvedAnchorShot.shotDurationFrames
+          : resolvedAnchorShot?.durationFrames && resolvedAnchorShot.durationFrames > 0
+            ? resolvedAnchorShot.durationFrames
+            : existing?.shotDurationFrames;
+      const cleanedPlannedFrames = existing?.plannedFrames?.filter(f =>
+        liveTimelineClips.some(c => c.clipId === f.clipId)
+      );
       const instruction =
         params.instruction?.trim() ||
         existing?.instruction ||
@@ -1311,12 +1422,22 @@ export function useSceneVisualHook(input: {
         ...baseHook,
         shotNo: params.shotNo,
         stableShotId: params.stableShotId,
+        v2StableShotId: null,
         title: params.title ?? existing?.title,
         instruction,
+        ...(typeof shotStartFrame === "number" ? { shotStartFrame } : {}),
+        ...(typeof shotDurationFrames === "number" ? { shotDurationFrames } : {}),
+        anchorTimelineFrame: anchorFrame,
+        timelineSec:
+          anchorFrame != null
+            ? +(anchorFrame / 30).toFixed(2)
+            : existing?.timelineSec ?? null,
+        plannedFrames: cleanedPlannedFrames,
         imagePrompt: existing?.imagePrompt || instruction,
         imageQuote: existing?.imageQuote ?? { estimatedCny: 0.68, candidateCount: 1 },
         selectedImageId: params.firstImageId,
         startImageUrl: params.firstImageUrl ?? existing?.startImageUrl ?? null,
+        targetImageUrl: params.firstImageUrl ?? existing?.targetImageUrl ?? null,
         endImageId: params.endImageId ?? null,
         endImageUrl: params.endImageUrl ?? null,
         middleReferenceFrames: middleFrames,
@@ -1363,7 +1484,10 @@ export function useSceneVisualHook(input: {
                 ? `已结合首帧 #${params.firstImageId}${resolvedMiddle.length ? ` + ${resolvedMiddle.length} 张中间参考` : ""} → 尾帧 #${plan.endImageId} 推导 ${plan.durationSec}s 视频方案，请确认`
                 : `已结合首帧 #${params.firstImageId} 推导 ${plan.durationSec}s 运镜方案，请确认`,
             }),
+            shotNo: plan.shotNo || base.shotNo,
+            title: plan.title || base.title,
             startImageUrl: plan.startImageUrl ?? working.startImageUrl,
+            targetImageUrl: plan.startImageUrl ?? working.targetImageUrl,
             endImageId: plan.endImageId,
             endImageUrl: plan.endImageUrl,
             middleReferenceFrames: resolvedMiddle,
@@ -1392,7 +1516,33 @@ export function useSceneVisualHook(input: {
         setBusy(false);
       }
     },
-    [storyId, state, hooksByShot, proposeVideoMut]
+    [storyId, state, hooksByShot, timelineItems, liveTimelineClips, proposeVideoMut]
+  );
+  startVideoPlanForShotRef.current = startVideoPlanForShot;
+
+  const generateShotFromKeyframe = useCallback(
+    (slot: SyncedKeyframeItem) => {
+      if (!slot.imageId) return;
+      const anchorShot = resolveShotAtTimelineFrame(
+        timelineItems ?? [],
+        slot.timelineFrame
+      );
+      const targetShotId = anchorShot?.stableShotId ?? state?.stableShotId ?? "";
+      if (!targetShotId) return;
+      const targetShotNo = anchorShot?.shotNo ?? state?.shotNo ?? 1;
+      void startVideoPlanForShot({
+        stableShotId: targetShotId,
+        shotNo: targetShotNo,
+        firstImageId: slot.imageId,
+        firstImageUrl: slot.imageUrl,
+        endImageId: null,
+        anchorTimelineFrame: slot.timelineFrame,
+        instruction:
+          state?.instruction?.trim() ||
+          `以图片 #${slot.imageId}（${slot.atSec}s）为首帧重新生成一个镜头`,
+      });
+    },
+    [timelineItems, state?.stableShotId, state?.shotNo, state?.instruction, startVideoPlanForShot]
   );
 
   const confirmRenderVideo = useCallback(async () => {
@@ -1429,9 +1579,15 @@ export function useSceneVisualHook(input: {
         const baseItem = timelineItems.find(
           it => it.stableShotId === state.stableShotId
         );
-        const startFrame = baseItem?.timelineStartFrame ?? 0;
+        const startFrame =
+          typeof state.anchorTimelineFrame === "number" &&
+          state.anchorTimelineFrame >= 0
+            ? Math.round(state.anchorTimelineFrame)
+            : (baseItem?.timelineStartFrame ?? 0);
         const existingV2 =
-          baseItem && (baseItem.visualLayer ?? 0) > 0
+          baseItem &&
+          (baseItem.visualLayer ?? 0) > 0 &&
+          (baseItem.timelineStartFrame ?? 0) === startFrame
             ? baseItem
             : timelineItems.find(
                 it =>
@@ -1735,7 +1891,7 @@ export function useSceneVisualHook(input: {
           const text = raw?.trim() || "";
           if (
             !text ||
-            /可随时点「改这张」|可点「生成\/改这张」|点「放到时间线」|新增关键帧（/.test(
+            /可随时点「(?:改这张|改图)」|可点「生成\/(?:改这张|改图)」|点「放到时间线」|新增关键帧（/.test(
               text
             )
           ) {
@@ -1940,7 +2096,7 @@ export function useSceneVisualHook(input: {
         const text = raw?.trim() || "";
         if (
           !text ||
-          /可随时点「改这张」|可点「生成\/改这张」|点「放到时间线」|新增关键帧（/.test(
+          /可随时点「(?:改这张|改图)」|可点「生成\/(?:改这张|改图)」|点「放到时间线」|新增关键帧（/.test(
             text
           )
         ) {
@@ -2164,6 +2320,7 @@ export function useSceneVisualHook(input: {
                 prev ? { ...prev, activeKeyframeClipId: clipId } : prev
               )
             }
+            onGenerateShotFromKeyframe={generateShotFromKeyframe}
             onEditKeyframe={editKeyframeSlot}
             onPlaceImageOnKeyframe={(slot, imageId, imageUrl) =>
               void placeImageOnKeyframeSlot(slot, imageId, imageUrl)

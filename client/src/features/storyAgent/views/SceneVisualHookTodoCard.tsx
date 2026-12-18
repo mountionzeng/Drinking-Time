@@ -51,6 +51,7 @@ export function SceneVisualHookTodoCard({
   existingGapTakes = {},
   gapRenderStatus = {},
   onFocusKeyframe,
+  onGenerateShotFromKeyframe,
   onEditKeyframe,
   onPlaceImageOnKeyframe,
   onAddKeyframe,
@@ -89,6 +90,7 @@ export function SceneVisualHookTodoCard({
     isCurrentShot?: boolean;
   }>;
   onFocusKeyframe?: (clipId: string) => void;
+  onGenerateShotFromKeyframe?: (slot: SyncedKeyframeItem) => void;
   onEditKeyframe?: (slot: SyncedKeyframeItem) => void;
   onPlaceImageOnKeyframe?: (
     slot: SyncedKeyframeItem,
@@ -243,9 +245,9 @@ export function SceneVisualHookTodoCard({
       {/* Locked-in target frame preview + art style inheritance badge */}
       {state.shotNo && (
         <div className="flex items-center gap-2.5 rounded-lg border border-border/70 bg-muted/30 p-2">
-          {state.targetImageUrl ? (
+          {(state.startImageUrl || state.targetImageUrl) ? (
             <img
-              src={state.targetImageUrl}
+              src={state.startImageUrl || state.targetImageUrl || ""}
               alt={`已定位第 ${state.shotNo} 镜画面`}
               className="h-11 w-11 shrink-0 rounded-md border border-border object-cover"
             />
@@ -470,6 +472,21 @@ export function SceneVisualHookTodoCard({
                                 放到剪辑栏 ({slot.atSec}s)
                               </button>
                             )}
+                          {slot.onTimeline && slot.imageId && onGenerateShotFromKeyframe && (
+                            <button
+                              type="button"
+                              data-testid={`keyframe-generate-shot-btn-${slot.index}`}
+                              disabled={busy}
+                              onClick={e => {
+                                e.stopPropagation();
+                                onGenerateShotFromKeyframe(slot);
+                              }}
+                              className="inline-flex items-center gap-1 rounded bg-[var(--nayin-accent)] px-2 py-0.5 text-[11px] font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
+                            >
+                              <Film className="h-2.5 w-2.5" />
+                              生成镜头
+                            </button>
+                          )}
                           {onEditKeyframe && (
                             <button
                               type="button"
@@ -478,10 +495,14 @@ export function SceneVisualHookTodoCard({
                                 e.stopPropagation();
                                 onEditKeyframe(slot);
                               }}
-                              className="inline-flex items-center gap-1 rounded bg-[var(--nayin-accent)] px-2 py-0.5 text-[11px] font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
+                              className={
+                                slot.onTimeline && slot.imageId && onGenerateShotFromKeyframe
+                                  ? "inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-[11px] text-foreground hover:bg-muted disabled:opacity-40"
+                                  : "inline-flex items-center gap-1 rounded bg-[var(--nayin-accent)] px-2 py-0.5 text-[11px] font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
+                              }
                             >
                               <Pencil className="h-2.5 w-2.5" />
-                              {slot.imageUrl ? "改这张" : "生成这张"}
+                              {slot.imageUrl ? "改图" : "生成这张"}
                             </button>
                           )}
                           {onPlaceImageOnKeyframe && (
@@ -598,8 +619,8 @@ export function SceneVisualHookTodoCard({
                     )}
                   </div>
 
-                  {/* Gap-to-Video Bridge Connector (one-step inline confirm & rerender) */}
-                  {gapAfter && (onRenderGapDirectly || onBridgeKeyframeGap) && (() => {
+                  {/* Gap-to-Video Bridge Connector (only shown when two placed keyframes form a bridgeable gap) */}
+                  {gapAfter && gapAfter.canBridge && (onRenderGapDirectly || onBridgeKeyframeGap) && (() => {
                     const currentSec =
                       gapAfter.requestedDurationSec >= 1
                         ? gapAfter.requestedDurationSec
@@ -725,7 +746,7 @@ export function SceneVisualHookTodoCard({
                               </span>
                             )}
                           </div>
-                          {onRenderGapDirectly && gapAfter.canBridge && (
+                          {onRenderGapDirectly && (
                             <select
                               data-testid={`gap-model-select-${idx + 1}`}
                               aria-label={`选择第 ${idx + 1} 段衔接视频模型`}
@@ -750,29 +771,23 @@ export function SceneVisualHookTodoCard({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {gapAfter.canBridge ? (
-                            <input
-                              type="text"
-                              disabled={busy}
-                              placeholder="补充这两张图之间的动作/运镜描述…"
-                              value={gapNotes[gapAfter.id] ?? ""}
-                              onChange={e =>
-                                setGapNotes(prev => ({
-                                  ...prev,
-                                  [gapAfter.id]: e.target.value,
-                                }))
-                              }
-                              className="min-w-[140px] flex-1 rounded border border-border/70 bg-background px-2 py-1 text-[11px] text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-1 focus:ring-[var(--nayin-accent)]"
-                            />
-                          ) : (
-                            <span className="flex-1 text-[10px] text-muted-foreground">
-                              先放好前后两张图到剪辑栏（间隔 ≥ 1 秒），即可把这段空白连成视频
-                            </span>
-                          )}
+                          <input
+                            type="text"
+                            disabled={busy}
+                            placeholder="补充这两张图之间的动作/运镜描述…"
+                            value={gapNotes[gapAfter.id] ?? ""}
+                            onChange={e =>
+                              setGapNotes(prev => ({
+                                ...prev,
+                                [gapAfter.id]: e.target.value,
+                              }))
+                            }
+                            className="min-w-[140px] flex-1 rounded border border-border/70 bg-background px-2 py-1 text-[11px] text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-1 focus:ring-[var(--nayin-accent)]"
+                          />
                           <button
                             type="button"
                             data-testid={`bridge-gap-btn-${idx + 1}`}
-                            disabled={busy || !gapAfter.canBridge}
+                            disabled={busy}
                             onClick={() => {
                               if (onRenderGapDirectly) {
                                 setConfirmingGapId(prev =>
@@ -799,7 +814,7 @@ export function SceneVisualHookTodoCard({
                           </button>
                         </div>
 
-                        {isConfirming && onRenderGapDirectly && gapAfter.canBridge && (
+                        {isConfirming && onRenderGapDirectly && (
                           <div
                             data-testid={`gap-inline-confirm-${idx + 1}`}
                             className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[10.5px]"
