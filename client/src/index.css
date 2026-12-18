@@ -3248,8 +3248,9 @@ select option {
 
 [data-visual-theme="shiguang"] .video-start-choice:is(:hover, :focus-visible):not(:disabled) {
   background: radial-gradient(
-    ellipse 95% 150% at 18% 50%,
-    color-mix(in oklab, var(--shiguang-sage) 26%, transparent),
+    ellipse 52% 62% at 24% 50%,
+    color-mix(in oklab, var(--shiguang-sage) 30%, transparent) 0%,
+    color-mix(in oklab, var(--shiguang-sage) 14%, transparent) 55%,
     transparent 100%
   );
 }
