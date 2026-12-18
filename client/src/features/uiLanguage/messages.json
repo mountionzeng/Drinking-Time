@@ -10471,6 +10471,18 @@
     "en": "Start with an existing manuscript. Discuss purpose and style in the chat on the left, then plan visuals, dialogue, and music together.",
     "fr": "已有书稿可以直接开始。在左侧聊清用途和风格，再一起安排画面、台词与音乐。"
   },
+  "接着上次排好的分镜，先确认图片、台词和音乐。": {
+    "en": "Continue from the storyboard you already have, and confirm images, lines and music first.",
+    "fr": "接着上次排好的分镜，先确认图片、台词和音乐。"
+  },
+  "从书稿现在的文字出发，重新安排每一镜。": {
+    "en": "Start from the manuscript as it is now and plan every shot again.",
+    "fr": "从书稿现在的文字出发，重新安排每一镜。"
+  },
+  "不看书稿，用左侧聊天里说的内容直接排出镜头表。": {
+    "en": "Skip the manuscript and lay out the shot table straight from what you said in the chat.",
+    "fr": "不看书稿，用左侧聊天里说的内容直接排出镜头表。"
+  },
   "先在左侧聊清视频的用途，才能直接生成。": {
     "en": "Discuss what the video is for in the chat on the left first, then you can generate directly.",
     "fr": "先在左侧聊清视频的用途，才能直接生成。"

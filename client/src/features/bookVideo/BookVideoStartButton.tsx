@@ -53,26 +53,34 @@ export function BookVideoStartButton({ storyId, disabled = false, directOption }
     }}>
     <Clapperboard className="h-4 w-4" aria-hidden="true" />{_ui("把书做成视频")}</button>
     <Dialog open={Boolean(storyId && reviewStory === storyId)} onOpenChange={open => { if (!open) setReviewStory(null); }}>
-      <DialogContent><DialogHeader><DialogTitle>{_ui("从书稿开始做视频")}</DialogTitle>
-        <DialogDescription>{_ui("分镜决定每一镜拍什么、放多久。图片、台词和音乐会在放入视频前列出来，请你确认。")}</DialogDescription></DialogHeader>
-        {lookup.isLoading ? <p role="status">{_ui("正在查看这本书的分镜…")}</p> : <>
-          {lookup.isError ? <div>
-            <p role="status">{_ui("暂时无法读取已有分镜，可以重试或从当前文字开始。")}</p>
-            <button className="video-start-choice rounded border p-2" onClick={() => void lookup.refetch()}>{_ui("重新读取分镜")}</button>
-          </div> : storyboard && <button className="video-start-choice rounded border p-2" onClick={() => {
-            if (storyId) openReview(storyId, storyboard.id);
-          }}>{_ui("沿用已有分镜，先看素材")}</button>}
-          <button className="video-start-choice rounded border p-2" onClick={() => {
+      <DialogContent className="video-start-dialog sm:max-w-[28rem]">
+        <DialogHeader className="video-start-head">
+          <DialogTitle className="font-chat-brand text-[1.7rem] font-normal">{_ui("从书稿开始做视频")}</DialogTitle>
+          <DialogDescription>{_ui("分镜决定每一镜拍什么、放多久。图片、台词和音乐会在放入视频前列出来，请你确认。")}</DialogDescription>
+        </DialogHeader>
+        <div className="video-start-choices">
+          {lookup.isLoading ? <p role="status" className="video-start-note">{_ui("正在查看这本书的分镜…")}</p> : null}
+          {lookup.isError ? <p role="status" className="video-start-note">{_ui("暂时无法读取已有分镜，可以重试或从当前文字开始。")}
+            <button type="button" className="video-start-retry" onClick={() => void lookup.refetch()}>{_ui("重新读取分镜")}</button></p> : null}
+          {storyboard ? <button type="button" className="video-start-choice" onClick={() => { if (storyId) openReview(storyId, storyboard.id); }}>
+            <img src="/shiguang/nav-materials-v2.png" alt="" className="video-start-art" />
+            <span><b>{_ui("沿用已有分镜，先看素材")}</b><small>{_ui("接着上次排好的分镜，先确认图片、台词和音乐。")}</small></span>
+          </button> : null}
+          <button type="button" className="video-start-choice" onClick={() => {
             if (!storyId) return;
             setReviewStory(null);
             requestNewVersion({ storyId, presentation: "film" });
-          }}>{_ui("按当前文字准备新分镜")}</button>
-          {directOption ? <div>
-            <button className="video-start-choice rounded border p-2" disabled={Boolean(directOption.unavailableReason) || directOption.busy}
-              onClick={() => { setReviewStory(null); directOption.onGenerate(); }}>{_ui("直接生成 Storyboard 表格")}</button>
-            {directOption.unavailableReason ? <p className="mt-1 text-xs text-muted-foreground">{directOption.unavailableReason}</p> : null}
-          </div> : null}
-        </>}
+          }}>
+            <img src="/shiguang/nav-writing-v2.png" alt="" className="video-start-art" />
+            <span><b>{_ui("按当前文字准备新分镜")}</b><small>{_ui("从书稿现在的文字出发，重新安排每一镜。")}</small></span>
+          </button>
+          {directOption ? <button type="button" className="video-start-choice" disabled={Boolean(directOption.unavailableReason) || directOption.busy}
+            onClick={() => { setReviewStory(null); directOption.onGenerate(); }}>
+            <img src="/shiguang/nav-timeline-v2.png" alt="" className="video-start-art" />
+            <span><b>{_ui("直接生成 Storyboard 表格")}</b>
+              <small>{directOption.unavailableReason ?? _ui("不看书稿，用左侧聊天里说的内容直接排出镜头表。")}</small></span>
+          </button> : null}
+        </div>
       </DialogContent>
     </Dialog></>;
 }

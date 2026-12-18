@@ -3172,29 +3172,109 @@ select option {
   }
 }
 
-/* ===== 「从书稿开始做视频」弹窗里的选项 =====
- * 原来是几个宽度不一的描边方框。改成整行、靠左、不描边的选项，
- * 悬停时在底下晕出一团淡绿；不可用时淡下去，原因写在它下面。 */
+/* ===== 「从书稿开始做视频」弹窗 =====
+ * 用页面自己的语言：手写体标题、每个选项配一张水彩小图、选项之间只靠留白分开，
+ * 悬停时在选项底下晕出一团淡绿。没有描边方框，不可用的选项淡下去，原因写在它自己的第二行。 */
+.video-start-art { display: none; }
+
+[data-visual-theme="shiguang"] .video-start-dialog {
+  padding: 2rem 1.75rem 1.5rem;
+  gap: 1.1rem;
+}
+
+[data-visual-theme="shiguang"] .video-start-head {
+  gap: 0.5rem;
+  text-align: left;
+}
+
+[data-visual-theme="shiguang"] .video-start-head [data-slot="dialog-description"] {
+  font-size: 0.78rem;
+  line-height: 1.7;
+  color: var(--muted-foreground);
+}
+
+[data-visual-theme="shiguang"] .video-start-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
 [data-visual-theme="shiguang"] .video-start-choice {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 0.95rem;
   width: 100%;
   border: 0 !important;
   background: transparent;
-  padding: 0.7rem 0.9rem;
+  padding: 0.7rem 0.8rem;
   text-align: left;
-  border-radius: 1.1rem 0.8rem 1rem 0.85rem / 0.85rem 1.1rem 0.8rem 1rem;
+  border-radius: 1.4rem 1rem 1.3rem 1.05rem / 1.05rem 1.4rem 1rem 1.3rem;
   transition: background-color 200ms ease;
+}
+
+[data-visual-theme="shiguang"] .video-start-choice .video-start-art {
+  display: block;
+  flex: none;
+  width: 3.1rem;
+  height: 3.1rem;
+  object-fit: contain;
+  transition: transform 260ms cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+[data-visual-theme="shiguang"] .video-start-choice span {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+[data-visual-theme="shiguang"] .video-start-choice b {
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+[data-visual-theme="shiguang"] .video-start-choice small {
+  font-size: 0.74rem;
+  line-height: 1.5;
+  color: var(--muted-foreground);
 }
 
 [data-visual-theme="shiguang"] .video-start-choice:is(:hover, :focus-visible):not(:disabled) {
   background: radial-gradient(
-    ellipse 90% 140% at 30% 50%,
-    color-mix(in oklab, var(--shiguang-sage) 24%, transparent),
+    ellipse 95% 150% at 18% 50%,
+    color-mix(in oklab, var(--shiguang-sage) 26%, transparent),
     transparent 100%
   );
 }
 
+[data-visual-theme="shiguang"] .video-start-choice:is(:hover, :focus-visible):not(:disabled) .video-start-art {
+  transform: translateY(-2px) rotate(-3deg);
+}
+
 [data-visual-theme="shiguang"] .video-start-choice:disabled {
-  opacity: 0.45;
+  opacity: 0.5;
   cursor: not-allowed;
+}
+
+[data-visual-theme="shiguang"] .video-start-note {
+  padding: 0 0.8rem 0.3rem;
+  font-size: 0.78rem;
+  color: var(--muted-foreground);
+}
+
+[data-visual-theme="shiguang"] .video-start-retry {
+  margin-left: 0.5rem;
+  border: 0;
+  background: none;
+  color: var(--shiguang-sage-deep);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-visual-theme="shiguang"] .video-start-choice,
+  [data-visual-theme="shiguang"] .video-start-choice .video-start-art {
+    transition: none;
+  }
 }
