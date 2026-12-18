@@ -408,6 +408,8 @@
 
 ## 最近落地
 
+2026-12-18 `feat/render-continue-20261217`：重设时间标尺与情境操作栏，动态生成高密主/中/细刻度（默认 10s 主刻度 + 5s/2s 刻度）与悬浮预览，支持鼠标点击标尺让红线直接落位并在该时间基础上开始播放，同时去除标尺与操作栏的内外边框及多余竖向空白；`pnpm check`、4 文件 73 项单测、热点基线与 3000 浏览器实测全绿；触达 `StoryboardTimelineRuler.tsx`、`StoryboardTimelineRuler.test.tsx`、`StoryboardReviewBoard.tsx`、`TimelineContextActionBar.tsx`。
+
 2026-12-18 `feat/render-continue-20261217`：在剪辑模式隐藏时间尺下方重复的 `镜头` 图标列头行，由纯中文情境操作栏直接承接增删/生成/定位操作（分镜表非剪辑视图仍保留）；`pnpm check`、4 文件 111 项单测、热点基线与 3000 浏览器实测通过；触达 `StoryboardReviewBoard.tsx`。
 
 2026-12-18 `feat/render-continue-20261217`：按方案 A 移除常驻「多选画面 / Select clips」按钮，操作栏默认 100% 展示纯中文快捷修改按钮，改由 `Cmd / Ctrl / Shift + 点击` 多项进入紧凑纯中文批量删除模式；`pnpm check`、5 文件 104 项单测、热点基线与 3000 浏览器实测全绿（无裁切）；触达 `TimelineContextActionBar.tsx`、`TimelineContextActionBar.test.tsx`、`StoryboardEditRow.tsx`。

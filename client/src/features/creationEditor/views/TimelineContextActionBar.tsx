@@ -964,10 +964,10 @@ export function renderTimelineContextActionBar(
       role="cell"
       style={{ gridColumn: "1 / -1" }}
       data-testid="timeline-context-action-bar"
-      className="min-h-9 border-y bg-background/95 text-xs"
+      className="min-h-7 bg-transparent text-xs"
       aria-label="画面多选操作"
     >
-      <div className="sticky left-0 inline-flex min-h-9 w-max max-w-full flex-nowrap items-center gap-1 overflow-x-auto px-2 py-1">
+      <div className="sticky left-0 inline-flex min-h-7 w-max max-w-full flex-nowrap items-center gap-1 overflow-x-auto px-2 py-0.5">
         {domainControls}
         {showTrailingActions && props.canPasteVisualObject && props.onPasteAtPlayhead ? (
           <button

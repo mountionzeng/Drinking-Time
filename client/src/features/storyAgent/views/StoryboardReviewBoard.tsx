@@ -3372,7 +3372,7 @@ export function StoryboardReviewBoard({
                   event.currentTarget.focus({ preventScroll: true });
                 }
               }}
-              className="min-h-0 flex-1 overflow-auto custom-scrollbar"
+              className="min-h-0 flex-1 overflow-auto outline-none custom-scrollbar"
               style={{ scrollPaddingLeft: STORYBOARD_TRACK_HEADER_WIDTH, overscrollBehaviorX: "contain" }}
               data-storyboard-edit-surface data-testid="storyboard-scroll-viewport"
             >
@@ -3387,6 +3387,8 @@ export function StoryboardReviewBoard({
                 <StoryboardTimelineRulerRow
                   viewport={storyboardViewport}
                   columnSpan={matrixColumnSpan}
+                  playheadMs={boardTimeline?.playheadMs} position={boardTimeline?.position}
+                  onSeek={boardTimeline?.onSeek} onTogglePlay={boardTimeline?.onTogglePlay}
                 />
                 {!(presentation === "editing" && boardTimeline) ? (
                   <>
