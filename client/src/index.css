@@ -1839,6 +1839,15 @@ select option {
   height: auto;
 }
 
+/* 「拾光」跟在 Drinking Time 字标下面，同款品牌字体的透明矢量图，颜色跟字标一致 */
+[data-visual-theme="shiguang"] .shiguang-login-hero-cn {
+  display: block;
+  margin-top: 0.35rem;
+  height: clamp(1.7rem, 7vw, 2.5rem);
+  width: auto;
+  color: var(--shiguang-sage-deep);
+}
+
 [data-visual-theme="shiguang"] .shiguang-login-title {
   margin: 0;
   max-width: 100%;
