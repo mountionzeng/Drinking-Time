@@ -383,9 +383,15 @@ describe("creation editor spine boundary", () => {
     );
     expect(editingWorkspace).toContain("DEFAULT_STORYBOARD_PANEL_SIZE = 50");
     expect(editingWorkspace).toContain("DEFAULT_PREVIEW_PANEL_SIZE = 50");
-    expect(editingWorkspace).toContain("直接生成 Storyboard 表格");
+    // 「直接生成 Storyboard 表格」已并入「把书做成视频」的弹窗：页面只传触发函数，
+    // 文案和选项由 BookVideoStartButton 渲染。
+    const bookVideoStart = source(
+      "client/src/features/bookVideo/BookVideoStartButton.tsx"
+    );
+    expect(bookVideoStart).toContain("直接生成 Storyboard 表格");
     expect(editingWorkspace).toContain("不再要求先生成 Story Card");
-    expect(editingWorkspace).toContain("onClick={() => void generateScript()}");
+    expect(editingWorkspace).toContain("onGenerate: () => void generateScript()");
+    expect(editingWorkspace).toContain("directOption={{");
     expect(editingWorkspace).not.toContain("DEFAULT_DIRECTOR_PANEL_SIZE");
     expect(editingWorkspace).not.toContain("<ShotDirectorPanel");
     expect(editingWorkspace).not.toContain(

@@ -2739,26 +2739,23 @@ export default function EditingNleWorkspace({
             </ol>
           ) : null}
         </div>
-        <div className="mt-5"><BookVideoStartButton storyId={activeStoryId} disabled={isGeneratingScript} /></div>
+        <div className="mt-5">
+          {/* 「直接生成 Storyboard 表格」收进这个按钮的弹窗里：直接使用对话原文生成镜头表，不再要求先生成 Story Card。 */}
+          <BookVideoStartButton
+            storyId={activeStoryId}
+            disabled={isGeneratingScript}
+            directOption={{
+              onGenerate: () => void generateScript(),
+              busy: isGeneratingScript,
+              unavailableReason: !confirmedIntent
+                ? _ui("先在左侧聊清视频的用途，才能直接生成。")
+                : !hasConversationSource
+                  ? _ui("先在左侧说出要讲的内容，才能直接生成。")
+                  : undefined,
+            }}
+          />
+        </div>
         <p className="mt-2 text-xs text-muted-foreground">{_ui("讨论、方案和素材表都留在左侧聊天里，随时可以打开查看。")}</p>
-        <button
-          type="button"
-          onClick={() => void generateScript()}
-          disabled={
-            !confirmedIntent || !hasConversationSource || isGeneratingScript
-          }
-          className="shiguang-ink-button shiguang-ink-button--soft mt-5 inline-flex min-h-9 items-center gap-2 rounded-md px-3 text-xs font-semibold transition-opacity disabled:cursor-not-allowed disabled:opacity-40"
-          style={{
-            background: "var(--nayin-accent)",
-            color: "var(--background)",
-          }}
-        >
-          {isGeneratingScript ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Clapperboard className="h-3.5 w-3.5" />
-          )}
-          {_ui("直接生成 Storyboard 表格")}</button>
       </section>
     );
   }

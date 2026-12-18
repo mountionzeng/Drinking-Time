@@ -10471,6 +10471,14 @@
     "en": "Start with an existing manuscript. Discuss purpose and style in the chat on the left, then plan visuals, dialogue, and music together.",
     "fr": "已有书稿可以直接开始。在左侧聊清用途和风格，再一起安排画面、台词与音乐。"
   },
+  "先在左侧聊清视频的用途，才能直接生成。": {
+    "en": "Discuss what the video is for in the chat on the left first, then you can generate directly.",
+    "fr": "先在左侧聊清视频的用途，才能直接生成。"
+  },
+  "先在左侧说出要讲的内容，才能直接生成。": {
+    "en": "Describe your content in the chat on the left first, then you can generate directly.",
+    "fr": "先在左侧说出要讲的内容，才能直接生成。"
+  },
   "意图已经确认。请先在左侧说出要讲的内容，再直接生成表格。": {
     "en": "Intent confirmed. Describe your content in the chat on the left, then generate the table.",
     "fr": "意图已经确认。请先在左侧说出要讲的内容，再直接生成表格。"
