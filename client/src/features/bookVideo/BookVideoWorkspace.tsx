@@ -158,7 +158,7 @@ export function BookVideoWorkspace({
     if (preferEditing) workspace.setView("editing", true);
   }, [preferEditing, workspace.setView]);
   const header = (picker: ReactNode, actions?: ReactNode) => (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2">
+        <div className="shiguang-quiet-bar flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2">
           <div className="flex min-w-0 items-center gap-2"><div
             className="inline-flex shrink-0 gap-1 rounded-md bg-muted/40 p-0.5"
             aria-label={_ui("视频工作区视图")}

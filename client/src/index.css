@@ -1675,10 +1675,10 @@ select option {
   height: 2.55rem;
   place-items: center;
   overflow: hidden;
-  border: 1px solid rgba(79, 127, 107, 0.24);
+  border: 0;
   border-radius: 999px;
   background: rgba(229, 239, 233, 0.9);
-  box-shadow: 0 2px 8px rgba(64, 105, 88, 0.08);
+  box-shadow: none;
 }
 
 [data-visual-theme="shiguang"] .shiguang-member-avatar-backdrop {
@@ -2848,14 +2848,13 @@ select option {
   /* 四个角的圆度各不相同，像手画的而不是模具压出来的 */
   border-radius: 1.9rem 1.3rem 1.7rem 1.45rem / 1.4rem 1.85rem 1.35rem 1.75rem;
   background:
-    /* 细腻的纸纹：很细的颗粒，不是云雾 */
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='p' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' seed='8' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.46  0 0 0 0 0.4  0 0 0 0 0.3  0 0 0 0.9 -0.4'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url%28%23p%29'/%3E%3C/svg%3E") 0 0 / 240px 240px,
     /* 几处很淡的颜料晕，色相各不相同，面积小、边缘化开 */
     radial-gradient(ellipse 34% 28% at 10% 8%, oklch(0.9 0.04 153 / 40%), transparent 100%),
     radial-gradient(ellipse 28% 24% at 90% 14%, oklch(0.92 0.045 72 / 36%), transparent 100%),
     radial-gradient(ellipse 30% 22% at 82% 88%, oklch(0.91 0.035 215 / 34%), transparent 100%),
     radial-gradient(ellipse 22% 18% at 16% 80%, oklch(0.92 0.04 25 / 28%), transparent 100%),
-    oklch(0.986 0.011 100) !important;
+    /* 最底下是水彩纸纹理（scripts/make-paper-texture.py 生成，可无缝平铺） */
+    url("/shiguang/paper-grain.webp") 0 0 / 512px 512px repeat oklch(0.975 0.011 100) !important;
   box-shadow: 0 0 26px 10px oklch(0.985 0.012 118 / 78%) !important;
 }
 
@@ -2884,11 +2883,11 @@ select option {
   }
 }
 
-/* 面板里原来用来分隔的横线也一并淡掉，只留一条几乎看不见的水痕。 */
-[data-visual-theme="shiguang"] [data-slot="popover-content"] .border-t,
-[data-visual-theme="shiguang"] [data-slot="dialog-content"] .border-b,
-[data-visual-theme="shiguang"] .shiguang-wash .border-b {
-  border-color: oklch(0.5 0.045 151 / 10%);
+/* 面板里原来用来分隔的横线不画了，行与行靠留白分开。 */
+[data-visual-theme="shiguang"] [data-slot="popover-content"] :is(.border-t, .border-b),
+[data-visual-theme="shiguang"] [data-slot="dialog-content"] :is(.border-t, .border-b),
+[data-visual-theme="shiguang"] .shiguang-wash :is(.border-t, .border-b) {
+  border-color: transparent !important;
 }
 
 /* 晕染面板里面也不再一格一格画框：
@@ -2932,4 +2931,47 @@ select option {
   border-width: 0 0 1.5px 2.4px;
   -webkit-mask-image: linear-gradient(200deg, transparent 8%, #000 42%, #000 58%, transparent 96%);
   mask-image: linear-gradient(200deg, transparent 8%, #000 42%, #000 58%, transparent 96%);
+}
+
+/* 顶栏下边那条分隔线也不画，顶栏和下面的页面靠颜色自然过渡。 */
+[data-visual-theme="shiguang"] .app-topbar-surface {
+  border-bottom-color: transparent !important;
+}
+
+/* ===== 去掉剩下的框 =====
+ * 「历史与恢复」等描边按钮：不画框，悬停才晕出底色。
+ * 页面里所有 .border 的小按钮和输入框在剪辑页顶部区域一律不描边。 */
+[data-visual-theme="shiguang"] .app-topbar .border,
+[data-visual-theme="shiguang"] .shiguang-quiet-button {
+  border-color: transparent !important;
+}
+
+[data-visual-theme="shiguang"] .app-topbar button.border:is(:hover, :focus-visible) {
+  background: color-mix(in oklab, var(--shiguang-sage) 14%, transparent);
+}
+
+/* 剪辑页那条工具栏：整条不画线；「剪辑与预览 / 分镜表」不再套一个底托框，
+ * 选中的那一项只用一团淡淡的色晕托着。 */
+[data-visual-theme="shiguang"] .shiguang-quiet-bar {
+  border-bottom-color: transparent !important;
+}
+
+[data-visual-theme="shiguang"] .shiguang-quiet-bar [aria-label="视频工作区视图"] {
+  background: transparent !important;
+  padding: 0;
+}
+
+[data-visual-theme="shiguang"] .shiguang-quiet-bar [aria-label="视频工作区视图"] button {
+  box-shadow: none !important;
+  background: transparent !important;
+  color: var(--muted-foreground);
+}
+
+[data-visual-theme="shiguang"] .shiguang-quiet-bar [aria-label="视频工作区视图"] button[aria-pressed="true"] {
+  color: var(--shiguang-sage-deep);
+  background: radial-gradient(
+    ellipse 90% 80% at 50% 55%,
+    color-mix(in oklab, var(--shiguang-sage) 24%, transparent),
+    transparent 100%
+  ) !important;
 }

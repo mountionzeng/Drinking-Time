@@ -10,7 +10,7 @@
  * earth/Coffee: swirling latte art particles
  */
 import { useNayin } from "../NayinContext";
-import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
+import { motion, AnimatePresence } from "framer-motion";
 import type { NayinElement } from "../nayin";
 
 const BG_IMAGES: Record<NayinElement, string> = {
@@ -217,7 +217,6 @@ const PARTICLE_MAP: Record<NayinElement, React.FC> = {
 
 export function BeverageAmbience() {
   const { element, visualTheme } = useNayin();
-  const reduceMotion = useReducedMotion();
   const Particles = PARTICLE_MAP[element];
 
   if (visualTheme === "shiguang") {
@@ -226,44 +225,8 @@ export function BeverageAmbience() {
         className="shiguang-ambience fixed inset-0 z-0 overflow-hidden pointer-events-none"
         aria-hidden="true"
       >
+        {/* 背景只留纸：不再铺叶枝、小鸟和书页水痕，免得盖在内容后面显乱。 */}
         <div className="shiguang-paper absolute inset-0" />
-        <motion.img
-          src="/shiguang/memory-branch.png"
-          alt=""
-          className="shiguang-branch absolute -right-12 top-10 w-[min(54rem,72vw)] opacity-25"
-          initial={{ opacity: 0, x: 18 }}
-          animate={{
-            opacity: 0.25,
-            x: 0,
-            rotate: reduceMotion ? 0 : [0, 0.5, 0],
-          }}
-          transition={{
-            opacity: { duration: 0.8 },
-            rotate: { duration: 9, repeat: Infinity, ease: "easeInOut" },
-          }}
-        />
-        <motion.img
-          src="/shiguang/memory-bird.png"
-          alt=""
-          className="shiguang-bird absolute right-[8vw] top-10 w-24 opacity-55 sm:w-32"
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 0.55, y: reduceMotion ? 0 : [0, -4, 0] }}
-          transition={{
-            opacity: { duration: 0.8, delay: 0.2 },
-            y: { duration: 5.5, repeat: Infinity, ease: "easeInOut" },
-          }}
-        />
-        <motion.img
-          src="/shiguang/book-wash.png"
-          alt=""
-          className="shiguang-book-wash absolute -bottom-14 left-[3vw] w-40 opacity-20 sm:w-52"
-          animate={
-            reduceMotion
-              ? { rotate: 0, y: 0 }
-              : { rotate: [-1, 1, -1], y: [0, -3, 0] }
-          }
-          transition={{ duration: 8, repeat: Infinity, ease: "easeInOut" }}
-        />
       </div>
     );
   }

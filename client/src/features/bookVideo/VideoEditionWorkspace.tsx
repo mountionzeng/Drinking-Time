@@ -441,7 +441,7 @@ export function VideoEditionWorkspace({
           setCreating(false);
           setRenamingTarget(null);
         }}
-        className="inline-flex h-8 max-w-[14rem] items-center gap-1.5 rounded-md border bg-background px-2.5 text-xs font-medium shadow-xs hover:bg-muted/60 disabled:opacity-40"
+        className="shiguang-quiet-button inline-flex h-8 max-w-[14rem] items-center gap-1.5 rounded-md border bg-background px-2.5 text-xs font-medium shadow-xs hover:bg-muted/60 disabled:opacity-40"
       >
         <span className="truncate">{activeLabel}</span>
         <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
