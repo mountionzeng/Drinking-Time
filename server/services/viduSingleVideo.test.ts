@@ -66,6 +66,18 @@ it("distinguishes definitive rejection from an unknown accepted receipt", async 
   expect(missing).toMatchObject({ submissionState: "unknown" });
 });
 
+it("treats plain-text HTTP 404 as not_submitted instead of JSON parse unknown error", async () => {
+  const notFound = await submitViduSingleVideo(request, {
+    fetcher: vi.fn(async () => new Response("404 page not found", { status: 404 })),
+  });
+  expect(notFound).toMatchObject({
+    status: "error",
+    submissionState: "not_submitted",
+  });
+  expect(notFound.status === "error" ? notFound.message : "").toContain("404");
+  expect(notFound.status === "error" ? notFound.message : "").toContain("未扣费");
+});
+
 it("refreshes the recorded economy provider even when current default is MJ", async () => {
   ENV.video302SubmitPath = "/mj-turbo/submit/video";
   ENV.api302BaseUrl = "https://api.302ai.cn";

@@ -146,6 +146,37 @@ export function isSceneVisualRequest(
 }
 
 /**
+ * Extracts deduplicated positive image IDs embedded via inline composer chips
+ * such as `[[ref:image%3A2748]]` or `[[ref:image:2748]]`.
+ */
+export function extractInlineImageRefIds(raw: string): number[] {
+  const out: number[] = [];
+  const seen = new Set<number>();
+  for (const match of raw.matchAll(/\[\[ref:image(?:%3A|:)(\d+)\]\]/gi)) {
+    const id = Number(match[1]);
+    if (Number.isSafeInteger(id) && id > 0 && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Removes inline `[[ref:image...]]` chip tokens and auto-appended timeline chip captions
+ * so user intent classification runs on the clean natural language instruction.
+ */
+export function stripInlineImageRefTokens(raw: string): string {
+  const cleaned = raw
+    .replace(/\[\[ref:image(?:%3A|:)\d+\]\]/gi, " ")
+    .replace(/(?:^|\s)\d{1,2}\s*·\s*时间线图片(?:\s*$|\s+)/g, " ")
+    .replace(/\s+\n/g, "\n")
+    .replace(/\n{2,}/g, "\n")
+    .trim();
+  return cleaned.replace(/\s*时间线图$/, "").trim();
+}
+
+/**
  * Recognizes single-image requests asking to generate a brand-new shot/video
  * directly from the pinned or selected timeline image (e.g. "就这一张图从新的再生成一个镜头出来").
  */
@@ -153,7 +184,7 @@ export function isSingleImageNewShotRequest(
   raw: string,
   refImageCount: number
 ): boolean {
-  const text = raw.trim();
+  const text = stripInlineImageRefTokens(raw);
   if (!text || refImageCount !== 1) return false;
   if (isWholeFilmDialogueRewriteRequest(text) || parseShotSpeedIntent(text)) {
     return false;

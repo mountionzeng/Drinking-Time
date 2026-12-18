@@ -165,4 +165,67 @@ describe("SceneVisualHookTodoCard", () => {
     expect(html).not.toContain("先放好前后两张图到剪辑栏");
     expect(html).not.toContain('data-testid="bridge-gap-btn-1"');
   });
+
+  it("renders streamlined compact video focus stage without redundant checklist or keyframe block", () => {
+    const base = createSceneVisualHook("生成镜头", "shot-8");
+    const state = {
+      ...updateSceneStep(
+        updateSceneStep(
+          updateSceneStep(base, "plan_image", { status: "done" }),
+          "render_image",
+          { status: "done" }
+        ),
+        "plan_video",
+        { status: "awaiting_confirm" }
+      ),
+      shotNo: 8,
+      title: "有人喊话",
+      timelineSec: 50.13,
+      selectedImageId: 2748,
+      startImageUrl: "/2748.png",
+      videoUserSummary: "战士仰脸喊话，镜头缓慢上移。",
+      videoQuote: { estimatedCny: 0.81, durationSec: 9 },
+      endFrameCandidates: [
+        { imageId: 2569, imageUrl: "/2569.png", label: "第 08 镜原图" },
+      ],
+      candidates: [],
+    };
+    const syncedKeyframes = [
+      {
+        index: 1,
+        clipId: "extracted-frame-1",
+        label: "抽帧 · #2748",
+        summary: "已在剪辑栏 50.13s 放好的图片（#2748）",
+        imagePrompt: "",
+        timelineFrame: 1504,
+        atSec: 50.13,
+        imageId: 2748,
+        imageUrl: "/2748.png",
+        visualLayer: 1,
+        onTimeline: true,
+      },
+    ];
+
+    const html = renderToStaticMarkup(
+      <SceneVisualHookTodoCard
+        state={state}
+        busy={false}
+        syncedKeyframes={syncedKeyframes}
+        onEditImagePrompt={vi.fn()}
+        onConfirmRenderImage={vi.fn()}
+        onSelectCandidate={vi.fn()}
+        onEditVideoPrompt={vi.fn()}
+        onSelectEndFrame={vi.fn()}
+        onConfirmRenderVideo={vi.fn()}
+        onDismiss={vi.fn()}
+      />
+    );
+
+    expect(html).toContain("第 08 镜 · 有人喊话 · 50.13s");
+    expect(html).toContain("确认渲染并上轨 (¥0.81)");
+    expect(html).toContain("<details");
+    expect(html).toContain("切换尾帧（默认单首帧）");
+    expect(html).not.toContain("<ol");
+    expect(html).not.toContain('data-testid="synced-keyframe-track"');
+  });
 });

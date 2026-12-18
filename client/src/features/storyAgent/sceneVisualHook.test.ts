@@ -4,6 +4,7 @@ import {
   classifyActiveSceneChatMessage,
   createSceneVisualHook,
   explainRenderFailure,
+  extractInlineImageRefIds,
   formatSyncedClipLabel,
   isSceneVisualRequest,
   isSingleImageNewShotRequest,
@@ -12,6 +13,7 @@ import {
   reconcileKeyframesWithTimeline,
   resolveShotAtTimelineFrame,
   resumeSceneVisualHook,
+  stripInlineImageRefTokens,
   updateSceneStep,
 } from "./sceneVisualHook";
 
@@ -323,4 +325,15 @@ it("detects single-image new-shot chat intent while rejecting multi-ref, dialogu
   expect(isSingleImageNewShotRequest("就这一张图从新的再生成一个镜头出来", 2)).toBe(false);
   expect(isSingleImageNewShotRequest("改这张图的帽子颜色", 1)).toBe(false);
   expect(isSingleImageNewShotRequest("05的图像慢了一点", 1)).toBe(false);
+});
+
+it("extracts deduplicated inline image refs and recognizes new-shot prompts with chip captions", () => {
+  const msg =
+    "按照这个场景，结合台词，重新给我生成一个镜头\n[[ref:image%3A2748]][[ref:image%3A2748]] 07 · 时间线图片";
+  const ids = extractInlineImageRefIds(msg);
+  expect(ids).toEqual([2748]);
+  expect(stripInlineImageRefTokens(msg)).toBe(
+    "按照这个场景，结合台词，重新给我生成一个镜头"
+  );
+  expect(isSingleImageNewShotRequest(msg, ids.length)).toBe(true);
 });

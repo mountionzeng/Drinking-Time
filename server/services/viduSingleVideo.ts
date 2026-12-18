@@ -25,9 +25,27 @@ export async function submitViduSingleVideo(input: { prompt: string; sourceImage
       method: "POST", headers: { Authorization: `Bearer ${ENV.api302Key}`, "Content-Type": "application/json" },
       body: JSON.stringify(body), signal: controller.signal,
     });
-    const json = await response.json() as { task_id?: string; err_code?: string; message?: string };
-    if (!response.ok) return { status: "error", message: json.message || `经济视频提交失败 HTTP ${response.status}`,
-      submissionState: viduSubmissionStateForHttpStatus(response.status) };
+    const rawText = await response.text();
+    let json: { task_id?: string; err_code?: string; message?: string } = {};
+    try {
+      json = rawText ? JSON.parse(rawText) as { task_id?: string; err_code?: string; message?: string } : {};
+    } catch {
+      json = {};
+    }
+    if (!response.ok) {
+      if (response.status === 404) {
+        return {
+          status: "error",
+          submissionState: "not_submitted",
+          message: "302.ai 的 /vidu/ent/v2/img2video 通道返回 404（服务端通道已下线，本次未提交、未扣费）。",
+        };
+      }
+      return {
+        status: "error",
+        message: json.message || rawText.trim().slice(0, 120) || `经济视频提交失败 HTTP ${response.status}`,
+        submissionState: viduSubmissionStateForHttpStatus(response.status),
+      };
+    }
     if (typeof json.task_id !== "string" || !json.task_id.trim()) return { status: "error", submissionState: "unknown",
       message: "经济视频未返回任务编号，已停止自动重试，请核对任务" };
     return { status: "ok", taskId: json.task_id, prompt: input.prompt, submitUrl: url, submittedParameters: body };

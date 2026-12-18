@@ -172,7 +172,12 @@ export function useSceneVisualHook(input: {
   const insertShotMut = trpc.storyAgent.insertStoryShotAfter.useMutation();
   const renumberShotsMut = trpc.storyAgent.renumberShotsByTimeline.useMutation();
   const generateVideoMut = trpc.creationAgent.generateShotVideo.useMutation();
+  const refreshShotVideoStatusMut =
+    trpc.creationAgent.refreshShotVideoStatus.useMutation();
   const adoptVideoTakeMut = trpc.creationAgent.adoptVideoTake.useMutation();
+  const autoAdoptedTakeIdsRef = useRef<Set<number>>(new Set());
+  const refreshShotVideoStatusMutRef = useRef(refreshShotVideoStatusMut);
+  refreshShotVideoStatusMutRef.current = refreshShotVideoStatusMut;
   const importMaterialMut = trpc.creationAgent.importStoryMaterial.useMutation();
   const insertVisualImageClipMut = trpc.creationAgent.insertVisualImageClip.useMutation();
   const removeVisualClipMut = trpc.creationAgent.removeVisualClip.useMutation();
@@ -341,6 +346,108 @@ export function useSceneVisualHook(input: {
     }
   }, [state, renderVideoStatus]);
 
+  const autoAdoptVideoTake = useCallback(
+    async (params: {
+      targetShotId: string;
+      takeId: number;
+      videoUrl: string;
+      plannedSec: number;
+      shotNo?: number;
+    }) => {
+      if (
+        !storyId ||
+        !params.targetShotId ||
+        !params.takeId ||
+        autoAdoptedTakeIdsRef.current.has(params.takeId)
+      ) {
+        return;
+      }
+      autoAdoptedTakeIdsRef.current.add(params.takeId);
+      try {
+        await adoptVideoTakeMut.mutateAsync({
+          storyId,
+          stableShotId: params.targetShotId,
+          takeId: params.takeId,
+          plannedDurationSec: params.plannedSec,
+          replacePrimary: true,
+        });
+        await utils.storyAgent.storyMaterialState.invalidate({ storyId });
+        await onSynced?.();
+        setState(prev =>
+          prev
+            ? {
+                ...updateSceneStep(
+                  updateSceneStep(prev, "plan_video", {
+                    status: "done",
+                    detail: "已生成并确认视频",
+                  }),
+                  "render_video",
+                  {
+                    status: "done",
+                    detail: `已生成并自动放到 V2 上层轨（Take #${params.takeId}）`,
+                  }
+                ),
+                videoTakeId: params.takeId,
+                videoUrl: params.videoUrl,
+                videoAdopted: true,
+                v2StableShotId: params.targetShotId,
+                error: undefined,
+              }
+            : prev
+        );
+        onShotCompleted?.({
+          shotNo: params.shotNo,
+          takeId: params.takeId,
+          stableShotId: params.targetShotId,
+        });
+        toast.success(`新镜头已生成并自动放到 V2 上层轨（Take #${params.takeId}）`);
+      } catch {
+        setState(prev =>
+          prev
+            ? {
+                ...updateSceneStep(prev, "render_video", {
+                  status: "awaiting_confirm",
+                  detail: `视频已渲染完成（Take #${params.takeId}），点「确认放入剪辑栏」即可上轨`,
+                }),
+                videoTakeId: params.takeId,
+                videoUrl: params.videoUrl,
+                videoAdopted: false,
+                v2StableShotId: params.targetShotId,
+              }
+            : prev
+        );
+      }
+    },
+    [storyId, adoptVideoTakeMut, utils, onSynced, onShotCompleted]
+  );
+  const autoAdoptVideoTakeRef = useRef(autoAdoptVideoTake);
+  autoAdoptVideoTakeRef.current = autoAdoptVideoTake;
+
+  const activeVideoTakeId = state?.videoTakeId ?? null;
+  useEffect(() => {
+    if (renderVideoStatus !== "in_progress" || !activeVideoTakeId || !storyId) {
+      return;
+    }
+    let cancelled = false;
+    let inFlight = false;
+    const pollOnce = () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      void refreshShotVideoStatusMutRef.current
+        .mutateAsync({ takeId: activeVideoTakeId })
+        .then(() => utils.storyAgent.storyMaterialState.invalidate({ storyId }))
+        .catch(() => undefined)
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    const timer = window.setInterval(pollOnce, 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [renderVideoStatus, activeVideoTakeId, storyId, utils]);
+
   const shouldPollVideoTake = Boolean(
     storyId &&
       storyId > 0 &&
@@ -370,33 +477,46 @@ export function useSceneVisualHook(input: {
           t.sourceImageId === state.selectedImageId
       )
       .sort((a, b) => b.id - a.id)[0];
-    const take =
-      byId && byId.status === "available" && byId.videoUrl
-        ? byId
-        : latestAvailableForImage ?? byId;
+    const take = state.videoTakeId ? byId : latestAvailableForImage;
     if (!take) return;
     if (take.status === "available" && take.videoUrl) {
-      setState(prev =>
-        prev
-          ? {
-              ...updateSceneStep(
-                updateSceneStep(prev, "plan_video", {
-                  status: "done",
-                  detail: "已生成视频，等待预览确认",
-                }),
-                "render_video",
-                {
-                  status: "awaiting_confirm",
-                  detail: `视频已渲染完成（Take #${take.id}），请预览：满意点「确认放入剪辑栏 · 改下一镜」，不满意可调运镜重渲`,
-                }
-              ),
-              videoTakeId: take.id,
-              videoUrl: take.videoUrl,
-              v2StableShotId: take.stableShotId || prev.v2StableShotId || null,
-              error: undefined,
-            }
-          : prev
-      );
+      if (renderVideoStatus === "in_progress") {
+        const targetShotId =
+          take.stableShotId || state.v2StableShotId || state.stableShotId || "";
+        const plannedSec = Math.max(
+          0.1,
+          Math.min(30, Number(state.videoQuote?.durationSec ?? 5))
+        );
+        void autoAdoptVideoTakeRef.current({
+          targetShotId,
+          takeId: take.id,
+          videoUrl: take.videoUrl,
+          plannedSec,
+          shotNo: state.shotNo,
+        });
+      } else {
+        setState(prev =>
+          prev
+            ? {
+                ...updateSceneStep(
+                  updateSceneStep(prev, "plan_video", {
+                    status: "done",
+                    detail: "已生成视频，等待预览确认",
+                  }),
+                  "render_video",
+                  {
+                    status: "awaiting_confirm",
+                    detail: `视频已渲染完成（Take #${take.id}），请预览：满意点「确认放入剪辑栏 · 改下一镜」，不满意可调运镜重渲`,
+                  }
+                ),
+                videoTakeId: take.id,
+                videoUrl: take.videoUrl,
+                v2StableShotId: take.stableShotId || prev.v2StableShotId || null,
+                error: undefined,
+              }
+            : prev
+        );
+      }
     } else if (
       take.status === "failed" ||
       take.status === "timeout" ||
@@ -415,7 +535,7 @@ export function useSceneVisualHook(input: {
           : prev
       );
     }
-  }, [shouldPollVideoTake, state?.videoTakeId, state?.selectedImageId, videoTakeSyncQuery.data]);
+  }, [shouldPollVideoTake, renderVideoStatus, state?.videoTakeId, state?.selectedImageId, videoTakeSyncQuery.data]);
   const shouldSyncNewShotImages = Boolean(
     storyId && storyId > 0 && state?.stableShotId && state.candidates.length > 0
   );
@@ -1666,10 +1786,10 @@ export function useSceneVisualHook(input: {
         Boolean(vRes.take.videoUrl);
       setState({
         ...updateSceneStep(working, "render_video", {
-          status: alreadyDone ? "awaiting_confirm" : "in_progress",
+          status: alreadyDone ? "done" : "in_progress",
           detail: alreadyDone
-            ? `视频已渲染完成（Take #${takeId}），请预览确认是否满意`
-            : `已提交视频渲染（Take #${takeId}，V2 镜号 #${String(targetShotNo).padStart(2, "0")}），渲染完成后将在此直接预览并可继续调整…`,
+            ? `已生成视频（Take #${takeId}），正在自动放到 V2 上层轨…`
+            : `已提交视频渲染（Take #${takeId}，V2 镜号 #${String(targetShotNo).padStart(2, "0")}），完成后将自动放到 V2 轨…`,
         }),
         shotNo: targetShotNo,
         v2StableShotId: targetShotId ?? null,
@@ -1679,6 +1799,15 @@ export function useSceneVisualHook(input: {
       });
       await utils.storyAgent.storyMaterialState.invalidate({ storyId });
       await onSynced?.();
+      if (alreadyDone && vRes.take.videoUrl && targetShotId) {
+        await autoAdoptVideoTake({
+          targetShotId,
+          takeId,
+          videoUrl: vRes.take.videoUrl,
+          plannedSec: durationSec,
+          shotNo: targetShotNo,
+        });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "提交视频渲染失败";
       setState(prev =>

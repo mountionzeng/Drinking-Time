@@ -408,6 +408,8 @@
 
 ## 最近落地
 
+2026-12-18 `feat/render-continue-20261217`：修复携带重复 `[[ref:image%3A2748]]` 的对话消息误落入失败 GPT 改图路径的问题，精简视频确认卡片（折叠尾帧列表、去除冗余清单与重复按钮）、接入渲染中每 5 秒主动轮询及完成后自动上 V2 轨，并修复 `viduSingleVideo.ts` 对 `/vidu/ent/v2/img2video` 返回纯文本 HTTP 404 时误报 JSON 解析 `unknown`（锁定扣费预占）的问题；`tsc --noEmit`、5 文件 84 项单测与热点基线全绿，并在 3000 实测精准截获该 404 根因（遵守单次提交不重试原则未重复扣费）；触达 `sceneVisualHook.ts`、`sceneVisualHook.test.ts`、`useSceneVisualHook.tsx`、`SceneVisualHookTodoCard.tsx`、`SceneVisualHookTodoCard.test.tsx`、`StoryAgentChat.tsx`、`viduSingleVideo.ts`、`viduSingleVideo.test.ts`。
+
 2026-12-18 `feat/render-continue-20261217`：修复时间线抽帧/插图在拖拽移动后的所属镜头定位、旧时间戳标签冲突（`抽帧 45333ms` → `抽帧 · #2748`）以及旧占位槽倒挂（`第 2 张 · 落点画面 45.5s`）问题；支持选中或引用单张时间线图直接发起「从新生成镜头」直通单首帧视频方案推导与报价（写入 V2 时按图真实落位帧 `anchorTimelineFrame` 上轨），并清理了不可衔接空档的灰置按钮与冗余分支；`tsc --noEmit`、3 文件 15 项单测、热点基线与 3000 浏览器实测全绿（零付费点击）；触达 `sceneVisualHookPlan.ts`、`sceneVisualHook.ts`、`sceneVisualHook.test.ts`、`useSceneVisualHook.tsx`、`SceneVisualHookTodoCard.tsx`、`SceneVisualHookTodoCard.test.tsx`、`StoryAgentChat.tsx`。
 
 2026-12-18 `feat/render-continue-20261217`：重设时间标尺与情境操作栏，动态生成高密主/中/细刻度（默认 10s 主刻度 + 5s/2s 刻度）与悬浮预览，支持鼠标点击标尺让红线直接落位并在该时间基础上开始播放，同时去除标尺与操作栏的内外边框及多余竖向空白；`pnpm check`、4 文件 73 项单测、热点基线与 3000 浏览器实测全绿；触达 `StoryboardTimelineRuler.tsx`、`StoryboardTimelineRuler.test.tsx`、`StoryboardReviewBoard.tsx`、`TimelineContextActionBar.tsx`。

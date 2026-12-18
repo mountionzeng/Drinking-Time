@@ -93,8 +93,10 @@ import { useDialogueHookPipeline } from "../useDialogueHookPipeline";
 import { computeNextPlaybackRate, parseShotSpeedIntent } from "../shotSpeedChat";
 import {
   classifyActiveSceneChatMessage,
+  extractInlineImageRefIds,
   isSceneVisualRequest,
   isSingleImageNewShotRequest,
+  stripInlineImageRefTokens,
 } from "../sceneVisualHook";
 import { useSceneVisualHook } from "../useSceneVisualHook";
 import {
@@ -2176,20 +2178,31 @@ export default function StoryAgentChat({
           chatImageRefsStore.getState().storyId === activeStoryId
             ? chatImageRefsStore.getState().refs
             : [];
-        const effectiveRefIds = pinnedRefs.length
-          ? pinnedRefs.map(r => r.imageId)
-          : activeSelection?.sourceType === "storyboard-image" &&
-              typeof activeSelection.imageId === "number" &&
-              activeSelection.imageId > 0
+        const inlineRefIds = extractInlineImageRefIds(submittedInput);
+        const selectionRefIds =
+          activeSelection?.sourceType === "storyboard-image" &&
+          typeof activeSelection.imageId === "number" &&
+          activeSelection.imageId > 0
             ? [activeSelection.imageId]
             : [];
+        const effectiveRefIds = Array.from(
+          new Set([
+            ...pinnedRefs.map(r => r.imageId),
+            ...inlineRefIds,
+            ...(pinnedRefs.length === 0 && inlineRefIds.length === 0
+              ? selectionRefIds
+              : []),
+          ])
+        );
+        const cleanInstruction =
+          stripInlineImageRefTokens(submittedInput) || submittedInput.trim();
         const forceSingleShotStart =
           effectiveRefIds.length === 1 &&
-          isSingleImageNewShotRequest(submittedInput, 1);
+          isSingleImageNewShotRequest(cleanInstruction, 1);
         const activeRoute =
           !forceSingleShotStart && sceneVisualHook.active
             ? classifyActiveSceneChatMessage(
-                submittedInput,
+                cleanInstruction,
                 sceneVisualHook.state,
                 pinnedRefs.length
               )
@@ -2216,16 +2229,16 @@ export default function StoryAgentChat({
               ? [activeRoute.candidate.imageId, ...pinnedRefs.map(r => r.imageId)]
               : pinnedRefs.map(r => r.imageId);
           void sceneVisualHook.refineWithFeedback({
-            feedback: submittedInput,
+            feedback: cleanInstruction,
             referenceImageIds: Array.from(new Set(refIds)).slice(0, 4),
           });
           return true;
         }
         if (
           forceSingleShotStart ||
-          effectiveRefIds.length > 0 ||
+          pinnedRefs.length > 0 ||
           isSceneVisualRequest(
-            submittedInput,
+            cleanInstruction,
             Boolean(pausedFrameChat.hasManualFrame || pausedFrameChat.contextLabel)
           )
         ) {
@@ -2248,7 +2261,7 @@ export default function StoryAgentChat({
               ? Math.round((clock.positionMs / 1000) * 30)
               : undefined;
           void sceneVisualHook.start({
-            instruction: submittedInput,
+            instruction: cleanInstruction,
             stableShotId: activeSelection?.stableShotId ?? undefined,
             timelineFrame,
             referenceImageIds: effectiveRefIds,
