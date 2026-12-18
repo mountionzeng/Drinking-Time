@@ -1675,13 +1675,10 @@ select option {
   height: 2.55rem;
   place-items: center;
   overflow: hidden;
-  /* 没有圆框：水彩晕染直接做头像，边缘用遮罩羽化进纸里。 */
-  border: 0;
+  border: 1px solid rgba(79, 127, 107, 0.24);
   border-radius: 999px;
-  background: none;
-  box-shadow: none;
-  -webkit-mask-image: radial-gradient(circle, #000 52%, transparent 71%);
-  mask-image: radial-gradient(circle, #000 52%, transparent 71%);
+  background: rgba(229, 239, 233, 0.9);
+  box-shadow: 0 2px 8px rgba(64, 105, 88, 0.08);
 }
 
 [data-visual-theme="shiguang"] .shiguang-member-avatar-backdrop {
@@ -1690,8 +1687,8 @@ select option {
   width: calc(100% + 0.3rem);
   height: calc(100% + 0.3rem);
   object-fit: cover;
-  opacity: 0.9;
-  filter: saturate(0.8) contrast(0.92);
+  opacity: 0.76;
+  filter: saturate(0.72) contrast(0.92);
 }
 
 [data-visual-theme="shiguang"] .shiguang-member-avatar-letter {
@@ -2843,7 +2840,7 @@ select option {
  * 作用于头像菜单、历史与恢复、邮箱和其他对话框。
  * 底是和页面纸张同色的不透明纸（不透明，后面的画面不会透出来叠字），上面压三团很淡的色晕（鼠尾草绿、桃橙、淡蓝）；
  * 边缘不画线，用同色的外发光羽化进背景，所以不会像一块贴上去的方框盖住下面的画面。
- * 再叠一层颜料深浅不均的纸纹，四个角圆度不一，像手画的。打开时从模糊渐显，像颜料晕开。只改外观，不改尺寸和位置。 */
+ * 纸面是很细的纸纹，再点几处很淡的、色相各不相同的颜料晕；四个角圆度不一，像手画的。打开时从模糊渐显，像颜料晕开。只改外观，不改尺寸和位置。 */
 [data-visual-theme="shiguang"] [data-slot="popover-content"],
 [data-visual-theme="shiguang"] [data-slot="dialog-content"],
 [data-visual-theme="shiguang"] .shiguang-wash {
@@ -2851,11 +2848,14 @@ select option {
   /* 四个角的圆度各不相同，像手画的而不是模具压出来的 */
   border-radius: 1.9rem 1.3rem 1.7rem 1.45rem / 1.4rem 1.85rem 1.35rem 1.75rem;
   background:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='420' height='420'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.011 0.017' numOctaves='3' seed='5'/%3E%3CfeColorMatrix values='0 0 0 0 0.43  0 0 0 0 0.6  0 0 0 0 0.48  0.95 0 0 0 -0.36'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url%28%23n%29'/%3E%3C/svg%3E") 0 0 / 420px 420px,
-    radial-gradient(ellipse 60% 55% at 12% 10%, oklch(0.88 0.05 153 / 55%), transparent 70%),
-    radial-gradient(ellipse 55% 50% at 92% 18%, oklch(0.9 0.05 70 / 45%), transparent 72%),
-    radial-gradient(ellipse 65% 55% at 70% 100%, oklch(0.9 0.04 215 / 42%), transparent 74%),
-    oklch(0.985 0.012 118) !important;
+    /* 细腻的纸纹：很细的颗粒，不是云雾 */
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='p' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' seed='8' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.46  0 0 0 0 0.4  0 0 0 0 0.3  0 0 0 0.9 -0.4'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url%28%23p%29'/%3E%3C/svg%3E") 0 0 / 240px 240px,
+    /* 几处很淡的颜料晕，色相各不相同，面积小、边缘化开 */
+    radial-gradient(ellipse 34% 28% at 10% 8%, oklch(0.9 0.04 153 / 40%), transparent 100%),
+    radial-gradient(ellipse 28% 24% at 90% 14%, oklch(0.92 0.045 72 / 36%), transparent 100%),
+    radial-gradient(ellipse 30% 22% at 82% 88%, oklch(0.91 0.035 215 / 34%), transparent 100%),
+    radial-gradient(ellipse 22% 18% at 16% 80%, oklch(0.92 0.04 25 / 28%), transparent 100%),
+    oklch(0.986 0.011 100) !important;
   box-shadow: 0 0 26px 10px oklch(0.985 0.012 118 / 78%) !important;
 }
 
