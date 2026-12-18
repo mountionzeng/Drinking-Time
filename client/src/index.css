@@ -3240,6 +3240,12 @@ select option {
   color: var(--muted-foreground);
 }
 
+/* 浏览器默认的焦点环是一圈硬边框，和整个页面的语言冲突：去掉，焦点改由下面的晕色和小图抬起来表示。 */
+[data-visual-theme="shiguang"] .video-start-choice:focus,
+[data-visual-theme="shiguang"] .video-start-choice:focus-visible {
+  outline: none;
+}
+
 [data-visual-theme="shiguang"] .video-start-choice:is(:hover, :focus-visible):not(:disabled) {
   background: radial-gradient(
     ellipse 95% 150% at 18% 50%,
