@@ -3287,3 +3287,31 @@ select option {
     transition: none;
   }
 }
+
+/* ===== 弹窗：去掉外发光，换成彩色晕染 =====
+ * 之前面板四周有一圈白色外发光，叠在深色遮罩上像在发光。去掉，
+ * 只留一道很淡、很低的绿灰投影托住纸面；颜色改由纸面里的几团颜料来给：
+ * 绿、桃、蓝、粉各占一角，比账户面板的晕染更饱和一点，但仍在纸纹下面。 */
+[data-visual-theme="shiguang"] [data-slot="dialog-content"] {
+  box-shadow: 0 22px 44px -26px oklch(0.32 0.04 155 / 38%) !important;
+  background:
+    radial-gradient(ellipse 46% 40% at 8% 6%, oklch(0.86 0.075 153 / 62%), transparent 100%),
+    radial-gradient(ellipse 40% 36% at 94% 12%, oklch(0.9 0.085 70 / 58%), transparent 100%),
+    radial-gradient(ellipse 44% 38% at 88% 94%, oklch(0.88 0.065 220 / 56%), transparent 100%),
+    radial-gradient(ellipse 36% 32% at 6% 90%, oklch(0.9 0.07 12 / 48%), transparent 100%),
+    url("/shiguang/paper-grain.webp") 0 0 / 512px 512px repeat oklch(0.975 0.011 100) !important;
+}
+
+/* 三个选项各带一种颜料：悬停时晕出来的颜色不同，而不是三个一样的绿 */
+[data-visual-theme="shiguang"] .video-start-choices > .video-start-choice:nth-of-type(3n + 1) { --choice-tint: oklch(0.78 0.09 153); }
+[data-visual-theme="shiguang"] .video-start-choices > .video-start-choice:nth-of-type(3n + 2) { --choice-tint: oklch(0.84 0.1 70); }
+[data-visual-theme="shiguang"] .video-start-choices > .video-start-choice:nth-of-type(3n + 3) { --choice-tint: oklch(0.8 0.08 225); }
+
+[data-visual-theme="shiguang"] .video-start-choice:is(:hover, :focus-visible):not(:disabled) {
+  background: radial-gradient(
+    ellipse closest-side at 42% 50%,
+    color-mix(in oklab, var(--choice-tint, var(--shiguang-sage)) 52%, transparent) 0%,
+    color-mix(in oklab, var(--choice-tint, var(--shiguang-sage)) 26%, transparent) 55%,
+    transparent 100%
+  );
+}
