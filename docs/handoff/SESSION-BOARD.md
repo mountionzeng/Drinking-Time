@@ -408,6 +408,8 @@
 
 ## 最近落地
 
+2026-12-18 `feat/render-continue-20261217`：在剪辑模式隐藏时间尺下方重复的 `镜头` 图标列头行，由纯中文情境操作栏直接承接增删/生成/定位操作（分镜表非剪辑视图仍保留）；`pnpm check`、4 文件 111 项单测、热点基线与 3000 浏览器实测通过；触达 `StoryboardReviewBoard.tsx`。
+
 2026-12-18 `feat/render-continue-20261217`：按方案 A 移除常驻「多选画面 / Select clips」按钮，操作栏默认 100% 展示纯中文快捷修改按钮，改由 `Cmd / Ctrl / Shift + 点击` 多项进入紧凑纯中文批量删除模式；`pnpm check`、5 文件 104 项单测、热点基线与 3000 浏览器实测全绿（无裁切）；触达 `TimelineContextActionBar.tsx`、`TimelineContextActionBar.test.tsx`、`StoryboardEditRow.tsx`。
 
 2026-12-18 `feat/render-continue-20261217`：将时间线顶部「多选画面」条升级为全轨道情境快捷操作栏（V1 镜头、V2+ 画面片段、字幕、音频、空白处、预览版按最近点击域随点随显可点击修改按钮并收紧紧凑按钮排版）；`pnpm check`、5 文件 103 项单测与热点行数基线通过，3000 可编辑时间线实测四类轨道切换可用；触达 `TimelineContextActionBar.tsx`、`TimelineContextActionBar.test.tsx`、`StoryboardEditRow.tsx`、`StoryboardReviewBoard.tsx`。

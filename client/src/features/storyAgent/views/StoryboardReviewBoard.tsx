@@ -611,16 +611,10 @@ export function StoryboardReviewBoard({
   // 保持当前展开/精简状态稳定，拖拽视频时不临时切换视口或列宽以免界面跳动。
   const renderCompactShots = compactShots || simplifiedDisplay;
   const [compactExpandedShotNo, setCompactExpandedShotNo] = useState<number | null>(null);
-  const [insertingAfterShotNo, setInsertingAfterShotNo] = useState<
-    number | null
-  >(null);
+  const [insertingAfterShotNo, setInsertingAfterShotNo] = useState<number | null>(null);
   const [deletingShotId, setDeletingShotId] = useState<string | null>(null);
-  const [videoTakeDropTargetId, setVideoTakeDropTargetId] = useState<
-    string | null
-  >(null);
-  const [localMediaDropTargetId, setLocalMediaDropTargetId] = useState<
-    string | null
-  >(null);
+  const [videoTakeDropTargetId, setVideoTakeDropTargetId] = useState<string | null>(null);
+  const [localMediaDropTargetId, setLocalMediaDropTargetId] = useState<string | null>(null);
   const [imageFrameDropTargetId, setImageFrameDropTargetId] = useState<
     string | null
   >(null);
@@ -3394,6 +3388,8 @@ export function StoryboardReviewBoard({
                   viewport={storyboardViewport}
                   columnSpan={matrixColumnSpan}
                 />
+                {!(presentation === "editing" && boardTimeline) ? (
+                  <>
                 <div
                   role="columnheader"
                   className="sticky left-0 top-0 z-40 flex min-h-14 items-end border-b border-r px-2 py-2 text-[9px] font-semibold text-muted-foreground"
@@ -3596,6 +3592,8 @@ export function StoryboardReviewBoard({
                     </div>
                   );
                 })}
+                  </>
+                ) : null}
 
                 {presentation === "editing" && boardTimeline ? (
                   <StoryboardEditRow
