@@ -1,0 +1,400 @@
+import { DEFAULT_TIMELINE_TRANSFORM } from "@shared/storyMaterial";
+import type { TimelineSubtitleState } from "@shared/timelineSubtitleModel";
+import type { AudioClip, AudioTrack } from "@shared/timelineAudioModel";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import {
+  renderTimelineContextActionBar,
+  resolveTimelineContextBarDomain,
+  type TimelineContextActionBarProps,
+} from "./TimelineContextActionBar";
+import type { StoryboardEditShot } from "./StoryboardVisualLayerRow";
+
+const ui = (
+  key: string,
+  values: readonly (string | number | null | undefined)[] = []
+) =>
+  key.replace(/\{(\d+)\}/g, (_, index) => String(values[Number(index)] ?? ""));
+
+const shot1: StoryboardEditShot = {
+  shotNo: 1,
+  shotLabel: "01",
+  stableShotId: "shot-1",
+  posterUrl: null,
+  extractedFrames: [],
+  timing: {
+    stableShotId: "shot-1",
+    shotNo: 1,
+    position: 0,
+    startMs: 0,
+    endMs: 4000,
+    durationMs: 4000,
+    startFrame: 0,
+    durationFrames: 120,
+    visualLayer: 0,
+    stackOrder: 0,
+    anchorFrames: [],
+  },
+  timelineItem: {
+    stableShotId: "shot-1",
+    position: 0,
+    timelineStartFrame: 0,
+    durationFrames: 120,
+    included: true,
+    plannedDurationMs: 4000,
+    transform: DEFAULT_TIMELINE_TRANSFORM,
+    visualLayer: 0,
+    imageClips: [],
+  },
+};
+
+function baseProps(
+  overrides: Partial<TimelineContextActionBarProps> = {}
+): TimelineContextActionBarProps {
+  return {
+    ui,
+    multiSelect: false,
+    canMultiSelect: true,
+    onToggleMultiSelect: vi.fn(),
+    batchPending: false,
+    writePending: false,
+    pendingAction: null,
+    visualCommandPending: false,
+    subtitlePending: false,
+    audioPending: false,
+    gapPending: false,
+    pastePending: false,
+    selectableVisuals: [],
+    visualLayerCount: 2,
+    batchSelection: null,
+    lastSelectedDomain: "visual",
+    selectedVisualObject: null,
+    selectedSingleLayer: null,
+    activeShot: shot1,
+    selectedVisualShot: null,
+    playheadMs: 1500,
+    playheadFrame: 45,
+    canDeleteSelectedVisualObjects: true,
+    canEditVisuals: true,
+    subtitleState: null,
+    selectedSubtitleCue: null,
+    selectedAudio: null,
+    gapAtPlayhead: null,
+    ...overrides,
+  };
+}
+
+function collectNodes(node: unknown): Array<Record<string, any>> {
+  if (!node || typeof node !== "object") return [];
+  const el = node as { props?: Record<string, any> };
+  const children = el.props?.children;
+  return [
+    el as Record<string, any>,
+    ...React.Children.toArray(children).flatMap(collectNodes),
+  ];
+}
+
+describe("resolveTimelineContextBarDomain", () => {
+  it("prioritizes multi-select and read-only editions over normal domains", () => {
+    expect(
+      resolveTimelineContextBarDomain({
+        multiSelect: true,
+        isReadOnlyEdition: true,
+        lastSelectedDomain: "subtitle",
+        selectedVisualObject: null,
+        hasActiveShot: true,
+        hasSelectedSubtitle: true,
+        hasSelectedAudio: true,
+        hasGapAtPlayhead: true,
+      })
+    ).toBe("multi-select");
+
+    expect(
+      resolveTimelineContextBarDomain({
+        multiSelect: false,
+        isReadOnlyEdition: true,
+        lastSelectedDomain: "subtitle",
+        selectedVisualObject: { type: "story-shot", stableShotId: "shot-1", shotNo: 1 },
+        hasActiveShot: true,
+        hasSelectedSubtitle: true,
+        hasSelectedAudio: false,
+        hasGapAtPlayhead: false,
+      })
+    ).toBe("read-only");
+  });
+
+  it("follows the most recently clicked domain across visual, subtitle, audio, and gap", () => {
+    expect(
+      resolveTimelineContextBarDomain({
+        multiSelect: false,
+        isReadOnlyEdition: false,
+        lastSelectedDomain: "subtitle",
+        selectedVisualObject: { type: "story-shot", stableShotId: "shot-1", shotNo: 1 },
+        hasActiveShot: true,
+        hasSelectedSubtitle: true,
+        hasSelectedAudio: false,
+        hasGapAtPlayhead: false,
+      })
+    ).toBe("subtitle");
+
+    expect(
+      resolveTimelineContextBarDomain({
+        multiSelect: false,
+        isReadOnlyEdition: false,
+        lastSelectedDomain: "audio",
+        selectedVisualObject: null,
+        hasActiveShot: true,
+        hasSelectedSubtitle: false,
+        hasSelectedAudio: true,
+        hasGapAtPlayhead: false,
+      })
+    ).toBe("audio");
+
+    expect(
+      resolveTimelineContextBarDomain({
+        multiSelect: false,
+        isReadOnlyEdition: false,
+        lastSelectedDomain: "visual",
+        selectedVisualObject: null,
+        hasActiveShot: false,
+        hasSelectedSubtitle: false,
+        hasSelectedAudio: false,
+        hasGapAtPlayhead: true,
+      })
+    ).toBe("gap");
+  });
+});
+
+describe("renderTimelineContextActionBar", () => {
+  it("renders shot actions and dispatches split/extract/layer/add-music buttons", () => {
+    const onRunShotAction = vi.fn();
+    const onNudgeSelectedLayer = vi.fn();
+    const onAddMusicTrack = vi.fn();
+    const tree = renderTimelineContextActionBar(
+      baseProps({
+        onRunShotAction,
+        canSplitAt: () => true,
+        canExtractAt: () => true,
+        canInsertShot: true,
+        canDeleteShot: true,
+        canAnchorAtPlayhead: true,
+        onNudgeSelectedLayer,
+        canAddMusicTrack: true,
+        onAddMusicTrack,
+      })
+    );
+    const html = renderToStaticMarkup(tree as React.ReactElement);
+    expect(html).toContain("第 01 镜 · V1");
+    expect(html).toContain("切一刀");
+    expect(html).toContain("抽帧");
+    expect(html).toContain("交给聊聊");
+    expect(html).toContain("上移");
+    expect(html).toContain("加镜");
+    expect(html).toContain("删除");
+    expect(html).toContain("+ 音乐轨");
+
+    const buttons = collectNodes(tree).filter(n => n.type === "button");
+    buttons.find(b => b.props["data-testid"] === "context-bar-shot-split")!.props.onClick();
+    expect(onRunShotAction).toHaveBeenCalledWith("split", shot1, 1500);
+    buttons.find(b => b.props["data-testid"] === "context-bar-shot-layer-up")!.props.onClick();
+    expect(onNudgeSelectedLayer).toHaveBeenCalledWith(
+      { type: "story-shot", stableShotId: "shot-1", shotNo: 1 },
+      1
+    );
+    buttons.find(b => b.props["data-testid"] === "context-bar-add-music-track")!.props.onClick();
+    expect(onAddMusicTrack).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps delete-selected-visual-object and renders clip commands for image and owned video clips", () => {
+    const onRunVisualCommand = vi.fn();
+    const onRequestSingleDelete = vi.fn();
+    const imageObj = {
+      type: "image-clip" as const,
+      clipId: "img-1",
+      ownerStableShotId: "shot-1",
+    };
+    const imgTree = renderTimelineContextActionBar(
+      baseProps({
+        selectedVisualObject: imageObj,
+        selectedSingleLayer: 1,
+        onRunVisualCommand,
+        onRequestSingleDelete,
+        onNudgeSelectedLayer: vi.fn(),
+        isVisualCommandAvailable: () => true,
+      })
+    );
+    const imgHtml = renderToStaticMarkup(imgTree as React.ReactElement);
+    expect(imgHtml).toContain("V2 · 图片");
+    expect(imgHtml).toContain("delete-selected-visual-object");
+    expect(imgHtml).toContain("下移");
+    expect(imgHtml).not.toContain("context-bar-visual-split");
+
+    const videoObj = {
+      type: "owned-video-clip" as const,
+      clipId: "vid-1",
+      ownerStableShotId: "shot-1",
+    };
+    const vidTree = renderTimelineContextActionBar(
+      baseProps({
+        selectedVisualObject: videoObj,
+        selectedSingleLayer: 1,
+        onRunVisualCommand,
+        onRequestSingleDelete,
+        isVisualCommandAvailable: () => true,
+      })
+    );
+    expect(renderToStaticMarkup(vidTree as React.ReactElement)).toContain(
+      "context-bar-visual-split"
+    );
+  });
+
+  it("renders subtitle split/merge/delete actions and computes proportional caret split", () => {
+    const subtitleState: TimelineSubtitleState = {
+      tracks: [
+        {
+          id: "subtitle",
+          cues: [
+            {
+              id: "cue-1",
+              startFrame: 0,
+              durationFrames: 60,
+              text: "第一句字幕",
+              provenance: { kind: "manual" },
+              textRevision: 1,
+              sourceTextRevision: 1,
+              textEdited: false,
+              timingEdited: false,
+            },
+            {
+              id: "cue-2",
+              startFrame: 60,
+              durationFrames: 60,
+              text: "第二句字幕台词",
+              provenance: { kind: "manual" },
+              textRevision: 2,
+              sourceTextRevision: 1,
+              textEdited: false,
+              timingEdited: false,
+            },
+          ],
+        },
+      ],
+    };
+    const onSplitSubtitle = vi.fn();
+    const onMergeSubtitle = vi.fn();
+    const tree = renderTimelineContextActionBar(
+      baseProps({
+        lastSelectedDomain: "subtitle",
+        subtitleState,
+        selectedSubtitleCue: subtitleState.tracks[0].cues[1],
+        playheadFrame: 90,
+        onSplitSubtitle,
+        onMergeSubtitle,
+        onDeleteSubtitle: vi.fn(),
+        onClearSubtitleSelection: vi.fn(),
+      })
+    );
+    const html = renderToStaticMarkup(tree as React.ReactElement);
+    expect(html).toContain("字幕 · 「第二句字幕台词」");
+    expect(html).toContain("拆分");
+    expect(html).toContain("合并上一条");
+    expect(html).toContain("删除字幕");
+
+    const buttons = collectNodes(tree).filter(n => n.type === "button");
+    buttons.find(b => b.props["data-testid"] === "context-bar-subtitle-split")!.props.onClick();
+    expect(onSplitSubtitle).toHaveBeenCalledWith({
+      cueId: "cue-2",
+      splitFrame: 90,
+      caretIndex: 4,
+      expectedTextRevision: 2,
+    });
+    buttons.find(b => b.props["data-testid"] === "context-bar-subtitle-merge-prev")!.props.onClick();
+    expect(onMergeSubtitle).toHaveBeenCalledWith({
+      cueId: "cue-2",
+      direction: "previous",
+    });
+  });
+
+  it("renders audio split/mute/gain/delete actions when an audio clip is active", () => {
+    const clip: AudioClip = {
+      id: "aud-1",
+      assetId: 50,
+      timelineStartFrame: 0,
+      sourceInFrame: 0,
+      sourceOutFrame: 120,
+      durationFrames: 120,
+      gain: 1,
+      muted: false,
+      fadeInFrames: 0,
+      fadeOutFrames: 0,
+    };
+    const track: AudioTrack = {
+      id: "music",
+      label: "音乐 1",
+      kind: "music",
+      muted: false,
+      defaultGain: 1,
+      clips: [clip],
+    };
+    const onSplitAudio = vi.fn();
+    const onSetAudioGain = vi.fn();
+    const onSetAudioMuted = vi.fn();
+    const tree = renderTimelineContextActionBar(
+      baseProps({
+        lastSelectedDomain: "audio",
+        selectedAudio: { track, clip },
+        playheadFrame: 45,
+        onSplitAudio,
+        onSetAudioGain,
+        onSetAudioMuted,
+        onDeleteAudio: vi.fn(),
+      })
+    );
+    const html = renderToStaticMarkup(tree as React.ReactElement);
+    expect(html).toContain("音乐 1 · 100%");
+    const buttons = collectNodes(tree).filter(n => n.type === "button");
+    buttons.find(b => b.props["data-testid"] === "context-bar-audio-split")!.props.onClick();
+    expect(onSplitAudio).toHaveBeenCalledWith({ clipId: "aud-1", atFrame: 45 });
+    buttons.find(b => b.props["data-testid"] === "context-bar-audio-gain-up")!.props.onClick();
+    expect(onSetAudioGain).toHaveBeenCalledWith({ clipId: "aud-1", gain: 1.1 });
+    buttons.find(b => b.props["data-testid"] === "context-bar-audio-mute")!.props.onClick();
+    expect(onSetAudioMuted).toHaveBeenCalledWith({ clipId: "aud-1", muted: true });
+  });
+
+  it("renders gap-fill and read-only edition switch actions when applicable", () => {
+    const onCreateGapTransition = vi.fn();
+    const gapTree = renderTimelineContextActionBar(
+      baseProps({
+        activeShot: null,
+        gapAtPlayhead: { beforeStableShotId: "s1", afterStableShotId: "s2" },
+        onCreateGapTransition,
+      })
+    );
+    expect(renderToStaticMarkup(gapTree as React.ReactElement)).toContain(
+      "空白补齐"
+    );
+    collectNodes(gapTree)
+      .filter(n => n.type === "button")
+      .find(b => b.props["data-testid"] === "context-bar-gap-fill")!
+      .props.onClick();
+    expect(onCreateGapTransition).toHaveBeenCalledWith({
+      beforeStableShotId: "s1",
+      afterStableShotId: "s2",
+    });
+
+    const onOpenInCurrentCut = vi.fn();
+    const roTree = renderTimelineContextActionBar(
+      baseProps({
+        canMultiSelect: false,
+        canDeleteSelectedVisualObjects: false,
+        canEditVisuals: false,
+        onOpenInCurrentCut,
+        onRunShotAction: vi.fn(),
+      })
+    );
+    const roHtml = renderToStaticMarkup(roTree as React.ReactElement);
+    expect(roHtml).toContain("预览版");
+    expect(roHtml).toContain("在当前剪辑中编辑");
+  });
+});

@@ -610,9 +610,7 @@ export function StoryboardReviewBoard({
   );
   // 保持当前展开/精简状态稳定，拖拽视频时不临时切换视口或列宽以免界面跳动。
   const renderCompactShots = compactShots || simplifiedDisplay;
-  const [compactExpandedShotNo, setCompactExpandedShotNo] = useState<
-    number | null
-  >(null);
+  const [compactExpandedShotNo, setCompactExpandedShotNo] = useState<number | null>(null);
   const [insertingAfterShotNo, setInsertingAfterShotNo] = useState<
     number | null
   >(null);

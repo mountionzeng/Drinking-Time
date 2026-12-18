@@ -127,6 +127,13 @@ import {
 import { AudioTrackSection } from "../timelineMedia/AudioTrackRow";
 import { AddTimelineMediaMenu } from "../timelineMedia/AddTimelineMediaMenu";
 import { TimelineMediaInspector } from "../timelineMedia/TimelineMediaInspector";
+import {
+  findTimelineContextAudio,
+  findTimelineContextGap,
+  renderTimelineContextActionBar,
+  visualObjectLayerNudgeInput,
+  type TimelineContextBarSelectionDomain,
+} from "./TimelineContextActionBar";
 import { storyboardVisualClipArrowMove } from "../storyboardVisualObjectInteraction";
 import {
   STORYBOARD_IMAGE_CLIP_DRAG_MIME,
@@ -2200,6 +2207,8 @@ export function StoryboardEditRow({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [localSelectedVisualObject, setLocalSelectedVisualObject] =
     useState<VisualObjectRef | null | undefined>(undefined);
+  const [lastSelectedDomain, setLastSelectedDomain] =
+    useState<TimelineContextBarSelectionDomain>("visual");
   const [multiSelect, setMultiSelect] = useState(false);
   const [batchSelection, setBatchSelection] = useState<{ objects: VisualObjectRef[]; layer: number } | null>(null);
   const [batchPending, setBatchPending] = useState(false);
@@ -2272,6 +2281,7 @@ export function StoryboardEditRow({
     (object: VisualObjectRef | null, target: HTMLElement, followShot = true) => {
       if (batchLock.current) return;
       setBatchSelection(null);
+      if (object != null) setLastSelectedDomain("visual");
       focusReturnRef.current = target;
       if (controlledSelectedVisualObject === undefined) {
         setLocalSelectedVisualObject(object);
@@ -2678,12 +2688,12 @@ export function StoryboardEditRow({
     },
     [closeObjectMenu, objectMenu, timeline, requestSingleDelete]
   );
-  const runSelectedObjectCommand = useCallback(
+  const runVisualObjectCommand = useCallback(
     (
+      object: VisualObjectRef | null,
       command: VisualObjectCommand,
       context: { timelineFrame: number; visualLayer: number }
     ) => {
-      const object = selectedVisualObject;
       if (!object || !timeline.onVisualObjectCommand) return false;
       if (command === "delete" && requestSingleDelete(object)) return true;
       if (
@@ -2711,12 +2721,18 @@ export function StoryboardEditRow({
       return true;
     },
     [
-      selectedVisualObject,
       requestSingleDelete,
       timeline,
       renderedStorySessionToken,
       isStorySessionTokenCurrent,
     ]
+  );
+  const runSelectedObjectCommand = useCallback(
+    (
+      command: VisualObjectCommand,
+      context: { timelineFrame: number; visualLayer: number }
+    ) => runVisualObjectCommand(selectedVisualObject, command, context),
+    [runVisualObjectCommand, selectedVisualObject]
   );
 
   const createGapTransition = (target: GapMenuState) => {
@@ -3186,6 +3202,33 @@ export function StoryboardEditRow({
     timeline.subtitle?.cues.find(
       cue => cue.id === timeline.subtitle?.selectedCueId
     ) ?? null;
+  const selectedAudio = findTimelineContextAudio(
+    timeline.audio?.audioState.tracks,
+    timeline.audio?.selectedClipId
+  );
+  const prevSubtitleCueIdRef = useRef<string | null>(selectedSubtitleCue?.id ?? null);
+  const prevAudioClipIdRef = useRef<string | null>(timeline.audio?.selectedClipId ?? null);
+  useEffect(() => {
+    const nextSubId = selectedSubtitleCue?.id ?? null;
+    if (nextSubId !== prevSubtitleCueIdRef.current) {
+      prevSubtitleCueIdRef.current = nextSubId;
+      if (nextSubId) setLastSelectedDomain("subtitle");
+    }
+    const nextAudioId = timeline.audio?.selectedClipId ?? null;
+    if (nextAudioId !== prevAudioClipIdRef.current) {
+      prevAudioClipIdRef.current = nextAudioId;
+      if (nextAudioId) setLastSelectedDomain("audio");
+    }
+  }, [selectedSubtitleCue?.id, timeline.audio?.selectedClipId]);
+  const gapAtPlayhead = findTimelineContextGap(
+    timings,
+    timeline.playheadMs,
+    Boolean(timeline.onCreateGapTransition)
+  );
+  const nudgeObjectLayer = (object: VisualObjectRef, deltaLayers: number) => {
+    const input = visualObjectLayerNudgeInput(shots, object, deltaLayers);
+    if (input) nudgeVisualClip(input);
+  };
   function peerDropTarget(target: EventTarget) {
     if (!peerDrag.current || !(target instanceof Element)) return null;
     return target.closest<HTMLElement>(peerDrag.current.clipId.startsWith("asset:audio:") ? "[data-storyboard-audio-layer]" : "[data-storyboard-visual-layer]");
@@ -3322,20 +3365,137 @@ export function StoryboardEditRow({
           })();
         }}
       />
-      {timeline.onDeleteSelectedVisualObjects && <div role="cell" style={{ gridColumn: "1 / -1" }} className="flex min-h-9 flex-nowrap items-center gap-2 overflow-x-auto border-y px-2 py-1 text-xs" aria-label="画面多选操作">
-        <button type="button" aria-pressed={multiSelect} className="rounded border px-2 py-1" disabled={batchPending} onClick={() => { setMultiSelect(!multiSelect); setBatchSelection(null); }}>{_ui("多选画面 / Select clips")}</button>
-        {!multiSelect && selectedVisualObject && selectedVisualObject.type !== "story-shot" && selectedSingleLayer != null && (
-          <button type="button" data-testid="delete-selected-visual-object" className="rounded border px-2 py-1 text-destructive disabled:opacity-40" disabled={batchPending || timeline.writePending} onClick={() => requestSingleDelete(selectedVisualObject)}>
-            {_ui("删除所选 V{0} · {1} 项 / Delete", [selectedSingleLayer + 1, 1])}
-          </button>
-        )}
-        {multiSelect && <>
-          <span>{batchSelection ? _ui("V{0} · 已选 {1} 项", [batchSelection.layer + 1, batchSelection.objects.length]) : _ui("点击同一画面层的片段，可逐个选择或取消")}</span>
-          {Array.from({ length: visualLayerState.count }, (_, layer) => selectableVisuals.some(item => item.layer === layer) && <button key={layer} type="button" className="rounded border px-2 py-1" disabled={batchPending || timeline.writePending} onClick={() => setBatchSelection({ layer, objects: selectableVisuals.filter(item => item.layer === layer).map(item => item.object) })}>{_ui("全选 V{0} / Select all", [layer + 1])}</button>)}
-          <button type="button" className="rounded border px-2 py-1 text-destructive disabled:opacity-40" disabled={!batchSelection?.objects.length || batchPending || timeline.writePending} onClick={() => void deleteBatch()}>{batchPending ? _ui("正在删除…") : batchSelection ? _ui("删除所选 V{0} · {1} 项 / Delete", [batchSelection.layer + 1, batchSelection.objects.length]) : _ui("删除所选 / Delete selected")}</button>
-          <button type="button" disabled={batchPending} onClick={() => { setBatchSelection(null); setMultiSelect(false); }}>{_ui("取消多选 / Cancel selection")}</button>
-        </>}
-      </div>}
+      {renderTimelineContextActionBar({
+        ui: _ui,
+        multiSelect,
+        canMultiSelect: Boolean(timeline.onDeleteSelectedVisualObjects),
+        onToggleMultiSelect: () => {
+          setMultiSelect(!multiSelect);
+          setBatchSelection(null);
+        },
+        batchPending,
+        writePending: timeline.writePending === true,
+        pendingAction,
+        visualCommandPending: pendingObjectKey != null,
+        subtitlePending: timeline.subtitle?.pending === true,
+        audioPending: timeline.audio?.pending === true,
+        gapPending: gapTransitionPending,
+        pastePending,
+        selectableVisuals,
+        visualLayerCount: visualLayerState.count,
+        batchSelection,
+        onSelectAllLayer: (layer, objects) =>
+          setBatchSelection({ layer, objects }),
+        onDeleteBatch: () => void deleteBatch(),
+        onCancelMultiSelect: () => {
+          setBatchSelection(null);
+          setMultiSelect(false);
+        },
+        lastSelectedDomain,
+        selectedVisualObject,
+        selectedSingleLayer,
+        activeShot,
+        selectedVisualShot:
+          selectedVisualObject?.type === "story-shot"
+            ? (shots.find(s => s.stableShotId === selectedVisualObject.stableShotId) ?? null)
+            : null,
+        playheadMs: timeline.playheadMs,
+        playheadFrame: frameAt(timeline.playheadMs),
+        canDeleteSelectedVisualObjects: Boolean(timeline.onDeleteSelectedVisualObjects),
+        onRequestSingleDelete: object => {
+          requestSingleDelete(object);
+        },
+        onClearVisualSelection: () => {
+          if (controlledSelectedVisualObject === undefined) {
+            setLocalSelectedVisualObject(null);
+          }
+          onSelectVisualObject?.(null);
+          onSelectShot(null);
+        },
+        canEditVisuals: Boolean(
+          timeline.onMoveTimelineShot ||
+            timeline.onMoveVisualClip ||
+            timeline.onTrimTimelineEdge ||
+            timeline.onDeleteSelectedVisualObjects
+        ),
+        onOpenInCurrentCut: timeline.onOpenInCurrentCut,
+        onRunVisualCommand: timeline.onVisualObjectCommand
+          ? (object, command, context) =>
+              void runVisualObjectCommand(object, command, context)
+          : undefined,
+        isVisualCommandAvailable: timeline.isVisualObjectCommandAvailable,
+        onNudgeSelectedLayer: timeline.onMoveVisualClip ? nudgeObjectLayer : undefined,
+        canSplitAt: timeline.canSplitAt,
+        canExtractAt: timeline.canExtractAt,
+        canInsertShot: Boolean(shotActions?.onInsertShotAfter),
+        canDeleteShot: Boolean(shotActions?.onDeleteShot),
+        anchorAtPlayhead: anchorAt(timeline.playheadMs),
+        canAnchorAtPlayhead: Boolean(
+          timeline.onAddAnchor &&
+            storyboardEditTimingAt(timings, timeline.playheadMs) != null &&
+            anchorAt(timeline.playheadMs) == null
+        ),
+        onRunShotAction: (action, shot, atMs) => runAction(action, shot, atMs, null),
+        subtitleState: timeline.subtitle
+          ? {
+              tracks: timeline.subtitle.tracks
+                ? [...timeline.subtitle.tracks]
+                : [{ id: "subtitle-main", cues: [...timeline.subtitle.cues] }],
+            }
+          : null,
+        selectedSubtitleCue,
+        onClearSubtitleSelection: timeline.subtitle
+          ? () => timeline.subtitle?.onSelectCue(null)
+          : undefined,
+        onSplitSubtitle: timeline.subtitle && !timeline.subtitle.readOnly
+          ? input => void timeline.subtitle?.onSplit(input)
+          : undefined,
+        onMergeSubtitle: timeline.subtitle && !timeline.subtitle.readOnly
+          ? input => void timeline.subtitle?.onMerge(input)
+          : undefined,
+        onDeleteSubtitle: timeline.subtitle && !timeline.subtitle.readOnly
+          ? cueId => void timeline.subtitle?.onDelete(cueId)
+          : undefined,
+        selectedAudio,
+        onClearAudioSelection: timeline.audio
+          ? () => timeline.audio?.onSelectClip(null)
+          : undefined,
+        onSplitAudio: timeline.audio?.onSplit
+          ? input => void timeline.audio?.onSplit?.(input)
+          : undefined,
+        onSetAudioMuted: timeline.audio
+          ? input => void timeline.audio?.onSetMuted(input)
+          : undefined,
+        onSetAudioGain: timeline.audio
+          ? input => void timeline.audio?.onSetGain(input)
+          : undefined,
+        onDeleteAudio: timeline.audio
+          ? clipId => void timeline.audio?.onDelete(clipId)
+          : undefined,
+        gapAtPlayhead,
+        onCreateGapTransition: timeline.onCreateGapTransition
+          ? gap =>
+              createGapTransition({
+                atMs: timeline.playheadMs,
+                before: timings.find(t => t.stableShotId === gap.beforeStableShotId)!,
+                after: timings.find(t => t.stableShotId === gap.afterStableShotId)!,
+                clientX: 0,
+                clientY: 0,
+              })
+          : undefined,
+        canPasteVisualObject: timeline.canPasteVisualObject,
+        onPasteAtPlayhead: timeline.onPasteVisualObject
+          ? () =>
+              pasteVisualObject({
+                timelineFrame: frameAt(timeline.playheadMs),
+                visualLayer: selectedSingleLayer ?? 0,
+              })
+          : undefined,
+        canAddMusicTrack: Boolean(timeline.audio?.onAddMusicTrack),
+        onAddMusicTrack: timeline.audio?.onAddMusicTrack
+          ? () => void timeline.audio?.onAddMusicTrack?.()
+          : undefined,
+      })}
       <div className="contents" onDragOverCapture={e => {
         if (!e.dataTransfer.types.includes(PEER_CLIP_MIME) || !peerDropTarget(e.target)) return;
         e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "copy";

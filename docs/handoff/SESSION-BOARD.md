@@ -408,6 +408,8 @@
 
 ## 最近落地
 
+2026-12-18 `feat/render-continue-20261217`：将时间线顶部「多选画面」条升级为全轨道情境快捷操作栏（V1 镜头、V2+ 画面片段、字幕、音频、空白处、预览版按最近点击域随点随显可点击修改按钮并收紧紧凑按钮排版）；`pnpm check`、5 文件 103 项单测与热点行数基线通过，3000 可编辑时间线实测四类轨道切换可用；触达 `TimelineContextActionBar.tsx`、`TimelineContextActionBar.test.tsx`、`StoryboardEditRow.tsx`、`StoryboardReviewBoard.tsx`。
+
 2026-12-18 `feat/render-continue-20261217`：固定视频/视觉轨单行高度为 `2.75rem`（44px）并禁止拖拽视频时临时切换精简视口、实时重排矩阵列或触发焦点滚动；`pnpm check` 与 5 文件 70 项单测通过，3000 可编辑时间线实测 V1/V2 均固定 44px 且拖拽期间零跳动；触达 `StoryboardVisualLayerRow.tsx`、`StoryboardEditRow.tsx`、`StoryboardEditRow.test.tsx`、`StoryboardReviewBoard.tsx`。
 
 2026-12-07 书稿视频确认采用时按现有字幕节奏分段变速。3000 使用 #1731 和 #1735 经原采用接口写入；读取确认 05 在 6.633 秒切换前后段，06 的真实 5.367 秒匹配到 9 秒。为片段保存有效素材范围，书页播放器与分镜时间轴读到同一组速度，导出使用原生 visual clips。字幕、旁白和源视频保留。16 项定向测试、pnpm check、pnpm feature:validate 通过。文件范围为 bookShotVideoLink、bookShotPictures、editionTimeline、BookConfirmedShotVideo、bookVideoPacing 与本功能卡。仍未提交或部署。
