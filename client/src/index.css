@@ -3248,9 +3248,11 @@ select option {
 
 [data-visual-theme="shiguang"] .video-start-choice:is(:hover, :focus-visible):not(:disabled) {
   background: radial-gradient(
-    ellipse 52% 62% at 24% 50%,
+    /* closest-side：椭圆半径取到最近的一条边，所以到四边时一定已经淡成透明，
+     * 不会被元素的边硬切出一个矩形轮廓。 */
+    ellipse closest-side at 42% 50%,
     color-mix(in oklab, var(--shiguang-sage) 30%, transparent) 0%,
-    color-mix(in oklab, var(--shiguang-sage) 14%, transparent) 55%,
+    color-mix(in oklab, var(--shiguang-sage) 16%, transparent) 55%,
     transparent 100%
   );
 }
