@@ -3093,85 +3093,74 @@ select option {
 }
 
 /* ===== 墨色按钮 =====
- * 发送键、「把书做成视频」、「直接生成 Storyboard 表格」不再是一块平的纯色，
- * 而是一块墨：底色里有深浅不一的墨晕，边缘用同一个 SVG 滤镜（#shiguang-ink-edge 的小幅版本）
- * 扰出一点不规则，悬停时像墨在纸上又洇开一点。文字和图标颜色不变，保证对比度。
- * 只在拾光主题下生效。 */
+ * 发送键、「把书做成视频」、「直接生成 Storyboard 表格」做成一团墨，而且只有这一团：
+ * 按钮本身不画底、不画框，墨团画在 ::before 里，整块经过 SVG 滤镜（#shiguang-ink-edge-small），
+ * 所以它的外缘本身就是不规则的，没有一个硬边的形状再被一圈软边包着。
+ * 文字和图标在墨团上面，不经过滤镜，保持清晰。只在拾光主题下生效。 */
 [data-visual-theme="shiguang"] .shiguang-ink-button {
   position: relative;
   isolation: isolate;
   border: 0 !important;
   box-shadow: none !important;
+  background: transparent !important;
   color: oklch(0.97 0.012 100) !important;
-  /* 墨的底：松烟色的主体，左上略淡（水多的一边），右下略浓（墨积的一边） */
-  background:
-    radial-gradient(ellipse 70% 90% at 22% 18%, oklch(0.5 0.05 152 / 55%), transparent 70%),
-    radial-gradient(ellipse 60% 80% at 82% 88%, oklch(0.3 0.045 160 / 70%), transparent 72%),
-    oklch(0.4 0.05 154) !important;
-  transition: filter 220ms ease, transform 220ms ease;
+  transition: transform 220ms ease;
 }
 
-/* 毛边：伪元素铺在按钮底下，比按钮大一点，边缘被滤镜扰动，像墨在纸上自然洇出的一圈 */
 [data-visual-theme="shiguang"] .shiguang-ink-button::before {
   content: "";
   position: absolute;
-  inset: -2px;
+  inset: 0;
   z-index: -1;
   border-radius: inherit;
-  background: oklch(0.4 0.05 154 / 55%);
+  /* 墨的深浅：左上水多、略淡，右下墨积、略浓 */
+  background:
+    radial-gradient(ellipse 70% 90% at 22% 18%, oklch(0.5 0.05 152 / 55%), transparent 70%),
+    radial-gradient(ellipse 60% 80% at 82% 88%, oklch(0.3 0.045 160 / 70%), transparent 72%),
+    oklch(0.4 0.05 154);
   filter: url(#shiguang-ink-edge-small);
   pointer-events: none;
-  transition: inset 260ms cubic-bezier(0.2, 0.7, 0.3, 1), opacity 260ms ease;
+  transition: inset 260ms cubic-bezier(0.2, 0.7, 0.3, 1);
 }
 
+/* 悬停：墨向外再洇开一点 */
 [data-visual-theme="shiguang"] .shiguang-ink-button:is(:hover, :focus-visible):not(:disabled)::before {
-  inset: -4px;
-  opacity: 0.85;
-}
-
-[data-visual-theme="shiguang"] .shiguang-ink-button:is(:hover, :focus-visible):not(:disabled) {
-  filter: saturate(1.08) brightness(0.97);
+  inset: -2px;
 }
 
 [data-visual-theme="shiguang"] .shiguang-ink-button:active:not(:disabled) {
   transform: scale(0.97);
 }
 
-/* 次按钮：同样是墨，只是水加得多，颜色淡，用在「直接生成」这种备选操作上 */
+/* 次按钮：同样一团墨，水加得多，颜色淡 */
 [data-visual-theme="shiguang"] .shiguang-ink-button--soft {
   color: oklch(0.3 0.045 156) !important;
-  background:
-    radial-gradient(ellipse 70% 90% at 24% 20%, oklch(0.88 0.035 150 / 80%), transparent 72%),
-    radial-gradient(ellipse 60% 80% at 80% 86%, oklch(0.8 0.04 156 / 70%), transparent 74%),
-    oklch(0.9 0.025 148) !important;
 }
 
 [data-visual-theme="shiguang"] .shiguang-ink-button--soft::before {
-  background: oklch(0.82 0.035 152 / 55%);
+  background:
+    radial-gradient(ellipse 70% 90% at 24% 20%, oklch(0.88 0.035 150 / 80%), transparent 72%),
+    radial-gradient(ellipse 60% 80% at 80% 86%, oklch(0.8 0.04 156 / 70%), transparent 74%),
+    oklch(0.9 0.025 148);
 }
 
-/* 圆形的发送键：墨点，边缘毛得更自然一点 */
-[data-visual-theme="shiguang"] .shiguang-ink-button--round {
-  box-shadow: none !important;
-}
-
-/* 空状态里圆圈图标的底：不再是平的圆，是一小团淡墨 */
+/* 空状态里圆圈图标的底：一小团淡墨，同样只有一层 */
 [data-visual-theme="shiguang"] .shiguang-ink-disc {
   position: relative;
   isolation: isolate;
-  background:
-    radial-gradient(circle at 40% 36%, oklch(0.9 0.03 150 / 80%), transparent 74%),
-    radial-gradient(circle at 66% 70%, oklch(0.84 0.035 156 / 70%), transparent 70%),
-    oklch(0.93 0.02 148) !important;
+  background: transparent !important;
 }
 
 [data-visual-theme="shiguang"] .shiguang-ink-disc::before {
   content: "";
   position: absolute;
-  inset: -3px;
+  inset: 0;
   z-index: -1;
   border-radius: 50%;
-  background: oklch(0.86 0.03 152 / 60%);
+  background:
+    radial-gradient(circle at 40% 36%, oklch(0.9 0.03 150 / 80%), transparent 74%),
+    radial-gradient(circle at 66% 70%, oklch(0.84 0.035 156 / 70%), transparent 70%),
+    oklch(0.93 0.02 148);
   filter: url(#shiguang-ink-edge-small);
   pointer-events: none;
 }
