@@ -100,6 +100,7 @@ import {
   recordTimelineUndoSnapshot,
 } from "@/features/creationEditor/timelineUndoStore";
 import BeverageAmbience from "@/features/nayin/views/BeverageAmbience";
+import WatercolorClickBloom from "@/features/nayin/views/WatercolorClickBloom";
 import {
   StoryAgentProvider,
   useStoryAgent,
@@ -1294,6 +1295,7 @@ export default function EditingStudioPage() {
   return (
     <div className="shiguang-workspace desktop-compact-workspace relative flex h-screen flex-col overflow-hidden">
       <BeverageAmbience />
+      {visualTheme === "shiguang" ? <WatercolorClickBloom /> : null}
       <TopBar
         hideStoryLogo
         onOpenLetter={() => setDailyLetterOpen(true)}

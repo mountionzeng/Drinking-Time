@@ -2975,3 +2975,66 @@ select option {
     transparent 100%
   ) !important;
 }
+
+/* ===== 主工作区：不再用框 =====
+ * 左栏输入框、故事卡片、按钮、下拉、各种小标签，一律不描边：
+ * 靠留白和它们自己的淡底色分开。时间线上的素材块保留自己的颜色边（那是内容，不是装饰框），
+ * 时间线的网格线压到很淡。 */
+[data-visual-theme="shiguang"] .shiguang-workspace .border:not([class*="rounded-[2px]"]):not([class*="border-white/10"]):not([class*="ring-emerald"]),
+[data-visual-theme="shiguang"] .shiguang-workspace :is(.border-t, .border-b):not(.border-r) {
+  border-color: transparent !important;
+}
+
+[data-visual-theme="shiguang"] .shiguang-workspace .border-b.border-r {
+  border-color: color-mix(in oklab, var(--border) 28%, transparent) !important;
+}
+
+[data-visual-theme="shiguang"] .shiguang-workspace [class*="ring-border"] {
+  --tw-ring-color: transparent !important;
+  box-shadow: none !important;
+}
+
+/* 输入类控件没有框会找不到在哪，所以只留一条淡淡的墨线在底下 */
+[data-visual-theme="shiguang"] .shiguang-workspace :is(select, input[type="text"], input:not([type]), textarea).border {
+  border-bottom-color: color-mix(in oklab, var(--shiguang-sage-deep) 26%, transparent) !important;
+}
+
+/* 悬停时，按钮背后晕出一团淡色，替代原来的框 */
+[data-visual-theme="shiguang"] .shiguang-workspace button.border:is(:hover, :focus-visible):not(:disabled) {
+  background: color-mix(in oklab, var(--shiguang-sage) 16%, transparent);
+}
+
+/* ===== 点击时的水彩晕染 =====
+ * WatercolorClickBloom 在点击落点放一个小圆点，颜料先收一下再化开，边缘模糊，然后淡掉。 */
+.shiguang-click-bloom {
+  position: fixed;
+  z-index: 2147483000;
+  width: 9rem;
+  height: 9rem;
+  margin: -4.5rem 0 0 -4.5rem;
+  pointer-events: none;
+  border-radius: 46% 54% 51% 49% / 52% 44% 56% 48%;
+  background:
+    radial-gradient(circle at 50% 50%, var(--bloom-pigment) 0%, transparent 66%),
+    radial-gradient(circle at 36% 62%, var(--bloom-pigment) 0%, transparent 50%),
+    radial-gradient(circle at 66% 36%, var(--bloom-pigment) 0%, transparent 42%);
+  filter: blur(5px);
+  mix-blend-mode: multiply;
+  opacity: 0;
+  transform: rotate(var(--bloom-turn, 0deg)) scale(0.2);
+  animation: shiguang-click-bloom 900ms cubic-bezier(0.18, 0.7, 0.3, 1) forwards;
+}
+
+@keyframes shiguang-click-bloom {
+  0% {
+    opacity: 0;
+    transform: rotate(var(--bloom-turn, 0deg)) scale(0.2);
+  }
+  22% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: rotate(var(--bloom-turn, 0deg)) scale(calc(1.15 * var(--bloom-skew, 1)));
+  }
+}
