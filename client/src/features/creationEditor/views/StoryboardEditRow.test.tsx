@@ -732,7 +732,7 @@ describe("StoryboardEditRow", () => {
     expect(html.indexOf('data-testid="storyboard-visual-header-2"')).toBeLessThan(html.indexOf('data-testid="storyboard-visual-header-1"'));
   });
 
-  it("gives overlapping frame thumbnails separate mouse targets and reuses space after zooming", () => {
+  it("keeps visual track height fixed at 2.75rem even when frame thumbnails overlap", () => {
     const imageClips = [30, 30, 60, 150].map((offsetFrames, index) => ({
       id: `clip-${index}`, imageId: index + 1, imageUrl: "/frame.webp",
       label: "frame", offsetFrames, durationFrames: 1, visualLayer: 1,
@@ -750,13 +750,13 @@ describe("StoryboardEditRow", () => {
     const compact = renderAtScale(16);
     expect(element(compact, "storyboard-extracted-frame-1")).toContain("top:0.25rem");
     expect(element(compact, "storyboard-extracted-frame-1")).toContain("rounded-[2px]");
-    expect(element(compact, "storyboard-extracted-frame-2")).toContain("top:2.5rem");
-    expect(element(compact, "storyboard-extracted-frame-3")).toContain("top:4.75rem");
+    expect(element(compact, "storyboard-extracted-frame-2")).toContain("top:0.25rem");
+    expect(element(compact, "storyboard-extracted-frame-3")).toContain("top:0.25rem");
     expect(element(compact, "storyboard-extracted-frame-4")).toContain("top:0.25rem");
-    expect(element(compact, "storyboard-visual-layer-track-2")).toContain("height:7.25rem");
+    expect(element(compact, "storyboard-visual-layer-track-2")).toContain("height:2.75rem");
     const expanded = renderAtScale(64);
     expect(element(expanded, "storyboard-extracted-frame-3")).toContain("top:0.25rem");
-    expect(element(expanded, "storyboard-visual-layer-track-2")).toContain("height:5rem");
+    expect(element(expanded, "storyboard-visual-layer-track-2")).toContain("height:2.75rem");
   });
 
   it("raises the playhead image above nearby one-frame thumbnails", () => {

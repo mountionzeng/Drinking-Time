@@ -608,8 +608,8 @@ export function StoryboardReviewBoard({
     },
     []
   );
-  // 拖动时临时展开时间对齐列，结束后恢复用户原来的“缩小”偏好。
-  const renderCompactShots = (compactShots || simplifiedDisplay) && shotTimingPreview == null;
+  // 保持当前展开/精简状态稳定，拖拽视频时不临时切换视口或列宽以免界面跳动。
+  const renderCompactShots = compactShots || simplifiedDisplay;
   const [compactExpandedShotNo, setCompactExpandedShotNo] = useState<
     number | null
   >(null);
@@ -1686,11 +1686,11 @@ export function StoryboardReviewBoard({
   // remains proportional and fits their combined width.
   const storyboardViewport = useMemo(() => presentation === "manuscript"
     ? storyboardZoomViewport(storyboardTimelineDurationMs, boardAvailableWidth, 0)
-    : simplifiedDisplay && !shotTimingPreview
+    : simplifiedDisplay
     ? storyboardZoomViewport(storyboardTimelineDurationMs,
         Math.max(1, shots.length * 72 + (expandedShotNo == null ? 0 : matrixShotColumnWidth - 72)), 0)
     : zoomedStoryboardViewport,
-    [presentation, boardAvailableWidth, simplifiedDisplay, shotTimingPreview, storyboardTimelineDurationMs, shots.length, expandedShotNo, matrixShotColumnWidth, zoomedStoryboardViewport]);
+    [presentation, boardAvailableWidth, simplifiedDisplay, storyboardTimelineDurationMs, shots.length, expandedShotNo, matrixShotColumnWidth, zoomedStoryboardViewport]);
   useStoryboardViewportGestures({
     scroller: boardScrollRef,
     scope: storyId,
@@ -1727,12 +1727,11 @@ export function StoryboardReviewBoard({
         startFrame: timing.startFrame,
         endFrame: timing.startFrame + timing.durationFrames,
       })),
-      previewTiming: shotTimingPreview?.timing,
       pixelsPerFrame: framePx(storyboardViewport),
       // 总宽来自时间视口，不再是「镜头数 × 固定列宽」。
       targetWidth: storyboardViewport.contentWidth,
     });
-  }, [shots, shotTimingPreview, storyboardTimingRows, storyboardViewport]);
+  }, [shots, storyboardTimingRows, storyboardViewport]);
   const hasMatrixLeadingGap = matrixShotEntries.leadingWidth > 0;
   const matrixColumnSpan =
     matrixShotEntries.entries.length + (hasMatrixLeadingGap ? 1 : 0);

@@ -1030,8 +1030,7 @@ type MenuState = {
 };
 
 const FRAME_THUMBNAIL_WIDTH_PX = 40;
-const FRAME_LANE_STEP_REM = 2.25;
-/** 所有画面层统一行高：44px（2.75rem），缩略图自 0.25rem 起、高 2rem（32px），镜头块 top-1 bottom-0.5（38px）。 */
+/** 所有画面层统一行高：44px（2.75rem），缩略图自 0.25rem 起、高 2rem（32px），镜头块撑满固定行高。 */
 const VISUAL_TRACK_BASE_REM = 2.75;
 const FRAME_THUMBNAIL_TOP_REM = 0.25;
 
@@ -1853,19 +1852,16 @@ export function StoryboardVisualLayerRow({
     },
     [shots, visualLayer]
   );
-  // Keep each thumbnail on its frame's time coordinate. Close timestamps
-  // share a visual layer, but need separate rows for pointer hit testing.
-  const frameLayout = useMemo(() => {
-    const nextFreeX: number[] = [];
-    const placements = frames.map(frame => {
-      const x = msToPx(viewport, frame.atMs);
-      const freeLane = nextFreeX.findIndex(start => start <= x);
-      const lane = freeLane < 0 ? nextFreeX.length : freeLane;
-      nextFreeX[lane] = x + FRAME_THUMBNAIL_WIDTH_PX + 2; // Allow for hover scale.
-      return { frame, x, lane };
-    });
-    return { placements, laneCount: Math.max(1, nextFreeX.length) };
-  }, [frames, viewport]);
+  // 固定单行高度（与 V1 一致）：缩略图按时间戳横向排布并用 z-index 叠放，不再撑高整条轨道。
+  const frameLayout = useMemo(
+    () => ({
+      placements: frames.map(frame => ({
+        frame,
+        x: msToPx(viewport, frame.atMs),
+      })),
+    }),
+    [frames, viewport]
+  );
   const [transitionMenu, setTransitionMenu] = useState<{
     clientX: number;
     clientY: number;
@@ -2303,7 +2299,7 @@ export function StoryboardVisualLayerRow({
         <div
           ref={trackRef}
           className="relative isolate h-11 rounded-none bg-muted/30"
-          style={{ height: `${VISUAL_TRACK_BASE_REM + (frameLayout.laneCount - 1) * FRAME_LANE_STEP_REM}rem` }}
+          style={{ height: `${VISUAL_TRACK_BASE_REM}rem` }}
           data-testid={`storyboard-visual-layer-track-${visualLayer + 1}`}
           data-storyboard-visual-layer={visualLayer}
           aria-label={_ui("视觉层 {0} 时间线", [visualLayer + 1])}
@@ -2792,7 +2788,7 @@ export function StoryboardVisualLayerRow({
                 />
               ))
           )}
-          {frameLayout.placements.map(({ frame, x, lane }) => {
+          {frameLayout.placements.map(({ frame, x }) => {
             const { shot, clip } = frame;
             const active = Math.abs((timeline.position ? highlightMs : timeline.playheadMs) - frame.atMs) <= 50;
             return (
@@ -2812,7 +2808,7 @@ export function StoryboardVisualLayerRow({
                 }`}
                 style={{
                   left: x,
-                  top: `${FRAME_THUMBNAIL_TOP_REM + lane * FRAME_LANE_STEP_REM}rem`,
+                  top: `${FRAME_THUMBNAIL_TOP_REM}rem`,
                   width: FRAME_THUMBNAIL_WIDTH_PX,
                   transform:
                     visibleClipPointerPreview?.kind === "image" &&

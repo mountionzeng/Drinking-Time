@@ -833,7 +833,7 @@ function StoryboardEditTrack({
   const startRangeDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
-    event.currentTarget.focus();
+    event.currentTarget.focus({ preventScroll: true });
     event.currentTarget.setPointerCapture(event.pointerId);
     timeline.onTogglePlay(false);
     const anchorMs = trackMsFromPointer(event.clientX);
@@ -1403,7 +1403,7 @@ function StoryboardEditTrack({
           if (timeline.onCreateGapTransition && before && after) {
             event.preventDefault();
             event.stopPropagation();
-            trackRef.current?.focus();
+            trackRef.current?.focus({ preventScroll: true });
             timeline.onTogglePlay(false);
             onOpenGapMenu({
               atMs,
@@ -1967,7 +1967,7 @@ function StoryboardEditTrack({
                   event.currentTarget.parentElement?.querySelector(
                     `[data-testid="storyboard-edit-anchor-${next.id}"]`
                   ) as HTMLElement | null
-                )?.focus();
+                )?.focus({ preventScroll: true });
               }}
             />
           );
@@ -2801,7 +2801,7 @@ export function StoryboardEditRow({
         );
         if (result?.applied) {
           setFocusedAnchorId(next?.id ?? null);
-          if (!next) trackRef.current?.focus();
+          if (!next) trackRef.current?.focus({ preventScroll: true });
         }
       })
       .finally(() => {
@@ -3322,7 +3322,7 @@ export function StoryboardEditRow({
           })();
         }}
       />
-      {timeline.onDeleteSelectedVisualObjects && <div role="cell" style={{ gridColumn: "1 / -1" }} className="flex flex-wrap items-center gap-2 border-y px-2 py-1 text-xs" aria-label="画面多选操作">
+      {timeline.onDeleteSelectedVisualObjects && <div role="cell" style={{ gridColumn: "1 / -1" }} className="flex min-h-9 flex-nowrap items-center gap-2 overflow-x-auto border-y px-2 py-1 text-xs" aria-label="画面多选操作">
         <button type="button" aria-pressed={multiSelect} className="rounded border px-2 py-1" disabled={batchPending} onClick={() => { setMultiSelect(!multiSelect); setBatchSelection(null); }}>{_ui("多选画面 / Select clips")}</button>
         {!multiSelect && selectedVisualObject && selectedVisualObject.type !== "story-shot" && selectedSingleLayer != null && (
           <button type="button" data-testid="delete-selected-visual-object" className="rounded border px-2 py-1 text-destructive disabled:opacity-40" disabled={batchPending || timeline.writePending} onClick={() => requestSingleDelete(selectedVisualObject)}>
