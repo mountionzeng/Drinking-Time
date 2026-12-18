@@ -1206,7 +1206,7 @@ export function SceneVisualHookTodoCard({
           )}
           <div className="flex items-center justify-between gap-2 pt-1">
             <span className="text-[11px] text-muted-foreground">
-              预计 ¥{(state.videoQuote?.estimatedCny ?? 0).toFixed(2)}（生成后自动上 V2 轨）
+              Wan 2.7 · 720p · 预计 ¥{(state.videoQuote?.estimatedCny ?? 0).toFixed(2)}（自动上 V2 轨）
             </span>
             <button
               type="button"

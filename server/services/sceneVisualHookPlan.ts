@@ -487,12 +487,12 @@ export async function proposeSceneVideoPlan(input: {
   visualSummary?: string;
 }): Promise<SceneVideoPlanResult> {
   const target = await resolveTargetShot({ ...input, medium: "video" });
-  const provider = getShotVideoProviderStatus();
-  const durationSec = Math.max(1, Math.min(10, Math.round(target.durationSec)));
+  const provider = getShotVideoProviderStatus("wan-2.7");
+  const durationSec = Math.max(2, Math.min(10, Math.round(target.durationSec)));
   const videoEstimate = estimateShotVideoCost({
     durationSec,
     motion: provider.motion,
-    priceProfile: "vidu-economy",
+    priceProfile: "wan-2.7",
   });
 
   // Gather start frame + end-frame candidates from existing story/warehouse data

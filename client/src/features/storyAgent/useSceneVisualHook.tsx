@@ -308,14 +308,14 @@ export function useSceneVisualHook(input: {
   const renderStepStatus = state?.steps.find(s => s.id === "render_image")?.status;
   const renderVideoStatus = state?.steps.find(s => s.id === "render_video")?.status;
 
-  // Keep persisted video quote aligned with Vidu economy pricing so retry button shows the exact updated cost.
+  // Keep persisted video quote aligned with Wan 2.7 (720p) pricing so confirmation shows the exact updated cost.
   useEffect(() => {
     if (!state?.videoQuote) return;
-    const dur = Math.max(1, Math.min(10, Math.round(state.videoQuote.durationSec)));
+    const dur = Math.max(2, Math.min(10, Math.round(state.videoQuote.durationSec)));
     const expected = estimateShotVideoCost({
       durationSec: dur,
       motion: "low",
-      priceProfile: "vidu-economy",
+      priceProfile: "wan-2.7",
     }).estimatedCny;
     if (
       state.videoQuote.durationSec !== dur ||
@@ -1745,20 +1745,20 @@ export function useSceneVisualHook(input: {
       }
 
       const durationSec = Math.max(
-        1,
+        2,
         Math.min(10, Math.round(state.videoQuote.durationSec))
       );
-      const economyEstimatedCny = estimateShotVideoCost({
+      const wanEstimatedCny = estimateShotVideoCost({
         durationSec,
         motion: "low",
-        priceProfile: "vidu-economy",
+        priceProfile: "wan-2.7",
       }).estimatedCny;
       const cleanVideoPrompt =
         state.videoPrompt.split("【渲染前信息包】")[0]?.trim() ||
         state.videoPrompt.trim();
 
       const res = await generateVideoMut.mutateAsync({
-        renderMode: "economy",
+        renderMode: "wan-2.7",
         storyId,
         shotNo: targetShotNo,
         stableShotId: targetShotId,
@@ -1769,7 +1769,7 @@ export function useSceneVisualHook(input: {
         directorPromptApproved: true,
         costConfirmation: {
           accepted: true,
-          estimatedCny: economyEstimatedCny,
+          estimatedCny: wanEstimatedCny,
         },
       });
       const vRes = res as {

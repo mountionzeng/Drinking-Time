@@ -14,6 +14,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { ENV } from "../_core/env";
 import { probeVideoFileMetadata } from "./videoConform";
+import { estimateShotVideoCost } from "../../shared/shotDirector";
+import {
+  ossConfigFromEnv,
+  publicReferenceKey,
+  putPublicReference,
+} from "./publicReferenceHost";
+import type { ShotVideoSubmitResult } from "./videoGen";
 
 type Fetcher = typeof fetch;
 
@@ -896,7 +903,10 @@ export async function refreshWanTransition(
       headers: bearerHeaders(),
       signal: deadline.signal,
     });
-    const rawText = await response.text();
+    const rawText =
+      typeof response.text === "function"
+        ? await response.text()
+        : JSON.stringify((await response.json?.()) ?? {});
     try {
       json = rawText ? JSON.parse(rawText) : {};
     } catch {
@@ -1012,6 +1022,169 @@ export function build302V2VideoBody(
     resolution: input.resolution,
     aspect_ratio: "1:1",
   };
+}
+
+export async function submit302V2SingleVideo(
+  input: {
+    prompt: string;
+    sourceImage: string;
+    durationSec: number;
+    resolution?: ViduQ2Resolution;
+    v2Model?: Unified302V2Model;
+  },
+  options: { fetcher?: Fetcher; timeoutMs?: number } = {}
+): Promise<ShotVideoSubmitResult> {
+  if (!ENV.api302Key) {
+    return {
+      status: "error",
+      submissionState: "not_submitted",
+      message: "API302_KEY 未配置，无法调用 302 视频接口",
+    };
+  }
+  const prompt = input.prompt.trim();
+  const sourceImage = input.sourceImage.trim();
+  try {
+    estimateShotVideoCost({
+      durationSec: input.durationSec,
+      motion: "low",
+      priceProfile: "wan-2.7",
+    });
+    if (!sourceImage) throw new Error("请先选择当前镜头图片");
+    if (!prompt || prompt.length > 2000) {
+      throw new Error("Wan 2.7 视频要求须为1至2000个字符，请精简后提交");
+    }
+  } catch (error) {
+    return {
+      status: "error",
+      submissionState: "not_submitted",
+      message: error instanceof Error ? error.message : "Wan 2.7 视频参数无效",
+    };
+  }
+
+  let imageUrl = sourceImage;
+  if (imageUrl.startsWith("data:")) {
+    const ossConfig = ossConfigFromEnv();
+    if (ossConfig) {
+      const match = /^data:([^;,]+);base64,(.+)$/i.exec(imageUrl);
+      if (!match) {
+        return {
+          status: "error",
+          submissionState: "not_submitted",
+          message: "首帧图片编码格式无效，本次未提交付费任务",
+        };
+      }
+      const contentType = match[1];
+      const ext =
+        contentType === "image/jpeg"
+          ? "jpg"
+          : contentType === "image/webp"
+            ? "webp"
+            : "png";
+      const bytes = Buffer.from(match[2], "base64");
+      try {
+        const publicUrl = await putPublicReference({
+          key: publicReferenceKey(`shot-i2v.${ext}`, bytes),
+          bytes,
+          contentType,
+          config: ossConfig,
+          fetcher: options.fetcher,
+        });
+        if (!publicUrl || !/^https:\/\//i.test(publicUrl)) {
+          return {
+            status: "error",
+            submissionState: "not_submitted",
+            message: "OSS 上传首帧未返回公网地址，本次未提交付费任务",
+          };
+        }
+        imageUrl = publicUrl;
+      } catch (error) {
+        return {
+          status: "error",
+          submissionState: "not_submitted",
+          message: providerErrorMessage(error, "OSS 上传首帧失败，本次未提交付费任务"),
+        };
+      }
+    }
+  }
+
+  const fetcher = guardComputeFetch(
+    (options.fetcher ?? globalThis.fetch) as Fetcher
+  );
+  const body = {
+    model: input.v2Model ?? "wan2.7-i2v",
+    prompt,
+    image: imageUrl,
+    duration: input.durationSec,
+    resolution: input.resolution ?? "720p",
+    aspect_ratio: "1:1",
+  };
+  const submitUrl = endpoint(VIDEO_V2_CREATE_PATH).toString();
+  const deadline = requestDeadline(options.timeoutMs ?? 60_000);
+  try {
+    const response = await fetcher(submitUrl, {
+      method: "POST",
+      headers: bearerHeaders("application/json"),
+      body: JSON.stringify(body),
+      signal: deadline.signal,
+    });
+    const rawText =
+      typeof response.text === "function"
+        ? await response.text()
+        : JSON.stringify((await response.json?.()) ?? {});
+    let json: unknown = {};
+    try {
+      json = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      json = {};
+    }
+    if (!response.ok) {
+      return {
+        status: "error",
+        submissionState: viduSubmissionStateForHttpStatus(response.status),
+        message: failureMessage(
+          json,
+          rawText.trim().slice(0, 120) || `302 V2 视频提交失败 HTTP ${response.status}`
+        ),
+      };
+    }
+    const top = jsonRecord(json);
+    const data = jsonRecord(top.data);
+    const prediction = jsonRecord(top.prediction ?? data.prediction);
+    const rawId =
+      top.task_id ??
+      top.id ??
+      top.taskId ??
+      data.task_id ??
+      data.id ??
+      data.taskId ??
+      prediction.id;
+    const taskId =
+      typeof rawId === "string" || typeof rawId === "number"
+        ? String(rawId).trim()
+        : "";
+    if (!taskId) {
+      return {
+        status: "error",
+        submissionState: "unknown",
+        message: "302 V2 已响应但没有返回 task_id，为避免重复扣费已禁止自动重提",
+      };
+    }
+    return {
+      status: "ok",
+      taskId,
+      prompt: input.prompt,
+      submitUrl,
+      submittedParameters: body,
+    };
+  } catch (error) {
+    return {
+      status: "error",
+      submissionState: error instanceof ComputeAccessError ? "not_submitted" : "unknown",
+      message: providerErrorMessage(error, "302 V2 视频提交请求失败"),
+    };
+  } finally {
+    deadline.clear();
+  }
 }
 
 export async function submit302V2TransitionVideo(
@@ -1157,7 +1330,10 @@ export async function refresh302V2Transition(
       headers: bearerHeaders(),
       signal: deadline.signal,
     });
-    const rawText = await response.text();
+    const rawText =
+      typeof response.text === "function"
+        ? await response.text()
+        : JSON.stringify((await response.json?.()) ?? {});
     try {
       json = rawText ? JSON.parse(rawText) : {};
     } catch {
@@ -1366,7 +1542,10 @@ export async function refreshWavespeedViduTransition(
       headers: bearerHeaders(),
       signal: deadline.signal,
     });
-    const rawText = await response.text();
+    const rawText =
+      typeof response.text === "function"
+        ? await response.text()
+        : JSON.stringify((await response.json?.()) ?? {});
     try {
       json = rawText ? JSON.parse(rawText) : {};
     } catch {

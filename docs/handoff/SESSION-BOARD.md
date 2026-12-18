@@ -408,6 +408,8 @@
 
 ## 最近落地
 
+2026-12-18 `feat/render-continue-20261217`：按用户确认接入方案 A，新增 `video.wan-2.7-i2v` 渲染档位（`wan2.7-i2v`、`720p`、`1:1`，经 `/302/v2/video/create` 提交、`putPublicReference` OSS 托管与 `/302/v2/video/fetch/{taskId}` 轮询），接通 `creationAgent.generateShotVideo`（`renderMode: "wan-2.7"`）、`sceneVisualHookPlan`、`useSceneVisualHook` 与 `SceneVisualHookTodoCard` 模型报价显示；`tsc --noEmit`（0 错误）、6 文件 132 项单测与契约测试、热点基线及 3000 浏览器零付费界面核对全绿；触达 `shotDirector.ts`、`renderProfiles.ts`、`render/types.ts`、`render/routing.ts`、`renderProfiles.contract.test.ts`、`videoTransition302.ts`、`videoGen.ts`、`viduSingleVideo.test.ts`、`creationAgent.ts`、`sceneVisualHookPlan.ts`、`CreationEditorContext.tsx`、`useSceneVisualHook.tsx`、`SceneVisualHookTodoCard.tsx`。
+
 2026-12-18 `feat/render-continue-20261217`：修复携带重复 `[[ref:image%3A2748]]` 的对话消息误落入失败 GPT 改图路径的问题，精简视频确认卡片（折叠尾帧列表、去除冗余清单与重复按钮）、接入渲染中每 5 秒主动轮询及完成后自动上 V2 轨，并修复 `viduSingleVideo.ts` 对 `/vidu/ent/v2/img2video` 返回纯文本 HTTP 404 时误报 JSON 解析 `unknown`（锁定扣费预占）的问题；`tsc --noEmit`、5 文件 84 项单测与热点基线全绿，并在 3000 实测精准截获该 404 根因（遵守单次提交不重试原则未重复扣费）；触达 `sceneVisualHook.ts`、`sceneVisualHook.test.ts`、`useSceneVisualHook.tsx`、`SceneVisualHookTodoCard.tsx`、`SceneVisualHookTodoCard.test.tsx`、`StoryAgentChat.tsx`、`viduSingleVideo.ts`、`viduSingleVideo.test.ts`。
 
 2026-12-18 `feat/render-continue-20261217`：修复时间线抽帧/插图在拖拽移动后的所属镜头定位、旧时间戳标签冲突（`抽帧 45333ms` → `抽帧 · #2748`）以及旧占位槽倒挂（`第 2 张 · 落点画面 45.5s`）问题；支持选中或引用单张时间线图直接发起「从新生成镜头」直通单首帧视频方案推导与报价（写入 V2 时按图真实落位帧 `anchorTimelineFrame` 上轨），并清理了不可衔接空档的灰置按钮与冗余分支；`tsc --noEmit`、3 文件 15 项单测、热点基线与 3000 浏览器实测全绿（零付费点击）；触达 `sceneVisualHookPlan.ts`、`sceneVisualHook.ts`、`sceneVisualHook.test.ts`、`useSceneVisualHook.tsx`、`SceneVisualHookTodoCard.tsx`、`SceneVisualHookTodoCard.test.tsx`、`StoryAgentChat.tsx`。
