@@ -1675,10 +1675,13 @@ select option {
   height: 2.55rem;
   place-items: center;
   overflow: hidden;
-  border: 1px solid rgba(79, 127, 107, 0.24);
+  /* 没有圆框：水彩晕染直接做头像，边缘用遮罩羽化进纸里。 */
+  border: 0;
   border-radius: 999px;
-  background: rgba(229, 239, 233, 0.9);
-  box-shadow: 0 2px 8px rgba(64, 105, 88, 0.08);
+  background: none;
+  box-shadow: none;
+  -webkit-mask-image: radial-gradient(circle, #000 52%, transparent 71%);
+  mask-image: radial-gradient(circle, #000 52%, transparent 71%);
 }
 
 [data-visual-theme="shiguang"] .shiguang-member-avatar-backdrop {
@@ -1687,8 +1690,8 @@ select option {
   width: calc(100% + 0.3rem);
   height: calc(100% + 0.3rem);
   object-fit: cover;
-  opacity: 0.76;
-  filter: saturate(0.72) contrast(0.92);
+  opacity: 0.9;
+  filter: saturate(0.8) contrast(0.92);
 }
 
 [data-visual-theme="shiguang"] .shiguang-member-avatar-letter {
@@ -1709,22 +1712,14 @@ select option {
   object-fit: contain;
 }
 
+/* 余额：不再给整块区域铺底色（之前是一个切成方块的桃绿渐变，像贴在背景上的色块）。
+ * 只有数字，背景纸张原样透出来。 */
 [data-visual-theme="shiguang"] .compute-balance-badge {
   min-height: 2.25rem;
   padding: 0.25rem 0.45rem 0.25rem 0.2rem;
   border: 0;
   border-radius: 0;
-  background:
-    radial-gradient(
-      circle at 16% 28%,
-      oklch(0.86 0.055 153 / 55%),
-      transparent 34%
-    ),
-    radial-gradient(
-      circle at 82% 72%,
-      oklch(0.9 0.045 73 / 48%),
-      transparent 38%
-    );
+  background: none;
   box-shadow: none;
   transform: none;
 }
@@ -2828,4 +2823,91 @@ select option {
 }
 .desktop-compact-workspace .app-topbar .editing-media-subnav-stem {
   height: 0.25rem;
+}
+
+/* ===== 去框：剪辑页顶部的描边按钮改成纯文字，只在悬停时晕出一点底色 ===== */
+[data-visual-theme="shiguang"] .shiguang-quiet-button {
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--shiguang-sage-deep);
+  transition: color 180ms ease, background-color 180ms ease;
+}
+
+[data-visual-theme="shiguang"] .shiguang-quiet-button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: color-mix(in oklab, var(--shiguang-sage) 14%, transparent) !important;
+  color: var(--shiguang-sage-deep);
+}
+
+/* ===== 点按钮弹出的小面板：没有框，像水彩在纸上晕开 =====
+ * 作用于头像菜单、历史与恢复、邮箱和其他对话框。
+ * 底是和页面纸张同色的不透明纸（不透明，后面的画面不会透出来叠字），上面压三团很淡的色晕（鼠尾草绿、桃橙、淡蓝）；
+ * 边缘不画线，用同色的外发光羽化进背景，所以不会像一块贴上去的方框盖住下面的画面。
+ * 再叠一层颜料深浅不均的纸纹，四个角圆度不一，像手画的。打开时从模糊渐显，像颜料晕开。只改外观，不改尺寸和位置。 */
+[data-visual-theme="shiguang"] [data-slot="popover-content"],
+[data-visual-theme="shiguang"] [data-slot="dialog-content"],
+[data-visual-theme="shiguang"] .shiguang-wash {
+  border: 0 !important;
+  /* 四个角的圆度各不相同，像手画的而不是模具压出来的 */
+  border-radius: 1.9rem 1.3rem 1.7rem 1.45rem / 1.4rem 1.85rem 1.35rem 1.75rem;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='420' height='420'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.011 0.017' numOctaves='3' seed='5'/%3E%3CfeColorMatrix values='0 0 0 0 0.43  0 0 0 0 0.6  0 0 0 0 0.48  0.95 0 0 0 -0.36'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url%28%23n%29'/%3E%3C/svg%3E") 0 0 / 420px 420px,
+    radial-gradient(ellipse 60% 55% at 12% 10%, oklch(0.88 0.05 153 / 55%), transparent 70%),
+    radial-gradient(ellipse 55% 50% at 92% 18%, oklch(0.9 0.05 70 / 45%), transparent 72%),
+    radial-gradient(ellipse 65% 55% at 70% 100%, oklch(0.9 0.04 215 / 42%), transparent 74%),
+    oklch(0.985 0.012 118) !important;
+  box-shadow: 0 0 26px 10px oklch(0.985 0.012 118 / 78%) !important;
+}
+
+[data-visual-theme="shiguang"] [data-slot="popover-content"][data-state="open"],
+[data-visual-theme="shiguang"] [data-slot="dialog-content"][data-state="open"],
+[data-visual-theme="shiguang"] .shiguang-wash {
+  animation: shiguang-wash-bloom 420ms cubic-bezier(0.2, 0.72, 0.24, 1) both;
+}
+
+@keyframes shiguang-wash-bloom {
+  from {
+    opacity: 0;
+    filter: blur(10px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-visual-theme="shiguang"] [data-slot="popover-content"][data-state="open"],
+  [data-visual-theme="shiguang"] [data-slot="dialog-content"][data-state="open"],
+  [data-visual-theme="shiguang"] .shiguang-wash {
+    animation: none;
+  }
+}
+
+/* 面板里原来用来分隔的横线也一并淡掉，只留一条几乎看不见的水痕。 */
+[data-visual-theme="shiguang"] [data-slot="popover-content"] .border-t,
+[data-visual-theme="shiguang"] [data-slot="dialog-content"] .border-b,
+[data-visual-theme="shiguang"] .shiguang-wash .border-b {
+  border-color: oklch(0.5 0.045 151 / 10%);
+}
+
+/* 晕染面板里面也不再一格一格画框：
+ * 提示框去掉描边，只留一层很淡的色晕；输入框只留一条底线，聚焦时底线变深。 */
+[data-visual-theme="shiguang"] .shiguang-wash :is(.border, .border-dashed):not(.border-b):not(.border-t):not(button):not(input):not(textarea):not(select) {
+  border-color: transparent;
+  background: color-mix(in oklab, var(--shiguang-sage) 9%, transparent);
+}
+
+[data-visual-theme="shiguang"] .shiguang-wash :is(input, textarea, select) {
+  border-width: 0 0 1px;
+  border-radius: 0;
+  border-color: oklch(0.5 0.045 151 / 28%);
+  background: transparent;
+  box-shadow: none;
+}
+
+[data-visual-theme="shiguang"] .shiguang-wash :is(input, textarea, select):focus {
+  border-color: var(--shiguang-sage-deep);
+  box-shadow: none;
+  outline: none;
 }

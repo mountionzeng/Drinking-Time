@@ -1330,7 +1330,9 @@ export default function EditingStudioPage() {
           <button type="button" aria-label={_ui("打开邮箱")} aria-haspopup="dialog" aria-expanded={mailboxOpen} aria-controls="story-mailbox" data-testid="topbar-mailbox-toggle"
             className="shiguang-toolbar-button inline-flex min-h-[32px] items-center gap-1.5 rounded-sm px-2.5 font-sans text-[12px] font-bold tracking-[0.08em] transition-colors hover:brightness-110 focus-visible:outline-primary sm:min-w-[92px]"
             style={visualTheme === "nayin" ? { color: "var(--nayin-accent-dim)" } : undefined}
-            onClick={()=>{setMailboxSection(null);setMailboxOpen(true);}}><Mail className="h-4 w-4" aria-hidden="true"/><span className="shiguang-nav-label">{_ui("邮箱")}</span></button>
+            onClick={()=>{setMailboxSection(null);setMailboxOpen(true);}}>{visualTheme === "shiguang" ? (
+              <img src="/shiguang/nav-mail-watercolor.png" alt="" aria-hidden="true" className="shiguang-nav-illustration" />
+            ) : <Mail className="h-4 w-4" aria-hidden="true"/>}<span className="shiguang-nav-label">{_ui("邮箱")}</span></button>
           </>
         }
         panelToggles={STUDIO_WORKSPACE_OPTIONS.map(option => ({

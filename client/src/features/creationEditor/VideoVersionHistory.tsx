@@ -83,8 +83,8 @@ export function VideoVersionHistory({ storyId, disabled = false }: { storyId: nu
 
   return <div className="relative shrink-0">
     <EditingConfirmationDialog open={restoreTarget != null} title={_ui("恢复剪辑修订 {0}", [restoreTarget?.version ?? ""])} description={_ui("恢复这次修订的镜头和画面排列，当前画面作为新修订保留。聊天、现有镜头文字、音乐和字幕保持当前内容。")} confirmLabel={_ui("确认恢复镜头和画面 / Restore")} onCancel={() => setRestoreTarget(null)} onConfirm={() => { if (restoreTarget) void restore(restoreTarget.version, restoreTarget.currentVersion); }} />
-    <button type="button" className="inline-flex h-8 items-center rounded-md border px-2.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40" disabled={disabled} aria-expanded={open} onClick={() => setOpen(!open)}>{_ui("历史与恢复")}</button>
-    {open && <section aria-label={_ui("视频历史版本")} className="absolute right-0 top-10 z-40 max-h-[65vh] w-[min(26rem,90vw)] space-y-3 overflow-auto rounded-lg border bg-background p-3 text-sm shadow-lg">
+    <button type="button" className="shiguang-quiet-button inline-flex h-8 items-center rounded-md border px-2.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40" disabled={disabled} aria-expanded={open} onClick={() => setOpen(!open)}>{_ui("历史与恢复")}</button>
+    {open && <section aria-label={_ui("视频历史版本")} className="shiguang-wash absolute right-0 top-10 z-40 max-h-[65vh] w-[min(26rem,90vw)] space-y-3 overflow-auto rounded-lg border bg-background p-3 text-sm shadow-lg">
       <div className="flex items-center justify-between border-b pb-2">
         <span className="text-xs text-muted-foreground">{_ui("当前视频 · 剪辑修订")}{" "}{material?.timeline.version ?? 0}</span>
         <button type="button" className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setOpen(false)}>{_ui("关闭")}</button>
