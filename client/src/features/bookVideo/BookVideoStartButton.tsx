@@ -58,17 +58,17 @@ export function BookVideoStartButton({ storyId, disabled = false, directOption }
         {lookup.isLoading ? <p role="status">{_ui("正在查看这本书的分镜…")}</p> : <>
           {lookup.isError ? <div>
             <p role="status">{_ui("暂时无法读取已有分镜，可以重试或从当前文字开始。")}</p>
-            <button className="rounded border p-2" onClick={() => void lookup.refetch()}>{_ui("重新读取分镜")}</button>
-          </div> : storyboard && <button className="rounded border p-2" onClick={() => {
+            <button className="video-start-choice rounded border p-2" onClick={() => void lookup.refetch()}>{_ui("重新读取分镜")}</button>
+          </div> : storyboard && <button className="video-start-choice rounded border p-2" onClick={() => {
             if (storyId) openReview(storyId, storyboard.id);
           }}>{_ui("沿用已有分镜，先看素材")}</button>}
-          <button className="rounded border p-2" onClick={() => {
+          <button className="video-start-choice rounded border p-2" onClick={() => {
             if (!storyId) return;
             setReviewStory(null);
             requestNewVersion({ storyId, presentation: "film" });
           }}>{_ui("按当前文字准备新分镜")}</button>
           {directOption ? <div>
-            <button className="rounded border p-2" disabled={Boolean(directOption.unavailableReason) || directOption.busy}
+            <button className="video-start-choice rounded border p-2" disabled={Boolean(directOption.unavailableReason) || directOption.busy}
               onClick={() => { setReviewStory(null); directOption.onGenerate(); }}>{_ui("直接生成 Storyboard 表格")}</button>
             {directOption.unavailableReason ? <p className="mt-1 text-xs text-muted-foreground">{directOption.unavailableReason}</p> : null}
           </div> : null}

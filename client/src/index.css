@@ -3171,3 +3171,30 @@ select option {
     transition: none;
   }
 }
+
+/* ===== 「从书稿开始做视频」弹窗里的选项 =====
+ * 原来是几个宽度不一的描边方框。改成整行、靠左、不描边的选项，
+ * 悬停时在底下晕出一团淡绿；不可用时淡下去，原因写在它下面。 */
+[data-visual-theme="shiguang"] .video-start-choice {
+  display: block;
+  width: 100%;
+  border: 0 !important;
+  background: transparent;
+  padding: 0.7rem 0.9rem;
+  text-align: left;
+  border-radius: 1.1rem 0.8rem 1rem 0.85rem / 0.85rem 1.1rem 0.8rem 1rem;
+  transition: background-color 200ms ease;
+}
+
+[data-visual-theme="shiguang"] .video-start-choice:is(:hover, :focus-visible):not(:disabled) {
+  background: radial-gradient(
+    ellipse 90% 140% at 30% 50%,
+    color-mix(in oklab, var(--shiguang-sage) 24%, transparent),
+    transparent 100%
+  );
+}
+
+[data-visual-theme="shiguang"] .video-start-choice:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
