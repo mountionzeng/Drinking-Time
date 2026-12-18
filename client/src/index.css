@@ -3295,22 +3295,24 @@ select option {
 [data-visual-theme="shiguang"] [data-slot="dialog-content"] {
   box-shadow: 0 22px 44px -26px oklch(0.32 0.04 155 / 38%) !important;
   background:
-    radial-gradient(ellipse 46% 40% at 8% 6%, oklch(0.86 0.075 153 / 62%), transparent 100%),
-    radial-gradient(ellipse 40% 36% at 94% 12%, oklch(0.9 0.085 70 / 58%), transparent 100%),
-    radial-gradient(ellipse 44% 38% at 88% 94%, oklch(0.88 0.065 220 / 56%), transparent 100%),
-    radial-gradient(ellipse 36% 32% at 6% 90%, oklch(0.9 0.07 12 / 48%), transparent 100%),
+    radial-gradient(ellipse 40% 34% at 8% 6%, oklch(0.91 0.04 153 / 50%), transparent 100%),
+    radial-gradient(ellipse 34% 30% at 52% 2%, oklch(0.93 0.04 95 / 44%), transparent 100%),
+    radial-gradient(ellipse 36% 32% at 95% 14%, oklch(0.925 0.04 62 / 46%), transparent 100%),
+    radial-gradient(ellipse 34% 32% at 96% 62%, oklch(0.92 0.032 300 / 42%), transparent 100%),
+    radial-gradient(ellipse 40% 34% at 86% 95%, oklch(0.915 0.034 220 / 46%), transparent 100%),
+    radial-gradient(ellipse 34% 30% at 6% 90%, oklch(0.925 0.04 12 / 42%), transparent 100%),
     url("/shiguang/paper-grain.webp") 0 0 / 512px 512px repeat oklch(0.975 0.011 100) !important;
 }
 
 /* 三个选项各带一种颜料：悬停时晕出来的颜色不同，而不是三个一样的绿 */
-[data-visual-theme="shiguang"] .video-start-choices > .video-start-choice:nth-of-type(3n + 1) { --choice-tint: oklch(0.78 0.09 153); }
-[data-visual-theme="shiguang"] .video-start-choices > .video-start-choice:nth-of-type(3n + 2) { --choice-tint: oklch(0.84 0.1 70); }
-[data-visual-theme="shiguang"] .video-start-choices > .video-start-choice:nth-of-type(3n + 3) { --choice-tint: oklch(0.8 0.08 225); }
+[data-visual-theme="shiguang"] .video-start-choices > .video-start-choice:nth-of-type(3n + 1) { --choice-tint: oklch(0.84 0.05 153); }
+[data-visual-theme="shiguang"] .video-start-choices > .video-start-choice:nth-of-type(3n + 2) { --choice-tint: oklch(0.88 0.055 70); }
+[data-visual-theme="shiguang"] .video-start-choices > .video-start-choice:nth-of-type(3n + 3) { --choice-tint: oklch(0.86 0.045 225); }
 
 [data-visual-theme="shiguang"] .video-start-choice:is(:hover, :focus-visible):not(:disabled) {
   background: radial-gradient(
     ellipse closest-side at 42% 50%,
-    color-mix(in oklab, var(--choice-tint, var(--shiguang-sage)) 52%, transparent) 0%,
+    color-mix(in oklab, var(--choice-tint, var(--shiguang-sage)) 44%, transparent) 0%,
     color-mix(in oklab, var(--choice-tint, var(--shiguang-sage)) 26%, transparent) 55%,
     transparent 100%
   );
