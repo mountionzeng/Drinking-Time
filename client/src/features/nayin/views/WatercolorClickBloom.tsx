@@ -55,6 +55,11 @@ export default function WatercolorClickBloom() {
         <feDisplacementMap in="SourceGraphic" in2="noise" scale="22" xChannelSelector="R" yChannelSelector="G" />
         <feGaussianBlur stdDeviation="0.8" />
       </filter>
+      <filter id="shiguang-ink-edge-small" x="-20%" y="-20%" width="140%" height="140%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.09" numOctaves="2" seed="11" result="noise" />
+        <feDisplacementMap in="SourceGraphic" in2="noise" scale="5" xChannelSelector="R" yChannelSelector="G" />
+        <feGaussianBlur stdDeviation="0.5" />
+      </filter>
     </svg>
   );
 }

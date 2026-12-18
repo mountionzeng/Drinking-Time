@@ -6128,7 +6128,7 @@ export default function StoryAgentChat({
               voice.isBusy ||
               isImportingMedia
             }
-            className="chat-dock-send h-8 w-8 shrink-0 rounded-full flex items-center justify-center transition-all disabled:opacity-40 disabled:cursor-not-allowed hover:shadow-nayin"
+            className="chat-dock-send shiguang-ink-button shiguang-ink-button--round h-8 w-8 shrink-0 rounded-full flex items-center justify-center transition-all disabled:opacity-40 disabled:cursor-not-allowed hover:shadow-nayin"
             style={{
               background: "var(--nayin-accent)",
               color: "var(--background)",

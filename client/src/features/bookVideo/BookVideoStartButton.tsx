@@ -26,7 +26,7 @@ export function BookVideoStartButton({ storyId, disabled = false }: { storyId: n
   // This entry is handled by EditingStudioPage; the mobile workspace owns its own chat flow.
   if (location === "/m" || location.startsWith("/m/")) return null;
   return <><button type="button" disabled={disabled || !storyId || storyId <= 0}
-    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-[var(--nayin-accent)] px-5 py-2 text-sm font-semibold text-[var(--background)] shadow-sm transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--nayin-accent)] focus-visible:ring-offset-2 disabled:opacity-40"
+    className="shiguang-ink-button inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-[var(--nayin-accent)] px-5 py-2 text-sm font-semibold text-[var(--background)] shadow-sm transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--nayin-accent)] focus-visible:ring-offset-2 disabled:opacity-40"
     onClick={() => {
       if (!storyId || storyId <= 0) return;
       const session = useDesktopWritingSession.getState().session;

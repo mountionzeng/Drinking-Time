@@ -2692,7 +2692,7 @@ export default function EditingNleWorkspace({
         {startChoices}
         <div className="w-full max-w-[31rem]">
           <div
-            className="mx-auto flex h-11 w-11 items-center justify-center rounded-full"
+            className="shiguang-ink-disc mx-auto flex h-11 w-11 items-center justify-center rounded-full"
             style={{ background: "var(--nayin-glow)" }}
           >
             {isGeneratingScript ? (
@@ -2747,7 +2747,7 @@ export default function EditingNleWorkspace({
           disabled={
             !confirmedIntent || !hasConversationSource || isGeneratingScript
           }
-          className="mt-5 inline-flex min-h-9 items-center gap-2 rounded-md px-3 text-xs font-semibold transition-opacity disabled:cursor-not-allowed disabled:opacity-40"
+          className="shiguang-ink-button shiguang-ink-button--soft mt-5 inline-flex min-h-9 items-center gap-2 rounded-md px-3 text-xs font-semibold transition-opacity disabled:cursor-not-allowed disabled:opacity-40"
           style={{
             background: "var(--nayin-accent)",
             color: "var(--background)",
