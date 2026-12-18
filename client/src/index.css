@@ -3004,37 +3004,73 @@ select option {
   background: color-mix(in oklab, var(--shiguang-sage) 16%, transparent);
 }
 
-/* ===== 点击时的水彩晕染 =====
- * WatercolorClickBloom 在点击落点放一个小圆点，颜料先收一下再化开，边缘模糊，然后淡掉。 */
+/* ===== 点击时的墨滴 =====
+ * WatercolorClickBloom 在点击落点放一个元素：中心一点浓墨（::after），外面一圈淡墨洇开，
+ * 外缘用 SVG 滤镜（#shiguang-ink-edge）扰成不规则的毛边。扩散很快，收得很慢，像墨落在湿纸上。 */
 .shiguang-click-bloom {
   position: fixed;
   z-index: 2147483000;
-  width: 9rem;
-  height: 9rem;
-  margin: -4.5rem 0 0 -4.5rem;
+  width: 5.5rem;
+  height: 5.5rem;
+  margin: -2.75rem 0 0 -2.75rem;
   pointer-events: none;
-  border-radius: 46% 54% 51% 49% / 52% 44% 56% 48%;
-  background:
-    radial-gradient(circle at 50% 50%, var(--bloom-pigment) 0%, transparent 66%),
-    radial-gradient(circle at 36% 62%, var(--bloom-pigment) 0%, transparent 50%),
-    radial-gradient(circle at 66% 36%, var(--bloom-pigment) 0%, transparent 42%);
-  filter: blur(5px);
+  border-radius: 50%;
+  /* 三层：中心实心浓墨 → 外圈淡墨晕 → 最外缘一道略深的细边（墨洇开后边缘积出来的），
+   * 外缘留得比较硬，SVG 滤镜才有边可扰，扰出来才是毛边而不是糊边 */
+  background: radial-gradient(
+    circle at 50% 50%,
+    var(--bloom-pigment) 0,
+    var(--bloom-pigment) 18%,
+    color-mix(in oklab, var(--bloom-pigment) 55%, transparent) 30%,
+    color-mix(in oklab, var(--bloom-pigment) 32%, transparent) 48%,
+    color-mix(in oklab, var(--bloom-pigment) 28%, transparent) 60%,
+    color-mix(in oklab, var(--bloom-pigment) 50%, transparent) 66%,
+    transparent 69%
+  );
+  filter: url(#shiguang-ink-edge);
   mix-blend-mode: multiply;
   opacity: 0;
-  transform: rotate(var(--bloom-turn, 0deg)) scale(0.2);
-  animation: shiguang-click-bloom 900ms cubic-bezier(0.18, 0.7, 0.3, 1) forwards;
+  transform: rotate(var(--bloom-turn, 0deg)) scale(0.12);
+  animation: shiguang-ink-spread 1100ms cubic-bezier(0.08, 0.7, 0.2, 1) forwards;
 }
 
-@keyframes shiguang-click-bloom {
+.shiguang-click-bloom::after {
+  content: "";
+  position: absolute;
+  inset: 36%;
+  border-radius: 50%;
+  background: var(--bloom-pigment);
+  opacity: 0.9;
+  animation: shiguang-ink-core 1100ms ease-out forwards;
+}
+
+@keyframes shiguang-ink-spread {
   0% {
     opacity: 0;
-    transform: rotate(var(--bloom-turn, 0deg)) scale(0.2);
+    transform: rotate(var(--bloom-turn, 0deg)) scale(0.12);
   }
-  22% {
+  10% {
     opacity: 1;
+  }
+  45% {
+    opacity: 0.8;
   }
   100% {
     opacity: 0;
-    transform: rotate(var(--bloom-turn, 0deg)) scale(calc(1.15 * var(--bloom-skew, 1)));
+    transform: rotate(var(--bloom-turn, 0deg)) scale(calc(1.05 * var(--bloom-skew, 1)));
+  }
+}
+
+@keyframes shiguang-ink-core {
+  0% {
+    transform: scale(1.5);
+  }
+  30% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(0.7);
+    opacity: 0;
   }
 }

@@ -1,15 +1,15 @@
 import { useEffect } from "react";
 
 /**
- * 点击时在落点晕开一小团水彩，像颜料滴在湿纸上，随后淡掉。
+ * 点击时在落点滴一滴墨：中心一点浓，向外洇开成不规则的毛边，随后淡掉。
  * 只做视觉：不拦截点击（pointer-events: none），不改变任何控件状态。
- * 颜色在绿、桃、蓝、粉之间轮换，和面板上的淡彩晕染同一套色。
+ * 墨色在松烟绿、赭褐、青灰、暗红之间轮换，都是偏深的墨色，叠在纸上用 multiply。
  */
 const PIGMENTS = [
-  "oklch(0.74 0.11 153 / 85%)",
-  "oklch(0.8 0.12 72 / 85%)",
-  "oklch(0.76 0.09 215 / 85%)",
-  "oklch(0.78 0.1 25 / 82%)",
+  "oklch(0.34 0.045 160 / 62%)",
+  "oklch(0.36 0.05 60 / 58%)",
+  "oklch(0.35 0.04 245 / 58%)",
+  "oklch(0.37 0.05 20 / 54%)",
 ];
 
 const BLOOM_MS = 900;
@@ -47,5 +47,14 @@ export default function WatercolorClickBloom() {
     document.addEventListener("pointerdown", onDown, { capture: true, passive: true });
     return () => document.removeEventListener("pointerdown", onDown, { capture: true });
   }, []);
-  return null;
+  // 墨滴外缘的毛边滤镜：用噪声把圆边扰成不规则的形状，再轻轻糊一点
+  return (
+    <svg aria-hidden="true" width="0" height="0" style={{ position: "absolute" }} focusable="false">
+      <filter id="shiguang-ink-edge" x="-40%" y="-40%" width="180%" height="180%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.055" numOctaves="3" seed="7" result="noise" />
+        <feDisplacementMap in="SourceGraphic" in2="noise" scale="22" xChannelSelector="R" yChannelSelector="G" />
+        <feGaussianBlur stdDeviation="0.8" />
+      </filter>
+    </svg>
+  );
 }
