@@ -3344,7 +3344,7 @@ select option {
   background: none !important;
 }
 
-/* 滚动条：一笔淡墨。静止时是两头渐隐的淡绿；滚动时头朝前进方向，彩色只落在前 45%，尾巴向身后淡出。
+/* 滚动条：一笔淡墨。静止时是两头渐隐的淡绿；滚动时头朝前进方向，彩色只落在前 26%，到 38% 处消失，尾巴向身后淡出。
    向上滚 = 头在上、墨迹向下拖；向下滚 = 头在下、墨迹向上拖。 */
 [data-visual-theme="shiguang"] *::-webkit-scrollbar {
   width: 10px;
@@ -3368,21 +3368,21 @@ select option {
 }
 [data-visual-theme="shiguang"] [data-ink-y="up"]::-webkit-scrollbar-thumb:vertical {
   background-image: linear-gradient(to bottom,
-    oklch(0.55 0.07 160 / 42%) 0%, oklch(0.6 0.07 80 / 36%) 14%, oklch(0.58 0.06 245 / 30%) 28%,
-    oklch(0.6 0.07 20 / 22%) 42%, transparent 62%);
+    oklch(0.55 0.13 160 / 66%) 0%, oklch(0.68 0.14 85 / 58%) 8%, oklch(0.6 0.12 245 / 50%) 17%,
+    oklch(0.62 0.14 20 / 38%) 26%, transparent 38%);
 }
 [data-visual-theme="shiguang"] [data-ink-y="down"]::-webkit-scrollbar-thumb:vertical {
   background-image: linear-gradient(to top,
-    oklch(0.55 0.07 160 / 42%) 0%, oklch(0.6 0.07 80 / 36%) 14%, oklch(0.58 0.06 245 / 30%) 28%,
-    oklch(0.6 0.07 20 / 22%) 42%, transparent 62%);
+    oklch(0.55 0.13 160 / 66%) 0%, oklch(0.68 0.14 85 / 58%) 8%, oklch(0.6 0.12 245 / 50%) 17%,
+    oklch(0.62 0.14 20 / 38%) 26%, transparent 38%);
 }
 [data-visual-theme="shiguang"] [data-ink-x="left"]::-webkit-scrollbar-thumb:horizontal {
   background-image: linear-gradient(to right,
-    oklch(0.55 0.07 160 / 42%) 0%, oklch(0.6 0.07 80 / 36%) 14%, oklch(0.58 0.06 245 / 30%) 28%,
-    oklch(0.6 0.07 20 / 22%) 42%, transparent 62%);
+    oklch(0.55 0.13 160 / 66%) 0%, oklch(0.68 0.14 85 / 58%) 8%, oklch(0.6 0.12 245 / 50%) 17%,
+    oklch(0.62 0.14 20 / 38%) 26%, transparent 38%);
 }
 [data-visual-theme="shiguang"] [data-ink-x="right"]::-webkit-scrollbar-thumb:horizontal {
   background-image: linear-gradient(to left,
-    oklch(0.55 0.07 160 / 42%) 0%, oklch(0.6 0.07 80 / 36%) 14%, oklch(0.58 0.06 245 / 30%) 28%,
-    oklch(0.6 0.07 20 / 22%) 42%, transparent 62%);
+    oklch(0.55 0.13 160 / 66%) 0%, oklch(0.68 0.14 85 / 58%) 8%, oklch(0.6 0.12 245 / 50%) 17%,
+    oklch(0.62 0.14 20 / 38%) 26%, transparent 38%);
 }
