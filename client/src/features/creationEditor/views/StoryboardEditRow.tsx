@@ -1,4 +1,5 @@
 import { CollaborationVideoTrackRows } from "./CollaborationVideoTrackRows";
+import { TimelineEmotionArcRow } from "./TimelineEmotionArcRow";
 import { VideoShotSoundContext } from "../../bookVideo/shotSoundChat";
 import type { CollaborationVideoTrack } from "@shared/collaborationVideoTrack";
 import { TimelinePositionContext, TimelinePositionView } from "../useTimelinePlaybackClock";
@@ -3507,6 +3508,19 @@ export function StoryboardEditRow({
           ? () => void timeline.audio?.onAddMusicTrack?.()
           : undefined,
       })}
+      <TimelineEmotionArcRow
+        storyId={collaborationStoryId}
+        shots={shots}
+        subtitleCues={timeline.subtitle?.cues}
+        viewport={viewport}
+        columnSpan={columnSpan}
+        selectedShotNo={selectedShotNo}
+        playheadMs={timeline.playheadMs}
+        position={timeline.position}
+        disabled={timeline.writePending === true}
+        onSelectShot={onSelectShot}
+        onUpdateShotFields={shotActions?.onUpdateShotFields}
+      />
       <div className="contents" onDragOverCapture={e => {
         if (!e.dataTransfer.types.includes(PEER_CLIP_MIME) || !peerDropTarget(e.target)) return;
         e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "copy";

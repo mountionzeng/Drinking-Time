@@ -555,11 +555,14 @@ export async function startShotVideoJob(
   const isConfiguredFirstFrame = Boolean(asset && stableShotId && firstFrameId === asset.id);
   // A selected article illustration remains owned by the article. Only the
   // authoritative current image of this exact shot may bypass shot ownership.
+  const storyMaterial = isOwnedBookImage
+    ? null
+    : await getStoryMaterialState(input.storyId, userId).catch(() => null);
   const isReferencedShotImage =
     !isOwnedShotImage &&
     asset &&
     stableShotId &&
-    (await getStoryMaterialState(input.storyId, userId))?.shots.some(
+    storyMaterial?.shots.some(
       shot =>
         shot.stableShotId === stableShotId && shot.currentImage?.id === asset.id
     );
@@ -593,7 +596,9 @@ export async function startShotVideoJob(
 
   let durationSec = input.durationSec ?? 5;
   const aspectRatio = input.aspectRatio ?? SHOT_VIDEO_ASPECT_RATIO;
-  const context = isOwnedBookImage ? {} : storyVideoContext(story.body, stableShotId, input.shotNo);
+  const context = isOwnedBookImage
+    ? {}
+    : storyVideoContext(story.body, stableShotId, input.shotNo, storyMaterial?.timeline);
   const artBody = story.body && typeof story.body === "object" && !Array.isArray(story.body) ? story.body as Record<string, unknown> : {};
   const artRecipe = activeArtSystemRecipe(artBody);
   const artBrief = artSystemVideoPrompt(artBody);

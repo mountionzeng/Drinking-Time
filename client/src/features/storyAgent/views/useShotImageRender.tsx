@@ -36,6 +36,7 @@ import {
   type ShotImageRenderSettings,
 } from "@shared/shotImageRender";
 import { renderContextFromStory } from "@shared/renderContextPack";
+import { resolveTimelineShotContext } from "@shared/storyArcTimeline";
 
 type RecoveryOutcome = { status: "success" | "error" | "cancelled"; message: string; imageId?: number; imageUrl?: string };
 
@@ -260,6 +261,13 @@ export function useShotImageRender(
     }
     const continuityNotice = !isRevision && material ? shotImageContinuityNotice(material, settings.references, language) : "";
     const needsStyleConsent = !!filmStyle?.image && needsProviderImageCopy(filmStyle.image.imageUrl);
+    const storyBody = storyId ? utils.storyAgent.storyGet?.getData?.({ id: storyId })?.body : undefined;
+    const timelineStoryContext = resolveTimelineShotContext({
+      body: storyBody,
+      timeline: material?.timeline,
+      stableShotId: shot.stableShotId ?? shot.shotIdentity ?? "",
+      shotNo: shot.shotNo,
+    }).imageContext;
     const editable = !isRevision && provider === "midjourney" && (needsStyleConsent ||
       (!input.skipCostConfirmation && !(storyId && hasMediaChatSession(storyId))));
     const edited = editable ? await composeImage({
@@ -267,6 +275,7 @@ export function useShotImageRender(
       instruction,
       references,
       material: material!,
+      storyContext: timelineStoryContext,
       estimatedCny,
       language,
       onImportImage: storyId ? async file => {

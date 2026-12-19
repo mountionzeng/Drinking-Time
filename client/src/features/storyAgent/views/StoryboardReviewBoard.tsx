@@ -851,42 +851,21 @@ export function StoryboardReviewBoard({
     boardTimeline
   );
   // 剪辑时间条按成片顺序铺开，所以这里用时间线顺序而不是镜头列顺序。
-  const storyboardEditShots = useMemo<StoryboardEditShot[]>(
-    () =>
-      storyboardTimingRows.flatMap(timing => {
-        const creationShot = creationShots.find(
-          shot => creationTimelineShotId(shot) === timing.stableShotId
-        );
-        if (!creationShot) return [];
-        return [
-          {
-            timing,
-            shotLabel: displayShotCode(creationShot),
-            shotNo: creationShot.shotNo,
-            stableShotId: timing.stableShotId,
-            timelineItem: creationShot.timelineItem ?? null,
-            posterUrl: creationShot.imageUrl ?? null,
-            primaryFrameSource: storyboardPrimaryFrameSource(creationShot),
-            extractedFrames: (creationShot.imageVersions ?? []).flatMap(
-              image => {
-                const atMs = storyboardExtractedFrameTimeMs(image.prompt);
-                return atMs == null
-                  ? []
-                  : [
-                      {
-                        id: `image-${image.id}`,
-                        imageId: image.id,
-                        imageUrl: image.imageUrl,
-                        atMs,
-                      },
-                    ];
-              }
-            ),
-          },
-        ];
+  const storyboardEditShots = useMemo<StoryboardEditShot[]>(() => storyboardTimingRows.flatMap(timing => {
+    const creationShot = creationShots.find(shot => creationTimelineShotId(shot) === timing.stableShotId);
+    if (!creationShot) return [];
+    const { dialogue, emotion, beat, emotionCharge, emotionDelta, mood, intent } = creationShot;
+    return [{
+      timing, shotLabel: displayShotCode(creationShot), shotNo: creationShot.shotNo,
+      stableShotId: timing.stableShotId, timelineItem: creationShot.timelineItem ?? null,
+      posterUrl: creationShot.imageUrl ?? null, primaryFrameSource: storyboardPrimaryFrameSource(creationShot),
+      storyArc: { dialogue, emotion, beat, emotionCharge, emotionDelta, mood, intent },
+      extractedFrames: (creationShot.imageVersions ?? []).flatMap(image => {
+        const atMs = storyboardExtractedFrameTimeMs(image.prompt);
+        return atMs == null ? [] : [{ id: `image-${image.id}`, imageId: image.id, imageUrl: image.imageUrl, atMs }];
       }),
-    [creationShots, storyboardTimingRows]
-  );
+    }];
+  }), [creationShots, storyboardTimingRows]);
   const previousCreationShotsByNo = useMemo(() => {
     const byShotNo = new Map<number, CreationEditorShot[]>();
     const previous: CreationEditorShot[] = [];
@@ -1229,24 +1208,11 @@ export function StoryboardReviewBoard({
   // 不 memo：insertShotAfter / deleteShot 闭包里读的是本次渲染的进行中状态，
   // 缓存住反而会拿到过期的守卫值。
   const storyboardEditShotActions: StoryboardEditShotActions = (() => {
-    const insertIdentityByShotNo = new Map(
-      shots.map((shot, index) => [
-        shot.shotNo,
-        storyShotInsertIdentity(shot, index),
-      ])
-    );
+    const insertIdentityByShotNo = new Map(shots.map((shot, index) => [shot.shotNo, storyShotInsertIdentity(shot, index)]));
     return {
-      onInsertShotAfter: onInsertShotAfter
-        ? (input: { shotNo: number }) =>
-            insertShotAfter(
-              input.shotNo,
-              insertIdentityByShotNo.get(input.shotNo)
-            )
-        : undefined,
-      onDeleteShot: onDeleteShot
-        ? (input: { shotNo: number }) =>
-            deleteShot(input.shotNo, insertIdentityByShotNo.get(input.shotNo))
-        : undefined,
+      onInsertShotAfter: onInsertShotAfter ? (input: { shotNo: number }) => insertShotAfter(input.shotNo, insertIdentityByShotNo.get(input.shotNo)) : undefined,
+      onDeleteShot: onDeleteShot ? (input: { shotNo: number }) => deleteShot(input.shotNo, insertIdentityByShotNo.get(input.shotNo)) : undefined,
+      onUpdateShotFields,
     };
   })();
 

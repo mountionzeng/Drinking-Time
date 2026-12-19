@@ -539,6 +539,10 @@ export type StoryboardEditShotActions = {
     shotNo: number;
     stableShotId: string;
   }) => Promise<void> | void;
+  onUpdateShotFields?: (
+    stableShotId: string,
+    patch: Partial<Record<import("@shared/shotDirector").StoryShotEditableField, string>>
+  ) => Promise<void>;
 };
 
 export type StoryboardEditShot = {
@@ -548,6 +552,16 @@ export type StoryboardEditShot = {
   stableShotId: string;
   timelineItem: StoryTimelineItem | null;
   posterUrl: string | null;
+  /** Optional story-arc metadata projected onto the timeline emotion curve. */
+  storyArc?: {
+    dialogue?: string | null;
+    emotion?: string | null;
+    beat?: string | null;
+    emotionCharge?: string | null;
+    emotionDelta?: string | null;
+    mood?: string | null;
+    intent?: string | null;
+  };
   /** 当前主视频在成片里的真实来源范围，用来画出随时间变化的缩略帧。 */
   primaryFrameSource?: StoryboardEditFrameSource | null;
   /** 通过右键“抽帧”保存的时间线画面，显示在剪辑行上方的独立轨道。 */

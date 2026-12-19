@@ -14,6 +14,8 @@ import {
   renderContextFromStory,
   renderContextPackText,
 } from "../../shared/renderContextPack";
+import { resolveTimelineShotContext } from "../../shared/storyArcTimeline";
+import { storyEmotion } from "./creationEmotion";
 import { estimateStoryboardImageCost } from "../../shared/imageRenderCost";
 import {
   estimateShotVideoCost,
@@ -223,15 +225,29 @@ async function resolveTargetShot(input: {
   const title =
     String(shotObj.scriptText ?? "").split("\n")[0]?.trim().slice(0, 24) ||
     `第 ${shotNo} 镜`;
-  const dialogue = String(shotObj.dialogue ?? "").trim();
+  const timelineCtx = resolveTimelineShotContext({
+    body,
+    timeline: mat?.timeline,
+    stableShotId: finalShotId,
+    shotNo,
+    timelineFrame: input.timelineFrame ?? shotStartFrame,
+    durationFrames: shotDurationFrames,
+  });
+  const dialogue = timelineCtx.alignedDialogue || String(shotObj.dialogue ?? "").trim();
 
   const pack = renderContextFromStory({
     body,
     stableShotId: finalShotId,
     shotNo,
     medium: input.medium,
+    creationEmotion: storyEmotion(body, { shotId: finalShotId }),
   });
-  const contextText = pack ? renderContextPackText(pack.pack) : "";
+  const baseContextText = pack ? renderContextPackText(pack.pack) : "";
+  const arcBlock =
+    input.medium === "video"
+      ? timelineCtx.videoDirectorBlock
+      : timelineCtx.imageContext.promptContextBlock;
+  const contextText = [baseContextText, arcBlock].filter(Boolean).join("\n\n");
 
   const shotMat = (mat?.shots ?? []).find(s => s.stableShotId === finalShotId);
   const firstMat = mat?.shots?.[0];
@@ -262,6 +278,7 @@ async function resolveTargetShot(input: {
     filmStyleImageId,
     styleLabel: "延续全片既有美术风格、色调与笔触质感",
     contextText,
+    timelineCtx,
   };
 }
 
@@ -637,11 +654,12 @@ export async function proposeSceneVideoPlan(input: {
     const messages: Message[] = [
       {
         role: "system",
-        content: `你是影视动态分镜导演助手。你现在能直接看到用户选定的首帧（以及可选的尾帧）真实画面，并掌握本镜的台词、剧情与前后镜上下文。
+        content: `你是影视动态分镜导演助手。你现在能直接看到用户选定的首帧（以及可选的尾帧）真实画面，并掌握本镜的重叠台词、在整片情绪曲线上的位置/趋势、创作意图与前后镜上下文。
 请务必紧扣图里真实可见的人物、动作、道具与环境来写，严禁套用“烟尘自然动起来”之类与当前画面无关的空泛模板！
+同时必须严格对齐整片情绪起伏与节奏（低谷/承重转折段放慢克制、留停顿与余震；蓄势/拉升段由静入动渐紧；高潮顶点推进有力、关键瞬间凝滞；收束段平稳放慢留余韵）。
 输出两份内容：
-1. userSummary（给用户看的人话视频方案）：3-4句具体自然的中文，说清楚：① 从首帧的哪个具体画面/人物状态切入；② 中间 ${durationSec} 秒内人物怎么动（眼神、手势、转身、推进或交代情节）、机位怎么运动、怎么呼应本镜台词/情绪；③ ${hasEndFrame ? "最后如何自然衔接并落定到尾帧的画面状态" : "最后落在什么情绪与画面状态衔接下一镜"}。不要写机器参数。
-2. videoPrompt（发给图生视频/首尾帧模型的工程提示词）：精确描述从首帧${hasEndFrame ? "到尾帧" : "出发"}的连续物理动作、人物五官与服装一致性、机位轨迹、光影细节，保持全片画风一致、动作稳健不畸变。
+1. userSummary（给用户看的人话视频方案）：3-4句具体自然的中文，说清楚：① 从首帧的哪个具体画面/人物状态切入；② 中间 ${durationSec} 秒内人物怎么动、节奏快慢与停顿如何对齐本镜台词和情绪起伏（参考【时间轴情绪与节奏】）；③ ${hasEndFrame ? "最后如何自然衔接并落定到尾帧的画面状态" : "最后落在什么情绪与画面状态衔接下一镜"}。不要写机器参数。
+2. videoPrompt（发给图生视频/首尾帧模型的工程提示词）：精确描述从首帧${hasEndFrame ? "到尾帧" : "出发"}的连续物理动作、速度与停顿节奏、人物五官与服装一致性、机位轨迹、光影细节，保持全片画风一致、动作稳健不畸变。
 仅返回 JSON：{"userSummary":"...","videoPrompt":"..."}`,
       },
       {
@@ -705,20 +723,25 @@ export async function proposeSceneVideoPlan(input: {
     console.warn("[proposeSceneVideoPlan] multimodal LLM derivation failed:", err instanceof Error ? err.message : err);
   }
 
+  const arcPoint = target.timelineCtx.arcPoint;
+  const arcSummaryTag = arcPoint
+    ? `${arcPoint.beat} · ${arcPoint.emotion}（${arcPoint.intensity}/100 · ${arcPoint.trend}）`
+    : "";
+  const dialogueClause = target.dialogue ? `配合台词「${target.dialogue}」` : "";
   if (!userSummary) {
     userSummary = resolvedEndId
-      ? `以首帧 #${input.selectedImageId} 起幅，在 ${durationSec} 秒内围绕「${target.title}」推进人物动作与视线交流，机位随情绪平稳过渡，最终自然落定在尾帧 #${resolvedEndId} 的构图与状态上。`
-      : `以首帧 #${input.selectedImageId} 起幅，在 ${durationSec} 秒内紧扣「${target.title}」展开人物微表情、手势与机位推进，保持画面质感与人物一致，收在情绪落点上衔接下一镜。`;
+      ? `以首帧 #${input.selectedImageId} 起幅${arcSummaryTag ? `（${arcSummaryTag}）` : ""}，在 ${durationSec} 秒内${dialogueClause}围绕「${target.title}」推进动作：${target.timelineCtx.pacingInstruction}，最终自然落定在尾帧 #${resolvedEndId}。`
+      : `以首帧 #${input.selectedImageId} 起幅${arcSummaryTag ? `（${arcSummaryTag}）` : ""}，在 ${durationSec} 秒内${dialogueClause}围绕「${target.title}」展开人物表演：${target.timelineCtx.pacingInstruction}，收在情绪落点上衔接下一镜。`;
   }
   if (!rawPrompt) {
     rawPrompt = resolvedEndId
-      ? `首帧锚定图片 #${input.selectedImageId}，尾帧锚定图片 #${resolvedEndId}。${durationSec}秒连贯镜头，围绕「${target.title}」平滑过渡人物姿态、表情、机位与光影，保持人物五官、服装与全片画风严格一致，无跳帧无畸变。`
-      : `以图片 #${input.selectedImageId} 为首帧，${durationSec}秒连续镜头，围绕「${target.title}」展开自然的人物表演与平稳推镜，保持人物身份、服装与全片画风一致，动作稳健不抖动。`;
+      ? `首帧锚定图片 #${input.selectedImageId}，尾帧锚定图片 #${resolvedEndId}。${durationSec}秒连贯镜头${arcSummaryTag ? `，情绪阶段：${arcSummaryTag}` : ""}，${target.timelineCtx.pacingInstruction}；围绕「${target.title}」平滑过渡人物姿态、表情、机位与光影，保持人物五官、服装与全片画风严格一致，无跳帧无畸变。`
+      : `以图片 #${input.selectedImageId} 为首帧，${durationSec}秒连续镜头${arcSummaryTag ? `，情绪阶段：${arcSummaryTag}` : ""}，${target.timelineCtx.pacingInstruction}；围绕「${target.title}」展开自然的人物表演与契合节奏的运镜，保持人物身份、服装与全片画风一致，动作稳健不抖动。`;
   }
 
-  const videoPrompt = target.contextText
-    ? `${rawPrompt}\n\n${target.contextText}`
-    : rawPrompt;
+  const videoPrompt = [rawPrompt, target.timelineCtx.videoDirectorBlock]
+    .filter(Boolean)
+    .join("\n\n");
 
   return {
     shotNo: target.shotNo,

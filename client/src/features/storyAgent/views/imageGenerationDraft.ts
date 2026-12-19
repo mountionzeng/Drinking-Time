@@ -1,4 +1,5 @@
 import { formatHumanFrameLabel, keyframesByImage } from "@shared/storyKeyframes";
+import { STORY_CONTEXT_MARKER } from "@shared/storyArcTimeline";
 import { displayShotCode } from '@shared/shotIdentity';
 import type { StoryMaterialState } from '@shared/storyMaterial';
 import type { ImageAsset } from '@shared/imageAsset';
@@ -126,9 +127,11 @@ const CARRYOVER_MARKER_RE =
 const BOILERPLATE_PREFIX_RE =
   /^(?:本次只修改图片 #\d+[（(][^）)]*[)）][：:]\s*|在候选图 #\d+\s*基础上修改画面[（(][^）)]*[)）][：:]\s*)/;
 
+const STORY_CONTEXT_SUFFIX_RE = new RegExp(`\\n*${STORY_CONTEXT_MARKER}[\\s\\S]*$`);
+
 export function extractCleanUserFeedback(rawPrompt: string | null | undefined): string {
   if (!rawPrompt) return '';
-  let text = rawPrompt.trim().replace(MANIFEST_SUFFIX_RE, '').trim();
+  let text = rawPrompt.trim().replace(MANIFEST_SUFFIX_RE, '').replace(STORY_CONTEXT_SUFFIX_RE, '').trim();
   const markerMatch = CARRYOVER_MARKER_RE.exec(text);
   if (markerMatch) {
     text = text.slice(markerMatch.index + markerMatch[0].length).trim();
@@ -225,4 +228,21 @@ export function composeInstructionWithCarryover(
     if (combined.length <= maxLen) return combined;
   }
   return `${body}${manifest}`;
+}
+
+export function appendStoryContextToInstruction(
+  instruction: string,
+  contextBlock?: string | null,
+  maxLen = 2000,
+): string {
+  const cleanCtx = contextBlock?.trim();
+  if (!cleanCtx || instruction.includes(STORY_CONTEXT_MARKER)) return instruction;
+  const manifestMatch = MANIFEST_SUFFIX_RE.exec(instruction);
+  const manifest = manifestMatch ? `\n\n${manifestMatch[0].trim()}` : '';
+  const body = (manifestMatch ? instruction.slice(0, manifestMatch.index) : instruction).trim();
+  const combined = `${body}\n\n${cleanCtx}${manifest}`;
+  if (combined.length <= maxLen) return combined;
+  const budget = maxLen - body.length - manifest.length - 2;
+  if (budget <= STORY_CONTEXT_MARKER.length + 12) return instruction;
+  return `${body}\n\n${cleanCtx.slice(0, budget).trim()}${manifest}`;
 }

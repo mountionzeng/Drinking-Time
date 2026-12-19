@@ -55,6 +55,8 @@
 
 ## 当前在场
 
+2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：已打通时间轴台词/情绪/意图起伏曲带（`shared/storyArcTimeline.ts` + `TimelineEmotionArcRow.tsx`），并在改图弹窗（`ImageGenerationComposer.tsx`）与视频规划/生成链路（`sceneVisualHookPlan.ts`、`useSceneVisualHook.tsx`、`videoShotContext.ts`、`videoJobs.ts`）注入重叠台词、情绪节点趋势与节奏指引；`StoryboardReviewBoard.tsx` 净减 34 行（5597 ≤ 5632 基线），`tsc --noEmit` 0 错误，定向单测全过，3000 零付费实测通过（未 push main、未部署）。
+
 2026-12-07 书稿确认采用时按字幕节奏匹配视频已在 3000 核验。05 #1731 的第 5 秒源切点移到第 2 句的 6.633 秒，06 #1735 按 ffprobe 的 5.367 秒素材匹配 9 秒镜长。剪辑 API 和书页 API 均读到相同分段与速度。代码、定向测试及功能账本已完成，本地未提交。
 
 2026-12-07 书稿视频对话中断恢复已在 3000 核对。实播 14 秒显色候选，刷新后保留原单；原消息恢复同景特写的 8+8 秒报价，其他队列项保留。

@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import {
+  appendStoryContextToInstruction,
   compileImageDraft,
   composeInstructionWithCarryover,
   composerImages,
@@ -109,4 +110,19 @@ it('extracts clean revision feedback across parentImageId lineage without snowba
 
   const raw = '图1 人物表情更坚定\n\n参考图片按图1至图1的顺序提供，仅使用描述中要求的内容。';
   expect(composeInstructionWithCarryover(raw, history, false, 'zh-CN')).toBe(raw);
+});
+
+it('appends timeline story context before the reference manifest and strips it from prior feedback', () => {
+  const ctxBlock = '【时间轴剧情与情绪】\n时间位置：50.1s–53.1s · 阶段：高潮 · 情绪：激烈喊话\n对应台词：西城墙下，战士们一边打，一边朝城头喊话。';
+  const raw = '图1 士兵朝城头喊话\n\n参考图片按图1至图1的顺序提供，仅使用描述中要求的内容。';
+  const enriched = appendStoryContextToInstruction(raw, ctxBlock);
+
+  expect(enriched).toContain('【时间轴剧情与情绪】');
+  expect(enriched.indexOf('【时间轴剧情与情绪】')).toBeLessThan(
+    enriched.indexOf('参考图片按图1至图1的顺序提供'),
+  );
+  // Idempotent when called twice
+  expect(appendStoryContextToInstruction(enriched, ctxBlock)).toBe(enriched);
+  // Prior revision carryover stays clean
+  expect(extractCleanUserFeedback(enriched)).toBe('图1 士兵朝城头喊话');
 });

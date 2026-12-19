@@ -1,12 +1,14 @@
 import { canonicalizeShotNo } from "../../shared/imageAsset";
 import { normalizeShotIdentity } from "../../shared/shotIdentity";
 import { emotionStateSchema, resolveCreationEmotion } from "../../shared/creationEmotion";
+import { resolveTimelineShotContext } from "../../shared/storyArcTimeline";
 import type { VideoPromptShotContext } from "./videoPromptDirector";
 
 export function storyVideoContext(
   body: unknown,
   stableShotId: string,
-  shotNo: number
+  shotNo: number,
+  timeline?: unknown
 ): {
   cueCode?: string;
   currentShot?: VideoPromptShotContext;
@@ -50,11 +52,21 @@ export function storyVideoContext(
   const snapshot = emotion.success
     ? resolveCreationEmotion(emotion.data, { chapterId, shotId: currentId ?? undefined })
     : undefined;
-  const emotionPacing = snapshot?.layers.slice().reverse().flatMap(layer => {
+  const timelineCtx = resolveTimelineShotContext({
+    body,
+    timeline,
+    stableShotId: currentId ?? stableShotId,
+    shotNo,
+  });
+  const baseEmotionPacing = snapshot?.layers.slice().reverse().flatMap(layer => {
     if (!layer.intent) return [];
     const scope = { story: "作品", chapter: "章节", shot: "本镜" }[layer.scope.kind];
     return [`${scope}：${layer.intent.raw.replace(/\s+/g, " ").slice(0, 75)}`];
   }).join("\n");
+  const arcPacingLine = timelineCtx.arcPoint
+    ? `曲线位置：${timelineCtx.arcPoint.beat} · ${timelineCtx.arcPoint.emotion}（${timelineCtx.arcPoint.intensity}/100 · ${timelineCtx.arcPoint.trend}）；节奏：${timelineCtx.pacingInstruction}`
+    : "";
+  const emotionPacing = [baseEmotionPacing, arcPacingLine].filter(Boolean).join("\n");
 
   const context = (
     shot: Record<string, unknown> | undefined
@@ -62,6 +74,15 @@ export function storyVideoContext(
     if (!shot) return undefined;
     const value = (key: string) =>
       typeof shot[key] === "string" ? String(shot[key]).trim() : "";
+    const rawMood = value("mood") || value("emotion");
+    const resolvedMood =
+      rawMood && rawMood !== "未标"
+        ? rawMood
+        : shot === current && timelineCtx.arcPoint
+          ? timelineCtx.arcPoint.emotion
+          : rawMood;
+    const resolvedDialogue =
+      value("dialogue") || (shot === current ? timelineCtx.alignedDialogue : "");
     return {
       shotType: value("shotType"),
       cameraAngle: value("cameraAngle"),
@@ -79,12 +100,12 @@ export function storyVideoContext(
       subjectPath: value("subjectPath"),
       videoStart: value("videoStart"),
       videoEnd: value("videoEnd"),
-      mood: value("mood") || value("emotion"),
+      mood: resolvedMood,
       timeLight: value("timeLight"),
       lighting: value("lighting"),
       colorPalette: value("colorPalette"),
       materialTexture: value("materialTexture"),
-      dialogue: value("dialogue"),
+      dialogue: resolvedDialogue,
       sound: value("sound"),
       soundBridge: value("soundBridge"),
       transitionIn: value("transitionIn"),

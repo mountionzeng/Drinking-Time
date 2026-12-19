@@ -1,0 +1,218 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildStoryArcTimeline,
+  formatIntensityAsEmotionCharge,
+  parseEmotionChargeToIntensity,
+  resolveTimelineShotContext,
+  STORY_CONTEXT_MARKER,
+  VIDEO_ARC_PACING_MARKER,
+} from "./storyArcTimeline";
+
+function makeManchengFixture() {
+  const shots = [
+    {
+      shotNo: 1,
+      stableShotId: "book-shot-21-1",
+      dialogue: "日本宣布投降已经一个月了。满城城门前，一封通牒送上去，被城头挥手挡了回来。",
+      emotion: "未标",
+      beat: "起势",
+    },
+    {
+      shotNo: 2,
+      stableShotId: "book-shot-21-2",
+      dialogue: "新二团和满城县委、县政府一连送了几次，守军始终拒降。",
+      emotion: "未标",
+      beat: "起势",
+    },
+    {
+      shotNo: 4,
+      stableShotId: "book-shot-21-4",
+      dialogue: "守军拒降，上级决定攻城。",
+      emotion: "未标",
+      beat: "起势",
+    },
+    {
+      shotNo: 5,
+      stableShotId: "book-shot-21-5",
+      dialogue: "同一时间，副攻队伍也趁着暮色向城下靠近。",
+      emotion: "未标",
+      beat: "起势",
+    },
+    {
+      shotNo: 7,
+      stableShotId: "book-shot-21-7",
+      dialogue: "九月十七日黄昏，南门强攻受挫，一人牺牲，三人负伤。",
+      emotion: "未标",
+      beat: "起势",
+    },
+    {
+      shotNo: 8,
+      stableShotId: "book-shot-21-8",
+      dialogue: "西城墙下，战士们一边打，一边朝城头喊话。",
+      emotion: "未标",
+      beat: "起势",
+    },
+    {
+      shotNo: 9,
+      stableShotId: "manual-sh09-mxt2lq34-7pvkw8",
+      subject: "新增镜头",
+      dialogue: "",
+      emotion: "未标",
+      beat: "补充镜头",
+    },
+    {
+      shotNo: 10,
+      stableShotId: "book-shot-21-10",
+      dialogue: "战士们攻进监狱，打开牢门，把关在里面的人放了出来。",
+      emotion: "未标",
+      beat: "起势",
+    },
+    {
+      shotNo: 12,
+      stableShotId: "book-shot-21-12",
+      dialogue: "我们这一代恰好赶上了安稳。前辈把勇气和智慧，用在了让枪声停下来这件事上。",
+      emotion: "未标",
+      beat: "起势",
+    },
+  ];
+
+  const timeline = {
+    items: [
+      { stableShotId: "book-shot-21-1", visualLayer: 0, timelineStartFrame: 0, durationFrames: 300, position: 0 },
+      { stableShotId: "book-shot-21-2", visualLayer: 0, timelineStartFrame: 300, durationFrames: 240, position: 1 },
+      { stableShotId: "book-shot-21-4", visualLayer: 0, timelineStartFrame: 540, durationFrames: 240, position: 2 },
+      { stableShotId: "book-shot-21-5", visualLayer: 0, timelineStartFrame: 780, durationFrames: 240, position: 3 },
+      { stableShotId: "book-shot-21-7", visualLayer: 0, timelineStartFrame: 1020, durationFrames: 330, position: 4 },
+      { stableShotId: "book-shot-21-8", visualLayer: 0, timelineStartFrame: 1350, durationFrames: 270, position: 5 },
+      // V2 overlay shot overlapping Shot 8 (50.13s–53.13s)
+      { stableShotId: "manual-sh09-mxt2lq34-7pvkw8", visualLayer: 1, timelineStartFrame: 1504, durationFrames: 90, position: 6 },
+      { stableShotId: "book-shot-21-10", visualLayer: 0, timelineStartFrame: 1620, durationFrames: 300, position: 7 },
+      { stableShotId: "book-shot-21-12", visualLayer: 0, timelineStartFrame: 1920, durationFrames: 300, position: 8 },
+    ],
+    extensions: {
+      subtitleTracks: {
+        tracks: [
+          {
+            id: "subtitle",
+            cues: [
+              { id: "c1", startFrame: 60, durationFrames: 180, text: "满城城门前，一封通牒送上去，被城头挥手挡了回来。" },
+              { id: "c7", startFrame: 1050, durationFrames: 270, text: "九月十七日黄昏，南门强攻受挫，一人牺牲，三人负伤。" },
+              { id: "c8", startFrame: 1440, durationFrames: 240, text: "西城墙下，战士们一边打，一边朝城头喊话。" },
+              { id: "c12", startFrame: 1950, durationFrames: 240, text: "我们这一代恰好赶上了安稳。" },
+            ],
+          },
+        ],
+      },
+    },
+  };
+
+  return {
+    body: {
+      shots,
+      storyCreativeMemory: {
+        decisions: [
+          { kind: "artStyle", value: "暖色墨线插画" },
+          { kind: "format", value: "竖屏短片" },
+        ],
+      },
+    },
+    timeline,
+  };
+}
+
+describe("storyArcTimeline", () => {
+  it("infers a dynamic emotional arc for unmarked legacy shots instead of a flat line", () => {
+    const { body, timeline } = makeManchengFixture();
+    const arc = buildStoryArcTimeline({ body, timeline });
+
+    expect(arc.points).toHaveLength(8);
+    expect(arc.points.every(p => p.source === "inferred")).toBe(true);
+    const intensities = arc.points.map(p => p.intensity);
+    expect(Math.max(...intensities) - Math.min(...intensities)).toBeGreaterThanOrEqual(35);
+
+    const shot7 = arc.points.find(p => p.stableShotId === "book-shot-21-7");
+    expect(shot7?.beat).toBe("转折");
+    expect(shot7?.emotion).toBe("沉重受挫");
+    expect(shot7?.intensity).toBeGreaterThanOrEqual(75);
+
+    const shot12 = arc.points.find(p => p.stableShotId === "book-shot-21-12");
+    expect(shot12?.beat).toBe("收束");
+    expect(shot12?.intensity).toBeLessThan(shot7!.intensity);
+  });
+
+  it("aligns overlapping subtitle dialogue and emotion context for V2 inserted shots", () => {
+    const { body, timeline } = makeManchengFixture();
+    const ctx = resolveTimelineShotContext({
+      body,
+      timeline,
+      stableShotId: "manual-sh09-mxt2lq34-7pvkw8",
+      shotNo: 9,
+    });
+
+    expect(ctx.alignedDialogue).toBe("西城墙下，战士们一边打，一边朝城头喊话。");
+    expect(ctx.arcPoint?.beat).toBe("高潮");
+    expect(ctx.imageContext.promptContextBlock).toContain(STORY_CONTEXT_MARKER);
+    expect(ctx.imageContext.promptContextBlock).toContain("西城墙下，战士们一边打，一边朝城头喊话。");
+    expect(ctx.imageContext.defaultDraftSeed).toContain("西城墙下，战士们一边打，一边朝城头喊话。");
+    expect(ctx.videoDirectorBlock).toContain(VIDEO_ARC_PACING_MARKER);
+    expect(ctx.videoDirectorBlock).toContain("重叠台词：西城墙下");
+    expect(ctx.previousPoint?.stableShotId).toBe("book-shot-21-7");
+  });
+
+  it("preserves manual shot overrides and never overwrites them", () => {
+    const { body, timeline } = makeManchengFixture();
+    const shot7 = body.shots.find(s => s.stableShotId === "book-shot-21-7")!;
+    shot7.beat = "转折";
+    shot7.emotion = "沉重压抑";
+    (shot7 as Record<string, unknown>).emotionCharge = "82/100";
+    (shot7 as Record<string, unknown>).emotionDelta = "从受挫低谷缓慢凝聚力量";
+
+    const arc = buildStoryArcTimeline({ body, timeline });
+    const p = arc.points.find(pt => pt.stableShotId === "book-shot-21-7");
+    expect(p?.source).toBe("manual");
+    expect(p?.emotion).toBe("沉重压抑");
+    expect(p?.intensity).toBe(82);
+    expect(p?.pacingHint).toBe("从受挫低谷缓慢凝聚力量");
+  });
+
+  it("reflects creationEmotion story and shot layers", () => {
+    const { body, timeline } = makeManchengFixture();
+    (body as Record<string, unknown>).creationEmotion = {
+      schemaVersion: 1,
+      revision: 2,
+      history: [
+        {
+          revision: 1,
+          scope: { kind: "story" },
+          intent: { raw: "整体克制怀念，收尾慢慢释怀", mediumDirections: {} },
+          reading: null,
+          createdAt: "2026-12-19T08:00:00.000Z",
+          userId: 1,
+        },
+        {
+          revision: 2,
+          scope: { kind: "shot", id: "book-shot-21-1" },
+          intent: { raw: "压抑紧张", mediumDirections: {} },
+          reading: null,
+          createdAt: "2026-12-19T08:01:00.000Z",
+          userId: 1,
+        },
+      ],
+    };
+
+    const arc = buildStoryArcTimeline({ body, timeline });
+    expect(arc.intentSummary).toContain("整体克制怀念");
+    const shot1 = arc.points.find(p => p.stableShotId === "book-shot-21-1");
+    expect(shot1?.source).toBe("creation-emotion");
+    expect(shot1?.emotion).toBe("压抑紧张");
+  });
+
+  it("round-trips emotionCharge intensity formatting cleanly", () => {
+    expect(parseEmotionChargeToIntensity(formatIntensityAsEmotionCharge(72))).toBe(72);
+    expect(parseEmotionChargeToIntensity("80%")).toBe(80);
+    expect(parseEmotionChargeToIntensity("8")).toBe(80);
+    expect(parseEmotionChargeToIntensity("爆发")).toBe(92);
+    expect(parseEmotionChargeToIntensity("克制")).toBe(35);
+    expect(parseEmotionChargeToIntensity("")).toBeNull();
+  });
+});

@@ -7,9 +7,11 @@ import { recommendImageModel, type RecommendedImageOption } from '@shared/imageM
 import { estimateGptImageEditCost } from '@shared/imageRenderCost';
 import { needsProviderImageCopy } from '@shared/providerImageUrl';
 import { requestsStrictReferenceFidelity, type ShotRenderReferences } from '@shared/shotImageRender';
+import type { TimelineImageStoryContext } from '@shared/storyArcTimeline';
 import type { StoryMaterialState } from '@shared/storyMaterial';
 import { InlineImagePrompt, type InlineImagePromptHandle } from './InlineImagePrompt';
 import {
+  appendStoryContextToInstruction,
   compileImageDraft,
   composeInstructionWithCarryover,
   composerImages,
@@ -39,6 +41,8 @@ export type ImageGenerationComposerRequest = {
   defaultProvider?: 'midjourney' | 'gpt-image';
   /** Optional extra prior revision rounds to display and carry over automatically. */
   previousFeedbackRounds?: ImageRevisionRound[];
+  /** Optional timeline-aligned dialogue, emotional arc & intent context. */
+  storyContext?: TimelineImageStoryContext;
   /** Optional external image import handler (auto-normalizes for models & binds to this shot's warehouse). */
   onImportImage?: (file: {
     fileName: string;
@@ -80,6 +84,9 @@ export function ImageGenerationComposer({ request, onResolve }: {
   const [gptQuality, setGptQuality] = useState<'medium' | 'high'>('medium');
   const [userPickedModel, setUserPickedModel] = useState(false);
   const [carryPreviousFeedback, setCarryPreviousFeedback] = useState(true);
+  const [includeStoryContext, setIncludeStoryContext] = useState(
+    Boolean(request.storyContext?.promptContextBlock)
+  );
   const [importedImageIds, setImportedImageIds] = useState<number[]>([]);
   const [preview, setPreview] = useState<{ image: ComposerImage; anchor?: DOMRect } | null>(null);
   const [dimensions, setDimensions] = useState('');
@@ -285,12 +292,15 @@ export function ImageGenerationComposer({ request, onResolve }: {
         value.references.allowPublicHosting = true;
       }
     }
-    const finalInstruction = composeInstructionWithCarryover(
+    const baseInstruction = composeInstructionWithCarryover(
       value.instruction,
       priorRounds,
       carryPreviousFeedback,
       request.language,
     );
+    const finalInstruction = includeStoryContext
+      ? appendStoryContextToInstruction(baseInstruction, request.storyContext?.promptContextBlock)
+      : baseInstruction;
     settle({
       ...value,
       instruction: finalInstruction,
@@ -372,6 +382,44 @@ export function ImageGenerationComposer({ request, onResolve }: {
                   </li>
                 ))}
               </ul>
+            </div>
+          )}
+          {request.storyContext && (request.storyContext.dialogue || request.storyContext.emotion || request.storyContext.intentSummary) && (
+            <div
+              data-testid="composer-story-context"
+              className="space-y-1 rounded-md border border-border/80 bg-muted/35 px-2.5 py-2 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex cursor-pointer items-center gap-2 font-medium text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={includeStoryContext}
+                    onChange={event => setIncludeStoryContext(event.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-border"
+                  />
+                  <span>{t('带入时间轴台词与情绪上下文', 'Include timeline dialogue & emotion context')}</span>
+                </label>
+                <span className="flex flex-wrap items-center gap-1 text-[10.5px] text-muted-foreground">
+                  <span className="rounded bg-background/80 px-1.5 py-0.5 font-mono">{request.storyContext.timeRangeLabel}</span>
+                  <span className="rounded bg-background/80 px-1.5 py-0.5 font-medium text-foreground/85">{request.storyContext.beat}</span>
+                  <span className="rounded bg-background/80 px-1.5 py-0.5">
+                    {request.storyContext.emotion} · {request.storyContext.intensity}/100 · {request.storyContext.trend}
+                  </span>
+                </span>
+              </div>
+              {request.storyContext.dialogue && (
+                <p className="line-clamp-2 pl-5 text-[11px] leading-4 text-foreground/85">
+                  <span className="text-muted-foreground">{t('台词：', 'Dialogue: ')}</span>
+                  {request.storyContext.dialogue}
+                </p>
+              )}
+              {(request.storyContext.pacingHint || request.storyContext.intentSummary) && (
+                <p className="line-clamp-2 pl-5 text-[10.5px] leading-4 text-muted-foreground">
+                  <span>{t('节奏与意图：', 'Pacing & intent: ')}</span>
+                  {request.storyContext.pacingHint}
+                  {request.storyContext.intentSummary ? `（${request.storyContext.intentSummary}）` : ''}
+                </p>
+              )}
             </div>
           )}
           <InlineImagePrompt ref={editor} initialValue={document} images={images} label={t('生成描述', 'Image description')} onChange={value => { setDocument(value); setFeedback(''); }} onPreview={showPreview} />

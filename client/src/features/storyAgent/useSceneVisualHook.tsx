@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { estimateShotVideoCost } from "@shared/shotDirector";
 import { recommendImageModel } from "@shared/imageModelRecommendation";
+import { resolveTimelineShotContext } from "@shared/storyArcTimeline";
 import type { ShotRenderReferences } from "@shared/shotImageRender";
 import type { ImageAsset } from "@shared/imageAsset";
 import type { StoryTimelineItem } from "@shared/storyMaterial";
@@ -1176,7 +1177,12 @@ export function useSceneVisualHook(input: {
       if (!storyId) return;
       setBusy(true);
       try {
-        const material = await utils.storyAgent.storyMaterialState.fetch({ storyId });
+        const [material, story] = await Promise.all([
+          utils.storyAgent.storyMaterialState.fetch({ storyId }),
+          Promise.resolve(utils.storyAgent.storyGet.getData({ id: storyId })).then(
+            cached => cached ?? utils.storyAgent.storyGet.fetch({ id: storyId }).catch(() => null)
+          ),
+        ]);
         if (!material) {
           throw new Error("当前故事素材库尚未加载完成，请稍后重试");
         }
@@ -1191,25 +1197,41 @@ export function useSceneVisualHook(input: {
           assets: {},
           ...(filmStyle ? { filmStyleVersion: filmStyle.version } : {}),
         };
-        const initialPromptText =
+        const targetShotIdForImport =
+          targetHook.v2StableShotId ?? targetHook.stableShotId ?? null;
+        const resolvedStoryCtx = resolveTimelineShotContext({
+          body: story?.body,
+          timeline: material.timeline,
+          stableShotId: targetShotIdForImport,
+          shotNo: targetHook.shotNo,
+          timelineFrame: targetHook.anchorTimelineFrame,
+        });
+        const rawInitialPrompt =
           override?.instruction ??
           targetHook.imagePrompt ??
           targetHook.instruction ??
           "";
+        const isBareDefaultPrompt =
+          !rawInitialPrompt.trim() ||
+          /^第\s*\d+\s*镜(?:\s*·\s*新增镜头)?[：:]\s*延续全片既有美术风格与\s*1:1\s*画幅\s*$/.test(
+            rawInitialPrompt.trim()
+          );
+        const initialPromptText = isBareDefaultPrompt
+          ? resolvedStoryCtx.imageContext.defaultDraftSeed || rawInitialPrompt
+          : rawInitialPrompt;
         const defaultProvider =
           override?.defaultProvider ??
           recommendImageModel({
             instruction: initialPromptText,
             referenceCount: refIds.length,
           }).provider;
-        const targetShotIdForImport =
-          targetHook.v2StableShotId ?? targetHook.stableShotId ?? null;
         const shotNoLabel = String(targetHook.shotNo ?? 0).padStart(2, "0");
         setComposerRequest({
           label: `第 ${shotNoLabel} 镜${targetHook.title ? ` · ${targetHook.title}` : ""}`,
           instruction: initialPromptText,
           references,
           material,
+          storyContext: resolvedStoryCtx.imageContext,
           estimatedCny: targetHook.imageQuote?.estimatedCny ?? 0.68,
           language: "zh-CN",
           defaultCopyConsent: true,
@@ -1753,9 +1775,30 @@ export function useSceneVisualHook(input: {
         motion: "low",
         priceProfile: "wan-2.7",
       }).estimatedCny;
-      const cleanVideoPrompt =
+      const storyCached = utils.storyAgent.storyGet.getData({ id: storyId });
+      const matForCtx = await utils.storyAgent.storyMaterialState.fetch({ storyId }).catch(() => null);
+      const videoStoryCtx = resolveTimelineShotContext({
+        body: storyCached?.body,
+        timeline: matForCtx?.timeline,
+        stableShotId: targetShotId,
+        shotNo: targetShotNo,
+        timelineFrame: state.anchorTimelineFrame,
+        durationFrames: durationSec * 30,
+      });
+      const mainVideoPrompt =
         state.videoPrompt.split("【渲染前信息包】")[0]?.trim() ||
         state.videoPrompt.trim();
+      const hasEmbeddedArcBlock = mainVideoPrompt.includes("【时间轴情绪与节奏】");
+      const cleanVideoPrompt = hasEmbeddedArcBlock
+        ? mainVideoPrompt
+        : [
+            mainVideoPrompt,
+            videoStoryCtx.arcPoint
+              ? `【时间轴情绪与节奏】${videoStoryCtx.arcPoint.beat} · ${videoStoryCtx.arcPoint.emotion}（${videoStoryCtx.arcPoint.intensity}/100 · ${videoStoryCtx.arcPoint.trend}）；${videoStoryCtx.pacingInstruction}`
+              : "",
+          ]
+            .filter(Boolean)
+            .join("\n\n");
 
       const res = await generateVideoMut.mutateAsync({
         renderMode: "wan-2.7",
@@ -1764,6 +1807,7 @@ export function useSceneVisualHook(input: {
         stableShotId: targetShotId,
         imageId: state.selectedImageId,
         ...(state.endImageId ? { nextReferenceImageId: state.endImageId } : {}),
+        ...(videoStoryCtx.alignedDialogue ? { subtitle: videoStoryCtx.alignedDialogue } : {}),
         prompt: cleanVideoPrompt,
         durationSec,
         directorPromptApproved: true,
