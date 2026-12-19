@@ -13,6 +13,7 @@ import { storyImageAspectRatio } from "../../shared/storyCreativeMemory";
 import { storyImageStyleOverride } from "../../shared/artSystem";
 import { withDeadline } from "../services/providerDeadline";
 import {
+  analyzeFrameSpatialIntent,
   confirmedShotScene,
   formatSpatialRelationsBlock,
   sceneAllowanceSchema,
@@ -2592,14 +2593,21 @@ export const storyAgentRouter = router({
               }
             : null;
 
-        const promptShotForCompile = synthesizeCtx
+        const frameSpatialIntent = analyzeFrameSpatialIntent(
+          input.explicitInstruction ?? input.prompt ?? ""
+        );
+        const shotForCompile =
+          synthesizeCtx && frameSpatialIntent.overrideShotType
+            ? { ...synthesizeCtx, shotType: frameSpatialIntent.overrideShotType }
+            : synthesizeCtx;
+        const promptShotForCompile = shotForCompile
           ? input.sceneAnalysis
             ? {
-                ...synthesizeCtx,
+                ...shotForCompile,
                 intent: undefined,
                 rationale: undefined,
               }
-            : synthesizeCtx
+            : shotForCompile
           : null;
         const promptContext: PromptContext | null = !input.imageEditPlanOutput && !input.bookChatImageIds && promptShotForCompile
           ? {
@@ -2895,14 +2903,24 @@ export const storyAgentRouter = router({
           // 多图重组时，客户端已经把「图1＝…图2＝…」的清单和用户原话拼成 prompt，
           // 图号和实际发送顺序严格对齐。这里不能再走 directImagePrompt：它只看
           // 底图一张，会把「取图2的那件外套」重写成对图1的整体画面描述，跨图指令
-          // 当场消失。也不能套精确改图那句「keep all of it」——用户要的正是改构图。
-          prompt = [
-            "Compose one new image from the supplied reference images.",
-            "图1 is the base: its aspect ratio and overall composition carry over unless the user asks otherwise.",
-            "Take from each reference only what the user names below; do not borrow anything else from them.",
-            "",
-            prompt,
-          ].join("\n");
+          // 当场消失。若本轮明确要求拉广/群像/换视角/俯视高差，更不能再写「overall composition carry over」。
+          prompt = (
+            frameSpatialIntent.recomposeRequired
+              ? [
+                  "Compose a NEW camera angle, shot scale, and spatial layout using the supplied reference image(s) for visual continuity ONLY.",
+                  "图1 provides ONLY art style, color palette, costume/character design, and architectural world continuity — DO NOT copy 图1's framing, single-hero foreground layout, or old camera distance.",
+                  "Strictly enforce the user's requested framing, physical elevation/distance separation, actor count, and actions below.",
+                  "",
+                  prompt,
+                ]
+              : [
+                  "Compose one new image from the supplied reference images.",
+                  "图1 is the base: its aspect ratio and overall composition carry over unless the user asks otherwise.",
+                  "Take from each reference only what the user names below; do not borrow anything else from them.",
+                  "",
+                  prompt,
+                ]
+          ).join("\n");
         } else if (input.referenceRevision && input.imageProvider === "midjourney") {
           if (!referenceImageInput) throw new Error("原图无法读取，本次未提交生成");
           const directed = await directImagePrompt({

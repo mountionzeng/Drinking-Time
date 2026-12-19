@@ -307,3 +307,44 @@ it('persists, restores, scopes, and protects multi-frame composer drafts', () =>
   mem.set(editKey!, '{bad json');
   expect(loadImageComposerDraft(editKey, storage)).toBeNull();
 });
+
+it('isolates per-frame spatial blocking rules without cross-frame leakage and stays within 2000 chars', () => {
+  const result = compileMultiFrameImageDraft({
+    documents: [
+      `${token(1)} 我觉得这张图本身是不错的，但是可以把场景拉的更广一点，不要显示一个人的动作要显示大家都在战斗的动作`,
+      `${token(1)} 这张图改成以城头向下望的视角，主要特写士兵喊话的场景`,
+    ],
+    options,
+    initial: { imageIds: [1], assets: {}, filmStyleVersion: 4 },
+    storyContextBlock: '【时间轴剧情与情绪】\n时间位置：50.1s–53.1s · 阶段：高潮 · 情绪：激烈喊话',
+    includeSpatialGuidance: true,
+    storyDialogue: '西城墙下，战士们一边打，一边朝城头喊话。',
+    language: 'zh-CN',
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  const f1 = result.frames[0]!.instruction;
+  const f2 = result.frames[1]!.instruction;
+  expect(f1).toContain('COMPOSITION REBUILD');
+  expect(f1).not.toContain('8–12m');
+  expect(f2).toContain('8–12m');
+  expect(f2).toContain('15–35m');
+  expect(f2).not.toContain('COMPOSITION REBUILD');
+  expect(f1.length).toBeLessThanOrEqual(2000);
+  expect(f2.length).toBeLessThanOrEqual(2000);
+
+  const recomposeCarried = composeInstructionWithCarryover(
+    '图1 把场景拉的更广一点，不要显示一个人的动作要显示大家都在战斗的动作',
+    [{ imageId: 2750, versionLabel: '第 09 镜 · 图2 · V01', feedback: '旧单人前景描述' }],
+    true,
+    'zh-CN',
+  );
+  expect(recomposeCarried).toContain('覆写历史构图');
+  const normalCarried = composeInstructionWithCarryover(
+    '图1 把天空颜色调暖一点',
+    [{ imageId: 2750, versionLabel: '第 09 镜 · 图2 · V01', feedback: '旧单人前景描述' }],
+    true,
+    'zh-CN',
+  );
+  expect(normalCarried).not.toContain('覆写历史构图');
+});

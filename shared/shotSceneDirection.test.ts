@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  analyzeFrameSpatialIntent,
   extractSpatialRelationsGuidance,
   formatSpatialRelationsBlock,
   latestShotSceneIssues,
@@ -89,5 +90,37 @@ describe("shotSceneDirection spatial relations & facing", () => {
       "参考图片按图1至图1的顺序提供，仅使用描述中要求的内容。",
     ].join("\n");
     expect(extractImageFrameDescription(raw)).toBe("图1 喊话战士抬头面向城头");
+  });
+
+  it("detects ensemble wide framing rebuild and parapet downward distance/scale rules", () => {
+    const frame1 = extractSpatialRelationsGuidance(
+      "我觉得这张图本身是不错的，但是可以把场景拉的更广一点，不要显示一个人的动作要显示大家都在战斗的动作"
+    );
+    expect(frame1.intent.recomposeRequired).toBe(true);
+    expect(frame1.intent.widerFraming).toBe(true);
+    expect(frame1.intent.forbidSingleForegroundHero).toBe(true);
+    expect(frame1.intent.ensembleAction).toBe(true);
+    expect(frame1.intent.overrideShotType).toBe("全景/远景");
+    expect(frame1.intent.highAngleDownward).toBe(false);
+    expect(frame1.intent.exclusions).toContain("显示一个人的动作");
+    expect(frame1.summaryLines.some(l => l.includes("主体与构图覆写"))).toBe(true);
+    expect(frame1.promptDirectives.some(d => d.includes("COMPOSITION REBUILD"))).toBe(true);
+
+    const frame2 = extractSpatialRelationsGuidance(
+      "这张图改成以城头向下望的视角，主要特写士兵喊话的场景"
+    );
+    expect(frame2.intent.recomposeRequired).toBe(true);
+    expect(frame2.intent.perspectiveChange).toBe(true);
+    expect(frame2.intent.highAngleDownward).toBe(true);
+    expect(frame2.intent.closeUpRequested).toBe(true);
+    expect(frame2.intent.hasDistanceScaleRule).toBe(true);
+    expect(frame2.intent.overrideShotType).toBe("高处长焦俯拍（保留纵深与真实距离）");
+    expect(frame2.summaryLines.some(l => l.includes("8–12 米"))).toBe(true);
+    expect(frame2.promptDirectives.some(d => d.includes("15–35m"))).toBe(true);
+
+    const normalEdit = analyzeFrameSpatialIntent("把背景的天空颜色调暖一点");
+    expect(normalEdit.recomposeRequired).toBe(false);
+    expect(normalEdit.hasDistanceScaleRule).toBe(false);
+    expect(normalEdit.overrideShotType).toBeUndefined();
   });
 });

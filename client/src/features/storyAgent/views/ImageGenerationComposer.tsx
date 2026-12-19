@@ -208,9 +208,10 @@ export function ImageGenerationComposer({ request, onResolve }: {
   let draft: ImageGenerationDraft | undefined;
   let error = '';
   const activeDocs = frameDocs.slice(0, frameCount);
+  const activeFrameDoc = activeDocs[activeFrameIndex] ?? activeDocs[0] ?? '';
   const spatialSourceText = [
     request.storyContext?.dialogue,
-    activeDocs.join('\n'),
+    activeFrameDoc,
     request.spatialBlocking?.confirmedScene,
     spatialNote,
   ]
@@ -510,13 +511,6 @@ export function ImageGenerationComposer({ request, onResolve }: {
       editorRefs.current[idx]?.read() ?? frameDocs[idx] ?? ''
     );
     const contextBlock = includeStoryContext ? request.storyContext?.promptContextBlock : null;
-    const spatialBlock = includeSpatialGuidance
-      ? formatSpatialRelationsBlock({
-          confirmedScene: request.spatialBlocking?.confirmedScene,
-          userSpatialNote: spatialNote,
-          sourceText: [request.storyContext?.dialogue, liveDocs.join('\n')].filter(Boolean).join('\n'),
-        })
-      : '';
     if (frameCount > 1) {
       const multi = compileMultiFrameImageDraft({
         documents: liveDocs,
@@ -525,7 +519,10 @@ export function ImageGenerationComposer({ request, onResolve }: {
         priorRounds,
         carryPreviousFeedback,
         storyContextBlock: contextBlock,
-        spatialRelationsBlock: spatialBlock,
+        includeSpatialGuidance,
+        confirmedScene: request.spatialBlocking?.confirmedScene,
+        userSpatialNote: spatialNote,
+        storyDialogue: request.storyContext?.dialogue,
         language: request.language,
       });
       if (!multi.ok) {
@@ -582,6 +579,13 @@ export function ImageGenerationComposer({ request, onResolve }: {
     const withStoryCtx = includeStoryContext
       ? appendStoryContextToInstruction(baseInstruction, contextBlock)
       : baseInstruction;
+    const spatialBlock = includeSpatialGuidance
+      ? formatSpatialRelationsBlock({
+          confirmedScene: request.spatialBlocking?.confirmedScene,
+          userSpatialNote: spatialNote,
+          sourceText: [request.storyContext?.dialogue, liveDocs[0] ?? ''].filter(Boolean).join('\n'),
+        })
+      : '';
     const finalInstruction = spatialBlock
       ? appendSpatialRelationsToInstruction(withStoryCtx, spatialBlock)
       : withStoryCtx;
@@ -758,13 +762,13 @@ export function ImageGenerationComposer({ request, onResolve }: {
             className="rounded-md border border-border/80 bg-muted/25 px-2.5 py-1.5 text-xs"
           >
             <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-foreground">
-              <span>{t('人-物空间关系与朝向', 'Subject-object blocking & facing')}</span>
+              <span>{t('人-物空间调度（朝向 · 距离 · 动作）', 'Subject-object blocking (facing · distance · action)')}</span>
               <span className={`rounded px-1.5 py-0.5 text-[10.5px] font-normal ${
                 observedOrientationIssues.length > 0
                   ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
                   : spatialNote.trim()
                     ? 'bg-primary/15 text-primary'
-                    : detectedSpatial.hasDirectedAction
+                    : detectedSpatial.hasDirectedAction || detectedSpatial.intent.recomposeRequired
                       ? 'bg-primary/10 text-primary'
                       : 'text-muted-foreground'
               }`}>
@@ -772,9 +776,15 @@ export function ImageGenerationComposer({ request, onResolve }: {
                   ? t(`发现 ${observedOrientationIssues.length} 处朝向偏差`, `${observedOrientationIssues.length} facing issue(s)`)
                   : spatialNote.trim()
                     ? t('已填写调度', 'Custom blocking')
-                    : detectedSpatial.hasDirectedAction
-                      ? t('已自动识别定向朝向约束', 'Auto orientation rule')
-                      : t('可选：明确谁面向谁、人与物体位置', 'Optional')}
+                    : detectedSpatial.intent.hasDistanceScaleRule && detectedSpatial.intent.recomposeRequired
+                      ? t('已识别高差距离与机位重构', 'Distance & camera rebuild')
+                      : detectedSpatial.intent.forbidSingleForegroundHero ||
+                          detectedSpatial.intent.ensembleAction ||
+                          detectedSpatial.intent.widerFraming
+                        ? t('已识别群像动作与广角覆写', 'Ensemble wide rebuild')
+                        : detectedSpatial.hasDirectedAction
+                          ? t('已自动识别定向朝向约束', 'Auto orientation rule')
+                          : t('可选：明确谁面向谁、距离与动作', 'Optional')}
               </span>
             </summary>
             <div className="mt-2 space-y-2 border-t border-border/60 pt-2">

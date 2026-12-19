@@ -5,7 +5,11 @@ import {
   extractImageFrameDescription,
   formatShotFrameTag,
 } from "@shared/storyArcTimeline";
-import { SPATIAL_RELATIONS_MARKER } from "@shared/shotSceneDirection";
+import {
+  analyzeFrameSpatialIntent,
+  formatSpatialRelationsBlock,
+  SPATIAL_RELATIONS_MARKER,
+} from "@shared/shotSceneDirection";
 import { displayShotCode } from '@shared/shotIdentity';
 import type { StoryMaterialState } from '@shared/storyMaterial';
 import type { ImageAsset } from '@shared/imageAsset';
@@ -217,10 +221,17 @@ export function composeInstructionWithCarryover(
     : currentInstruction
   ).trim();
   const zh = language.toLowerCase().startsWith('zh');
+  const needsRecomposePrecedence = analyzeFrameSpatialIntent(body).recomposeRequired;
   const header = zh
     ? '历史修改要求（请继续保留未改动的设定）：\n'
     : 'Previous revision notes (preserve unless overridden below):\n';
-  const currentLabel = zh ? '\n\n本轮新增修改要求：\n' : '\n\nNew changes for this round:\n';
+  const currentLabel = zh
+    ? needsRecomposePrecedence
+      ? '\n\n本轮新增修改要求（如改变了景别、机位、距离或人物动作状态，一律以本轮为准，覆写历史构图）：\n'
+      : '\n\n本轮新增修改要求：\n'
+    : needsRecomposePrecedence
+      ? '\n\nNew changes for this round (override historical framing, camera angle, distance, or actions wherever changed):\n'
+      : '\n\nNew changes for this round:\n';
 
   // Keep the most recent rounds first if total length exceeds maxLen.
   const entries = priorRounds.map((round, index) => `${index + 1}. [${round.versionLabel}] ${round.feedback}`);
@@ -278,6 +289,10 @@ export function compileMultiFrameImageDraft(input: {
   carryPreviousFeedback?: boolean;
   storyContextBlock?: string | null;
   spatialRelationsBlock?: string | null;
+  includeSpatialGuidance?: boolean;
+  confirmedScene?: string | null;
+  userSpatialNote?: string | null;
+  storyDialogue?: string | null;
   language?: string;
 }): MultiFrameCompileResult {
   const language = input.language ?? "zh-CN";
@@ -315,8 +330,18 @@ export function compileMultiFrameImageDraft(input: {
     const withStoryContext = input.storyContextBlock
       ? appendStoryContextToInstruction(withCarryover, input.storyContextBlock)
       : withCarryover;
-    const finalInstruction = input.spatialRelationsBlock
-      ? appendSpatialRelationsToInstruction(withStoryContext, input.spatialRelationsBlock)
+    const frameSpatialBlock =
+      input.spatialRelationsBlock !== undefined
+        ? input.spatialRelationsBlock
+        : input.includeSpatialGuidance !== false
+          ? formatSpatialRelationsBlock({
+              confirmedScene: input.confirmedScene,
+              userSpatialNote: input.userSpatialNote,
+              sourceText: [input.storyDialogue, userDescription].filter(Boolean).join("\n"),
+            })
+          : "";
+    const finalInstruction = frameSpatialBlock
+      ? appendSpatialRelationsToInstruction(withStoryContext, frameSpatialBlock)
       : withStoryContext;
     const referenceUrls = compiled.references.imageIds
       .map(id => input.options.find(img => img.key === `image:${id}`)?.imageUrl)

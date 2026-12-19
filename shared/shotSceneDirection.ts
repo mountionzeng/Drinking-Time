@@ -21,6 +21,7 @@ export const sceneLayoutSchema = z.object({
     subject: detail.min(1),
     relation: detail.min(1),
     object: detail.min(1),
+    distance: detail.optional(),
     note: detail.optional(),
   })).max(20).optional(),
   orientationIssues: z.array(detail).max(12).optional(),
@@ -44,7 +45,7 @@ export function sceneLayoutText(layout: SceneLayout) {
       p.target && `动作对象：${p.target}`, p.gaze && `视线：${p.gaze}`].filter(Boolean).join("，")),
     ...layout.objects.map(o => [o.name, o.position].filter(Boolean).join("，")),
     ...(layout.relations ?? []).map(r =>
-      `关系：${r.subject} → ${r.relation} → ${r.object}${r.note ? `（${r.note}）` : ""}`
+      `关系：${r.subject} → ${r.relation} → ${r.object}${r.distance ? `（距离：${r.distance}）` : ""}${r.note ? `（${r.note}）` : ""}`
     ),
     layout.omit.length ? "不入画：" + layout.omit.join("、") : "",
   ].filter(Boolean).join("\n");
@@ -85,23 +86,155 @@ const DIRECTED_ACTION_RE =
 const OBJECT_CONTACT_RE =
   /(抬着担架|抬担架|扛着|握枪|举枪|托住|递给|接过|绳(?:子|索)?[^，,。；;]{0,8}垂(?:下|落))/u;
 
+export type FrameSpatialIntent = {
+  recomposeRequired: boolean;
+  forbidSingleForegroundHero: boolean;
+  widerFraming: boolean;
+  ensembleAction: boolean;
+  perspectiveChange: boolean;
+  highAngleDownward: boolean;
+  closeUpRequested: boolean;
+  hasDistanceScaleRule: boolean;
+  overrideShotType?: string;
+  exclusions: string[];
+};
+
+const WIDER_FRAMING_RE =
+  /(?:拉(?:得|的)?更广|拉远|再广一点|广一点|全景|远景|广角|大场面|更宽广)/u;
+const FORBID_SINGLE_HERO_RE =
+  /(?:不要(?:显示|只拍|只画|画|留)?(?:一个|单|某一个)人|不要单人|别只画一个人|不是一个人)/u;
+const ENSEMBLE_ACTION_RE =
+  /(?:大家都在|所有人都在|众人|群像|一起战斗|都在战斗|都在打|全员|多[人名].{0,6}(?:战斗|进攻|射击|冲锋))/u;
+const PERSPECTIVE_CHANGE_RE =
+  /(?:改(?:成|为).{0,14}视角|换(?:成|个).{0,14}视角|以.{0,12}(?:向上|向下|俯视|仰视|背面|侧面|高处).{0,6}视角|从.{0,10}(?:往下|向下|往上|向上)(?:看|望|拍))/u;
+const HIGH_ANGLE_DOWNWARD_RE =
+  /(?:(?:城头|墙头|城垛|楼上|屋顶|山顶|高处).{0,12}(?:向下|往下|俯视|俯拍|看下去)|(?:向下望|往下看|俯视|俯拍).{0,16}(?:城墙|城头|城垛|城下|士兵|战士|楼下|战场|街道))/u;
+const CLOSE_UP_RE = /(?:特写|近景|近拍)/u;
+const EXPLICIT_DISTANCE_RE =
+  /(?:距离|隔着|不要太近|不可能这么近|保持距离|远一点|几[十百]米|高差|落差)/u;
+const EXCLUSION_CLAUSE_RE =
+  /(?:不要|不能|别画|别拍|去掉|移除)([^，,。；;！!？?\n]{2,24}?)(?=(?:[，,。；;！!？?\n]|要(?:显示|画|拍|表现|体现|保持)|而是|改[为成]|$))/gu;
+
+export function analyzeFrameSpatialIntent(text: string): FrameSpatialIntent {
+  const source = text.trim();
+  if (!source) {
+    return {
+      recomposeRequired: false,
+      forbidSingleForegroundHero: false,
+      widerFraming: false,
+      ensembleAction: false,
+      perspectiveChange: false,
+      highAngleDownward: false,
+      closeUpRequested: false,
+      hasDistanceScaleRule: false,
+      exclusions: [],
+    };
+  }
+  const widerFraming = WIDER_FRAMING_RE.test(source);
+  const forbidSingleForegroundHero = FORBID_SINGLE_HERO_RE.test(source);
+  const ensembleAction = ENSEMBLE_ACTION_RE.test(source);
+  const perspectiveChange = PERSPECTIVE_CHANGE_RE.test(source);
+  const highAngleDownward = HIGH_ANGLE_DOWNWARD_RE.test(source);
+  const closeUpRequested = CLOSE_UP_RE.test(source);
+  const explicitDistance = EXPLICIT_DISTANCE_RE.test(source);
+  const hasDistanceScaleRule = highAngleDownward || explicitDistance;
+  const recomposeRequired =
+    widerFraming ||
+    forbidSingleForegroundHero ||
+    ensembleAction ||
+    perspectiveChange ||
+    highAngleDownward;
+  const exclusions: string[] = [];
+  for (const match of source.matchAll(EXCLUSION_CLAUSE_RE)) {
+    const item = (match[1] ?? "").trim();
+    if (!item || exclusions.includes(item)) continue;
+    exclusions.push(item);
+    if (exclusions.length >= 3) break;
+  }
+  const overrideShotType =
+    widerFraming || ensembleAction || forbidSingleForegroundHero
+      ? "全景/远景"
+      : highAngleDownward && closeUpRequested
+        ? "高处长焦俯拍（保留纵深与真实距离）"
+        : highAngleDownward
+          ? "高处俯视全景"
+          : undefined;
+  return {
+    recomposeRequired,
+    forbidSingleForegroundHero,
+    widerFraming,
+    ensembleAction,
+    perspectiveChange,
+    highAngleDownward,
+    closeUpRequested,
+    hasDistanceScaleRule,
+    overrideShotType,
+    exclusions,
+  };
+}
+
 /**
- * 零成本本地抽取：从中文描述/台词中识别明确的人-物定向动作、高低仰俯关系与手持接触约束，
- * 用于防止模型把“朝城头喊话”画成背对城墙朝镜头喊。
+ * 零成本本地抽取：从中文描述/台词中识别四维空间调度意图
+ * （朝向 · 物理距离与高差比例 · 群像/动作重构 · 显式排除），
+ * 防止模型把“朝城头喊话”画成背对城墙、把群像拉远画成单人前景、或把城墙俯视压缩成 2 米阳台。
  */
 export function extractSpatialRelationsGuidance(text: string): {
   summaryLines: string[];
   promptDirectives: string[];
   hasDirectedAction: boolean;
+  intent: FrameSpatialIntent;
 } {
   const source = text.trim();
+  const intent = analyzeFrameSpatialIntent(source);
   if (!source) {
-    return { summaryLines: [], promptDirectives: [], hasDirectedAction: false };
+    return { summaryLines: [], promptDirectives: [], hasDirectedAction: false, intent };
   }
   const summaryLines: string[] = [];
   const promptDirectives: string[] = [];
   const seenTargets = new Set<string>();
   let hasDirectedAction = false;
+
+  const isEnsembleWide =
+    intent.forbidSingleForegroundHero || intent.ensembleAction || intent.widerFraming;
+
+  if (isEnsembleWide) {
+    summaryLines.push(
+      "主体与构图覆写：解除底图单人前景构图，拉远为宽广群像视野；多名人物同时呈现各自战斗动作，严禁单个放大前景主角占据画面。"
+    );
+    promptDirectives.push(
+      "COMPOSITION REBUILD (OVERRIDES 图1 LAYOUT): Do NOT copy 图1's single oversized foreground figure or medium framing. Pull back into a wide ensemble view; scale all soldiers to full-body/mid-distant proportions actively fighting across the scene, with no dominant foreground hero."
+    );
+  }
+
+  if (intent.highAngleDownward) {
+    if (intent.closeUpRequested) {
+      summaryLines.push(
+        "高差与真实距离（俯视+特写解算）：城墙高 8–12 米，下方人物距城头至少 15–35 米；用长焦景深与前景极边缘重度虚化（或省略贴近人物的城垛）拉开纵深，严禁把下方人物画成贴在垛口 2 米内。"
+      );
+      promptDirectives.push(
+        "Distance & elevation scale (CRITICAL): preserve authentic 8–12m wall height and 15–35m battle separation—NEVER place the lower actor 2 meters against the parapet like a low balcony. For a tight downward view, use telephoto compression, heavy foreground bokeh at the extreme edge, and atmospheric haze to show steep vertical drop and true distance."
+      );
+    } else {
+      summaryLines.push(
+        "高差与真实距离：保持高处与下方 8–12 米垂直落差与 15–35 米真实间距，下方人物按远近透视缩小，严禁压缩纵深贴脸。"
+      );
+      promptDirectives.push(
+        "Distance & elevation scale: maintain authentic 8–12m vertical drop and 15–35m horizontal separation; scale lower figures down in steep downward perspective—never collapse depth."
+      );
+    }
+  } else if (intent.perspectiveChange && !isEnsembleWide) {
+    summaryLines.push(
+      "机位重构：按新视角重建三维空间与机位，底图仅延续画风、服装与建筑世界观，不照搬原机位构图。"
+    );
+    promptDirectives.push(
+      "Camera rebuild: construct the requested camera vantage from scratch; inherit only art style, costumes, and location from 图1, not its original layout."
+    );
+  }
+
+  if (intent.exclusions.length > 0) {
+    summaryLines.push(`明确排除：${intent.exclusions.join("、")}。`);
+    promptDirectives.push(`Exclusions (MUST NOT APPEAR): ${intent.exclusions.join("; ")}.`);
+  }
 
   for (const match of source.matchAll(DIRECTED_ACTION_RE)) {
     const rawTarget = (match[1] ?? "").trim().replace(/(?:上|里|边|处)$/, "");
@@ -150,6 +283,7 @@ export function extractSpatialRelationsGuidance(text: string): {
     summaryLines: summaryLines.slice(0, 6),
     promptDirectives: promptDirectives.slice(0, 4),
     hasDirectedAction,
+    intent,
   };
 }
 
