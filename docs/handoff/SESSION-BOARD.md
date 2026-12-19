@@ -55,6 +55,8 @@
 
 ## 当前在场
 
+2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复点击重试时因未带 `rerenderRequestId` 命中已释放账单 `billingOp #440` 而反复回放旧失败 `Take #1771`（2155 字）的问题（`useSceneVisualHook.tsx` 每次显式确认附带新 `rerenderRequestId` 并立刻抛出 `failed`/`unfollowable` 报错；保留后端 `billingOperation` 幂等不变量）；`tsc --noEmit` 0 错误，3 个测试文件 53 项全过，3000 热重启正常（未换模型、未付费、未 push main、未部署）。
+
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复 `economy` / `wan-2.7` 在 `submitRender` 拼入 `VIDEO_ELEMENT_RULE`（155 字）后触发 `2155 > 2000` 拒单的 bug（`server/services/videoJobs.ts` 预留规则前缀空间并加回归单测）；`tsc --noEmit` 0 错误，3 个测试文件 91 项全过，3000 热重启正常（未换模型、未付费、未 push main、未部署）。
 
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复点击「确认费用并生成视频」无响应问题（制作台透传并展示错误与提交中状态、自动提升候选首帧为当前图或新建正确引用的 V2 镜头、修正 Wan 2.7 预占计价与 2000 字上限并透传 `end_image` 首尾帧）；`tsc --noEmit` 0 错误，5 个单测文件 38 项全过，3000 热重启正常（未换模型、未产生付费调用、未 push main、未部署）。

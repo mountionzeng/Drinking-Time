@@ -2110,6 +2110,7 @@ export function useSceneVisualHook(input: {
           prompt: cleanVideoPrompt,
           durationSec,
           directorPromptApproved: true,
+          rerenderRequestId: crypto.randomUUID(),
           costConfirmation: {
             accepted: true,
             estimatedCny,
@@ -2118,10 +2119,13 @@ export function useSceneVisualHook(input: {
       const vRes = res as {
         status?: string;
         error?: string;
-        take?: { id?: number; status?: string; videoUrl?: string };
+        take?: { id?: number; status?: string; videoUrl?: string; errorMessage?: string | null };
       };
       if (vRes.status === "error" || !vRes.take?.id) {
         throw new Error(vRes.error || "视频渲染未提交，请检查参数后重试");
+      }
+      if (vRes.take.status === "failed" || vRes.take.status === "unfollowable") {
+        throw new Error(vRes.take.errorMessage || "视频渲染未提交，请检查参数后重试");
       }
       const takeId = vRes.take.id;
       const alreadyDone =

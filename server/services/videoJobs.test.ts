@@ -27,6 +27,9 @@ import {
   sanitizeVideoPrompt,
   startShotVideoJob,
 } from "./videoJobs";
+import { fromYuan } from "../../shared/computeMoney";
+import { grantCredit } from "./computeLedger";
+import * as media from "./mediaComputeBilling";
 import { migrateStoryPromptLineage } from "./promptLineageMigration";
 import { getStoryPromptProjection } from "./promptLineage";
 
@@ -1174,4 +1177,76 @@ it("reserves headroom for VIDEO_ELEMENT_RULE so economy mode stays within 2000 c
     String((fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].body)
   ) as { prompt: string };
   expect(sentBody.prompt.length).toBeLessThanOrEqual(2000);
+});
+
+it("keeps duplicate failed request idempotent and creates a fresh reservation for an explicit rerenderRequestId", async () => {
+  const billingSpy = vi.spyOn(media, "mediaBillingEnabled").mockReturnValue(true);
+  try {
+    await grantCredit({
+      userId: 1,
+      amountMinor: fromYuan(20),
+      idempotencyKey: "retry-billing-fund",
+    });
+    const story = await createStory({
+      userId: 1,
+      title: "Retry failed billing",
+      body: { shots: [{ shotNo: 9, stableShotId: "eco-retry-shot" }] },
+    });
+    const image = await createGeneratedImage({
+      userId: 1,
+      storyId: story.id,
+      shotNo: "SH09",
+      shotIdentity: "eco-retry-shot",
+      imageUrl: await sourceFixture("QQ=="),
+      prompt: "wall",
+      isCurrent: true,
+    });
+    await createImageSignal({
+      userId: 1,
+      storyId: story.id,
+      imageId: image.id,
+      action: "swipe_right",
+      metadata: null,
+    });
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("bad request", { status: 400 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ task_id: "eco-retry-ok" })));
+    vi.stubGlobal("fetch", fetcher);
+
+    const req = {
+      renderMode: "economy" as const,
+      storyId: story.id,
+      shotNo: 9,
+      stableShotId: "eco-retry-shot",
+      imageId: image.id,
+      prompt: "Slow push in.",
+      durationSec: 5,
+      directorPromptApproved: true,
+    };
+    const first = await startShotVideoJob(req, 1);
+    expect(first.status).toBe("error");
+    expect(first.take?.status).toBe("failed");
+
+    // Duplicate automatic call without rerenderRequestId stays idempotent (replays dead take, no second submit).
+    const dup = await startShotVideoJob(req, 1);
+    expect(dup.take?.id).toBe(first.take?.id);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Explicit user retry with a fresh rerenderRequestId creates a new reservation & take.
+    const second = await startShotVideoJob(
+      { ...req, rerenderRequestId: "explicit-retry-1" },
+      1
+    );
+    expect(second.status, JSON.stringify(second)).toBe("ok");
+    expect(second.take?.id).not.toBe(first.take?.id);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const firstOp = (first.take?.parameterSnapshot as Record<string, unknown>)?.computeOperationId;
+    const secondOp = (second.take?.parameterSnapshot as Record<string, unknown>)?.computeOperationId;
+    expect(typeof firstOp).toBe("string");
+    expect(typeof secondOp).toBe("string");
+    expect(secondOp).not.toBe(firstOp);
+  } finally {
+    billingSpy.mockRestore();
+  }
 });
