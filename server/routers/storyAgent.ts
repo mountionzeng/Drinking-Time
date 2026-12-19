@@ -3921,6 +3921,7 @@ export const storyAgentRouter = router({
         instruction: z.string().trim().min(1).max(1000),
         visualSummary: z.string().max(2000).optional(),
         durationSec: z.number().int().min(2).max(10).optional(),
+        renderMode: z.enum(["wan-2.7", "economy"]).optional(),
       })
     )
     .mutation(({ ctx, input }) =>

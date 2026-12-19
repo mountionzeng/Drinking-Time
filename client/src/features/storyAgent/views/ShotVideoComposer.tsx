@@ -17,6 +17,7 @@ import {
   orderedShotVideoFrameIds,
   type ShotVideoCameraPlan,
 } from "@shared/shotVideoCameraPlan";
+import { getVideoModelCapability } from "@shared/videoModelCapabilities";
 import type { TimelineImageStoryContext } from "@shared/storyArcTimeline";
 import { estimateViduQ2TransitionCny } from "@shared/videoRenderCost";
 import type { KeyframeGapItem } from "../sceneVisualHook";
@@ -98,6 +99,7 @@ export function ShotVideoComposer({
     endImageId: number | null;
     middleImageIds: number[];
     durationSec: number;
+    renderMode: ShotVideoRenderMode;
     userContent?: string;
   }) => Promise<{
     videoUserSummary?: string;
@@ -282,6 +284,9 @@ export function ShotVideoComposer({
     });
   }, [activeCameraPlan, renderMode]);
 
+  const modelCap = useMemo(() => getVideoModelCapability(renderMode), [renderMode]);
+  const maxSelectableDuration = multiSegmentQuote ? 16 : modelCap.maxDurationSec;
+
   const quote = useMemo(
     () =>
       multiSegmentQuote
@@ -290,8 +295,11 @@ export function ShotVideoComposer({
             estimatedCny: multiSegmentQuote.totalEstimatedCny,
             label: multiSegmentQuote.label,
           }
-        : estimateShotVideoComposerCost({ durationSec, renderMode }),
-    [multiSegmentQuote, durationSec, renderMode]
+        : estimateShotVideoComposerCost({
+            durationSec: Math.min(durationSec, modelCap.maxDurationSec),
+            renderMode,
+          }),
+    [multiSegmentQuote, durationSec, renderMode, modelCap.maxDurationSec]
   );
 
   const bridgeableGaps = useMemo(
@@ -355,6 +363,7 @@ export function ShotVideoComposer({
         endImageId,
         middleImageIds,
         durationSec,
+        renderMode,
         userContent: userContent.trim() || undefined,
       });
       if (result) {
@@ -975,66 +984,98 @@ export function ShotVideoComposer({
             </div>
 
             {/* Step 4: Duration, model & live preview */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/80 bg-muted/20 px-3 py-2 text-xs">
-              <div className="flex items-center gap-1.5">
-                <span className="text-muted-foreground">{t("时长", "Duration")}</span>
-                {([3, 5, 8, 10] as const).map(sec => (
-                  <button
-                    key={sec}
-                    type="button"
-                    aria-pressed={durationSec === sec}
-                    onClick={() => {
-                      setDurationSec(sec);
+            <div className="space-y-1.5 rounded-lg border border-border/80 bg-muted/20 px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-muted-foreground">{t("时长", "Duration")}</span>
+                  {([3, 5, 8, 10] as const).map(sec => {
+                    const overSingleCap = !multiSegmentQuote && sec > modelCap.maxDurationSec;
+                    return (
+                      <button
+                        key={sec}
+                        type="button"
+                        disabled={overSingleCap}
+                        aria-pressed={durationSec === sec}
+                        title={
+                          overSingleCap
+                            ? t(
+                                `${modelCap.label} 单段最长 ${modelCap.maxDurationSec}s`,
+                                `Max ${modelCap.maxDurationSec}s per call`
+                              )
+                            : undefined
+                        }
+                        onClick={() => {
+                          setDurationSec(sec);
+                          setNeedsRederive(true);
+                        }}
+                        className={`rounded px-2 py-0.5 font-mono text-[11px] transition disabled:cursor-not-allowed disabled:opacity-35 ${
+                          durationSec === sec
+                            ? "bg-background font-medium text-foreground shadow-xs ring-1 ring-border"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {sec}s
+                      </button>
+                    );
+                  })}
+                  <input
+                    type="number"
+                    min={modelCap.minDurationSec}
+                    max={maxSelectableDuration}
+                    aria-label={t("自定义时长（秒）", "Custom duration seconds")}
+                    value={durationSec}
+                    onChange={e => {
+                      const raw = Number(e.target.value);
+                      const clamped = Number.isFinite(raw)
+                        ? Math.max(modelCap.minDurationSec, Math.min(maxSelectableDuration, Math.round(raw)))
+                        : modelCap.minDurationSec;
+                      setDurationSec(clamped);
                       setNeedsRederive(true);
                     }}
-                    className={`rounded px-2 py-0.5 font-mono text-[11px] transition ${
-                      durationSec === sec
-                        ? "bg-background font-medium text-foreground shadow-xs ring-1 ring-border"
+                    className="ml-1 w-12 rounded border border-border bg-background px-1.5 py-0.5 text-center font-mono text-[11px]"
+                  />
+                </div>
+                <div className="flex items-center gap-1 rounded-md border border-border/80 bg-muted/40 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    aria-pressed={renderMode === "wan-2.7"}
+                    onClick={() => setRenderMode("wan-2.7")}
+                    className={`rounded px-2 py-0.5 transition ${
+                      renderMode === "wan-2.7"
+                        ? "bg-background font-medium text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground"
                     }`}
                   >
-                    {sec}s
+                    {t("Wan 2.7 720p（推荐）", "Wan 2.7 720p")}
                   </button>
-                ))}
-                <input
-                  type="number"
-                  min={2}
-                  max={10}
-                  aria-label={t("自定义时长（秒）", "Custom duration seconds")}
-                  value={durationSec}
-                  onChange={e => {
-                    setDurationSec(clampShotVideoDuration(e.target.value));
-                    setNeedsRederive(true);
-                  }}
-                  className="ml-1 w-12 rounded border border-border bg-background px-1.5 py-0.5 text-center font-mono text-[11px]"
-                />
+                  <button
+                    type="button"
+                    aria-pressed={renderMode === "economy"}
+                    onClick={() => {
+                      setRenderMode("economy");
+                      if (!multiSegmentQuote && durationSec > getVideoModelCapability("economy").maxDurationSec) {
+                        setDurationSec(getVideoModelCapability("economy").maxDurationSec);
+                      }
+                    }}
+                    className={`rounded px-2 py-0.5 transition ${
+                      renderMode === "economy"
+                        ? "bg-background font-medium text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {t("Vidu 经济模式", "Vidu Economy")}
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-1 rounded-md border border-border/80 bg-muted/40 p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  aria-pressed={renderMode === "wan-2.7"}
-                  onClick={() => setRenderMode("wan-2.7")}
-                  className={`rounded px-2 py-0.5 transition ${
-                    renderMode === "wan-2.7"
-                      ? "bg-background font-medium text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {t("Wan 2.7 720p（推荐）", "Wan 2.7 720p")}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={renderMode === "economy"}
-                  onClick={() => setRenderMode("economy")}
-                  className={`rounded px-2 py-0.5 transition ${
-                    renderMode === "economy"
-                      ? "bg-background font-medium text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {t("Vidu 经济模式", "Vidu Economy")}
-                </button>
-              </div>
+              <p
+                data-testid="video-composer-model-capability"
+                className="text-[10.5px] leading-4 text-muted-foreground"
+              >
+                {t(
+                  `${modelCap.label}：单次最多接收 ${modelCap.maxFramesPerCall} 张图、单段最长 ${modelCap.maxDurationSec}s、提示词 ≤ ${modelCap.maxTotalPromptChars} 字（超长由 AI 自动精炼；3+ 张图自动分段入模并拼接）`,
+                  `${modelCap.label}: max ${modelCap.maxFramesPerCall} frames/call, ${modelCap.maxDurationSec}s/seg, ${modelCap.maxTotalPromptChars} chars (auto-condensed by AI; 3+ frames stitched).`
+                )}
+              </p>
             </div>
 
             {request.error && (

@@ -55,6 +55,8 @@
 
 ## 当前在场
 
+2026-12-20 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：建立视频模型能力契约（`shared/videoModelCapabilities.ts`）与 AI 语义精炼器（`server/services/videoPromptCondense.ts`），过滤生图覆写词并改为句/词边界安全收口；对齐制作台与规划器真实模型上限（Vidu Q2 单次最多 2 图、单段最长 8s、总提示词 ≤ 2000 字），零新增按钮；`tsc --noEmit` 0 错误，8 个单测文件 70 项全过，3000 热重启正常（未产生付费调用、未 push main、未部署）。
+
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：构建共享空间 AI 机位导演与多段镜头视频管线（`shared/shotVideoCameraPlan.ts`、`sceneVisualHookPlan.ts`、`shotVideoSequence.ts`、`videoJobs.ts`、`creationAgent.ts`、`shotVideoDraft.ts`、`ShotVideoComposer.tsx`、`useSceneVisualHook.tsx`、`sceneVisualHook.ts`），确保全部关键帧（含中间帧）真实入模、解耦物体/相机运动并支持 `ffmpeg` 自动拼接上 V2 轨（零新增按钮）；`tsc --noEmit` 0 错误，8 个单测文件 70 项全过（含真实 ffmpeg 拼接测试），3000 零付费浏览器实测通过（未产生付费调用、未 push main、未部署）。
 
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复 `Vidu 经济模式` 在 302.ai 旧路径 `/vidu/ent/v2/img2video` 返回 404 导致无法提交的问题（`videoTransition302.ts` 提取共用 `uploadDataUrlIfNeeded` 并新增 `submitWavespeedViduShotVideo`，`videoGen.ts` 补齐 WaveSpeed 轮询路由，`videoJobs.ts` 在 404 `not_submitted` 后自动改走 302 现役 Vidu Q2 通道：首尾帧走 `/ws/api/v3/vidu/start-end-to-video-q2-turbo`，单首帧走 `/302/v2/video/create` `viduq2-turbo`，并修复非 `isCurrent` 尾帧被 `videoReferenceAsset` 静音丢弃的问题）；`tsc --noEmit` 0 错误，5 个测试文件 150 项全过，3000 热重启正常（未换模型、未 push main、未部署）。

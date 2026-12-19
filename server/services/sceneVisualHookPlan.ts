@@ -36,6 +36,10 @@ import {
   orderedShotVideoFrameIds,
   type ShotVideoCameraPlan,
 } from "../../shared/shotVideoCameraPlan";
+import {
+  getVideoModelCapability,
+  stripImageGenOnlyDirectives,
+} from "../../shared/videoModelCapabilities";
 import { suggestBookPictureSequence } from "../../shared/bookShotActions";
 import { getShotVideoProviderStatus } from "./videoGen";
 
@@ -522,14 +526,20 @@ export async function proposeSceneVideoPlan(input: {
   instruction: string;
   visualSummary?: string;
   durationSec?: number;
+  renderMode?: "wan-2.7" | "economy";
 }): Promise<SceneVideoPlanResult> {
   const target = await resolveTargetShot({ ...input, medium: "video" });
-  const provider = getShotVideoProviderStatus("wan-2.7");
-  const durationSec = Math.max(2, Math.min(10, Math.round(input.durationSec ?? target.durationSec)));
+  const activeRenderMode = input.renderMode ?? "wan-2.7";
+  const modelCap = getVideoModelCapability(activeRenderMode);
+  const provider = getShotVideoProviderStatus(activeRenderMode);
+  const durationSec = Math.max(
+    modelCap.minDurationSec,
+    Math.min(modelCap.maxDurationSec, Math.round(input.durationSec ?? target.durationSec))
+  );
   const videoEstimate = estimateShotVideoCost({
     durationSec,
     motion: provider.motion,
-    priceProfile: "wan-2.7",
+    priceProfile: activeRenderMode === "economy" ? "vidu-economy" : "wan-2.7",
   });
 
   // Gather start frame + end-frame candidates from existing story/warehouse data
@@ -775,7 +785,7 @@ export async function proposeSceneVideoPlan(input: {
 2. **每一张关键帧都必须真实进入 \`cameraPlan.segments\`**（严禁漏掉任何中间帧！底层视频模型单次只吃1-2张图，有3张及以上帧时请合理拆成 2–3 段）。
 3. **严格解耦「物体怎么动」与「相机怎么动」**：每段必须分别写清世界坐标里的 \`objectMotion\`（人物/道具/环境动作与朝向）和 \`cameraMotion\`（摄影机位置/焦段/运动轨迹或动作切镜点）。
 4. 严格对齐整片情绪起伏与节奏；严格遵守【人-物空间关系与朝向】，严禁背对目标做定向动作；紧扣【本镜用户画面描述与分帧意图】。
-5. 每段 \`durationSec\` 为 2–8 的整数秒，各段之和尽量接近总时长 ${durationSec}s。
+5. 目标模型能力上限（**必须严格遵守**）：当前模型「${modelCap.label}」单次最多接收 **${modelCap.maxFramesPerCall} 张图**、单段时长 **${modelCap.minDurationSec}–${modelCap.maxDurationSec} 秒**、总提示词上限 **${modelCap.maxTotalPromptChars} 字**（请将每段 \`prompt\` 精炼控制在 ${modelCap.authorPromptBudgetChars} 字以内，不要抄写静态生图覆写词，只写动态与运镜）。各段 \`durationSec\` 之和尽量接近总时长 ${durationSec}s。
 
 仅返回严格 JSON（不要 markdown）：
 {
@@ -886,9 +896,11 @@ export async function proposeSceneVideoPlan(input: {
       : `以图片 #${input.selectedImageId} 为首帧，${durationSec}秒连续镜头${arcSummaryTag ? `，情绪阶段：${arcSummaryTag}` : ""}${descBridge ? `，${descBridge}` : ""}，${target.timelineCtx.pacingInstruction}；围绕「${target.title}」展开自然的人物表演与契合节奏的运镜，保持人物身份、服装与全片画风一致，动作稳健不抖动。`;
   }
 
-  const videoPrompt = [rawPrompt, spatialBlock, frameDescriptionsBlock, target.timelineCtx.videoDirectorBlock]
-    .filter(Boolean)
-    .join("\n\n");
+  const videoPrompt = stripImageGenOnlyDirectives(
+    [rawPrompt, spatialBlock, target.timelineCtx.videoDirectorBlock]
+      .filter(Boolean)
+      .join("\n\n")
+  );
   const cameraPlan = normalizeShotVideoCameraPlan(
     rawCameraPlan,
     orderedFrameIds,
@@ -898,12 +910,12 @@ export async function proposeSceneVideoPlan(input: {
   const effectiveDurationSec =
     cameraPlan.segments.length >= 2
       ? cameraPlan.segments.reduce((sum, s) => sum + s.durationSec, 0)
-      : durationSec;
+      : Math.max(modelCap.minDurationSec, Math.min(modelCap.maxDurationSec, durationSec));
   const effectiveEstimatedCny =
     cameraPlan.segments.length >= 2
       ? estimateShotVideoCameraPlanCost({
           segments: cameraPlan.segments,
-          renderMode: "wan-2.7",
+          renderMode: activeRenderMode,
         }).totalEstimatedCny
       : videoEstimate.estimatedCny;
 

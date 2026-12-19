@@ -156,5 +156,8 @@ describe("ShotVideoComposer", () => {
     expect(html).toContain("物体：");
     expect(html).toContain("相机：");
     expect(html).toContain("2 段共 8s（自动拼接上 V2 轨）");
+    expect(html).toContain('data-testid="video-composer-model-capability"');
+    expect(html).toContain("单次最多接收 2 张图");
+    expect(html).toContain("超长由 AI 自动精炼");
   });
 });

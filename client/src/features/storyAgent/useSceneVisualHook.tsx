@@ -1614,7 +1614,7 @@ export function useSceneVisualHook(input: {
       imageId: number,
       endImageId?: number | null,
       overrideMiddleIds?: number[],
-      options?: { instruction?: string; durationSec?: number }
+      options?: { instruction?: string; durationSec?: number; renderMode?: "wan-2.7" | "economy" }
     ): Promise<{
       videoUserSummary?: string;
       videoPrompt?: string;
@@ -1661,6 +1661,7 @@ export function useSceneVisualHook(input: {
           instruction: options?.instruction?.trim() || state.instruction,
           visualSummary: state.imageUserSummary,
           ...(options?.durationSec ? { durationSec: options.durationSec } : {}),
+          ...(options?.renderMode ? { renderMode: options.renderMode } : {}),
         });
         setState({
           ...updateSceneStep(working, "plan_video", {
@@ -2646,10 +2647,11 @@ export function useSceneVisualHook(input: {
             }}
             onClose={() => setVideoComposerCtx(null)}
             onSubmit={payload => void confirmRenderVideo(payload)}
-            onDerivePlan={({ startImageId, endImageId, middleImageIds, durationSec, userContent }) =>
+            onDerivePlan={({ startImageId, endImageId, middleImageIds, durationSec, renderMode, userContent }) =>
               deriveVideoPlan(startImageId, endImageId, middleImageIds, {
                 instruction: userContent,
                 durationSec,
+                renderMode,
               })
             }
             onAcceptCurrentVideo={() => {

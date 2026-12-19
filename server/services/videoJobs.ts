@@ -56,6 +56,7 @@ import {
   VIDEO_ELEMENT_RULE,
   withVideoElementRule,
 } from "../../shared/videoMotionPolicy";
+import { adaptPromptForVideoModel } from "./videoPromptCondense";
 import { localVideoDir, materializeVideoUrl } from "./videoMedia";
 import {
   finalizeExpandedVideoFile,
@@ -849,16 +850,13 @@ export async function startShotVideoJob(
       ? directedVideoPrompt + "\n" + localDirection : directedVideoPrompt;
     const authoredPrompt = withArtSystemVideoPrompt(measuredMotion, artBody, maxAuthorChars);
     const rawVideoPrompt = input.reviewedOpening || input.reviewedRetry ? input.prompt : timelineDirection ? timelineDirection + "\n" + authoredPrompt : authoredPrompt;
-    const fitWithinProviderLimit = (text: string): string => {
-      if (!isLimitedPromptMode || withVideoElementRule(text).length <= 2000) return text;
-      const trimmed = text.trim();
-      const overBy = withVideoElementRule(trimmed).length - 2000;
-      const next = trimmed.slice(0, Math.max(1, trimmed.length - overBy)).trimEnd();
-      return withVideoElementRule(next).length <= 2000
-        ? next
-        : next.slice(0, maxAuthorChars).trimEnd();
-    };
-    const videoPrompt = fitWithinProviderLimit(rawVideoPrompt);
+    const adaptedPrompt = isLimitedPromptMode
+      ? await adaptPromptForVideoModel({
+          prompt: rawVideoPrompt,
+          renderMode: input.renderMode,
+        })
+      : { prompt: rawVideoPrompt };
+    const videoPrompt = adaptedPrompt.prompt;
 
     const renderProfile = buildRenderSnapshot(input.reviewedRetry?.profile ?? shotVideoRenderProfileId(input.renderMode), {
       endpoint: providerStatus.submitPath,
