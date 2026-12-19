@@ -34,6 +34,8 @@ export const SHOT_FRAME_DESCRIPTION_MARKER = "【本镜用户画面描述与分�
 
 const FRAME_MANIFEST_SUFFIX_RE =
   /\n*参考图片按图1至图\d+的顺序提供[，,]?\s*仅使用描述中要求的内容[。.]?\s*$/;
+const FRAME_MANIFEST_GLOBAL_RE =
+  /\n*参考图片按图1至图\d+的顺序提供[，,]?\s*仅使用描述中要求的内容[。.]?(?=\s|$)/g;
 const FRAME_CARRYOVER_RE =
   /(?:^|\n)(?:本轮新增修改要求|New changes for this round)[：:]\s*\n/;
 const FRAME_BOILERPLATE_PREFIX_RE =
@@ -70,13 +72,15 @@ export function extractImageFrameDescription(rawPrompt: string | null | undefine
   if (!rawPrompt) return "";
   let text = rawPrompt
     .trim()
-    .replace(FRAME_MANIFEST_SUFFIX_RE, "")
     .replace(new RegExp(`\\n*${STORY_CONTEXT_MARKER}[\\s\\S]*$`), "")
     .replace(new RegExp(`\\n*${SPATIAL_RELATIONS_MARKER}[\\s\\S]*$`), "")
     .replace(/\n*【渲染前信息包】[\s\S]*$/, "")
+    .replace(FRAME_MANIFEST_GLOBAL_RE, "")
+    .replace(FRAME_MANIFEST_SUFFIX_RE, "")
     .trim();
-  const carryover = FRAME_CARRYOVER_RE.exec(text);
-  if (carryover) {
+  for (let i = 0; i < 6; i += 1) {
+    const carryover = FRAME_CARRYOVER_RE.exec(text);
+    if (!carryover) break;
     text = text.slice(carryover.index + carryover[0].length).trim();
   }
   text = text.replace(FRAME_BOILERPLATE_PREFIX_RE, "").trim();

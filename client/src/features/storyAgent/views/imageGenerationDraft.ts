@@ -29,6 +29,8 @@ export type ImageGenerationDraft = {
   gptImageQuality?: "medium" | "high";
   estimatedCny?: number;
   frames?: ImageGenerationFrameDraft[];
+  rawFrameDocs?: string[];
+  frameCount?: 1 | 2 | 3 | 4;
 };
 export const referenceToken = (key: string) => `[[ref:${encodeURIComponent(key)}]]`;
 export function promptParts(text: string): Array<{ text: string; key?: string }> {
@@ -367,4 +369,182 @@ export function formatParallelFrameProgress(
     return `${total} 张并行生成全部失败：${summary}`;
   }
   return `已并行生成 ${doneItems.length}/${total} 张（其余失败已保留成功结果）：${summary}`;
+}
+
+export type SavedImageComposerDraft = {
+  version: 1;
+  updatedAt: number;
+  frameCount: 1 | 2 | 3 | 4;
+  frameDocs: string[];
+  spatialNote?: string;
+  provider?: "midjourney" | "gpt-image";
+  gptQuality?: "medium" | "high";
+  userPickedModel?: boolean;
+  carryPreviousFeedback?: boolean;
+  includeStoryContext?: boolean;
+  includeSpatialGuidance?: boolean;
+};
+
+const EDITABLE_CARRYOVER_RE =
+  /(?:^|\n)(?:本轮新增修改要求|New changes for this round)[：:]\s*\n/;
+const EDITABLE_MANIFEST_GLOBAL_RE =
+  /\n*参考图片按图1至图\d+的顺序提供[，,]?\s*仅使用描述中要求的内容[。.]?(?=\s|$)/g;
+const EDITABLE_FRAME_TAG_RE = /^【分帧\s+\d+\/\d+(?:\s*·\s*[^】]+)?】\s*/;
+const EDITABLE_BOILERPLATE_PREFIX_RE =
+  /^(?:本次只修改图片 #\d+[（(][^）)]*[)）][：:]\s*|在候选图 #\d+\s*基础上修改画面[（(][^）)]*[)）][：:]\s*)/;
+const BARE_REF_LINE_RE = /^图\d+(?:\s+图\d+)*$/;
+
+function normalizeFrameCount(n: unknown): 1 | 2 | 3 | 4 {
+  const num = Number(n);
+  if (num === 2 || num === 3 || num === 4) return num;
+  return 1;
+}
+
+function normalizeFrameDocs(docs: unknown): string[] {
+  const list = Array.isArray(docs) ? docs : [];
+  return [0, 1, 2, 3].map(idx => (typeof list[idx] === "string" ? list[idx]! : ""));
+}
+
+/**
+ * Strips compiled metadata (nested carryover, story context, spatial rules,
+ * manifest footers, frame tags, bare "图1 图2" lines) when seeding the editable
+ * prompt box while preserving user text, newlines, and `[[ref:...]]` tokens.
+ */
+export function sanitizeEditablePromptSeed(raw: string | null | undefined): string {
+  if (!raw) return "";
+  let text = raw
+    .trim()
+    .replace(new RegExp(`\\n*${STORY_CONTEXT_MARKER}[\\s\\S]*$`), "")
+    .replace(new RegExp(`\\n*${SPATIAL_RELATIONS_MARKER}[\\s\\S]*$`), "")
+    .replace(/\n*【渲染前信息包】[\s\S]*$/, "")
+    .replace(EDITABLE_MANIFEST_GLOBAL_RE, "")
+    .trim();
+  for (let i = 0; i < 6; i += 1) {
+    const match = EDITABLE_CARRYOVER_RE.exec(text);
+    if (!match) break;
+    text = text.slice(match.index + match[0].length).trim();
+  }
+  text = text.replace(EDITABLE_FRAME_TAG_RE, "").trim();
+  text = text.replace(EDITABLE_BOILERPLATE_PREFIX_RE, "").trim();
+  const lines = text
+    .split("\n")
+    .filter(line => !BARE_REF_LINE_RE.test(line.trim()));
+  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+export function composerDraftStorageKey(
+  storyId: number | null | undefined,
+  stableShotId: string | null | undefined,
+  fallbackLabel?: string,
+  candidateEditImageId?: number | null,
+): string | null {
+  if (!storyId || storyId <= 0) return null;
+  const scope = (stableShotId?.trim() || fallbackLabel?.trim() || "");
+  if (!scope) return null;
+  if (candidateEditImageId && candidateEditImageId > 0) {
+    return `dt:image-composer-draft:${storyId}:${scope}:edit-${candidateEditImageId}`;
+  }
+  return `dt:image-composer-draft:${storyId}:${scope}`;
+}
+
+function defaultStorage(): Storage | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+export function loadImageComposerDraft(
+  key: string | null,
+  storage?: Pick<Storage, "getItem">,
+): SavedImageComposerDraft | null {
+  if (!key) return null;
+  const target = storage ?? defaultStorage();
+  if (!target) return null;
+  try {
+    const raw = target.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedImageComposerDraft> | null;
+    if (!parsed || parsed.version !== 1) return null;
+    const frameCount = normalizeFrameCount(parsed.frameCount);
+    const frameDocs = normalizeFrameDocs(parsed.frameDocs);
+    const spatialNote = typeof parsed.spatialNote === "string" ? parsed.spatialNote : undefined;
+    const hasContent =
+      frameDocs.some(doc => doc.trim().length > 0) ||
+      Boolean(spatialNote && spatialNote.trim().length > 0);
+    if (!hasContent) return null;
+    return {
+      version: 1,
+      updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
+      frameCount,
+      frameDocs,
+      ...(spatialNote !== undefined ? { spatialNote } : {}),
+      ...(parsed.provider === "midjourney" || parsed.provider === "gpt-image"
+        ? { provider: parsed.provider }
+        : {}),
+      ...(parsed.gptQuality === "medium" || parsed.gptQuality === "high"
+        ? { gptQuality: parsed.gptQuality }
+        : {}),
+      ...(typeof parsed.userPickedModel === "boolean"
+        ? { userPickedModel: parsed.userPickedModel }
+        : {}),
+      ...(typeof parsed.carryPreviousFeedback === "boolean"
+        ? { carryPreviousFeedback: parsed.carryPreviousFeedback }
+        : {}),
+      ...(typeof parsed.includeStoryContext === "boolean"
+        ? { includeStoryContext: parsed.includeStoryContext }
+        : {}),
+      ...(typeof parsed.includeSpatialGuidance === "boolean"
+        ? { includeSpatialGuidance: parsed.includeSpatialGuidance }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveImageComposerDraft(
+  key: string | null,
+  draft: Omit<SavedImageComposerDraft, "version" | "updatedAt">,
+  storage?: Pick<Storage, "setItem">,
+): SavedImageComposerDraft | null {
+  if (!key) return null;
+  const target = storage ?? defaultStorage();
+  if (!target) return null;
+  const frameCount = normalizeFrameCount(draft.frameCount);
+  const frameDocs = normalizeFrameDocs(draft.frameDocs);
+  const activeDocs = frameDocs.slice(0, frameCount);
+  const hasContent =
+    activeDocs.some(doc => doc.trim().length > 0) ||
+    Boolean(draft.spatialNote && draft.spatialNote.trim().length > 0);
+  if (!hasContent) return null;
+  const record: SavedImageComposerDraft = {
+    version: 1,
+    updatedAt: Date.now(),
+    frameCount,
+    frameDocs,
+    ...(draft.spatialNote !== undefined ? { spatialNote: draft.spatialNote } : {}),
+    ...(draft.provider ? { provider: draft.provider } : {}),
+    ...(draft.gptQuality ? { gptQuality: draft.gptQuality } : {}),
+    ...(typeof draft.userPickedModel === "boolean"
+      ? { userPickedModel: draft.userPickedModel }
+      : {}),
+    ...(typeof draft.carryPreviousFeedback === "boolean"
+      ? { carryPreviousFeedback: draft.carryPreviousFeedback }
+      : {}),
+    ...(typeof draft.includeStoryContext === "boolean"
+      ? { includeStoryContext: draft.includeStoryContext }
+      : {}),
+    ...(typeof draft.includeSpatialGuidance === "boolean"
+      ? { includeSpatialGuidance: draft.includeSpatialGuidance }
+      : {}),
+  };
+  try {
+    target.setItem(key, JSON.stringify(record));
+    return record;
+  } catch {
+    return null;
+  }
 }

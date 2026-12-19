@@ -94,6 +94,8 @@ export type SceneVisualHookState = {
   activeKeyframeClipId?: string | null;
   /** Underlying engineering prompt sent to the image model (folded by default). */
   imagePrompt?: string;
+  /** Clean user-authored per-frame descriptions (1–4 frames) preserved for reopening & retry. */
+  savedFramePrompts?: string[];
   imageQuote?: { estimatedCny: number; candidateCount: number };
   candidates: SceneImageCandidate[];
   selectedImageId?: number;

@@ -31,7 +31,9 @@ import {
   type ImageGenerationComposerRequest,
 } from "./views/ImageGenerationComposer";
 import {
+  composerDraftStorageKey,
   formatParallelFrameProgress,
+  sanitizeEditablePromptSeed,
   type ImageGenerationDraft,
   type ImageGenerationFrameDraft,
   type ParallelFrameRenderStatus,
@@ -1033,7 +1035,11 @@ export function useSceneVisualHook(input: {
       let working = updateSceneStep(
         {
           ...state,
-          imagePrompt: frameList[0].instruction,
+          imagePrompt:
+            frameList[0].userDescription || sanitizeEditablePromptSeed(frameList[0].instruction),
+          savedFramePrompts: frameList.map(
+            f => f.userDescription || sanitizeEditablePromptSeed(f.instruction)
+          ),
           pinnedReferenceImageIds: frameList[0].references.imageIds,
         },
         "plan_image",
@@ -1373,11 +1379,30 @@ export function useSceneVisualHook(input: {
           shotNo: targetHook.shotNo,
           timelineFrame: targetHook.anchorTimelineFrame,
         });
-        const rawInitialPrompt =
+        const rawInitialPrompt = sanitizeEditablePromptSeed(
           override?.instruction ??
-          targetHook.imagePrompt ??
-          targetHook.instruction ??
-          "";
+            targetHook.imagePrompt ??
+            targetHook.instruction ??
+            ""
+        );
+        const editCandidateId =
+          override && override.instruction === "" && override.referenceImageIds?.length === 1
+            ? override.referenceImageIds[0]
+            : null;
+        const draftKey =
+          composerDraftStorageKey(
+            storyId,
+            targetShotIdForImport,
+            `shot-${targetHook.shotNo ?? 0}`,
+            editCandidateId
+          ) ?? undefined;
+        const initialFrameDescriptions =
+          !editCandidateId &&
+          !override?.instruction &&
+          targetHook.savedFramePrompts &&
+          targetHook.savedFramePrompts.length > 1
+            ? targetHook.savedFramePrompts
+            : undefined;
         const isBareDefaultPrompt =
           !rawInitialPrompt.trim() ||
           /^第\s*\d+\s*镜(?:\s*·\s*新增镜头)?[：:]\s*延续全片既有美术风格与\s*1:1\s*画幅\s*$/.test(
@@ -1415,6 +1440,8 @@ export function useSceneVisualHook(input: {
           defaultCopyConsent: true,
           allowProviderSwitch: true,
           defaultProvider,
+          draftKey,
+          initialFrameDescriptions,
           onImportImage: async file => {
             const res = await importMaterialMut.mutateAsync({
               storyId,

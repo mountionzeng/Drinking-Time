@@ -24,10 +24,14 @@ import {
   compileImageDraft,
   compileMultiFrameImageDraft,
   composeInstructionWithCarryover,
+  composerDraftStorageKey,
   composerImages,
   extractImageRevisionHistory,
   initialImagePrompt,
+  loadImageComposerDraft,
   promptParts,
+  sanitizeEditablePromptSeed,
+  saveImageComposerDraft,
   type ComposerImage,
   type ImageGenerationDraft,
   type ImageRevisionRound,
@@ -70,6 +74,8 @@ export type ImageGenerationComposerRequest = {
     mimeType: string;
     fileBase64: string;
   }) => Promise<ImportedExternalImageResult | null>;
+  /** Optional explicit localStorage key for auto-saving/restoring composer drafts. */
+  draftKey?: string;
 };
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -93,21 +99,54 @@ export function ImageGenerationComposer({ request, onResolve }: {
   const zh = request.language.startsWith('zh');
   const t = (cn: string, en: string) => zh ? cn : en;
   const allowMultiFrame = request.allowMultiFrame !== false;
+  const draftStorageKey = useMemo(
+    () =>
+      request.draftKey ??
+      composerDraftStorageKey(
+        request.material.storyId,
+        request.spatialBlocking?.stableShotId,
+        request.label,
+      ),
+    [request.draftKey, request.material.storyId, request.spatialBlocking?.stableShotId, request.label],
+  );
+  const initialSavedDraftRef = useRef<ReturnType<typeof loadImageComposerDraft> | undefined>(undefined);
+  if (initialSavedDraftRef.current === undefined) {
+    initialSavedDraftRef.current = loadImageComposerDraft(draftStorageKey);
+  }
+  const initialSavedDraft = initialSavedDraftRef.current;
+  const hasRestoredPollutedSeed = (text: string) =>
+    /历史修改要求|Previous revision notes|【时间轴剧情与情绪】|【人-物空间关系与朝向】/.test(text);
   const [images, setImages] = useState(() => composerImages(request.material, request.language));
   const [frameCount, setFrameCount] = useState<1 | 2 | 3 | 4>(() => {
+    if (!allowMultiFrame) return 1;
+    if (initialSavedDraft) return initialSavedDraft.frameCount;
     const n = request.initialFrameDescriptions?.length ?? 1;
-    return allowMultiFrame ? (Math.max(1, Math.min(4, n)) as 1 | 2 | 3 | 4) : 1;
+    return Math.max(1, Math.min(4, n)) as 1 | 2 | 3 | 4;
   });
   const [frameDocs, setFrameDocs] = useState<string[]>(() => {
+    if (initialSavedDraft) {
+      return [0, 1, 2, 3].map(idx => {
+        const saved = initialSavedDraft.frameDocs[idx] ?? '';
+        return hasRestoredPollutedSeed(saved) ? sanitizeEditablePromptSeed(saved) : saved;
+      });
+    }
     const seeded = [0, 1, 2, 3].map(idx => {
-      const desc = request.initialFrameDescriptions?.[idx];
-      if (desc !== undefined) return initialImagePrompt(desc, request.references);
-      return idx === 0
-        ? initialImagePrompt(request.instruction, request.references)
-        : initialImagePrompt('', request.references);
+      const rawDesc =
+        request.initialFrameDescriptions?.[idx] ?? (idx === 0 ? request.instruction : '');
+      const cleanDesc = sanitizeEditablePromptSeed(rawDesc);
+      return initialImagePrompt(cleanDesc, request.references);
     });
     return seeded;
   });
+  const [draftStatus, setDraftStatus] = useState(() =>
+    initialSavedDraft
+      ? t(
+          `已自动恢复上次填写的 ${initialSavedDraft.frameCount} 张草稿`,
+          `Restored saved ${initialSavedDraft.frameCount}-frame draft`,
+        )
+      : '',
+  );
+  const skipFirstDraftSaveRef = useRef(true);
   const [activeFrameIndex, setActiveFrameIndex] = useState(0);
   const document = frameDocs[activeFrameIndex] ?? frameDocs[0] ?? '';
   const setFrameDoc = (idx: number, value: string) => {
@@ -120,20 +159,32 @@ export function ImageGenerationComposer({ request, onResolve }: {
   const dragDepth = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [copyConsent, setCopyConsent] = useState(Boolean(request.defaultCopyConsent));
-  const [provider, setProvider] = useState<'midjourney' | 'gpt-image'>(request.defaultProvider ?? 'midjourney');
-  const [gptQuality, setGptQuality] = useState<'medium' | 'high'>('medium');
-  const [userPickedModel, setUserPickedModel] = useState(false);
-  const [carryPreviousFeedback, setCarryPreviousFeedback] = useState(true);
-  const [includeStoryContext, setIncludeStoryContext] = useState(
-    Boolean(request.storyContext?.promptContextBlock)
+  const [provider, setProvider] = useState<'midjourney' | 'gpt-image'>(
+    () => initialSavedDraft?.provider ?? request.defaultProvider ?? 'midjourney',
+  );
+  const [gptQuality, setGptQuality] = useState<'medium' | 'high'>(
+    () => initialSavedDraft?.gptQuality ?? 'medium',
+  );
+  const [userPickedModel, setUserPickedModel] = useState(
+    () => Boolean(initialSavedDraft?.userPickedModel),
+  );
+  const [carryPreviousFeedback, setCarryPreviousFeedback] = useState(
+    () => initialSavedDraft?.carryPreviousFeedback ?? true,
+  );
+  const [includeStoryContext, setIncludeStoryContext] = useState(() =>
+    initialSavedDraft?.includeStoryContext !== undefined
+      ? initialSavedDraft.includeStoryContext
+      : Boolean(request.storyContext?.promptContextBlock),
   );
   const [spatialOpen, setSpatialOpen] = useState(
     Boolean(request.spatialBlocking?.observedIssues?.length)
   );
   const [spatialNote, setSpatialNote] = useState(
-    () => request.spatialBlocking?.confirmedScene ?? ''
+    () => initialSavedDraft?.spatialNote ?? request.spatialBlocking?.confirmedScene ?? ''
   );
-  const [includeSpatialGuidance, setIncludeSpatialGuidance] = useState(true);
+  const [includeSpatialGuidance, setIncludeSpatialGuidance] = useState(
+    () => initialSavedDraft?.includeSpatialGuidance ?? true,
+  );
   const [sceneSaveHint, setSceneSaveHint] = useState('');
   const spatialStoryId = request.spatialBlocking?.storyId;
   const spatialShotId = request.spatialBlocking?.stableShotId;
@@ -250,8 +301,66 @@ export function ImageGenerationComposer({ request, onResolve }: {
     ];
   }, [request.material, primaryImageId, request.language, request.previousFeedbackRounds]);
   const notice = refs ? shotImageContinuityNotice(request.material, refs, request.language) : '';
+  const persistCurrentDraft = (overrideDocs?: string[]) => {
+    const liveDocs =
+      overrideDocs ??
+      [0, 1, 2, 3].map(idx => editorRefs.current[idx]?.read() ?? frameDocs[idx] ?? '');
+    return saveImageComposerDraft(draftStorageKey, {
+      frameCount,
+      frameDocs: liveDocs,
+      spatialNote,
+      provider,
+      gptQuality,
+      userPickedModel,
+      carryPreviousFeedback,
+      includeStoryContext,
+      includeSpatialGuidance,
+    });
+  };
+  const persistRef = useRef(persistCurrentDraft);
+  persistRef.current = persistCurrentDraft;
+  useEffect(() => {
+    if (skipFirstDraftSaveRef.current) {
+      skipFirstDraftSaveRef.current = false;
+      return;
+    }
+    if (
+      saveImageComposerDraft(draftStorageKey, {
+        frameCount,
+        frameDocs,
+        spatialNote,
+        provider,
+        gptQuality,
+        userPickedModel,
+        carryPreviousFeedback,
+        includeStoryContext,
+        includeSpatialGuidance,
+      })
+    ) {
+      setDraftStatus(t('草稿已自动保存', 'Draft auto-saved'));
+    }
+  }, [
+    draftStorageKey,
+    frameCount,
+    frameDocs,
+    spatialNote,
+    provider,
+    gptQuality,
+    userPickedModel,
+    carryPreviousFeedback,
+    includeStoryContext,
+    includeSpatialGuidance,
+  ]);
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      persistRef.current();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, []);
   const settle = (value: ImageGenerationDraft | null) => {
     if (resolved.current) return;
+    persistCurrentDraft();
     resolved.current = true;
     onResolve(value);
   };
@@ -446,6 +555,8 @@ export function ImageGenerationComposer({ request, onResolve }: {
         ...(isGpt ? { gptImageQuality: gptQuality } : {}),
         estimatedCny: totalEstimatedCny,
         frames: validFrames,
+        rawFrameDocs: liveDocs,
+        frameCount,
       });
       return;
     }
@@ -481,6 +592,8 @@ export function ImageGenerationComposer({ request, onResolve }: {
       imageProvider: provider,
       ...(isGpt ? { gptImageQuality: gptQuality } : {}),
       estimatedCny: activeEstimatedCny,
+      rawFrameDocs: [0, 1, 2, 3].map(idx => editorRefs.current[idx]?.read() ?? frameDocs[idx] ?? ''),
+      frameCount,
     });
   };
   return <Dialog open onOpenChange={open => { if (!open) settle(null); }}>
@@ -507,9 +620,12 @@ export function ImageGenerationComposer({ request, onResolve }: {
           </p>
         </div>
       )}
-      <DialogHeader>
+      <DialogHeader className="shrink-0">
         <DialogTitle>{t('编辑生成描述', 'Edit image description')} <span className="ml-2 text-sm font-normal text-muted-foreground">{request.label}</span></DialogTitle>
-        <DialogDescription>{t('修改文字，或点击仓库图片插入引用。悬停图片标签可查看详情。', 'Edit the text or click a library image to insert it. Hover over an image chip for details.')}</DialogDescription>
+        <DialogDescription className="leading-5">
+          {t('修改文字，或点击仓库图片插入引用。悬停图片标签可查看详情。', 'Edit the text or click a library image to insert it. Hover over an image chip for details.')}
+          {draftStatus ? <span className="ml-1.5 inline-block text-muted-foreground/80">· {draftStatus}</span> : null}
+        </DialogDescription>
       </DialogHeader>
       <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_280px] min-h-0 overflow-y-auto">
         <section className="min-w-0 space-y-3">

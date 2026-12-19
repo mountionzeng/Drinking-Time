@@ -245,6 +245,29 @@ describe("storyArcTimeline", () => {
     expect(extractImageFrameDescription("时间线抽帧 · 45333ms")).toBe("");
     expect(extractImageFrameDescription("本地只调亮度")).toBe("");
 
+    const doublyNested = [
+      "历史修改要求（请继续保留未改动的设定）：",
+      "1. [第 09 镜 · 图3 · V01] 旧轮次",
+      "",
+      "本轮新增修改要求：",
+      "【分帧 1/2 · 起势】历史修改要求（请继续保留未改动的设定）：",
+      "1. [第 06 镜 · 图1 · V01] 更旧轮次",
+      "",
+      "本轮新增修改要求：",
+      "图1 战士们一起朝城头冲锋",
+      "",
+      "参考图片按图1至图2的顺序提供，仅使用描述中要求的内容。",
+      "",
+      "【时间轴剧情与情绪】",
+      "时间位置：50.1s–53.1s",
+      "",
+      "【人-物空间关系与朝向】",
+      "定向动作「朝城头喊话」",
+      "",
+      "参考图片按图1至图2的顺序提供，仅使用描述中要求的内容。",
+    ].join("\n");
+    expect(extractImageFrameDescription(doublyNested)).toBe("图1 战士们一起朝城头冲锋");
+
     const block = buildShotFrameDescriptionsBlock([
       { imageId: 2748, role: "首帧", label: "起势", rawPrompt: stored },
       { imageId: 2748, role: "重复", description: "应该去重" },

@@ -5,12 +5,16 @@ import {
   compileImageDraft,
   compileMultiFrameImageDraft,
   composeInstructionWithCarryover,
+  composerDraftStorageKey,
   composerImages,
   extractCleanUserFeedback,
   extractImageRevisionHistory,
   formatParallelFrameProgress,
   initialImagePrompt,
+  loadImageComposerDraft,
   referenceToken,
+  sanitizeEditablePromptSeed,
+  saveImageComposerDraft,
 } from './imageGenerationDraft';
 import type { StoryMaterialState } from '@shared/storyMaterial';
 const options = [1, 2, 3, 4, 5].map(id => ({ key: `image:${id}`, imageId: id, imageUrl: `/image/${id}`, label: `Image ${id}` }));
@@ -220,4 +224,86 @@ it('formats parallel multi-frame render progress across all states', () => {
       true,
     ),
   ).toBe('2 张并行生成全部失败：第 1 张（起势）失败（超时） · 第 2 张（落点）失败（余额不足）');
+});
+
+it('sanitizes snowballed compiled prompts back to editable user text while keeping tokens', () => {
+  const snowballed = [
+    '历史修改要求（请继续保留未改动的设定）：',
+    '1. [第 09 镜 · 图3 · V01] 旧轮次',
+    '',
+    '本轮新增修改要求：',
+    '【分帧 1/2 · 起势】历史修改要求（请继续保留未改动的设定）：',
+    '1. [第 06 镜 · 图1 · V01] 时间线抽帧',
+    '',
+    '本轮新增修改要求：',
+    `${token(1)} 场景拉得更广一点`,
+    '大家都在战斗',
+    '',
+    '图1 图2',
+    '',
+    '参考图片按图1至图2的顺序提供，仅使用描述中要求的内容。',
+    '',
+    '【时间轴剧情与情绪】',
+    '时间位置：50.1s–53.1s',
+    '',
+    '【人-物空间关系与朝向】',
+    '定向动作「朝城头喊话」',
+    '',
+    '参考图片按图1至图2的顺序提供，仅使用描述中要求的内容。',
+  ].join('\n');
+  expect(sanitizeEditablePromptSeed(snowballed)).toBe(`${token(1)} 场景拉得更广一点\n大家都在战斗`);
+  expect(sanitizeEditablePromptSeed('普通描述\n第二行')).toBe('普通描述\n第二行');
+});
+
+it('persists, restores, scopes, and protects multi-frame composer drafts', () => {
+  const mem = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => { mem.set(k, v); },
+  };
+  const shotKey = composerDraftStorageKey(1226, 'manual-sh09', 'shot-9');
+  const editKey = composerDraftStorageKey(1226, 'manual-sh09', 'shot-9', 2751);
+  expect(shotKey).toBe('dt:image-composer-draft:1226:manual-sh09');
+  expect(editKey).toBe('dt:image-composer-draft:1226:manual-sh09:edit-2751');
+  expect(composerDraftStorageKey(null, 'manual-sh09')).toBeNull();
+
+  // Empty active frames do not overwrite saved drafts
+  expect(
+    saveImageComposerDraft(
+      shotKey,
+      { frameCount: 2, frameDocs: ['   ', '', '', ''] },
+      storage,
+    ),
+  ).toBeNull();
+
+  saveImageComposerDraft(
+    shotKey,
+    {
+      frameCount: 2,
+      frameDocs: [`${token(1)} 第一张描述`, `${token(2)} 第二张描述`, '', ''],
+      spatialNote: '前景战士抬头面向城头',
+      provider: 'gpt-image',
+      gptQuality: 'high',
+      userPickedModel: true,
+      carryPreviousFeedback: false,
+      includeStoryContext: true,
+      includeSpatialGuidance: true,
+    },
+    storage,
+  );
+  // Attempting to save empty frames later leaves existing draft intact
+  saveImageComposerDraft(shotKey, { frameCount: 1, frameDocs: ['', '', '', ''] }, storage);
+
+  const loaded = loadImageComposerDraft(shotKey, storage);
+  expect(loaded?.frameCount).toBe(2);
+  expect(loaded?.frameDocs).toEqual([`${token(1)} 第一张描述`, `${token(2)} 第二张描述`, '', '']);
+  expect(loaded?.spatialNote).toBe('前景战士抬头面向城头');
+  expect(loaded?.provider).toBe('gpt-image');
+  expect(loaded?.gptQuality).toBe('high');
+  expect(loaded?.userPickedModel).toBe(true);
+  expect(loaded?.carryPreviousFeedback).toBe(false);
+
+  // Corrupt JSON fails gracefully
+  mem.set(editKey!, '{bad json');
+  expect(loadImageComposerDraft(editKey, storage)).toBeNull();
 });
