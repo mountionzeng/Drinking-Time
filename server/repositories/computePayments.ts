@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import {
   computePaymentOrders,
@@ -73,6 +73,16 @@ export async function createComputePaymentOrder(
     throw new Error("PAYMENT_REQUEST_CONFLICT");
   }
   return order;
+}
+
+/** Internal only. Scope every lookup to the wallet and app/offer/payer binding. */
+export async function miniOrders(userId: number, merchantId: string, orderId?: string) {
+  const db = await paymentDatabase();
+  const t = computePaymentOrders;
+  return db.select().from(t).where(and(
+    eq(t.userId, userId), eq(t.channel, "wechat"), eq(t.merchantId, merchantId),
+    orderId ? eq(t.orderId, orderId) : undefined,
+  )).orderBy(desc(t.createdAt)).limit(orderId ? 1 : 10);
 }
 
 export async function getOwnComputePaymentOrder(

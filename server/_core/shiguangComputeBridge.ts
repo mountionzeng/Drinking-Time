@@ -1,3 +1,4 @@
+import { miniPayment, miniRequest, watchMiniOrder } from "../services/payments/shiguangXpay";
 import { Router, json } from "express";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -135,6 +136,7 @@ export function createShiguangComputeBridgeRouter(deps: Dependencies) {
       if (!await deps.claimNonce(req.header("x-shiguang-timestamp")!, req.header("x-shiguang-nonce")!, now))
         return res.status(401).json({ error: "replayed_request" });
       const schema = req.params.action === "balance" ? identity
+        : !canary && req.params.action === "topup" ? identity.extend({ payment: miniRequest })
         : req.params.action === "statement" ? statementQuery
         : req.params.action === "reserve" ? reserve : req.params.action === "settle" ? settle
         : req.params.action === "operation" ? operationLookup : null;
@@ -152,6 +154,7 @@ export function createShiguangComputeBridgeRouter(deps: Dependencies) {
         return res.status(403).json({ error: "canary_not_admitted" });
       }
       if (userId == null) {
+        if (action === "topup") return res.json({ status: "unbound" });
         if (req.params.action === "balance") {
           return res.json({ version: 1, unit: "compute", status: "registration_required" });
         }
@@ -160,6 +163,14 @@ export function createShiguangComputeBridgeRouter(deps: Dependencies) {
         }
         if (req.params.action === "reserve") return res.json({ outcome: "registration_required" });
         return res.status(404).json({ error: "operation_not_found" });
+      }
+      if (action === "topup" && "payment" in parsed.data) {
+        const payment = miniRequest.parse(parsed.data.payment);
+        const result = await miniPayment(userId, parsed.data.subject, payment);
+        if (result.status === "created" && result.orderId) {
+          watchMiniOrder(userId, parsed.data.subject, payment.openid, result.orderId);
+        }
+        return res.json(result);
       }
       const ledgerKey = (id: string) => canary
         ? "shiguang-canary:" + userId + ":" + createHash("sha256")

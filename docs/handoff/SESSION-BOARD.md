@@ -1,4 +1,6 @@
 # 会话看板 · 谁正在动什么
+
+2026-12-19 拾光支付发布窗口，drinking-time-render / feat/render-continue-20261217。仅拾光签名桥、支付服务、订单查询及测试、环境模板与支付功能卡。保留网站前端，新购关闭。
 技能入口：新会话先加载 `shiguang-local-runbook`（本地 3000 起法、证据与付费口径、已知坑）；剪辑/停留帧/情绪节奏/前端实测分别用 `video-edit-router`、`frame-region-edit`、`emotion-rhythm-context`、`verify-frontend-local`。副本在 docs/skills/。
 
 2026-12-09 会话（DSH lead）接手「两个基础问题」：① 渲染前统一信息包（图片/视频/音乐/旁白/文字五个入口共用、报价可见、测试证明"用上"）；② 停留帧抽帧→区域识别→局部改图→视频报价端到端。范围文件预计：`shared/renderContextPack.ts`（新增）、`server/services/imagePromptDirector.ts`、`videoPromptDirector.ts`、`videoShotContext.ts`、`storySoundDirector.ts`、`storyAudioGeneration.ts`、`storyNarration.ts`、`textDraftPrompt.ts`、`shotTextTrials.ts`、报价展示相关组件、`client/src/features/storyAgent/usePausedFrameChat.tsx`、`views/PausedFrameBadge.tsx`、`server/services/frameRegionReview.ts`、`shared/frameRegionReview.ts`、`shared/frameReviewVideo.ts`。顺序：二-B → 一 → 二-A（只读诊断后停下等用户点头）。先写失败测试再改代码；不调用真实付费供应商；不提交/不推送/不部署。相关功能卡：`paused-frame-chat-reference`(working)、`chat-keyframe-region-review`(partial)、`shared-creation-emotion`(partial)，约束已读。

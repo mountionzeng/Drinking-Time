@@ -20,6 +20,15 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => server.close(() => resolve()))));
 });
 
+it("gates mini checkout behind bridge signature, strict fields and live configuration", async () => {
+  vi.stubEnv("SHIGUANG_XPAY_APP_KEY", "");
+  const { post } = await fixture();
+  const payment = { op: "list", openid: "trusted" };
+  expect((await post("topup", { subject, payment }, undefined, "wrong")).status).toBe(401);
+  expect((await post("topup", { subject, payment: { ...payment, paid: true } })).status).toBe(400);
+  expect((await post("topup", { subject, payment })).body).toEqual({ status: "disabled" });
+});
+
 async function fixture(options?: {
   enabled?: boolean;
   canary?: { acceptsNew: () => boolean; acceptsSettlement: () => boolean; admits: (subject: string, userId: number) => boolean };
