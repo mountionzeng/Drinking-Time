@@ -8,9 +8,8 @@ import { confirmedShotScene, latestShotSceneIssues } from "@shared/shotSceneDire
 import type { ShotRenderReferences } from "@shared/shotImageRender";
 import type { ImageAsset } from "@shared/imageAsset";
 import type { StoryTimelineItem } from "@shared/storyMaterial";
-import { imageClipId, visualTrackId } from "@shared/visualClipModel";
-import { openShotWarehouse, syncWarehouseShot } from "@/features/creationEditor/warehouseShotMedia";
-import { chatImageRefsStore, useChatImageRefs } from "./chatImageRefsStore";
+import { visualTrackId } from "@shared/visualClipModel";
+import { syncWarehouseShot } from "@/features/creationEditor/warehouseShotMedia";
 import {
   buildKeyframeGaps,
   createSceneVisualHook,
@@ -146,7 +145,6 @@ export function useSceneVisualHook(input: {
     onProposeGapTransition,
     onGapTransitionCreated,
     onSynced,
-    onFocusComposer,
     onShotCompleted,
   } = input;
   const [hooksByShot, setHooksByShot] = useState<
@@ -189,9 +187,7 @@ export function useSceneVisualHook(input: {
     images: ShotVideoComposerRequest["images"];
     takes: ShotVideoComposerRequest["takes"];
   } | null>(null);
-  const targetKeyframeSlotRef = useRef<SyncedKeyframeItem | null>(null);
   const ephemeralComposerHookIdRef = useRef<string | null>(null);
-  const pinnedChatRefs = useChatImageRefs();
 
   const utils = trpc.useUtils();
   const proposeVisualMut = trpc.storyAgent.proposeSceneVisualPlan.useMutation();
@@ -209,7 +205,6 @@ export function useSceneVisualHook(input: {
   refreshShotVideoStatusMutRef.current = refreshShotVideoStatusMut;
   const importMaterialMut = trpc.creationAgent.importStoryMaterial.useMutation();
   const insertVisualImageClipMut = trpc.creationAgent.insertVisualImageClip.useMutation();
-  const removeVisualClipMut = trpc.creationAgent.removeVisualClip.useMutation();
   const proposeExtractedTransitionMut =
     trpc.creationAgent.proposeExtractedFrameTransition.useMutation();
   const confirmTimelineTransitionMut =
@@ -1577,30 +1572,6 @@ export function useSceneVisualHook(input: {
     [storyId, state, hooksByShot, launchComposerWithState]
   );
 
-  const editCandidateImage = useCallback(
-    (cand: SceneImageCandidate) => {
-      void openImageComposer({
-        referenceImageIds: [cand.imageId],
-        instruction: "",
-        defaultProvider: "gpt-image",
-      });
-    },
-    [openImageComposer]
-  );
-
-  const toggleCandidateRef = useCallback(
-    (cand: SceneImageCandidate) => {
-      if (!storyId) return;
-      chatImageRefsStore.getState().toggle(storyId, {
-        imageId: cand.imageId,
-        imageUrl: cand.imageUrl,
-        label: `第${cand.index + 1}张 · #${cand.imageId}`,
-      });
-      onFocusComposer?.();
-    },
-    [storyId, onFocusComposer]
-  );
-
   const handleComposerResolve = useCallback(
     (draft: ImageGenerationDraft | null) => {
       setComposerRequest(null);
@@ -1632,27 +1603,12 @@ export function useSceneVisualHook(input: {
     [submitRenderImage]
   );
 
-  const confirmRenderImage = useCallback(
-    async (options?: { textStyleOnly?: boolean }) => {
-      if (!state?.imagePrompt) return;
-      if (options?.textStyleOnly) {
-        await submitRenderImage({
-          instruction: state.imagePrompt,
-          references: { imageIds: [], assets: {}, filmStyleVersion: 0 },
-          textStyleOnly: true,
-        });
-        return;
-      }
-      await openImageComposer();
-    },
-    [state, submitRenderImage, openImageComposer]
-  );
-
   const deriveVideoPlan = useCallback(
     async (
       imageId: number,
       endImageId?: number | null,
-      overrideMiddleIds?: number[]
+      overrideMiddleIds?: number[],
+      options?: { instruction?: string; durationSec?: number }
     ): Promise<{ videoUserSummary?: string; videoPrompt?: string; durationSec?: number } | null> => {
       if (!storyId || !state || !state.stableShotId) return null;
       setBusy(true);
@@ -1691,8 +1647,9 @@ export function useSceneVisualHook(input: {
           ...(endImageId !== undefined ? { endImageId } : {}),
           ...(middleIds.length ? { referenceImageIds: middleIds } : {}),
           ...(frameDescriptions.length ? { frameDescriptions } : {}),
-          instruction: state.instruction,
+          instruction: options?.instruction?.trim() || state.instruction,
           visualSummary: state.imageUserSummary,
+          ...(options?.durationSec ? { durationSec: options.durationSec } : {}),
         });
         setState({
           ...updateSceneStep(working, "plan_video", {
@@ -1783,13 +1740,6 @@ export function useSceneVisualHook(input: {
       setBusy(false);
     }
   }, [storyId, state, utils]);
-
-  const selectCandidate = useCallback(
-    async (imageId: number) => {
-      await deriveVideoPlan(imageId);
-    },
-    [deriveVideoPlan]
-  );
 
   const startVideoPlanForShot = useCallback(
     async (params: {
@@ -1960,31 +1910,6 @@ export function useSceneVisualHook(input: {
     [storyId, state, hooksByShot, timelineItems, liveTimelineClips, proposeVideoMut]
   );
   startVideoPlanForShotRef.current = startVideoPlanForShot;
-
-  const generateShotFromKeyframe = useCallback(
-    (slot: SyncedKeyframeItem) => {
-      if (!slot.imageId) return;
-      const anchorShot = resolveShotAtTimelineFrame(
-        timelineItems ?? [],
-        slot.timelineFrame
-      );
-      const targetShotId = anchorShot?.stableShotId ?? state?.stableShotId ?? "";
-      if (!targetShotId) return;
-      const targetShotNo = anchorShot?.shotNo ?? state?.shotNo ?? 1;
-      void startVideoPlanForShot({
-        stableShotId: targetShotId,
-        shotNo: targetShotNo,
-        firstImageId: slot.imageId,
-        firstImageUrl: slot.imageUrl,
-        endImageId: null,
-        anchorTimelineFrame: slot.timelineFrame,
-        instruction:
-          state?.instruction?.trim() ||
-          `以图片 #${slot.imageId}（${slot.atSec}s）为首帧重新生成一个镜头`,
-      });
-    },
-    [timelineItems, state?.stableShotId, state?.shotNo, state?.instruction, startVideoPlanForShot]
-  );
 
   const confirmRenderVideo = useCallback(
     async (override?: Partial<ShotVideoComposerSubmitPayload>) => {
@@ -2187,176 +2112,6 @@ export function useSceneVisualHook(input: {
     }
   }, [storyId, state, insertShotMut, renumberShotsMut, generateVideoMut, utils, onSynced]);
 
-  const placeImageOnKeyframeSlot = useCallback(
-    async (
-      slot: SyncedKeyframeItem,
-      imageId: number,
-      imageUrl: string
-    ) => {
-      if (!storyId || !imageId || !imageUrl) return;
-      setBusy(true);
-      try {
-        const res = await insertVisualImageClipMut.mutateAsync({
-          storyId,
-          clipId: slot.clipId,
-          imageId,
-          imageUrl,
-          label: slot.label || `第 ${slot.index} 张`,
-          toTrackId: visualTrackId(1),
-          toStartFrame: Math.max(0, Math.round(slot.timelineFrame)),
-          durationFrames: 1,
-        });
-        if (res.status !== "ok") {
-          throw new Error(res.error || "放入时间线失败");
-        }
-        setState(prev => {
-          if (!prev) return prev;
-          const existing = materializePlannedFrames(prev.plannedFrames, syncedKeyframes);
-          const hasSlot = existing.some(f => f.clipId === slot.clipId);
-          const nextPlanned = hasSlot
-            ? existing.map(f =>
-                f.clipId === slot.clipId ? { ...f, imageId, imageUrl } : f
-              )
-            : [
-                ...existing,
-                {
-                  index: slot.index,
-                  clipId: slot.clipId,
-                  label: slot.label,
-                  summary: slot.summary,
-                  imagePrompt: slot.imagePrompt,
-                  timelineFrame: slot.timelineFrame,
-                  atSec: slot.atSec,
-                  imageId,
-                  imageUrl,
-                },
-              ];
-          return {
-            ...updateSceneStep(prev, "render_image", {
-              status: "done",
-              detail: `已将图片 #${imageId} 同步放到剪辑栏 ${slot.atSec}s（${slot.label}），可继续换图/改图，或把相邻两张图连成视频`,
-            }),
-            plannedFrames: nextPlanned,
-            activeKeyframeClipId: slot.clipId,
-            error: undefined,
-          };
-        });
-        toast.success(`已将图片 #${imageId} 放到剪辑栏 ${slot.atSec}s`);
-        await utils.storyAgent.storyMaterialState.invalidate({ storyId });
-        await onSynced?.();
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "放入时间线失败";
-        toast.error(msg);
-        setState(prev => (prev ? { ...prev, error: msg } : prev));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [storyId, syncedKeyframes, insertVisualImageClipMut, utils, onSynced]
-  );
-
-  const editKeyframeSlot = useCallback(
-    (slot: SyncedKeyframeItem) => {
-      targetKeyframeSlotRef.current = slot;
-      setState(prev =>
-        prev
-          ? {
-              ...prev,
-              activeKeyframeClipId: slot.clipId,
-              baseCandidateImageId: slot.imageId ?? prev.baseCandidateImageId ?? null,
-            }
-          : prev
-      );
-      const refIds = slot.imageId
-        ? [slot.imageId]
-        : state?.pinnedReferenceImageIds ?? [];
-      void openImageComposer({
-        instruction: slot.imageId
-          ? ""
-          : slot.imagePrompt ||
-            slot.summary ||
-            state?.imagePrompt ||
-            state?.instruction ||
-            "",
-        referenceImageIds: refIds,
-        ...(slot.imageId ? { defaultProvider: "gpt-image" as const } : {}),
-      });
-    },
-    [openImageComposer, state?.imagePrompt, state?.instruction, state?.pinnedReferenceImageIds]
-  );
-
-  const addKeyframeSlot = useCallback(() => {
-    setState(prev => {
-      if (!prev) return prev;
-      const baseFrames = materializePlannedFrames(prev.plannedFrames, syncedKeyframes);
-      const currentFrames = syncedKeyframes.length > 0 ? syncedKeyframes : baseFrames;
-      const last = currentFrames[currentFrames.length - 1];
-      const nextFrame = last
-        ? last.timelineFrame + 90
-        : (prev.shotStartFrame ?? 0);
-      const nextIdx = baseFrames.length + 1;
-      const clipId = `kf-${prev.stableShotId ?? "shot"}-${Date.now().toString(36)}`;
-      const newSlot: PlannedKeyframeSlot = {
-        index: nextIdx,
-        clipId,
-        label: `第 ${nextIdx} 张`,
-        summary: `新增关键帧（${+(nextFrame / 30).toFixed(1)}s），可点「生成/改这张」或「换一张」放入时间线`,
-        imagePrompt: prev.imagePrompt ?? prev.instruction,
-        timelineFrame: nextFrame,
-        atSec: +(nextFrame / 30).toFixed(2),
-      };
-      return {
-        ...prev,
-        plannedFrames: [...baseFrames, newSlot],
-        activeKeyframeClipId: clipId,
-      };
-    });
-  }, [syncedKeyframes]);
-
-  const removeKeyframeSlot = useCallback(
-    async (slot: SyncedKeyframeItem) => {
-      if (!storyId) return;
-      try {
-        if (slot.onTimeline) {
-          setBusy(true);
-          const res = await removeVisualClipMut.mutateAsync({
-            storyId,
-            clipId: imageClipId(slot.clipId),
-          });
-          if (res.status !== "ok") {
-            throw new Error(res.error || "移除时间线图片失败");
-          }
-          await utils.storyAgent.storyMaterialState.invalidate({ storyId });
-          await onSynced?.();
-        }
-        setState(prev => {
-          if (!prev) return prev;
-          const remaining = materializePlannedFrames(
-            prev.plannedFrames,
-            syncedKeyframes
-          ).filter(f => f.clipId !== slot.clipId);
-          return {
-            ...prev,
-            plannedFrames: remaining,
-            activeKeyframeClipId:
-              prev.activeKeyframeClipId === slot.clipId
-                ? null
-                : prev.activeKeyframeClipId,
-            error: undefined,
-          };
-        });
-        toast.info(`已移除 ${slot.label}`);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "移除关键帧失败";
-        toast.error(msg);
-        setState(prev => (prev ? { ...prev, error: msg } : prev));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [storyId, syncedKeyframes, removeVisualClipMut, utils, onSynced]
-  );
-
   const bridgeKeyframeGap = useCallback(
     async (gap: KeyframeGapItem, instruction?: string) => {
       if (!storyId || !gap.canBridge || !gap.left.imageId || !gap.right.imageId) {
@@ -2488,56 +2243,6 @@ export function useSceneVisualHook(input: {
     },
     [storyId, insertVisualImageClipMut, utils, onSynced]
   );
-
-  const warehouseSwapImages = useMemo(() => {
-    const out: Array<{
-      imageId: number;
-      imageUrl: string;
-      label: string;
-      isCurrentShot?: boolean;
-    }> = [];
-    const seen = new Set<number>();
-    const activeShotIds = new Set(
-      [state?.stableShotId, state?.v2StableShotId].filter((v): v is string =>
-        Boolean(v)
-      )
-    );
-    const sorted = [...(warehouseImages ?? [])]
-      .filter(
-        img =>
-          img.id > 0 &&
-          Boolean(img.imageUrl?.trim()) &&
-          img.availability !== "missing" &&
-          img.status !== "rejected"
-      )
-      .sort((a, b) => {
-        const aHit =
-          (a.shotIdentity && activeShotIds.has(a.shotIdentity)) ||
-          a.libraryShotIds?.some(id => activeShotIds.has(id));
-        const bHit =
-          (b.shotIdentity && activeShotIds.has(b.shotIdentity)) ||
-          b.libraryShotIds?.some(id => activeShotIds.has(id));
-        if (Boolean(aHit) !== Boolean(bHit)) return aHit ? -1 : 1;
-        return b.id - a.id;
-      });
-    for (const img of sorted) {
-      if (seen.has(img.id)) continue;
-      seen.add(img.id);
-      const isCurrentShot = Boolean(
-        (img.shotIdentity && activeShotIds.has(img.shotIdentity)) ||
-          img.libraryShotIds?.some(id => activeShotIds.has(id))
-      );
-      out.push({
-        imageId: img.id,
-        imageUrl: img.imageUrl,
-        label: img.canonicalShotNo
-          ? `${img.canonicalShotNo} · #${img.id}`
-          : `仓库 #${img.id}`,
-        isCurrentShot,
-      });
-    }
-    return out;
-  }, [warehouseImages, state?.stableShotId, state?.v2StableShotId]);
 
   const existingGapTakes = useMemo(() => {
     const out: Record<string, { takeId: number; stableShotId: string }> = {};
@@ -2798,52 +2503,9 @@ export function useSceneVisualHook(input: {
           <SceneVisualHookTodoCard
             state={state}
             busy={busy}
-            syncedKeyframes={syncedKeyframes}
-            warehouseImages={warehouseSwapImages}
-            bridgeableGapCount={keyframeGaps.filter(g => g.canBridge).length}
-            onFocusKeyframe={clipId =>
-              setState(prev =>
-                prev ? { ...prev, activeKeyframeClipId: clipId } : prev
-              )
-            }
-            onGenerateShotFromKeyframe={generateShotFromKeyframe}
-            onEditKeyframe={editKeyframeSlot}
-            onPlaceImageOnKeyframe={(slot, imageId, imageUrl) =>
-              void placeImageOnKeyframeSlot(slot, imageId, imageUrl)
-            }
-            onAddKeyframe={addKeyframeSlot}
-            onRemoveKeyframe={slot => void removeKeyframeSlot(slot)}
-            onEditImagePrompt={prompt =>
-              setState(prev => (prev ? { ...prev, imagePrompt: prompt } : null))
-            }
-            onConfirmRenderImage={() => void confirmRenderImage()}
-            onRetryTextStyleOnly={() => void confirmRenderImage({ textStyleOnly: true })}
-            onBackToEditPlan={() =>
-              setState(prev =>
-                prev
-                  ? {
-                      ...updateSceneStep(
-                        updateSceneStep(prev, "render_image", { status: "pending", detail: undefined }),
-                        "plan_image",
-                        { status: "awaiting_confirm", detail: "请微调方案或提示词后重新确认" }
-                      ),
-                      error: undefined,
-                    }
-                  : null
-              )
-            }
-            onSelectCandidate={id => void selectCandidate(id)}
-            onEditCandidate={editCandidateImage}
-            onToggleCandidateRef={toggleCandidateRef}
-            pinnedImageIds={pinnedChatRefs.map(r => r.imageId)}
-            onFocusChatForFeedback={() => onFocusComposer?.()}
-            onParkCurrent={parkCurrent}
+            onOpenImageComposer={() => void openImageComposer()}
             onOpenVideoComposer={() => void openVideoComposer()}
-            onOpenStudioRender={
-              storyId && (state.v2StableShotId || state.stableShotId)
-                ? () => openShotWarehouse(storyId, (state.v2StableShotId ?? state.stableShotId)!)
-                : undefined
-            }
+            onParkCurrent={parkCurrent}
             onDismiss={() => setState(null)}
           />
         )}
@@ -2882,8 +2544,11 @@ export function useSceneVisualHook(input: {
             }}
             onClose={() => setVideoComposerCtx(null)}
             onSubmit={payload => void confirmRenderVideo(payload)}
-            onDerivePlan={({ startImageId, endImageId, middleImageIds }) =>
-              deriveVideoPlan(startImageId, endImageId, middleImageIds)
+            onDerivePlan={({ startImageId, endImageId, middleImageIds, durationSec, userContent }) =>
+              deriveVideoPlan(startImageId, endImageId, middleImageIds, {
+                instruction: userContent,
+                durationSec,
+              })
             }
             onAcceptCurrentVideo={() => {
               if (!storyId || !state) return;

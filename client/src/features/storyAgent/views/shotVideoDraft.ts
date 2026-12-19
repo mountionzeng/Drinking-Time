@@ -33,6 +33,7 @@ export type SavedShotVideoDraft = {
   startImageId?: number | null;
   endImageId?: number | null;
   middleImageIds?: number[];
+  userContent?: string;
   prompt?: string;
   durationSec?: number;
   renderMode?: ShotVideoRenderMode;
@@ -93,11 +94,14 @@ export function loadShotVideoDraft(
           ),
         ].slice(0, 2)
       : [];
+    const userContent =
+      typeof parsed.userContent === "string" ? parsed.userContent : undefined;
     const prompt = typeof parsed.prompt === "string" ? parsed.prompt : undefined;
     const hasContent =
       Boolean(startImageId) ||
       Boolean(endImageId) ||
       middleImageIds.length > 0 ||
+      Boolean(userContent && userContent.trim().length > 0) ||
       Boolean(prompt && prompt.trim().length > 0);
     if (!hasContent) return null;
     return {
@@ -106,6 +110,7 @@ export function loadShotVideoDraft(
       ...(startImageId !== null ? { startImageId } : {}),
       ...(endImageId !== null ? { endImageId } : {}),
       ...(middleImageIds.length ? { middleImageIds } : {}),
+      ...(userContent !== undefined ? { userContent } : {}),
       ...(prompt !== undefined ? { prompt } : {}),
       ...(parsed.durationSec !== undefined
         ? { durationSec: clampShotVideoDuration(parsed.durationSec) }
@@ -144,11 +149,14 @@ export function saveShotVideoDraft(
         ),
       ].slice(0, 2)
     : [];
+  const userContent =
+    typeof draft.userContent === "string" ? draft.userContent : undefined;
   const prompt = typeof draft.prompt === "string" ? draft.prompt : undefined;
   const hasContent =
     Boolean(startImageId) ||
     Boolean(endImageId) ||
     middleImageIds.length > 0 ||
+    Boolean(userContent && userContent.trim().length > 0) ||
     Boolean(prompt && prompt.trim().length > 0);
   if (!hasContent) return null;
   const record: SavedShotVideoDraft = {
@@ -157,6 +165,7 @@ export function saveShotVideoDraft(
     ...(startImageId !== null ? { startImageId } : {}),
     ...(endImageId !== null ? { endImageId } : {}),
     ...(middleImageIds.length ? { middleImageIds } : {}),
+    ...(userContent !== undefined ? { userContent } : {}),
     ...(prompt !== undefined ? { prompt } : {}),
     ...(draft.durationSec !== undefined
       ? { durationSec: clampShotVideoDuration(draft.durationSec) }

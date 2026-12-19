@@ -88,6 +88,7 @@ export function ShotVideoComposer({
     endImageId: number | null;
     middleImageIds: number[];
     durationSec: number;
+    userContent?: string;
   }) => Promise<{ videoUserSummary?: string; videoPrompt?: string; durationSec?: number } | null>;
   onAcceptCurrentVideo?: () => void;
   onAdoptTake?: (takeId: number, durationSec: number) => void;
@@ -134,11 +135,14 @@ export function ShotVideoComposer({
     return [...new Set(base.filter(id => imageMap.has(id)))].slice(0, 2);
   });
   const [activeSlot, setActiveSlot] = useState<FrameSlotKey>("start");
-  const [prompt, setPrompt] = useState<string>(
+  const [userContent, setUserContent] = useState<string>(
+    () => saved?.userContent?.trim() || request.initialSummary?.trim() || ""
+  );
+  const [compiledPrompt, setCompiledPrompt] = useState<string>(
     () => request.initialPrompt?.trim() || saved?.prompt || ""
   );
-  const [aiSummary, setAiSummary] = useState<string>(
-    () => request.initialSummary?.trim() || ""
+  const [needsRederive, setNeedsRederive] = useState<boolean>(
+    () => !Boolean(request.initialPrompt?.trim() || saved?.prompt?.trim())
   );
   const [durationSec, setDurationSec] = useState<number>(() =>
     clampShotVideoDuration(request.initialDurationSec ?? saved?.durationSec ?? 5)
@@ -164,7 +168,8 @@ export function ShotVideoComposer({
       startImageId,
       endImageId,
       middleImageIds,
-      prompt,
+      userContent,
+      prompt: compiledPrompt,
       durationSec,
       renderMode,
     });
@@ -179,7 +184,16 @@ export function ShotVideoComposer({
     if (persistDraft()) {
       setDraftStatus(t("草稿已自动保存", "Draft auto-saved"));
     }
-  }, [draftKey, startImageId, endImageId, middleImageIds, prompt, durationSec, renderMode]);
+  }, [
+    draftKey,
+    startImageId,
+    endImageId,
+    middleImageIds,
+    userContent,
+    compiledPrompt,
+    durationSec,
+    renderMode,
+  ]);
 
   useEffect(() => {
     const onUnload = () => {
@@ -201,7 +215,8 @@ export function ShotVideoComposer({
       request.storyContext?.dialogue,
       startImg?.description,
       endImg?.description,
-      prompt,
+      userContent,
+      compiledPrompt,
     ]
       .filter(Boolean)
       .join("\n");
@@ -211,7 +226,8 @@ export function ShotVideoComposer({
     request.storyContext?.dialogue,
     startImg?.description,
     endImg?.description,
-    prompt,
+    userContent,
+    compiledPrompt,
   ]);
 
   const quote = useMemo(
@@ -245,16 +261,19 @@ export function ShotVideoComposer({
       setStartImageId(img.imageId);
       if (endImageId === img.imageId) setEndImageId(null);
       setMiddleImageIds(prev => prev.filter(id => id !== img.imageId));
+      setNeedsRederive(true);
       return;
     }
     if (activeSlot === "end") {
       setEndImageId(img.imageId);
       setMiddleImageIds(prev => prev.filter(id => id !== img.imageId));
+      setNeedsRederive(true);
       return;
     }
     if (img.imageId === startImageId || img.imageId === endImageId) return;
     setMiddleImageIds(prev => {
       if (prev.includes(img.imageId)) return prev;
+      setNeedsRederive(true);
       return [...prev, img.imageId].slice(-2);
     });
   };
@@ -277,11 +296,13 @@ export function ShotVideoComposer({
         endImageId,
         middleImageIds,
         durationSec,
+        userContent: userContent.trim() || undefined,
       });
       if (result) {
-        if (result.videoUserSummary) setAiSummary(result.videoUserSummary);
-        if (result.videoPrompt) setPrompt(result.videoPrompt);
+        if (result.videoUserSummary) setUserContent(result.videoUserSummary);
+        if (result.videoPrompt) setCompiledPrompt(result.videoPrompt);
         if (result.durationSec) setDurationSec(clampShotVideoDuration(result.durationSec));
+        setNeedsRederive(false);
       }
     } catch (err) {
       setDeriveError(err instanceof Error ? err.message : t("推导失败，请手动填写运镜描述", "Derivation failed"));
@@ -295,8 +316,10 @@ export function ShotVideoComposer({
     onClose();
   };
 
+  const effectiveFinalPrompt = compiledPrompt.trim() || userContent.trim();
+
   const handleSubmit = () => {
-    if (!startImageId || !prompt.trim() || request.busy || request.rendering) return;
+    if (!startImageId || !effectiveFinalPrompt || request.busy || request.rendering) return;
     persistDraft();
     onSubmit({
       startImageId,
@@ -305,7 +328,7 @@ export function ShotVideoComposer({
         imageId: img.imageId,
         imageUrl: img.imageUrl,
       })),
-      prompt: prompt.trim(),
+      prompt: effectiveFinalPrompt,
       durationSec,
       renderMode,
     });
@@ -321,7 +344,7 @@ export function ShotVideoComposer({
   const modelLabel =
     renderMode === "economy" ? t("Vidu 经济模式", "Vidu Economy") : "Wan 2.7 · 720p";
   const observedIssues = request.spatialBlocking?.observedIssues ?? [];
-  const canSubmit = Boolean(startImageId && prompt.trim() && !request.busy && !request.rendering);
+  const canSubmit = Boolean(startImageId && effectiveFinalPrompt && !request.busy && !request.rendering);
 
   return (
     <Dialog open onOpenChange={open => { if (!open) handleClose(); }}>
@@ -504,6 +527,7 @@ export function ShotVideoComposer({
                             onClick={e => {
                               e.stopPropagation();
                               setMiddleImageIds(prev => prev.filter(id => id !== img.imageId));
+                              setNeedsRederive(true);
                             }}
                             className="rounded p-0.5 text-muted-foreground hover:text-foreground"
                           >
@@ -548,6 +572,7 @@ export function ShotVideoComposer({
                           onClick={e => {
                             e.stopPropagation();
                             setEndImageId(null);
+                            setNeedsRederive(true);
                           }}
                           className="rounded p-0.5 text-muted-foreground hover:text-foreground"
                         >
@@ -741,14 +766,14 @@ export function ShotVideoComposer({
               )}
             </div>
 
-            {/* Step 3: Motion & action prompt */}
+            {/* Step 3: Editable Chinese creative direction + folded English prompt */}
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label
-                  htmlFor="shot-video-prompt-textarea"
+                  htmlFor="shot-video-chinese-textarea"
                   className="text-xs font-medium text-foreground"
                 >
-                  {t("动作与运镜描述", "Motion & camera direction")}
+                  {t("制作内容与运镜要求（可直接修改）", "Creative direction (editable)")}
                 </label>
                 {onDerivePlan && (
                   <button
@@ -756,34 +781,69 @@ export function ShotVideoComposer({
                     data-testid="video-composer-derive-btn"
                     disabled={!startImageId || deriving || request.busy}
                     onClick={() => void handleDerive()}
-                    className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-[var(--nayin-accent)] hover:bg-[var(--nayin-accent)]/10 disabled:opacity-40"
+                    className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-40 ${
+                      needsRederive
+                        ? "bg-[var(--nayin-accent)] text-primary-foreground hover:brightness-95"
+                        : "text-[var(--nayin-accent)] hover:bg-[var(--nayin-accent)]/10"
+                    }`}
                   >
                     {deriving ? (
                       <Loader2 className="h-3 w-3 animate-spin" />
                     ) : (
                       <Sparkles className="h-3 w-3" />
                     )}
-                    {deriving ? t("推导中…", "Deriving…") : t("AI 推导运镜", "AI derive motion")}
+                    {deriving
+                      ? t("正在整理…", "Re-deriving…")
+                      : t("AI 重新推导整理", "AI re-derive")}
                   </button>
                 )}
               </div>
-              {aiSummary && aiSummary.trim() !== prompt.trim() && (
-                <p className="rounded-md border border-border/60 bg-muted/35 px-2.5 py-1.5 text-[11px] leading-4 text-foreground/85">
-                  {aiSummary}
-                </p>
-              )}
               <textarea
-                id="shot-video-prompt-textarea"
-                data-testid="video-composer-prompt"
+                id="shot-video-chinese-textarea"
+                data-testid="video-composer-chinese-content"
                 rows={4}
-                value={prompt}
-                onChange={e => setPrompt(e.target.value)}
+                value={userContent}
+                onChange={e => {
+                  setUserContent(e.target.value);
+                  setNeedsRederive(true);
+                }}
                 placeholder={t(
-                  "描述镜头运动、人物动作节奏与起止变化；也可点右上角「AI 推导运镜」自动结合首尾帧、各帧描述与台词情绪生成。",
-                  "Describe camera movement and actor motion, or click AI derive motion above."
+                  "用中文直接写你想看到的画面变化、人物动作和镜头节奏；改完点右上角「AI 重新推导整理」，系统会帮你梳理并同步底层提示词。",
+                  "Describe the desired motion, action, and pacing, then click AI re-derive to sync the underlying prompt."
                 )}
                 className="w-full resize-y rounded-lg border border-border bg-background p-2.5 text-xs leading-5 text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
               />
+              {needsRederive && onDerivePlan && (
+                <p
+                  data-testid="video-composer-rederive-hint"
+                  className="text-[11px] text-amber-700 dark:text-amber-300"
+                >
+                  {t(
+                    "内容或画面已调整，请点「AI 重新推导整理」帮您重新梳理并同步底层提示词。",
+                    "Content or frames changed. Click AI re-derive to refresh the compiled prompt."
+                  )}
+                </p>
+              )}
+              <details
+                data-testid="video-composer-raw-prompt-details"
+                className="text-[11px] text-muted-foreground"
+              >
+                <summary className="cursor-pointer hover:text-foreground">
+                  {t("查看 / 微调底层视频提示词（英文）", "View / edit compiled prompt (EN)")}
+                </summary>
+                <textarea
+                  id="shot-video-prompt-textarea"
+                  data-testid="video-composer-prompt"
+                  rows={4}
+                  value={compiledPrompt}
+                  onChange={e => setCompiledPrompt(e.target.value)}
+                  placeholder={t(
+                    "由「AI 重新推导整理」自动生成，通常无需手动修改。",
+                    "Generated automatically by AI re-derive."
+                  )}
+                  className="mt-1.5 w-full resize-y rounded-lg border border-border bg-background p-2.5 font-mono text-[11px] leading-5 text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                />
+              </details>
               {deriveError && (
                 <p role="alert" className="text-[11px] text-destructive">
                   {deriveError}
@@ -800,7 +860,10 @@ export function ShotVideoComposer({
                     key={sec}
                     type="button"
                     aria-pressed={durationSec === sec}
-                    onClick={() => setDurationSec(sec)}
+                    onClick={() => {
+                      setDurationSec(sec);
+                      setNeedsRederive(true);
+                    }}
                     className={`rounded px-2 py-0.5 font-mono text-[11px] transition ${
                       durationSec === sec
                         ? "bg-background font-medium text-foreground shadow-xs ring-1 ring-border"
@@ -816,7 +879,10 @@ export function ShotVideoComposer({
                   max={10}
                   aria-label={t("自定义时长（秒）", "Custom duration seconds")}
                   value={durationSec}
-                  onChange={e => setDurationSec(clampShotVideoDuration(e.target.value))}
+                  onChange={e => {
+                    setDurationSec(clampShotVideoDuration(e.target.value));
+                    setNeedsRederive(true);
+                  }}
                   className="ml-1 w-12 rounded border border-border bg-background px-1.5 py-0.5 text-center font-mono text-[11px]"
                 />
               </div>

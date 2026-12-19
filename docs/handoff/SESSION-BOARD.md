@@ -55,6 +55,8 @@
 
 ## 当前在场
 
+2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：视频制作台支持中文直接编辑与「AI 重新推导整理」自动同步英文底层提示词（默认折叠，后端补齐 `durationSec` 可选入参）；左侧聊天卡片 `SceneVisualHookTodoCard.tsx` 精简为纯粹 4 步可点击 Todo 清单并同步清理 `useSceneVisualHook.tsx` 中已下线的死代码与未使用导入；`tsc --noEmit` 0 错误，定向单测全过，3000 零付费浏览器实测通过（未 push main、未部署）。
+
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：新建宽屏双栏「镜头视频制作台」`ShotVideoComposer.tsx` 并配套 `shotVideoDraft.ts`，将左侧聊天卡片 `SceneVisualHookTodoCard.tsx` 瘦身 458 行（删除内联视频表单、预览与衔接控件，改为单一「打开视频制作台」入口），并修复 `extractImageFrameDescription` 剥离服务端前导词与覆写态历史头；`tsc --noEmit` 0 错误，33 项定向单测全过，3000 零付费浏览器实测双栏方图网格（126.5×126.5）、槽位指派与动态报价通过（未 push main、未部署）。
 
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：将「人物-物体关联动作 + 朝向 + 真实物理距离与高差 + 主体人数/构图边界」四维确认流程固化为全站所有故事通用的单一权威契约（`shared/shotSceneDirection.ts`、`shared/visualEditUnderstanding.ts`、`server/services/imagePromptDirector.ts`、`server/services/shotSceneReading.ts`、`server/services/sceneVisualHookPlan.ts`、`ImageGenerationComposer.tsx`），并在未确认调度时自动展开弹窗确认栏（零新增按钮）；`tsc --noEmit` 0 错误，40 项定向单测全过，3000 热重启成功（未 push main、未部署）。

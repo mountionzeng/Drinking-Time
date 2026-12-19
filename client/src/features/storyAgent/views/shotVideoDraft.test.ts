@@ -32,7 +32,8 @@ describe("shotVideoDraft helpers", () => {
         startImageId: 2755,
         endImageId: 2754,
         middleImageIds: [2750, 2750, 2751],
-        prompt: "从全景缓慢推进至城头俯视喊话",
+        userContent: "从全景缓慢推进至城头俯视喊话",
+        prompt: "Slow push-in from wide battle shot to parapet shout.",
         durationSec: 5,
         renderMode: "wan-2.7",
       },
@@ -45,7 +46,8 @@ describe("shotVideoDraft helpers", () => {
     expect(restored?.startImageId).toBe(2755);
     expect(restored?.endImageId).toBe(2754);
     expect(restored?.middleImageIds).toEqual([2750, 2751]);
-    expect(restored?.prompt).toBe("从全景缓慢推进至城头俯视喊话");
+    expect(restored?.userContent).toBe("从全景缓慢推进至城头俯视喊话");
+    expect(restored?.prompt).toBe("Slow push-in from wide battle shot to parapet shout.");
     expect(restored?.durationSec).toBe(5);
     expect(restored?.renderMode).toBe("wan-2.7");
 

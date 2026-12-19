@@ -74,7 +74,8 @@ describe("ShotVideoComposer", () => {
           ],
           initialStartImageId: 2755,
           initialEndImageId: 2754,
-          initialPrompt: "从全景群像缓慢推进并切到城头俯视长焦喊话。",
+          initialSummary: "从全景群像缓慢推进并切到城头俯视长焦喊话。",
+          initialPrompt: "Start with a wide ensemble shot and push toward the parapet shout.",
           initialDurationSec: 5,
         }}
         onClose={vi.fn()}
@@ -89,7 +90,11 @@ describe("ShotVideoComposer", () => {
     expect(html).toContain("激烈喊话 · 88/100 · 顶点");
     expect(html).toContain("群像拉广全员战斗");
     expect(html).toContain("城头俯视士兵喊话");
-    expect(html).toContain("AI 推导运镜");
+    expect(html).toContain("制作内容与运镜要求（可直接修改）");
+    expect(html).toContain('data-testid="video-composer-chinese-content"');
+    expect(html).toContain("AI 重新推导整理");
+    expect(html).toContain('data-testid="video-composer-raw-prompt-details"');
+    expect(html).toContain("查看 / 微调底层视频提示词（英文）");
     expect(html).toContain("Wan 2.7 720p（推荐）");
     expect(html).toContain("Vidu 经济模式");
     expect(html).toContain("图片 2");

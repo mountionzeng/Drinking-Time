@@ -514,10 +514,11 @@ export async function proposeSceneVideoPlan(input: {
   frameDescriptions?: Array<{ imageId: number; label?: string; description: string }>;
   instruction: string;
   visualSummary?: string;
+  durationSec?: number;
 }): Promise<SceneVideoPlanResult> {
   const target = await resolveTargetShot({ ...input, medium: "video" });
   const provider = getShotVideoProviderStatus("wan-2.7");
-  const durationSec = Math.max(2, Math.min(10, Math.round(target.durationSec)));
+  const durationSec = Math.max(2, Math.min(10, Math.round(input.durationSec ?? target.durationSec)));
   const videoEstimate = estimateShotVideoCost({
     durationSec,
     motion: provider.motion,
