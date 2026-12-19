@@ -3409,30 +3409,29 @@ select option {
   margin-left: 0;
 }
 [data-visual-theme="shiguang"] .story-chat-composer [data-tour="story-menu"] > button {
-  width: 28px !important;
+  width: 46px !important;
   height: 28px !important;
 }
 [data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] {
-  width: 28px;
+  width: 46px;
   height: 28px;
-  flex-basis: 28px;
+  flex-basis: 46px;
 }
 [data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] .desktop-companion-character {
   position: relative;
   top: 0;
-  width: 28px;
+  width: 46px;
   height: 28px;
 }
 [data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] .desktop-companion-character img {
   visibility: hidden;
 }
+/* 小图标：一小枝发芽的树枝（原图 A053，缩成 240px 宽的 webp） */
 [data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] .desktop-companion-character::after {
   content: "";
   position: absolute;
-  inset: 5px;
-  background: oklch(0.5 0.03 160);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M4 7h16M4 12h16M4 17h16'/%3E%3C/svg%3E") center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M4 7h16M4 12h16M4 17h16'/%3E%3C/svg%3E") center / contain no-repeat;
+  inset: 0;
+  background: url("/shiguang/chat-branch-icon.webp") center / contain no-repeat;
 }
 
 /* 输入框：纯白小圆角条，没有描边和聚焦圈 */
