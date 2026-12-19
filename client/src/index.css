@@ -3409,29 +3409,29 @@ select option {
   margin-left: 0;
 }
 [data-visual-theme="shiguang"] .story-chat-composer [data-tour="story-menu"] > button {
-  width: 46px !important;
-  height: 28px !important;
+  width: 36px !important;
+  height: 36px !important;
 }
 [data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] {
-  width: 46px;
-  height: 28px;
-  flex-basis: 46px;
+  width: 36px;
+  height: 36px;
+  flex-basis: 36px;
 }
 [data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] .desktop-companion-character {
   position: relative;
   top: 0;
-  width: 46px;
-  height: 28px;
+  width: 36px;
+  height: 36px;
 }
 [data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] .desktop-companion-character img {
   visibility: hidden;
 }
-/* 小图标：一小枝发芽的树枝（原图 A053，缩成 240px 宽的 webp） */
+/* 小图标：全家鸟巢（原图 A044，裁到内容后缩成 96px 的 webp） */
 [data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] .desktop-companion-character::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: url("/shiguang/chat-branch-icon.webp") center / contain no-repeat;
+  background: url("/shiguang/chat-nest-icon.webp") center / contain no-repeat;
 }
 
 /* 输入框：纯白小圆角条，没有描边和聚焦圈 */
