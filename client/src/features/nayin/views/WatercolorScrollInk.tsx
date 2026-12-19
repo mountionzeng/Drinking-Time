@@ -21,7 +21,8 @@ export default function WatercolorScrollInk() {
     const onScroll = (event: Event) => {
       const el = event.target;
       if (!(el instanceof Element)) return;
-      const prev = last.get(el) ?? { top: el.scrollTop, left: el.scrollLeft };
+      // 第一次见到这个元素时它是从 0 开始滚的，不能把当前位置当作"上一次"，否则第一下判不出方向
+      const prev = last.get(el) ?? { top: 0, left: 0 };
       const y = inkDirection(prev.top, el.scrollTop, "y");
       const x = inkDirection(prev.left, el.scrollLeft, "x");
       last.set(el, { top: el.scrollTop, left: el.scrollLeft });

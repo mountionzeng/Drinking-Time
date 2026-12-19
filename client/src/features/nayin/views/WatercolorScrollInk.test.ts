@@ -6,6 +6,8 @@ describe("inkDirection", () => {
     expect(inkDirection(100, 40, "y")).toBe("up");
     expect(inkDirection(40, 100, "y")).toBe("down");
     expect(inkDirection(40, 40, "y")).toBeNull();
+    // 元素第一次滚动是从 0 起步
+    expect(inkDirection(0, 250, "y")).toBe("down");
   });
   it("横向用 left / right", () => {
     expect(inkDirection(10, 0, "x")).toBe("left");
