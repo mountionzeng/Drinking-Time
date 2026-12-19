@@ -1,0 +1,43 @@
+import { useEffect } from "react";
+
+/**
+ * 滚动条的墨迹方向：滚动时给被滚动的元素打上方向标记，CSS 据此把滚动条画成一笔
+ * 「头在前进方向、尾巴拖在身后渐隐」的墨迹。向上滚 = 头在上、墨迹向下拖；向下滚反之。
+ * 只写 data 属性，不碰布局，停下 700ms 后清掉。
+ */
+const IDLE_MS = 700;
+
+export function inkDirection(prev: number, next: number, axis: "y" | "x") {
+  if (next === prev) return null;
+  if (axis === "y") return next < prev ? "up" : "down";
+  return next < prev ? "left" : "right";
+}
+
+export default function WatercolorScrollInk() {
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const last = new WeakMap<Element, { top: number; left: number }>();
+    const timers = new WeakMap<Element, number>();
+    const onScroll = (event: Event) => {
+      const el = event.target;
+      if (!(el instanceof Element)) return;
+      const prev = last.get(el) ?? { top: el.scrollTop, left: el.scrollLeft };
+      const y = inkDirection(prev.top, el.scrollTop, "y");
+      const x = inkDirection(prev.left, el.scrollLeft, "x");
+      last.set(el, { top: el.scrollTop, left: el.scrollLeft });
+      if (y) el.setAttribute("data-ink-y", y);
+      if (x) el.setAttribute("data-ink-x", x);
+      window.clearTimeout(timers.get(el));
+      timers.set(
+        el,
+        window.setTimeout(() => {
+          el.removeAttribute("data-ink-y");
+          el.removeAttribute("data-ink-x");
+        }, IDLE_MS),
+      );
+    };
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => document.removeEventListener("scroll", onScroll, { capture: true });
+  }, []);
+  return null;
+}

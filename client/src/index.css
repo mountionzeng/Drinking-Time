@@ -3344,7 +3344,8 @@ select option {
   background: none !important;
 }
 
-/* 滚动条：淡墨一笔，两头渐隐，没有轨道和硬边 */
+/* 滚动条：一笔淡墨。静止时是两头渐隐的淡绿；滚动时头朝前进方向，彩色只落在前 45%，尾巴向身后淡出。
+   向上滚 = 头在上、墨迹向下拖；向下滚 = 头在下、墨迹向上拖。 */
 [data-visual-theme="shiguang"] *::-webkit-scrollbar {
   width: 10px;
   height: 10px;
@@ -3360,23 +3361,28 @@ select option {
   background-color: transparent;
 }
 [data-visual-theme="shiguang"] *::-webkit-scrollbar-thumb:vertical {
-  background-image: linear-gradient(
-    to bottom,
-    transparent 0%,
-    oklch(0.5 0.04 160 / 26%) 22%,
-    oklch(0.5 0.04 160 / 20%) 78%,
-    transparent 100%
-  );
+  background-image: linear-gradient(to bottom, transparent 0%, oklch(0.5 0.04 160 / 20%) 25%, oklch(0.5 0.04 160 / 16%) 75%, transparent 100%);
 }
 [data-visual-theme="shiguang"] *::-webkit-scrollbar-thumb:horizontal {
-  background-image: linear-gradient(
-    to right,
-    transparent 0%,
-    oklch(0.5 0.04 160 / 26%) 22%,
-    oklch(0.5 0.04 160 / 20%) 78%,
-    transparent 100%
-  );
+  background-image: linear-gradient(to right, transparent 0%, oklch(0.5 0.04 160 / 20%) 25%, oklch(0.5 0.04 160 / 16%) 75%, transparent 100%);
 }
-[data-visual-theme="shiguang"] *::-webkit-scrollbar-thumb:hover {
-  background-color: oklch(0.5 0.04 160 / 12%);
+[data-visual-theme="shiguang"] [data-ink-y="up"]::-webkit-scrollbar-thumb:vertical {
+  background-image: linear-gradient(to bottom,
+    oklch(0.55 0.07 160 / 42%) 0%, oklch(0.6 0.07 80 / 36%) 14%, oklch(0.58 0.06 245 / 30%) 28%,
+    oklch(0.6 0.07 20 / 22%) 42%, transparent 62%);
+}
+[data-visual-theme="shiguang"] [data-ink-y="down"]::-webkit-scrollbar-thumb:vertical {
+  background-image: linear-gradient(to top,
+    oklch(0.55 0.07 160 / 42%) 0%, oklch(0.6 0.07 80 / 36%) 14%, oklch(0.58 0.06 245 / 30%) 28%,
+    oklch(0.6 0.07 20 / 22%) 42%, transparent 62%);
+}
+[data-visual-theme="shiguang"] [data-ink-x="left"]::-webkit-scrollbar-thumb:horizontal {
+  background-image: linear-gradient(to right,
+    oklch(0.55 0.07 160 / 42%) 0%, oklch(0.6 0.07 80 / 36%) 14%, oklch(0.58 0.06 245 / 30%) 28%,
+    oklch(0.6 0.07 20 / 22%) 42%, transparent 62%);
+}
+[data-visual-theme="shiguang"] [data-ink-x="right"]::-webkit-scrollbar-thumb:horizontal {
+  background-image: linear-gradient(to left,
+    oklch(0.55 0.07 160 / 42%) 0%, oklch(0.6 0.07 80 / 36%) 14%, oklch(0.58 0.06 245 / 30%) 28%,
+    oklch(0.6 0.07 20 / 22%) 42%, transparent 62%);
 }
