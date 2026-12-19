@@ -1,14 +1,18 @@
 import { canonicalizeShotNo } from "../../shared/imageAsset";
 import { normalizeShotIdentity } from "../../shared/shotIdentity";
 import { emotionStateSchema, resolveCreationEmotion } from "../../shared/creationEmotion";
-import { resolveTimelineShotContext } from "../../shared/storyArcTimeline";
+import {
+  buildShotFrameDescriptionsBlock,
+  resolveTimelineShotContext,
+} from "../../shared/storyArcTimeline";
 import type { VideoPromptShotContext } from "./videoPromptDirector";
 
 export function storyVideoContext(
   body: unknown,
   stableShotId: string,
   shotNo: number,
-  timeline?: unknown
+  timeline?: unknown,
+  shotImages?: ReadonlyArray<{ id?: number; prompt?: string | null }>
 ): {
   cueCode?: string;
   currentShot?: VideoPromptShotContext;
@@ -66,7 +70,19 @@ export function storyVideoContext(
   const arcPacingLine = timelineCtx.arcPoint
     ? `曲线位置：${timelineCtx.arcPoint.beat} · ${timelineCtx.arcPoint.emotion}（${timelineCtx.arcPoint.intensity}/100 · ${timelineCtx.arcPoint.trend}）；节奏：${timelineCtx.pacingInstruction}`
     : "";
-  const emotionPacing = [baseEmotionPacing, arcPacingLine].filter(Boolean).join("\n");
+  const shotFramesBlock = shotImages?.length
+    ? buildShotFrameDescriptionsBlock(
+        shotImages.slice(0, 6).map(img => ({
+          imageId: img.id,
+          role: "本镜画面",
+          rawPrompt: img.prompt,
+        })),
+        4
+      )
+    : "";
+  const emotionPacing = [baseEmotionPacing, arcPacingLine, shotFramesBlock]
+    .filter(Boolean)
+    .join("\n");
 
   const context = (
     shot: Record<string, unknown> | undefined

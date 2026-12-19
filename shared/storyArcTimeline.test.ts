@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildShotFrameDescriptionsBlock,
   buildStoryArcTimeline,
+  defaultFrameRoleLabel,
+  extractImageFrameDescription,
   formatIntensityAsEmotionCharge,
+  formatShotFrameTag,
   parseEmotionChargeToIntensity,
   resolveTimelineShotContext,
+  SHOT_FRAME_DESCRIPTION_MARKER,
   STORY_CONTEXT_MARKER,
   VIDEO_ARC_PACING_MARKER,
 } from "./storyArcTimeline";
@@ -214,5 +219,42 @@ describe("storyArcTimeline", () => {
     expect(parseEmotionChargeToIntensity("爆发")).toBe(92);
     expect(parseEmotionChargeToIntensity("克制")).toBe(35);
     expect(parseEmotionChargeToIntensity("")).toBeNull();
+  });
+
+  it("extracts and formats shot frame descriptions while stripping boilerplate", () => {
+    expect(defaultFrameRoleLabel(0, 3)).toBe("起势");
+    expect(defaultFrameRoleLabel(1, 3)).toBe("推进");
+    expect(defaultFrameRoleLabel(2, 3)).toBe("落点");
+    expect(formatShotFrameTag(2, 3, "推进")).toBe("【分帧 2/3 · 推进】");
+
+    const stored = [
+      "历史修改要求（请继续保留未改动的设定）：",
+      "1. [#2745] 忽略旧描述",
+      "",
+      "本轮新增修改要求：",
+      "【分帧 1/3 · 起势】战士俯身隐蔽在城墙阴影下，眼神紧盯城头",
+      "",
+      "【时间轴剧情与情绪】",
+      "时间位置：50.1s–53.1s",
+      "",
+      "参考图片按图1至图1的顺序提供，仅使用描述中要求的内容。",
+    ].join("\n");
+    expect(extractImageFrameDescription(stored)).toBe(
+      "【分帧 1/3 · 起势】战士俯身隐蔽在城墙阴影下，眼神紧盯城头"
+    );
+    expect(extractImageFrameDescription("时间线抽帧 · 45333ms")).toBe("");
+    expect(extractImageFrameDescription("本地只调亮度")).toBe("");
+
+    const block = buildShotFrameDescriptionsBlock([
+      { imageId: 2748, role: "首帧", label: "起势", rawPrompt: stored },
+      { imageId: 2748, role: "重复", description: "应该去重" },
+      { imageId: 2750, role: "中间参考帧", label: "推进", description: "战士抬手朝城头喊话" },
+      { imageId: 2751, role: "尾帧", label: "落点", description: "城头守军探出头神情动摇" },
+    ]);
+    expect(block).toContain(SHOT_FRAME_DESCRIPTION_MARKER);
+    expect(block).toContain("- 首帧 #2748（起势）：【分帧 1/3 · 起势】战士俯身隐蔽");
+    expect(block).toContain("- 中间参考帧 #2750（推进）：战士抬手朝城头喊话");
+    expect(block).toContain("- 尾帧 #2751（落点）：城头守军探出头神情动摇");
+    expect(block).not.toContain("应该去重");
   });
 });

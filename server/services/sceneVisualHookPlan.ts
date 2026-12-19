@@ -14,7 +14,11 @@ import {
   renderContextFromStory,
   renderContextPackText,
 } from "../../shared/renderContextPack";
-import { resolveTimelineShotContext } from "../../shared/storyArcTimeline";
+import {
+  buildShotFrameDescriptionsBlock,
+  extractImageFrameDescription,
+  resolveTimelineShotContext,
+} from "../../shared/storyArcTimeline";
 import { storyEmotion } from "./creationEmotion";
 import { estimateStoryboardImageCost } from "../../shared/imageRenderCost";
 import {
@@ -500,6 +504,7 @@ export async function proposeSceneVideoPlan(input: {
   selectedImageId: number;
   endImageId?: number | null;
   referenceImageIds?: number[];
+  frameDescriptions?: Array<{ imageId: number; label?: string; description: string }>;
   instruction: string;
   visualSummary?: string;
 }): Promise<SceneVideoPlanResult> {
@@ -595,24 +600,92 @@ export async function proposeSceneVideoPlan(input: {
     )
   ).slice(0, 2);
 
-  const [startDataUrl, endDataUrl, middleLoaded] = await Promise.all([
+  const [startDataUrl, endDataUrl, endImgRecord, middleLoaded] = await Promise.all([
     loadSmallVisionDataUrl(startImageUrl, input.userId),
     loadSmallVisionDataUrl(resolvedEndUrl, input.userId),
+    resolvedEndId ? getGeneratedImageById(resolvedEndId).catch(() => null) : Promise.resolve(null),
     Promise.all(
       middleCandidateIds.map(async id => {
         const rec = await getGeneratedImageById(id).catch(() => null);
         if (!rec?.imageUrl || rec.storyId !== input.storyId) return null;
         const dataUrl = await loadSmallVisionDataUrl(rec.imageUrl, input.userId);
-        return { imageId: rec.id, imageUrl: rec.imageUrl, dataUrl };
+        return { imageId: rec.id, imageUrl: rec.imageUrl, prompt: rec.prompt, dataUrl };
       })
     ),
   ]);
   const referenceFrames = middleLoaded
-    .filter((m): m is { imageId: number; imageUrl: string; dataUrl: string | null } => Boolean(m))
+    .filter((m): m is { imageId: number; imageUrl: string; prompt: string | null; dataUrl: string | null } => Boolean(m))
     .map(({ imageId, imageUrl }) => ({ imageId, imageUrl }));
   const middleDataUrls = middleLoaded
-    .filter((m): m is { imageId: number; imageUrl: string; dataUrl: string } => Boolean(m?.dataUrl))
+    .filter((m): m is { imageId: number; imageUrl: string; prompt: string | null; dataUrl: string } => Boolean(m?.dataUrl))
     .map(m => m.dataUrl);
+
+  // Collect user descriptions across all images belonging to this shot (explicit > stored prompt).
+  const explicitDescMap = new Map(
+    (input.frameDescriptions ?? []).map(item => [item.imageId, item])
+  );
+  const curMatForDesc = (mat?.shots ?? []).find(s => s.stableShotId === target.stableShotId);
+  const collectedFrameEntries: Array<{
+    imageId?: number | null;
+    role: string;
+    label?: string;
+    description?: string | null;
+    rawPrompt?: string | null;
+  }> = [
+    {
+      imageId: input.selectedImageId,
+      role: "首帧",
+      label: explicitDescMap.get(input.selectedImageId)?.label,
+      description: explicitDescMap.get(input.selectedImageId)?.description,
+      rawPrompt: startImgRecord?.prompt,
+    },
+    ...middleLoaded
+      .filter((m): m is NonNullable<typeof m> => Boolean(m))
+      .map(m => ({
+        imageId: m.imageId,
+        role: "中间参考帧",
+        label: explicitDescMap.get(m.imageId)?.label,
+        description: explicitDescMap.get(m.imageId)?.description,
+        rawPrompt: m.prompt,
+      })),
+    ...(resolvedEndId
+      ? [
+          {
+            imageId: resolvedEndId,
+            role: "尾帧",
+            label: explicitDescMap.get(resolvedEndId)?.label,
+            description: explicitDescMap.get(resolvedEndId)?.description,
+            rawPrompt: endImgRecord?.prompt,
+          },
+        ]
+      : []),
+    ...(input.frameDescriptions ?? [])
+      .filter(
+        d =>
+          d.imageId !== input.selectedImageId &&
+          d.imageId !== resolvedEndId &&
+          !middleLoaded.some(m => m?.imageId === d.imageId)
+      )
+      .map(d => ({
+        imageId: d.imageId,
+        role: "本镜其他画面",
+        label: d.label,
+        description: d.description,
+      })),
+    ...(curMatForDesc?.imageVersions ?? []).slice(0, 6).map(img => ({
+      imageId: img.id,
+      role: "本镜其他画面",
+      rawPrompt: img.prompt,
+    })),
+  ];
+  const frameDescriptionsBlock = buildShotFrameDescriptionsBlock(collectedFrameEntries, 6);
+  const startUserDesc =
+    explicitDescMap.get(input.selectedImageId)?.description?.trim() ||
+    extractImageFrameDescription(startImgRecord?.prompt);
+  const endUserDesc = resolvedEndId
+    ? explicitDescMap.get(resolvedEndId)?.description?.trim() ||
+      extractImageFrameDescription(endImgRecord?.prompt)
+    : "";
 
   let userSummary = "";
   let rawPrompt = "";
@@ -635,6 +708,7 @@ export async function proposeSceneVideoPlan(input: {
             : "尾帧：未指定（单首帧演进）——请认真观察首帧里的具体人物、道具、环境与情绪，结合本镜台词和前后镜衔接，设计具体的表演与运镜。",
           `用户原始需求：${input.instruction}`,
           input.visualSummary ? `已确认画面说明：${input.visualSummary}` : "",
+          frameDescriptionsBlock ? `\n${frameDescriptionsBlock}` : "",
           target.contextText ? `\n${target.contextText}` : "",
         ]
           .filter(Boolean)
@@ -657,6 +731,7 @@ export async function proposeSceneVideoPlan(input: {
         content: `你是影视动态分镜导演助手。你现在能直接看到用户选定的首帧（以及可选的尾帧）真实画面，并掌握本镜的重叠台词、在整片情绪曲线上的位置/趋势、创作意图与前后镜上下文。
 请务必紧扣图里真实可见的人物、动作、道具与环境来写，严禁套用“烟尘自然动起来”之类与当前画面无关的空泛模板！
 同时必须严格对齐整片情绪起伏与节奏（低谷/承重转折段放慢克制、留停顿与余震；蓄势/拉升段由静入动渐紧；高潮顶点推进有力、关键瞬间凝滞；收束段平稳放慢留余韵）。
+如果提供了【本镜用户画面描述与分帧意图】，说明用户已经明确写出了这几张图分别想表达的画面与感受，请务必把这些分帧描述串联进动作演进与运镜方案中，不能忽略或篡改用户本意。
 输出两份内容：
 1. userSummary（给用户看的人话视频方案）：3-4句具体自然的中文，说清楚：① 从首帧的哪个具体画面/人物状态切入；② 中间 ${durationSec} 秒内人物怎么动、节奏快慢与停顿如何对齐本镜台词和情绪起伏（参考【时间轴情绪与节奏】）；③ ${hasEndFrame ? "最后如何自然衔接并落定到尾帧的画面状态" : "最后落在什么情绪与画面状态衔接下一镜"}。不要写机器参数。
 2. videoPrompt（发给图生视频/首尾帧模型的工程提示词）：精确描述从首帧${hasEndFrame ? "到尾帧" : "出发"}的连续物理动作、速度与停顿节奏、人物五官与服装一致性、机位轨迹、光影细节，保持全片画风一致、动作稳健不畸变。
@@ -728,18 +803,24 @@ export async function proposeSceneVideoPlan(input: {
     ? `${arcPoint.beat} · ${arcPoint.emotion}（${arcPoint.intensity}/100 · ${arcPoint.trend}）`
     : "";
   const dialogueClause = target.dialogue ? `配合台词「${target.dialogue}」` : "";
+  const descBridge =
+    startUserDesc && endUserDesc && startUserDesc !== endUserDesc
+      ? `从「${startUserDesc.slice(0, 40)}」过渡到「${endUserDesc.slice(0, 40)}」`
+      : startUserDesc
+        ? `紧扣画面意图「${startUserDesc.slice(0, 50)}」`
+        : "";
   if (!userSummary) {
     userSummary = resolvedEndId
-      ? `以首帧 #${input.selectedImageId} 起幅${arcSummaryTag ? `（${arcSummaryTag}）` : ""}，在 ${durationSec} 秒内${dialogueClause}围绕「${target.title}」推进动作：${target.timelineCtx.pacingInstruction}，最终自然落定在尾帧 #${resolvedEndId}。`
-      : `以首帧 #${input.selectedImageId} 起幅${arcSummaryTag ? `（${arcSummaryTag}）` : ""}，在 ${durationSec} 秒内${dialogueClause}围绕「${target.title}」展开人物表演：${target.timelineCtx.pacingInstruction}，收在情绪落点上衔接下一镜。`;
+      ? `以首帧 #${input.selectedImageId} 起幅${arcSummaryTag ? `（${arcSummaryTag}）` : ""}，在 ${durationSec} 秒内${dialogueClause}${descBridge ? `${descBridge}，` : ""}围绕「${target.title}」推进动作：${target.timelineCtx.pacingInstruction}，最终自然落定在尾帧 #${resolvedEndId}。`
+      : `以首帧 #${input.selectedImageId} 起幅${arcSummaryTag ? `（${arcSummaryTag}）` : ""}，在 ${durationSec} 秒内${dialogueClause}${descBridge ? `${descBridge}，` : ""}围绕「${target.title}」展开人物表演：${target.timelineCtx.pacingInstruction}，收在情绪落点上衔接下一镜。`;
   }
   if (!rawPrompt) {
     rawPrompt = resolvedEndId
-      ? `首帧锚定图片 #${input.selectedImageId}，尾帧锚定图片 #${resolvedEndId}。${durationSec}秒连贯镜头${arcSummaryTag ? `，情绪阶段：${arcSummaryTag}` : ""}，${target.timelineCtx.pacingInstruction}；围绕「${target.title}」平滑过渡人物姿态、表情、机位与光影，保持人物五官、服装与全片画风严格一致，无跳帧无畸变。`
-      : `以图片 #${input.selectedImageId} 为首帧，${durationSec}秒连续镜头${arcSummaryTag ? `，情绪阶段：${arcSummaryTag}` : ""}，${target.timelineCtx.pacingInstruction}；围绕「${target.title}」展开自然的人物表演与契合节奏的运镜，保持人物身份、服装与全片画风一致，动作稳健不抖动。`;
+      ? `首帧锚定图片 #${input.selectedImageId}，尾帧锚定图片 #${resolvedEndId}。${durationSec}秒连贯镜头${arcSummaryTag ? `，情绪阶段：${arcSummaryTag}` : ""}${descBridge ? `，${descBridge}` : ""}，${target.timelineCtx.pacingInstruction}；围绕「${target.title}」平滑过渡人物姿态、表情、机位与光影，保持人物五官、服装与全片画风严格一致，无跳帧无畸变。`
+      : `以图片 #${input.selectedImageId} 为首帧，${durationSec}秒连续镜头${arcSummaryTag ? `，情绪阶段：${arcSummaryTag}` : ""}${descBridge ? `，${descBridge}` : ""}，${target.timelineCtx.pacingInstruction}；围绕「${target.title}」展开自然的人物表演与契合节奏的运镜，保持人物身份、服装与全片画风一致，动作稳健不抖动。`;
   }
 
-  const videoPrompt = [rawPrompt, target.timelineCtx.videoDirectorBlock]
+  const videoPrompt = [rawPrompt, frameDescriptionsBlock, target.timelineCtx.videoDirectorBlock]
     .filter(Boolean)
     .join("\n\n");
 
@@ -756,7 +837,9 @@ export async function proposeSceneVideoPlan(input: {
     endFrameCandidates,
     userSummary,
     videoPrompt,
-    contextSummary: target.contextText || "已绑定当前镜头台词、首尾帧与前后镜上下文",
+    contextSummary:
+      [frameDescriptionsBlock, target.contextText].filter(Boolean).join("\n\n") ||
+      "已绑定当前镜头台词、首尾帧与前后镜上下文",
     videoQuote: {
       estimatedCny: videoEstimate.estimatedCny,
       durationSec,

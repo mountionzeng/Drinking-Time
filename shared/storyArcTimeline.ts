@@ -29,6 +29,106 @@ export type StoryArcSource = "manual" | "creation-emotion" | "inferred";
 
 export const STORY_CONTEXT_MARKER = "【时间轴剧情与情绪】";
 export const VIDEO_ARC_PACING_MARKER = "【时间轴情绪与节奏】";
+export const SHOT_FRAME_DESCRIPTION_MARKER = "【本镜用户画面描述与分帧意图】";
+
+const FRAME_MANIFEST_SUFFIX_RE =
+  /\n*参考图片按图1至图\d+的顺序提供[，,]?\s*仅使用描述中要求的内容[。.]?\s*$/;
+const FRAME_CARRYOVER_RE =
+  /(?:^|\n)(?:本轮新增修改要求|New changes for this round)[：:]\s*\n/;
+const FRAME_BOILERPLATE_PREFIX_RE =
+  /^(?:本次只修改图片 #\d+[（(][^）)]*[)）][：:]\s*|在候选图 #\d+\s*基础上修改画面[（(][^）)]*[)）][：:]\s*)/;
+
+export function defaultFrameRoleLabel(index: number, total: number, zh = true): string {
+  if (total <= 1) return "";
+  const zhRoles =
+    total === 2
+      ? ["起势", "落点"]
+      : total === 3
+        ? ["起势", "推进", "落点"]
+        : ["起势", "推进", "转折", "落点"];
+  const enRoles =
+    total === 2
+      ? ["Opening", "Landing"]
+      : total === 3
+        ? ["Opening", "Development", "Landing"]
+        : ["Opening", "Build", "Turn", "Landing"];
+  const table = zh ? zhRoles : enRoles;
+  return table[index] ?? (zh ? `画面${index + 1}` : `Frame ${index + 1}`);
+}
+
+export function formatShotFrameTag(index: number, total: number, roleLabel?: string): string {
+  if (total <= 1) return "";
+  const role = roleLabel?.trim();
+  return `【分帧 ${index}/${total}${role ? ` · ${role}` : ""}】`;
+}
+
+/**
+ * 从已保存的图片 prompt 中提取用户描述（保留分帧标记，剔除固定尾注与上下文模板）。
+ */
+export function extractImageFrameDescription(rawPrompt: string | null | undefined): string {
+  if (!rawPrompt) return "";
+  let text = rawPrompt
+    .trim()
+    .replace(FRAME_MANIFEST_SUFFIX_RE, "")
+    .replace(new RegExp(`\\n*${STORY_CONTEXT_MARKER}[\\s\\S]*$`), "")
+    .replace(/\n*【渲染前信息包】[\s\S]*$/, "")
+    .trim();
+  const carryover = FRAME_CARRYOVER_RE.exec(text);
+  if (carryover) {
+    text = text.slice(carryover.index + carryover[0].length).trim();
+  }
+  text = text.replace(FRAME_BOILERPLATE_PREFIX_RE, "").trim();
+  if (!text) return "";
+  if (
+    text === "本地只调亮度" ||
+    text === "视频参考帧" ||
+    /^时间线抽帧\s*[·:：]/.test(text) ||
+    /^外部导入[：:]/.test(text) ||
+    /^图\d+(?:\s+图\d+)*$/.test(text)
+  ) {
+    return "";
+  }
+  return text.replace(/\s+/g, " ").trim().slice(0, 320);
+}
+
+export function buildShotFrameDescriptionsBlock(
+  frames: ReadonlyArray<{
+    imageId?: number | null;
+    role?: string;
+    label?: string;
+    description?: string | null;
+    rawPrompt?: string | null;
+  }>,
+  maxItems = 6
+): string {
+  const seenKey = new Set<string>();
+  const seenText = new Set<string>();
+  const lines: string[] = [];
+
+  for (const frame of frames) {
+    if (lines.length >= maxItems) break;
+    const desc =
+      cleanText(frame.description, 320) || extractImageFrameDescription(frame.rawPrompt);
+    if (!desc) continue;
+    const idKey = frame.imageId ? `id:${frame.imageId}` : "";
+    if (idKey && seenKey.has(idKey)) continue;
+    if (seenText.has(desc)) continue;
+    if (idKey) seenKey.add(idKey);
+    seenText.add(desc);
+
+    const head = [
+      frame.role?.trim() || "本镜画面",
+      frame.imageId ? `#${frame.imageId}` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const labelPart = frame.label?.trim() ? `（${frame.label.trim()}）` : "";
+    lines.push(`- ${head}${labelPart}：${desc}`);
+  }
+
+  if (!lines.length) return "";
+  return `${SHOT_FRAME_DESCRIPTION_MARKER}\n${lines.join("\n")}`;
+}
 
 export type SubtitleCueLike = {
   startFrame: number;

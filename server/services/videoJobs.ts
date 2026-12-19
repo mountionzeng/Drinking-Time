@@ -596,9 +596,18 @@ export async function startShotVideoJob(
 
   let durationSec = input.durationSec ?? 5;
   const aspectRatio = input.aspectRatio ?? SHOT_VIDEO_ASPECT_RATIO;
+  const shotImageVersions = storyMaterial?.shots.find(
+    shot => shot.stableShotId === stableShotId
+  )?.imageVersions;
   const context = isOwnedBookImage
     ? {}
-    : storyVideoContext(story.body, stableShotId, input.shotNo, storyMaterial?.timeline);
+    : storyVideoContext(
+        story.body,
+        stableShotId,
+        input.shotNo,
+        storyMaterial?.timeline,
+        shotImageVersions
+      );
   const artBody = story.body && typeof story.body === "object" && !Array.isArray(story.body) ? story.body as Record<string, unknown> : {};
   const artRecipe = activeArtSystemRecipe(artBody);
   const artBrief = artSystemVideoPrompt(artBody);

@@ -23,9 +23,11 @@ function imageChip(image: ComposerImage): HTMLElement {
 }
 export const InlineImagePrompt = forwardRef<InlineImagePromptHandle, {
   initialValue: string; images: ComposerImage[]; label: string;
+  compact?: boolean;
+  onFocus?: () => void;
   onChange: (text: string) => void;
   onPreview: (image: ComposerImage | null, anchor?: DOMRect) => void;
-}>(function InlineImagePrompt({ initialValue, images, label, onChange, onPreview }, ref) {
+}>(function InlineImagePrompt({ initialValue, images, label, compact = false, onFocus, onChange, onPreview }, ref) {
   const editor = useRef<HTMLDivElement>(null);
   const savedRange = useRef<Range | null>(null);
   const composing = useRef(false);
@@ -85,7 +87,12 @@ export const InlineImagePrompt = forwardRef<InlineImagePromptHandle, {
     onPreview(image || null, chip?.getBoundingClientRect());
   };
   return <div ref={editor} role="textbox" aria-label={label} aria-multiline="true" contentEditable suppressContentEditableWarning
-    className="min-h-56 max-h-[38vh] overflow-y-auto rounded-lg border bg-background p-4 text-sm leading-8 whitespace-pre-wrap break-words outline-none focus:ring-2 focus:ring-primary/30"
+    className={`overflow-y-auto rounded-lg border bg-background text-sm whitespace-pre-wrap break-words outline-none focus:ring-2 focus:ring-primary/30 ${
+      compact
+        ? "min-h-24 max-h-40 p-2.5 leading-6"
+        : "min-h-56 max-h-[38vh] p-4 leading-8"
+    }`}
+    onFocus={onFocus}
     onKeyDown={event => {
       const chip = event.target instanceof Element ? event.target.closest('[data-ref-key]') : null;
       if (!chip || composing.current || !['Backspace', 'Delete'].includes(event.key)) return;

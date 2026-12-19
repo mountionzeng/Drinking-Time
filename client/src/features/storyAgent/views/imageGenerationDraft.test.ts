@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import {
   appendStoryContextToInstruction,
   compileImageDraft,
+  compileMultiFrameImageDraft,
   composeInstructionWithCarryover,
   composerImages,
   extractCleanUserFeedback,
@@ -125,4 +126,35 @@ it('appends timeline story context before the reference manifest and strips it f
   expect(appendStoryContextToInstruction(enriched, ctxBlock)).toBe(enriched);
   // Prior revision carryover stays clean
   expect(extractCleanUserFeedback(enriched)).toBe('图1 士兵朝城头喊话');
+});
+
+it('compiles multi-frame image drafts with per-frame tags, descriptions and reference URLs', () => {
+  const result = compileMultiFrameImageDraft({
+    documents: [
+      `${token(1)} 战士在城墙下俯身隐蔽`,
+      `${token(1)} ${token(2)} 战士抬手朝城头喊话`,
+      `${token(2)} 城头守军探出头神情动摇`,
+    ],
+    options,
+    initial: { imageIds: [1], assets: {}, filmStyleVersion: 4 },
+    storyContextBlock: '【时间轴剧情与情绪】\n时间位置：50.1s–53.1s',
+    language: 'zh-CN',
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  expect(result.frames).toHaveLength(3);
+  expect(result.frames[0]?.roleLabel).toBe('起势');
+  expect(result.frames[1]?.roleLabel).toBe('推进');
+  expect(result.frames[2]?.roleLabel).toBe('落点');
+  expect(result.frames[0]?.instruction).toContain('【分帧 1/3 · 起势】');
+  expect(result.frames[1]?.referenceUrls).toEqual(['/image/1', '/image/2']);
+  expect(result.frames[2]?.userDescription).toBe('图1 城头守军探出头神情动摇');
+  expect(result.frames[2]?.instruction).toContain('【时间轴剧情与情绪】');
+
+  const invalid = compileMultiFrameImageDraft({
+    documents: ['第一张有内容', '   '],
+    options,
+    initial: { imageIds: [], assets: {}, filmStyleVersion: 0 },
+  });
+  expect(invalid).toEqual({ ok: false, frameIndex: 1, code: 'empty-prompt' });
 });

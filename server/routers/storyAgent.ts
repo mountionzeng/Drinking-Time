@@ -3862,6 +3862,16 @@ export const storyAgentRouter = router({
         selectedImageId: z.number().int().positive(),
         endImageId: z.number().int().positive().nullable().optional(),
         referenceImageIds: z.array(z.number().int().positive()).max(4).optional(),
+        frameDescriptions: z
+          .array(
+            z.object({
+              imageId: z.number().int().positive(),
+              label: z.string().max(80).optional(),
+              description: z.string().max(800),
+            })
+          )
+          .max(8)
+          .optional(),
         instruction: z.string().trim().min(1).max(1000),
         visualSummary: z.string().max(2000).optional(),
       })

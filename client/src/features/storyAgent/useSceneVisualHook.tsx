@@ -29,7 +29,7 @@ import {
   ImageGenerationComposer,
   type ImageGenerationComposerRequest,
 } from "./views/ImageGenerationComposer";
-import type { ImageGenerationDraft } from "./views/imageGenerationDraft";
+import type { ImageGenerationDraft, ImageGenerationFrameDraft } from "./views/imageGenerationDraft";
 import { pollStoryboardImage } from "./views/pollStoryboardImage";
 import {
   SavedSceneVisualHooksBar,
@@ -994,151 +994,244 @@ export function useSceneVisualHook(input: {
       gptImageQuality?: "medium" | "high";
       estimatedCny?: number;
       textStyleOnly?: boolean;
+      frames?: ImageGenerationFrameDraft[];
     }) => {
       if (!storyId || !state || !state.imageQuote) return;
-      const instruction = params.instruction.trim();
-      if (!instruction) return;
+      const frameList: ImageGenerationFrameDraft[] =
+        params.frames && params.frames.length > 0
+          ? params.frames
+          : [
+              {
+                index: 1,
+                roleLabel: "",
+                userDescription: params.instruction.trim(),
+                instruction: params.instruction.trim(),
+                references: params.references,
+                referenceUrls: params.referenceUrls,
+              },
+            ];
+      if (!frameList[0]?.instruction.trim()) return;
       setBusy(true);
       const provider = params.imageProvider ?? "midjourney";
       const isGpt = provider === "gpt-image";
       const gptQuality = params.gptImageQuality ?? "medium";
-      const estimatedCny = params.estimatedCny ?? state.imageQuote.estimatedCny;
+      const totalEstimatedCny = params.estimatedCny ?? state.imageQuote.estimatedCny;
+      const unitEstimatedCny = +(totalEstimatedCny / frameList.length).toFixed(2);
       const textOnly = Boolean(params.textStyleOnly);
       let working = updateSceneStep(
         {
           ...state,
-          imagePrompt: instruction,
-          pinnedReferenceImageIds: params.references.imageIds,
+          imagePrompt: frameList[0].instruction,
+          pinnedReferenceImageIds: frameList[0].references.imageIds,
         },
         "plan_image",
         {
           status: "done",
-          detail: "已确认画面方案与报价",
+          detail:
+            frameList.length > 1
+              ? `已确认 ${frameList.length} 张分帧画面描述与报价`
+              : "已确认画面方案与报价",
         }
       );
       working = updateSceneStep(working, "render_image", {
         status: "in_progress",
-        detail: isGpt
-          ? gptQuality === "medium"
-            ? "正在用 GPT Image 快改生成 1 张图（预计 25-40 秒）…"
-            : "正在用 GPT Image 精修生成 1 张图（预计 90-150 秒）…"
-          : textOnly
-            ? "正在按文字风格重新生成 4 张候选图…"
-            : "正在用 MJ 生成 4 张候选图…",
+        detail:
+          frameList.length > 1
+            ? `正在按顺序生成第 1/${frameList.length} 张${frameList[0].roleLabel ? `（${frameList[0].roleLabel}）` : ""}…`
+            : isGpt
+              ? gptQuality === "medium"
+                ? "正在用 GPT Image 快改生成 1 张图（预计 25-40 秒）…"
+                : "正在用 GPT Image 精修生成 1 张图（预计 90-150 秒）…"
+              : textOnly
+                ? "正在按文字风格重新生成 4 张候选图…"
+                : "正在用 MJ 生成 4 张候选图…",
       });
       setState({ ...working, error: undefined });
 
+      const allFreshCandidates: SceneImageCandidate[] = [];
+      const generatedPerFrame: Array<{
+        frame: ImageGenerationFrameDraft;
+        imageId: number;
+        imageUrl: string;
+      }> = [];
+      let failedFrameMessage: string | null = null;
+
       try {
-        const requestId = crypto.randomUUID();
-        const gptUrls = (params.referenceUrls ?? []).filter(Boolean);
-        const isGptImageEdit = isGpt && gptUrls.length >= 1;
-        const res = await generateImageMut.mutateAsync({
-          storyId,
-          shotNo: state.shotNo,
-          conversationShotId: state.stableShotId,
-          shotImageRequestId: requestId,
-          imageProvider: provider,
-          ...(isGpt ? { gptImageQuality: gptQuality, gptImageModel: "gpt-image-2" as const } : {}),
-          prompt: instruction,
-          explicitInstruction: instruction,
-          ...(state.styleLabel ? { styleHint: state.styleLabel } : {}),
-          ...(params.references.imageIds[0]
-            ? { draftImageId: params.references.imageIds[0] }
-            : {}),
-          ...(isGpt
-            ? isGptImageEdit
-              ? {
-                  remixEdit: true,
-                  referenceImageUrl: gptUrls[0],
-                  ...(gptUrls.length > 1
-                    ? { referenceContextImageUrls: gptUrls.slice(1) }
-                    : {}),
-                }
-              : {}
-            : { renderReferences: params.references }),
-          autoSelect: false,
-          costConfirmation: {
-            accepted: true,
-            estimatedCny,
-          },
-        });
-        let raw = res as {
-          status?: string;
-          error?: string;
-          providerTaskId?: string;
-          recoveryPending?: boolean;
-          candidates?: Array<{ imageId?: number; id?: number; imageUrl?: string }>;
-          images?: Array<{ imageId?: number; id?: number; imageUrl?: string }>;
-          imageId?: number;
-          imageUrl?: string;
-        };
-        if (raw.status !== "ok" && (raw.providerTaskId || raw.recoveryPending)) {
-          working = updateSceneStep(working, "render_image", {
-            status: "in_progress",
-            detail: "图片任务已受理，正在等待 4 张候选图生成完成…",
-          });
-          setState({ ...working, error: undefined });
-          const recovered = await pollStoryboardImage(
-            () => recoverImageMut.mutateAsync({ storyId, requestId }),
-            new AbortController().signal
-          );
-          if (recovered.status === "ok") {
-            raw = {
-              status: "ok",
-              imageId: recovered.imageId,
-              imageUrl: recovered.imageUrl,
-              candidates: recovered.candidates,
+        for (let i = 0; i < frameList.length; i += 1) {
+          const frame = frameList[i]!;
+          if (i > 0) {
+            working = updateSceneStep(working, "render_image", {
+              status: "in_progress",
+              detail: `正在按顺序生成第 ${i + 1}/${frameList.length} 张${frame.roleLabel ? `（${frame.roleLabel}）` : ""}…`,
+            });
+            setState({ ...working, error: undefined });
+          }
+          const requestId = crypto.randomUUID();
+          const gptUrls = (frame.referenceUrls ?? []).filter(Boolean);
+          const isGptImageEdit = isGpt && gptUrls.length >= 1;
+          try {
+            const res = await generateImageMut.mutateAsync({
+              storyId,
+              shotNo: state.shotNo,
+              conversationShotId: state.stableShotId,
+              shotImageRequestId: requestId,
+              imageProvider: provider,
+              ...(isGpt ? { gptImageQuality: gptQuality, gptImageModel: "gpt-image-2" as const } : {}),
+              prompt: frame.instruction,
+              explicitInstruction: frame.instruction,
+              ...(state.styleLabel ? { styleHint: state.styleLabel } : {}),
+              ...(frame.references.imageIds[0]
+                ? { draftImageId: frame.references.imageIds[0] }
+                : {}),
+              ...(isGpt
+                ? isGptImageEdit
+                  ? {
+                      remixEdit: true,
+                      referenceImageUrl: gptUrls[0],
+                      ...(gptUrls.length > 1
+                        ? { referenceContextImageUrls: gptUrls.slice(1) }
+                        : {}),
+                    }
+                  : {}
+                : { renderReferences: frame.references }),
+              autoSelect: false,
+              costConfirmation: {
+                accepted: true,
+                estimatedCny: unitEstimatedCny,
+              },
+            });
+            let raw = res as {
+              status?: string;
+              error?: string;
+              providerTaskId?: string;
+              recoveryPending?: boolean;
+              candidates?: Array<{ imageId?: number; id?: number; imageUrl?: string }>;
+              images?: Array<{ imageId?: number; id?: number; imageUrl?: string }>;
+              imageId?: number;
+              imageUrl?: string;
             };
-          } else {
-            throw new Error(
-              recovered.status === "error"
-                ? recovered.error
-                : "等待时间较长，原任务仍在后台生成，请稍后在仓库查看，不要重复提交。"
-            );
+            if (raw.status !== "ok" && (raw.providerTaskId || raw.recoveryPending)) {
+              working = updateSceneStep(working, "render_image", {
+                status: "in_progress",
+                detail: `第 ${i + 1}/${frameList.length} 张任务已受理，正在等待生成完成…`,
+              });
+              setState({ ...working, error: undefined });
+              const recovered = await pollStoryboardImage(
+                () => recoverImageMut.mutateAsync({ storyId, requestId }),
+                new AbortController().signal
+              );
+              if (recovered.status === "ok") {
+                raw = {
+                  status: "ok",
+                  imageId: recovered.imageId,
+                  imageUrl: recovered.imageUrl,
+                  candidates: recovered.candidates,
+                };
+              } else {
+                throw new Error(
+                  recovered.status === "error"
+                    ? recovered.error
+                    : "等待时间较长，原任务仍在后台生成，请稍后在仓库查看，不要重复提交。"
+                );
+              }
+            }
+            if (raw.status === "error") {
+              throw new Error(raw.error || "生图未提交，请重试或打开原有渲染界面");
+            }
+            const list = Array.isArray(raw.candidates)
+              ? raw.candidates
+              : Array.isArray(raw.images)
+                ? raw.images
+                : [];
+            const freshCandidates: SceneImageCandidate[] = list.length
+              ? list
+                  .map((c, idx) => ({
+                    imageId: Number(c.imageId ?? c.id ?? 0),
+                    imageUrl: String(c.imageUrl ?? ""),
+                    index: idx,
+                    isNew: true,
+                  }))
+                  .filter(c => c.imageId > 0 && c.imageUrl)
+              : raw.imageId && raw.imageUrl
+                ? [{ imageId: raw.imageId, imageUrl: raw.imageUrl, index: 0, isNew: true }]
+                : [];
+
+            if (!freshCandidates.length) {
+              throw new Error("生图已提交，暂未返回候选图列表，可点击下方按钮打开原有渲染界面查看");
+            }
+            allFreshCandidates.push(...freshCandidates);
+            generatedPerFrame.push({
+              frame,
+              imageId: freshCandidates[0]!.imageId,
+              imageUrl: freshCandidates[0]!.imageUrl,
+            });
+          } catch (frameErr) {
+            const msg = frameErr instanceof Error ? frameErr.message : "生图失败";
+            if (generatedPerFrame.length === 0) throw frameErr;
+            failedFrameMessage = `前 ${generatedPerFrame.length} 张已入本镜仓库，第 ${i + 1} 张失败：${msg}`;
+            break;
           }
         }
-        if (raw.status === "error") {
-          throw new Error(raw.error || "生图未提交，请重试或打开原有渲染界面");
-        }
-        const list = Array.isArray(raw.candidates)
-          ? raw.candidates
-          : Array.isArray(raw.images)
-            ? raw.images
-            : [];
-        const freshCandidates: SceneImageCandidate[] = list.length
-          ? list
-              .map((c, idx) => ({
-                imageId: Number(c.imageId ?? c.id ?? 0),
-                imageUrl: String(c.imageUrl ?? ""),
-                index: idx,
-                isNew: true,
-              }))
-              .filter(c => c.imageId > 0 && c.imageUrl)
-          : raw.imageId && raw.imageUrl
-            ? [{ imageId: raw.imageId, imageUrl: raw.imageUrl, index: 0, isNew: true }]
-            : [];
 
-        if (!freshCandidates.length) {
-          throw new Error("生图已提交，暂未返回候选图列表，可点击下方按钮打开原有渲染界面查看");
-        }
-
-        const freshIds = new Set(freshCandidates.map(c => c.imageId));
+        const freshIds = new Set(allFreshCandidates.map(c => c.imageId));
         const mergedCandidates = [
-          ...freshCandidates,
+          ...allFreshCandidates,
           ...(working.candidates ?? [])
             .filter(c => !freshIds.has(c.imageId))
             .map(c => ({ ...c, isNew: false })),
         ]
-          .slice(0, 8)
+          .slice(0, 12)
           .map((c, idx) => ({ ...c, index: idx }));
+
+        const updatedPlannedFrames =
+          generatedPerFrame.length >= 2
+            ? generatedPerFrame.map((item, idx) => {
+                const startF = working.shotStartFrame ?? 0;
+                const spanF = Math.max(30, working.shotDurationFrames ?? 90);
+                const stepF = Math.floor(spanF / Math.max(1, generatedPerFrame.length - 1));
+                const timelineFrame = startF + idx * stepF;
+                return {
+                  index: idx + 1,
+                  clipId: `kf-${working.stableShotId ?? working.id}-${idx + 1}`,
+                  label: item.frame.roleLabel
+                    ? `第 ${idx + 1} 张 · ${item.frame.roleLabel}`
+                    : `第 ${idx + 1} 张`,
+                  summary: item.frame.userDescription,
+                  imagePrompt: item.frame.instruction,
+                  timelineFrame,
+                  atSec: +(timelineFrame / 30).toFixed(2),
+                  imageId: item.imageId,
+                  imageUrl: item.imageUrl,
+                };
+              })
+            : working.plannedFrames;
+
+        const videoHandoff =
+          generatedPerFrame.length >= 2
+            ? {
+                selectedImageId: generatedPerFrame[0]!.imageId,
+                startImageUrl: generatedPerFrame[0]!.imageUrl,
+                endImageId: generatedPerFrame[generatedPerFrame.length - 1]!.imageId,
+                endImageUrl: generatedPerFrame[generatedPerFrame.length - 1]!.imageUrl,
+                middleReferenceFrames: generatedPerFrame
+                  .slice(1, -1)
+                  .map(item => ({ imageId: item.imageId, imageUrl: item.imageUrl })),
+              }
+            : {};
 
         setState({
           ...updateSceneStep(working, "render_image", {
-            status: "awaiting_confirm",
-            detail: `新图已出（${freshCandidates.map(c => `#${c.imageId}`).join("、")}），已置顶到候选列表`,
+            status: failedFrameMessage ? "error" : "awaiting_confirm",
+            detail:
+              failedFrameMessage ??
+              (generatedPerFrame.length > 1
+                ? `已生成 ${generatedPerFrame.length} 张分帧（${generatedPerFrame.map(f => `#${f.imageId}`).join("、")}），已全部归属本镜并可供视频分析参考`
+                : `新图已出（${allFreshCandidates.map(c => `#${c.imageId}`).join("、")}），已置顶到候选列表`),
           }),
+          ...videoHandoff,
+          plannedFrames: updatedPlannedFrames,
           candidates: mergedCandidates,
-          error: undefined,
+          error: failedFrameMessage ?? undefined,
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : "生图失败";
@@ -1401,6 +1494,7 @@ export function useSceneVisualHook(input: {
         imageProvider: draft.imageProvider,
         gptImageQuality: draft.gptImageQuality,
         estimatedCny: draft.estimatedCny,
+        frames: draft.frames,
       });
     },
     [submitRenderImage]
@@ -1446,12 +1540,20 @@ export function useSceneVisualHook(input: {
 
       try {
         const middleIds = (state.middleReferenceFrames ?? []).map(f => f.imageId);
+        const frameDescriptions = (state.plannedFrames ?? [])
+          .filter(f => f.imageId && f.summary?.trim())
+          .map(f => ({
+            imageId: f.imageId!,
+            label: f.label,
+            description: f.summary.trim().slice(0, 800),
+          }));
         const plan = await proposeVideoMut.mutateAsync({
           storyId,
           stableShotId: state.stableShotId,
           selectedImageId: imageId,
           ...(endImageId !== undefined ? { endImageId } : {}),
           ...(middleIds.length ? { referenceImageIds: middleIds } : {}),
+          ...(frameDescriptions.length ? { frameDescriptions } : {}),
           instruction: state.instruction,
           visualSummary: state.imageUserSummary,
         });
@@ -1606,12 +1708,20 @@ export function useSceneVisualHook(input: {
       setState(working);
       setBusy(true);
       try {
+        const frameDescriptions = (existing?.plannedFrames ?? [])
+          .filter(f => f.imageId && f.summary?.trim())
+          .map(f => ({
+            imageId: f.imageId!,
+            label: f.label,
+            description: f.summary.trim().slice(0, 800),
+          }));
         const plan = await proposeVideoMut.mutateAsync({
           storyId,
           stableShotId: params.stableShotId,
           selectedImageId: params.firstImageId,
           ...(params.endImageId !== undefined ? { endImageId: params.endImageId } : {}),
           ...(middleIds.length ? { referenceImageIds: middleIds } : {}),
+          ...(frameDescriptions.length ? { frameDescriptions } : {}),
           instruction,
           visualSummary: existing?.imageUserSummary,
         });

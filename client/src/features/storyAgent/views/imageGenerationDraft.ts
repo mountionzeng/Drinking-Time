@@ -1,5 +1,10 @@
 import { formatHumanFrameLabel, keyframesByImage } from "@shared/storyKeyframes";
-import { STORY_CONTEXT_MARKER } from "@shared/storyArcTimeline";
+import {
+  STORY_CONTEXT_MARKER,
+  defaultFrameRoleLabel,
+  extractImageFrameDescription,
+  formatShotFrameTag,
+} from "@shared/storyArcTimeline";
 import { displayShotCode } from '@shared/shotIdentity';
 import type { StoryMaterialState } from '@shared/storyMaterial';
 import type { ImageAsset } from '@shared/imageAsset';
@@ -7,6 +12,14 @@ import { shotRenderReferencesSchema, type ShotRenderReferences } from '@shared/s
 import { shotRenderReferenceOptions, selectedReferenceKeys, type RenderReferenceOption } from './ShotImageRenderControl';
 
 export type ComposerImage = RenderReferenceOption & { image?: ImageAsset };
+export type ImageGenerationFrameDraft = {
+  index: number;
+  roleLabel: string;
+  userDescription: string;
+  instruction: string;
+  references: ShotRenderReferences;
+  referenceUrls?: string[];
+};
 export type ImageGenerationDraft = {
   instruction: string;
   references: ShotRenderReferences;
@@ -14,6 +27,7 @@ export type ImageGenerationDraft = {
   imageProvider?: "midjourney" | "gpt-image";
   gptImageQuality?: "medium" | "high";
   estimatedCny?: number;
+  frames?: ImageGenerationFrameDraft[];
 };
 export const referenceToken = (key: string) => `[[ref:${encodeURIComponent(key)}]]`;
 export function promptParts(text: string): Array<{ text: string; key?: string }> {
@@ -122,24 +136,9 @@ export type ImageRevisionRound = {
 
 const MANIFEST_SUFFIX_RE =
   /\n*参考图片按图1至图\d+的顺序提供[，,]?\s*仅使用描述中要求的内容[。.]?\s*$/;
-const CARRYOVER_MARKER_RE =
-  /(?:^|\n)(?:本轮新增修改要求|New changes for this round)[：:]\s*\n/;
-const BOILERPLATE_PREFIX_RE =
-  /^(?:本次只修改图片 #\d+[（(][^）)]*[)）][：:]\s*|在候选图 #\d+\s*基础上修改画面[（(][^）)]*[)）][：:]\s*)/;
-
-const STORY_CONTEXT_SUFFIX_RE = new RegExp(`\\n*${STORY_CONTEXT_MARKER}[\\s\\S]*$`);
 
 export function extractCleanUserFeedback(rawPrompt: string | null | undefined): string {
-  if (!rawPrompt) return '';
-  let text = rawPrompt.trim().replace(MANIFEST_SUFFIX_RE, '').replace(STORY_CONTEXT_SUFFIX_RE, '').trim();
-  const markerMatch = CARRYOVER_MARKER_RE.exec(text);
-  if (markerMatch) {
-    text = text.slice(markerMatch.index + markerMatch[0].length).trim();
-  }
-  text = text.replace(BOILERPLATE_PREFIX_RE, '').trim();
-  if (!text || text === '本地只调亮度' || text === '视频参考帧') return '';
-  if (/^图\d+(?:\s+图\d+)*$/.test(text)) return '';
-  return text;
+  return extractImageFrameDescription(rawPrompt);
 }
 
 function collectMaterialImages(material: StoryMaterialState | null | undefined): Map<number, ImageAsset> {
@@ -245,4 +244,68 @@ export function appendStoryContextToInstruction(
   const budget = maxLen - body.length - manifest.length - 2;
   if (budget <= STORY_CONTEXT_MARKER.length + 12) return instruction;
   return `${body}\n\n${cleanCtx.slice(0, budget).trim()}${manifest}`;
+}
+
+export type MultiFrameCompileResult =
+  | { ok: true; frames: ImageGenerationFrameDraft[] }
+  | { ok: false; frameIndex: number; code: string };
+
+export function compileMultiFrameImageDraft(input: {
+  documents: readonly string[];
+  options: ComposerImage[];
+  initial: ShotRenderReferences;
+  priorRounds?: readonly ImageRevisionRound[];
+  carryPreviousFeedback?: boolean;
+  storyContextBlock?: string | null;
+  language?: string;
+}): MultiFrameCompileResult {
+  const language = input.language ?? "zh-CN";
+  const zh = language.toLowerCase().startsWith("zh");
+  const total = Math.max(1, Math.min(4, input.documents.length));
+  const priorRounds = input.priorRounds ?? [];
+  const carryPreviousFeedback = Boolean(input.carryPreviousFeedback);
+  const frames: ImageGenerationFrameDraft[] = [];
+
+  for (let i = 0; i < total; i += 1) {
+    let compiled: ImageGenerationDraft;
+    try {
+      compiled = compileImageDraft(input.documents[i] ?? "", input.options, input.initial);
+    } catch (cause) {
+      return {
+        ok: false,
+        frameIndex: i,
+        code: cause instanceof Error ? cause.message : "invalid",
+      };
+    }
+    const roleLabel = defaultFrameRoleLabel(i, total, zh);
+    const frameTag = formatShotFrameTag(i + 1, total, roleLabel);
+    const manifestMatch = MANIFEST_SUFFIX_RE.exec(compiled.instruction);
+    const manifest = manifestMatch ? `\n\n${manifestMatch[0].trim()}` : "";
+    const rawBody = (
+      manifestMatch ? compiled.instruction.slice(0, manifestMatch.index) : compiled.instruction
+    ).trim();
+    const userDescription = rawBody;
+    const taggedBody = frameTag && !rawBody.startsWith("【分帧 ") ? `${frameTag}${rawBody}` : rawBody;
+    const taggedInstruction = `${taggedBody}${manifest}`;
+    const withCarryover =
+      i === 0
+        ? composeInstructionWithCarryover(taggedInstruction, priorRounds, carryPreviousFeedback, language)
+        : taggedInstruction;
+    const finalInstruction = input.storyContextBlock
+      ? appendStoryContextToInstruction(withCarryover, input.storyContextBlock)
+      : withCarryover;
+    const referenceUrls = compiled.references.imageIds
+      .map(id => input.options.find(img => img.key === `image:${id}`)?.imageUrl)
+      .filter((url): url is string => Boolean(url));
+    frames.push({
+      index: i + 1,
+      roleLabel,
+      userDescription,
+      instruction: finalInstruction,
+      references: compiled.references,
+      referenceUrls,
+    });
+  }
+
+  return { ok: true, frames };
 }

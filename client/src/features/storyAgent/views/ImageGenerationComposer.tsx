@@ -7,12 +7,16 @@ import { recommendImageModel, type RecommendedImageOption } from '@shared/imageM
 import { estimateGptImageEditCost } from '@shared/imageRenderCost';
 import { needsProviderImageCopy } from '@shared/providerImageUrl';
 import { requestsStrictReferenceFidelity, type ShotRenderReferences } from '@shared/shotImageRender';
-import type { TimelineImageStoryContext } from '@shared/storyArcTimeline';
+import {
+  defaultFrameRoleLabel,
+  type TimelineImageStoryContext,
+} from '@shared/storyArcTimeline';
 import type { StoryMaterialState } from '@shared/storyMaterial';
 import { InlineImagePrompt, type InlineImagePromptHandle } from './InlineImagePrompt';
 import {
   appendStoryContextToInstruction,
   compileImageDraft,
+  compileMultiFrameImageDraft,
   composeInstructionWithCarryover,
   composerImages,
   extractImageRevisionHistory,
@@ -43,6 +47,10 @@ export type ImageGenerationComposerRequest = {
   previousFeedbackRounds?: ImageRevisionRound[];
   /** Optional timeline-aligned dialogue, emotional arc & intent context. */
   storyContext?: TimelineImageStoryContext;
+  /** Allow specifying 1–4 frames belonging to this same shot (defaults to true). */
+  allowMultiFrame?: boolean;
+  /** Optional initial per-frame descriptions. */
+  initialFrameDescriptions?: string[];
   /** Optional external image import handler (auto-normalizes for models & binds to this shot's warehouse). */
   onImportImage?: (file: {
     fileName: string;
@@ -71,8 +79,27 @@ export function ImageGenerationComposer({ request, onResolve }: {
 }) {
   const zh = request.language.startsWith('zh');
   const t = (cn: string, en: string) => zh ? cn : en;
+  const allowMultiFrame = request.allowMultiFrame !== false;
   const [images, setImages] = useState(() => composerImages(request.material, request.language));
-  const [document, setDocument] = useState(() => initialImagePrompt(request.instruction, request.references));
+  const [frameCount, setFrameCount] = useState<1 | 2 | 3 | 4>(() => {
+    const n = request.initialFrameDescriptions?.length ?? 1;
+    return allowMultiFrame ? (Math.max(1, Math.min(4, n)) as 1 | 2 | 3 | 4) : 1;
+  });
+  const [frameDocs, setFrameDocs] = useState<string[]>(() => {
+    const seeded = [0, 1, 2, 3].map(idx => {
+      const desc = request.initialFrameDescriptions?.[idx];
+      if (desc !== undefined) return initialImagePrompt(desc, request.references);
+      return idx === 0
+        ? initialImagePrompt(request.instruction, request.references)
+        : initialImagePrompt('', request.references);
+    });
+    return seeded;
+  });
+  const [activeFrameIndex, setActiveFrameIndex] = useState(0);
+  const document = frameDocs[activeFrameIndex] ?? frameDocs[0] ?? '';
+  const setFrameDoc = (idx: number, value: string) => {
+    setFrameDocs(prev => prev.map((item, i) => (i === idx ? value : item)));
+  };
   const [search, setSearch] = useState('');
   const [feedback, setFeedback] = useState('');
   const [importing, setImporting] = useState(false);
@@ -90,19 +117,44 @@ export function ImageGenerationComposer({ request, onResolve }: {
   const [importedImageIds, setImportedImageIds] = useState<number[]>([]);
   const [preview, setPreview] = useState<{ image: ComposerImage; anchor?: DOMRect } | null>(null);
   const [dimensions, setDimensions] = useState('');
-  const editor = useRef<InlineImagePromptHandle>(null);
+  const editorRefs = useRef<Array<InlineImagePromptHandle | null>>([]);
+  const activeEditor = () => editorRefs.current[activeFrameIndex] ?? editorRefs.current[0];
   const resolved = useRef(false);
-  let draft: ImageGenerationDraft | undefined;
-  let error = '';
-  try { draft = compileImageDraft(document, images, request.references); }
-  catch (cause) {
-    const code = cause instanceof Error ? cause.message : '';
-    error = code === 'empty-prompt' ? t('请填写生成描述。', 'Describe the image you want to generate.')
+  const errorTextFor = (code: string) =>
+    code === 'empty-prompt' ? t('请填写生成描述。', 'Describe the image you want to generate.')
       : code === 'reference-limit' ? t('最多使用 4 张参考图片，请删除多余的图片标签。', 'Use up to 4 references. Remove extra image chips.')
       : code === 'duplicate-asset-kind' ? t('同一类素材只能使用一个版本，请删除多余的标签。', 'Use only one version of each asset type.')
       : code === 'prompt-limit' ? t('描述过长，请缩短至 2000 字以内。', 'Keep the description under 2,000 characters.')
       : t('部分参考已失效，请删除对应标签后重新选择。', 'A reference is unavailable. Remove its chip and choose again.');
+  let draft: ImageGenerationDraft | undefined;
+  let error = '';
+  const activeDocs = frameDocs.slice(0, frameCount);
+  try {
+    draft = compileImageDraft(document, images, request.references);
+  } catch (cause) {
+    error = errorTextFor(cause instanceof Error ? cause.message : '');
   }
+  const multiValidation = useMemo(() => {
+    if (frameCount <= 1) return null;
+    for (let i = 0; i < frameCount; i += 1) {
+      try {
+        compileImageDraft(activeDocs[i] ?? '', images, request.references);
+      } catch (cause) {
+        return { frameIndex: i, code: cause instanceof Error ? cause.message : 'invalid' };
+      }
+    }
+    return null;
+  }, [frameCount, activeDocs, images, request.references]);
+  if (frameCount > 1) {
+    error = multiValidation
+      ? `${t(`第 ${multiValidation.frameIndex + 1} 张：`, `Img ${multiValidation.frameIndex + 1}: `)}${errorTextFor(multiValidation.code)}`
+      : '';
+  }
+  const canSubmit = frameCount === 1 ? Boolean(draft) : !multiValidation;
+  const countRefsInDoc = (doc: string) => {
+    const keys = [...new Set(promptParts(doc).filter(part => part.key !== undefined).map(part => part.key!))];
+    return keys.length;
+  };
   const refs = draft?.references;
   const fallbackRefs = useMemo(() => {
     const keys = [
@@ -174,7 +226,7 @@ export function ImageGenerationComposer({ request, onResolve }: {
         setImportedImageIds(prev => prev.includes(res.imageId) ? prev : [...prev, res.imageId]);
         importedIds.push(res.imageId);
         if (currentCount < 4) {
-          editor.current?.insert(nextItem);
+          activeEditor()?.insert(nextItem);
           currentCount += 1;
         }
       }
@@ -277,10 +329,55 @@ export function ImageGenerationComposer({ request, onResolve }: {
   const gptMediumEstimate = estimateGptImageEditCost('medium');
   const gptHighEstimate = estimateGptImageEditCost('high');
   const activeEstimatedCny = isGpt ? gptEstimate.estimatedCny : request.estimatedCny;
+  const totalEstimatedCny = +(activeEstimatedCny * frameCount).toFixed(2);
   const needsCopy = !isGpt && !!style?.image && !refs?.assets.style && needsProviderImageCopy(style.image.imageUrl);
   const submit = () => {
+    const liveDocs = Array.from({ length: frameCount }, (_, idx) =>
+      editorRefs.current[idx]?.read() ?? frameDocs[idx] ?? ''
+    );
+    const contextBlock = includeStoryContext ? request.storyContext?.promptContextBlock : null;
+    if (frameCount > 1) {
+      const multi = compileMultiFrameImageDraft({
+        documents: liveDocs,
+        options: images,
+        initial: request.references,
+        priorRounds,
+        carryPreviousFeedback,
+        storyContextBlock: contextBlock,
+        language: request.language,
+      });
+      if (!multi.ok) {
+        setActiveFrameIndex(multi.frameIndex);
+        setFeedback(`${t(`第 ${multi.frameIndex + 1} 张：`, `Img ${multi.frameIndex + 1}: `)}${errorTextFor(multi.code)}`);
+        return;
+      }
+      const frames = multi.frames.map(frame => {
+        const nextRefs = { ...frame.references };
+        if (!isGpt && style?.image && !nextRefs.assets.style) {
+          nextRefs.filmStyleVersion = style.version;
+          if (needsProviderImageCopy(style.image.imageUrl)) {
+            if (!copyConsent) return null;
+            nextRefs.filmStyleCopyImageId = style.imageId;
+            nextRefs.allowPublicHosting = true;
+          }
+        }
+        return { ...frame, references: nextRefs };
+      });
+      if (frames.some(item => item === null)) return;
+      const validFrames = frames as NonNullable<(typeof frames)[number]>[];
+      settle({
+        instruction: validFrames[0]!.instruction,
+        references: validFrames[0]!.references,
+        referenceUrls: validFrames[0]!.referenceUrls,
+        imageProvider: provider,
+        ...(isGpt ? { gptImageQuality: gptQuality } : {}),
+        estimatedCny: totalEstimatedCny,
+        frames: validFrames,
+      });
+      return;
+    }
     if (!draft) return;
-    const value = compileImageDraft(editor.current!.read(), images, request.references);
+    const value = compileImageDraft(liveDocs[0] ?? '', images, request.references);
     const referenceUrls = value.references.imageIds
       .map(id => images.find(img => img.key === `image:${id}`)?.imageUrl)
       .filter((url): url is string => Boolean(url));
@@ -299,7 +396,7 @@ export function ImageGenerationComposer({ request, onResolve }: {
       request.language,
     );
     const finalInstruction = includeStoryContext
-      ? appendStoryContextToInstruction(baseInstruction, request.storyContext?.promptContextBlock)
+      ? appendStoryContextToInstruction(baseInstruction, contextBlock)
       : baseInstruction;
     settle({
       ...value,
@@ -312,7 +409,7 @@ export function ImageGenerationComposer({ request, onResolve }: {
   };
   return <Dialog open onOpenChange={open => { if (!open) settle(null); }}>
     <DialogContent
-      onOpenAutoFocus={event => { event.preventDefault(); editor.current?.focus(); }}
+      onOpenAutoFocus={event => { event.preventDefault(); activeEditor()?.focus(); }}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -340,7 +437,47 @@ export function ImageGenerationComposer({ request, onResolve }: {
       </DialogHeader>
       <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_280px] min-h-0 overflow-y-auto">
         <section className="min-w-0 space-y-3">
-          <div className="flex items-center justify-between text-sm"><label className="font-medium">{t('生成描述', 'Image description')}</label><span className="text-xs text-muted-foreground">{count}/4 {t('张参考', 'references')}</span></div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <div className="flex items-center gap-2.5">
+              <label className="font-medium">{t('生成描述', 'Image description')}</label>
+              {allowMultiFrame && (
+                <div
+                  role="group"
+                  data-testid="composer-frame-count"
+                  aria-label={t('生成张数', 'Number of frames')}
+                  className="inline-flex items-center rounded-md border border-border/80 bg-muted/40 p-0.5 text-[11px]"
+                >
+                  {([1, 2, 3, 4] as const).map(n => {
+                    const selected = frameCount === n;
+                    return (
+                      <button
+                        key={n}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => {
+                          setFrameCount(n);
+                          if (activeFrameIndex >= n) setActiveFrameIndex(n - 1);
+                          setFeedback('');
+                        }}
+                        className={`rounded px-2 py-0.5 transition ${
+                          selected
+                            ? 'bg-background font-medium text-foreground shadow-xs'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        {t(`${n}张`, `${n}`)}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+            <span className="text-xs text-muted-foreground">
+              {frameCount > 1
+                ? t(`当前编辑第 ${activeFrameIndex + 1} 张 · ${count}/4 张参考`, `Editing #${activeFrameIndex + 1} · ${count}/4 refs`)
+                : `${count}/4 ${t('张参考', 'references')}`}
+            </span>
+          </div>
           {referencedImages.length > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-primary/25 bg-primary/5 px-2.5 py-1.5 text-[11px]">
               <span className="font-medium text-primary">{t('本次将发给模型：', 'Attached for model:')}</span>
@@ -422,7 +559,66 @@ export function ImageGenerationComposer({ request, onResolve }: {
               )}
             </div>
           )}
-          <InlineImagePrompt ref={editor} initialValue={document} images={images} label={t('生成描述', 'Image description')} onChange={value => { setDocument(value); setFeedback(''); }} onPreview={showPreview} />
+          {frameCount === 1 ? (
+            <InlineImagePrompt
+              ref={el => { editorRefs.current[0] = el; }}
+              initialValue={frameDocs[0] ?? ''}
+              images={images}
+              label={t('生成描述', 'Image description')}
+              onChange={value => { setFrameDoc(0, value); setFeedback(''); }}
+              onPreview={showPreview}
+            />
+          ) : (
+            <div className="space-y-2.5">
+              <p className="text-[11px] leading-4 text-muted-foreground">
+                {t(
+                  `本镜将按顺序生成 ${frameCount} 张图并全部归属本镜；下方每张的画面描述会自动供后续视频分析参考。`,
+                  `Will generate ${frameCount} frames for this shot in order; each description will inform video analysis.`
+                )}
+              </p>
+              {Array.from({ length: frameCount }, (_, idx) => {
+                const roleLabel = defaultFrameRoleLabel(idx, frameCount, zh);
+                const isActive = activeFrameIndex === idx;
+                const refCount = countRefsInDoc(frameDocs[idx] ?? '');
+                return (
+                  <div
+                    key={idx}
+                    data-testid={`composer-frame-card-${idx}`}
+                    onPointerDown={() => setActiveFrameIndex(idx)}
+                    className={`space-y-1.5 rounded-lg border p-2 transition ${
+                      isActive ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-background/60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => { setActiveFrameIndex(idx); editorRefs.current[idx]?.focus(); }}
+                        className="flex items-center gap-1.5 font-medium text-foreground"
+                      >
+                        <span>{t(`第 ${idx + 1} 张`, `Frame ${idx + 1}`)}{roleLabel ? ` · ${roleLabel}` : ''}</span>
+                        {isActive && (
+                          <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] text-primary">
+                            {t('编辑中', 'Active')}
+                          </span>
+                        )}
+                      </button>
+                      <span className="text-muted-foreground">{refCount}/4 {t('张参考', 'refs')}</span>
+                    </div>
+                    <InlineImagePrompt
+                      compact
+                      ref={el => { editorRefs.current[idx] = el; }}
+                      initialValue={frameDocs[idx] ?? ''}
+                      images={images}
+                      label={t(`第 ${idx + 1} 张画面描述`, `Frame ${idx + 1} description`)}
+                      onFocus={() => setActiveFrameIndex(idx)}
+                      onChange={value => { setFrameDoc(idx, value); setFeedback(''); }}
+                      onPreview={showPreview}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
           <p className="text-xs text-muted-foreground">{t('选中图片标签后可按删除键移除；本次修改只用于这次生成。', 'Select a chip and press Delete to remove it. These edits apply to this generation only.')}</p>
           {style?.image && <div className="flex items-center gap-3 rounded-md bg-muted/60 p-3">
             <button type="button" className="shrink-0 rounded focus-visible:ring-2 focus-visible:ring-primary" onMouseEnter={event => showPreview({ key: `image:${style.imageId}`, label: style.name, imageUrl: style.image!.imageUrl, image: style.image! }, event.currentTarget.getBoundingClientRect())} onMouseLeave={() => showPreview(null)} onFocus={event => showPreview({ key: `image:${style.imageId}`, label: style.name, imageUrl: style.image!.imageUrl, image: style.image! }, event.currentTarget.getBoundingClientRect())} onBlur={() => showPreview(null)} aria-label={t('查看全片画风参考', 'View film style reference')}><img src={style.image.imageUrl} alt="" className="h-12 w-16 rounded object-cover" /></button>
@@ -536,7 +732,7 @@ export function ImageGenerationComposer({ request, onResolve }: {
           )}
           <input aria-label={t('搜索仓库图片', 'Search library images')} placeholder={t('搜索镜头、编号或描述', 'Search shot, ID or description')} value={search} onChange={event => setSearch(event.target.value)} className="my-3 w-full rounded-md border bg-background px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-primary/30" />
           <div className="grid grid-cols-3 gap-2 md:grid-cols-2 max-h-72 md:max-h-[49vh] overflow-y-auto pr-1">
-            {visible.map(image => <button key={image.key} type="button" aria-label={`${t('插入', 'Insert')} ${image.label}`} className="group overflow-hidden rounded-md border text-left transition-colors hover:border-primary focus-visible:ring-2 focus-visible:ring-primary" onMouseDown={event => event.preventDefault()} onClick={() => { editor.current?.insert(image); setFeedback(t(`已插入 ${image.label}`, `Inserted ${image.label}`)); showPreview(null); }} onMouseEnter={event => showPreview(image, event.currentTarget.getBoundingClientRect())} onMouseLeave={() => showPreview(null)} onFocus={event => showPreview(image, event.currentTarget.getBoundingClientRect())} onBlur={() => showPreview(null)}>
+            {visible.map(image => <button key={image.key} type="button" aria-label={`${t('插入', 'Insert')} ${image.label}`} className="group overflow-hidden rounded-md border text-left transition-colors hover:border-primary focus-visible:ring-2 focus-visible:ring-primary" onMouseDown={event => event.preventDefault()} onClick={() => { activeEditor()?.insert(image); setFeedback(frameCount > 1 ? t(`已插入 ${image.label}（第 ${activeFrameIndex + 1} 张）`, `Inserted ${image.label} (Frame ${activeFrameIndex + 1})`) : t(`已插入 ${image.label}`, `Inserted ${image.label}`)); showPreview(null); }} onMouseEnter={event => showPreview(image, event.currentTarget.getBoundingClientRect())} onMouseLeave={() => showPreview(null)} onFocus={event => showPreview(image, event.currentTarget.getBoundingClientRect())} onBlur={() => showPreview(null)}>
               <img src={image.imageUrl} alt="" loading="lazy" className="aspect-[4/3] w-full object-cover bg-muted" />
               <span className="block truncate px-2 py-1.5 text-[11px]">{image.label}</span>
             </button>)}
@@ -546,9 +742,19 @@ export function ImageGenerationComposer({ request, onResolve }: {
         </aside>
       </div>
       <DialogFooter className="items-center border-t pt-4 sm:justify-between shrink-0">
-        <p className="text-sm mr-auto">{isGpt ? t('生成 1 张图（GPT Image） · 预计 ', '1 image (GPT Image) · Estimated ') : t('生成 4 张候选（MJ） · 预计 ', '4 candidates (MJ) · Estimated ')}<strong>{zh ? formatComputeQuote(activeEstimatedCny) : formatComputeQuote(activeEstimatedCny).replace('算力', ' credits')}</strong><span className="block text-xs text-muted-foreground mt-1">{t('最终以实际扣费为准；候选不会自动替换原图。', 'Final cost follows actual usage. Candidates do not replace the original.')}</span></p>
+        <p className="text-sm mr-auto">
+          {frameCount > 1
+            ? isGpt
+              ? t(`生成 ${frameCount} 张图（GPT Image · 每张 ${formatComputeQuote(activeEstimatedCny)}） · 合计预计 `, `${frameCount} images (GPT Image) · Total estimated `)
+              : t(`生成 ${frameCount} 组候选（MJ · 每组 4 张） · 合计预计 `, `${frameCount} sets (MJ · 4 each) · Total estimated `)
+            : isGpt
+              ? t('生成 1 张图（GPT Image） · 预计 ', '1 image (GPT Image) · Estimated ')
+              : t('生成 4 张候选（MJ） · 预计 ', '4 candidates (MJ) · Estimated ')}
+          <strong>{zh ? formatComputeQuote(totalEstimatedCny) : formatComputeQuote(totalEstimatedCny).replace('算力', ' credits')}</strong>
+          <span className="block text-xs text-muted-foreground mt-1">{t('最终以实际扣费为准；候选不会自动替换原图。', 'Final cost follows actual usage. Candidates do not replace the original.')}</span>
+        </p>
         <div className="flex gap-2"><button type="button" className="rounded-md border px-4 py-2 text-sm" onClick={() => settle(null)}>{t('取消', 'Cancel')}</button>
-          <button type="button" disabled={!draft || (needsCopy && !copyConsent)} className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground disabled:opacity-40" onClick={submit}>{t('确认费用并生成', 'Confirm cost & generate')}</button></div>
+          <button type="button" disabled={!canSubmit || (needsCopy && !copyConsent)} className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground disabled:opacity-40" onClick={submit}>{t('确认费用并生成', 'Confirm cost & generate')}</button></div>
       </DialogFooter>
     </DialogContent>
     {preview && typeof window !== 'undefined' && createPortal(<div role="tooltip" className="fixed z-[200] pointer-events-none w-64 rounded-lg border bg-popover p-3 text-popover-foreground shadow-xl" style={{ left: Math.min(Math.max(8, (preview.anchor?.left ?? 20) - 100), window.innerWidth - 272), top: Math.max(8, Math.min((preview.anchor?.bottom ?? 20) + 8, window.innerHeight - 340)) }}>

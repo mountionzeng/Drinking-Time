@@ -334,6 +334,38 @@ export function useShotImageRender(
     }
     input.start();
     try {
+      const multiFrames = edited?.frames && edited.frames.length > 1 ? edited.frames : null;
+      if (multiFrames) {
+        const unitCost = +((edited?.estimatedCny ?? estimatedCny) / multiFrames.length).toFixed(2);
+        let generatedTotal = 0;
+        let lastId: number | undefined;
+        let lastUrl: string | undefined;
+        const activeProvider = edited?.imageProvider ?? provider;
+        for (let i = 0; i < multiFrames.length; i += 1) {
+          if (scope !== imageBatchScope.current) {
+            return { status: "cancelled" as const, message: "已离开当前故事，停止后续生成" };
+          }
+          const frame = multiFrames[i]!;
+          const result = await input.generate({
+            shotNo: shot.shotNo,
+            rows,
+            explicitInstruction: frame.instruction,
+            imageProvider: activeProvider,
+            candidateCount: activeProvider === "gpt-image" ? undefined : 4,
+            reference: { selection: frame.references },
+            costConfirmation: { accepted: true, estimatedCny: unitCost, continueAfterUnknownRequestId: input.continueAfterUnknownRequestId },
+          });
+          if (!result.imageId || !result.imageUrl) {
+            throw new Error(`第 ${i + 1}/${multiFrames.length} 张未返回图片，已停止后续生成`);
+          }
+          generatedTotal += result.generatedCount || 1;
+          lastId = result.imageId;
+          lastUrl = result.imageUrl;
+        }
+        const message = `${label} 已按分帧描述生成 ${multiFrames.length} 组共 ${generatedTotal} 张图片，已归属本镜仓库`;
+        toast.success(message);
+        return { status: "success" as const, message, imageId: lastId, imageUrl: lastUrl };
+      }
       const generate = async () => {
         if (scope !== imageBatchScope.current)
           throw new Error("已离开当前故事，未提交后续图片");
