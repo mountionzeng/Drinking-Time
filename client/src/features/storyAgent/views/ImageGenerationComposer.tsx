@@ -176,9 +176,24 @@ export function ImageGenerationComposer({ request, onResolve }: {
       ? initialSavedDraft.includeStoryContext
       : Boolean(request.storyContext?.promptContextBlock),
   );
-  const [spatialOpen, setSpatialOpen] = useState(
-    Boolean(request.spatialBlocking?.observedIssues?.length)
-  );
+  const [spatialOpen, setSpatialOpen] = useState(() => {
+    if (request.spatialBlocking?.observedIssues?.length) return true;
+    if (request.spatialBlocking?.confirmedScene?.trim()) return false;
+    const initText = [
+      request.storyContext?.dialogue,
+      initialSavedDraft
+        ? initialSavedDraft.frameDocs[0] ?? ''
+        : request.initialFrameDescriptions?.[0] ?? request.instruction,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const detected = extractSpatialRelationsGuidance(initText);
+    return (
+      detected.hasDirectedAction ||
+      detected.intent.recomposeRequired ||
+      detected.intent.hasDistanceScaleRule
+    );
+  });
   const [spatialNote, setSpatialNote] = useState(
     () => initialSavedDraft?.spatialNote ?? request.spatialBlocking?.confirmedScene ?? ''
   );

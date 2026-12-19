@@ -55,6 +55,8 @@
 
 ## 当前在场
 
+2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：将「人物-物体关联动作 + 朝向 + 真实物理距离与高差 + 主体人数/构图边界」四维确认流程固化为全站所有故事通用的单一权威契约（`shared/shotSceneDirection.ts`、`shared/visualEditUnderstanding.ts`、`server/services/imagePromptDirector.ts`、`server/services/shotSceneReading.ts`、`server/services/sceneVisualHookPlan.ts`、`ImageGenerationComposer.tsx`），并在未确认调度时自动展开弹窗确认栏（零新增按钮）；`tsc --noEmit` 0 错误，40 项定向单测全过，3000 热重启成功（未 push main、未部署）。
+
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：将人-物空间调度升级为四维逐帧解算（朝向 · 物理距离与高差比例 · 群像/动作重构 · 显式排除），消除 `remixEdit` 底图构图锁定与 `Shot type: 中` 矛盾，并在 `shotSceneReading.ts` 补齐 `distance` 核对（`shared/shotSceneDirection.ts`、`imageGenerationDraft.ts`、`ImageGenerationComposer.tsx`、`server/routers/storyAgent.ts`、`server/services/shotSceneReading.ts`）；`tsc --noEmit` 0 错误，53 项定向单测全过，3000 零付费浏览器实测第 1/2 帧切换动态精准匹配（未 push main、未部署）。
 
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：生图弹窗支持 1–4 张分帧草稿按镜头/候选自动保存与刷新恢复（`localStorage` + `cancel`/`beforeunload`/`submit` 全时机落盘，空编辑不覆盖旧草稿），并彻底消除重开弹窗时「历史修改要求/时间轴/朝向约束」提示词套娃（`shared/storyArcTimeline.ts`、`imageGenerationDraft.ts`、`ImageGenerationComposer.tsx`、`sceneVisualHook.ts`、`useSceneVisualHook.tsx`）；`tsc --noEmit` 0 错误，23 项定向单测全过，3000 零付费浏览器实测取消与整页刷新双恢复通过（未 push main、未部署）。

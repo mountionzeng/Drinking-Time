@@ -123,4 +123,27 @@ describe("shotSceneDirection spatial relations & facing", () => {
     expect(normalEdit.hasDistanceScaleRule).toBe(false);
     expect(normalEdit.overrideShotType).toBeUndefined();
   });
+
+  it("applies story-agnostic spatial rules to modern rooftop and everyday distance scenes", () => {
+    const modern = extractSpatialRelationsGuidance(
+      "女孩站在五楼天台向下望，特写楼下街面拿着雨伞朝楼上挥手的男孩"
+    );
+    expect(modern.intent.recomposeRequired).toBe(true);
+    expect(modern.intent.highAngleDownward).toBe(true);
+    expect(modern.intent.closeUpRequested).toBe(true);
+    expect(modern.hasDirectedAction).toBe(true);
+    expect(modern.summaryLines.some(l => l.includes("多层建筑/地形高度落差"))).toBe(true);
+    expect(modern.summaryLines.some(l => l.includes("人-物接触"))).toBe(true);
+    expect(modern.summaryLines.some(l => l.includes("城墙"))).toBe(false);
+    expect(modern.promptDirectives.some(d => d.includes("8–12m wall"))).toBe(false);
+
+    const streetDistance = extractSpatialRelationsGuidance(
+      "两人隔着宽阔马路保持距离对望，左边的人端着咖啡朝对面招手"
+    );
+    expect(streetDistance.intent.hasDistanceScaleRule).toBe(true);
+    expect(streetDistance.hasDirectedAction).toBe(true);
+    expect(streetDistance.summaryLines.some(l => l.includes("物理距离与纵深"))).toBe(true);
+    expect(streetDistance.summaryLines.some(l => l.includes("人-物接触"))).toBe(true);
+    expect(streetDistance.promptDirectives.some(d => d.includes("Physical distance constraint"))).toBe(true);
+  });
 });

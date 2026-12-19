@@ -5,6 +5,21 @@ import { findVisualAssetVersion, normalizeStoryVisualAssets } from "./visualAsse
 
 export const SPATIAL_RELATIONS_MARKER = "【人-物空间关系与朝向】";
 
+export const UNIVERSAL_SPATIAL_ANALYSIS_CONTRACT = [
+  "每次分析图像或规划画面时，必须明确核对并确认四项空间与动作关系：",
+  "1) 人物-物体关联动作：明确谁对哪个物体/谁执行什么动作、手部接触或支撑关系；",
+  "2) 朝向与视线：执行定向动作的主体须正面或侧身面向目标对象，严禁为迎合镜头而背对目标；",
+  "3) 真实物理距离与高度落差：按建筑、地形与人体真实比例保持纵深与间距，严禁把高处俯视或远距画面压缩成两米贴脸；",
+  "4) 主体人数与构图边界：明确区分单人特写与多人/群像动作，标明必须排除的旧动作或旧构图。",
+].join("\n");
+
+export const UNIVERSAL_SPATIAL_ANALYSIS_CONTRACT_EN =
+  "On every image analysis or edit plan, explicitly verify and state four spatial/action facts: " +
+  "(1) actor-object linked actions and physical hand/prop contact or support; " +
+  "(2) actor facing direction and gaze aligned to the action target (never turn away from the target just to face the camera); " +
+  "(3) authentic physical distance and elevation drop matching real architecture/terrain scale (never collapse height or separation to 2 meters); " +
+  "(4) subject count and framing boundary (distinguish single close-up vs ensemble action, and state any old action or layout to exclude).";
+
 const detail = z.string().trim().max(220);
 export const sceneLayoutSchema = z.object({
   observed: z.string().max(600),
@@ -81,10 +96,10 @@ export function latestShotSceneIssues(
 }
 
 const DIRECTED_ACTION_RE =
-  /(?:朝|朝着|向|面向|面对|对着|冲着)([^\s，,。；;！!？?]{1,10}?)(?:方向|上方|那边)?(?:一边[^\s，,。；;]{1,4}[，,、]?\s*)?(?:大声|高声|抬头|仰头|用力)?(喊话|喊|呼喊|招手|挥手|举枪|射击|开火|瞄准|进攻|冲锋|靠近|仰望|望去|看去|递|送|指)/gu;
+  /(?:朝|朝着|向|面向|面对|对着|冲着)([^\s，,。；;！!？?]{1,10}?)(?:方向|上方|那边)?(?:一边[^\s，,。；;]{1,4}[，,、]?\s*)?(?:大声|高声|抬头|仰头|用力)?(喊话|喊|呼喊|招手|挥手|举枪|射击|开火|瞄准|进攻|冲锋|靠近|走近|仰望|俯瞰|望去|看去|看向|看着|盯着|凝视|递给|递|送|交给|指向|指|推开|拉住|扶起|抱起|交谈|对话)/gu;
 
 const OBJECT_CONTACT_RE =
-  /(抬着担架|抬担架|扛着|握枪|举枪|托住|递给|接过|绳(?:子|索)?[^，,。；;]{0,8}垂(?:下|落))/u;
+  /(抬着担架|抬担架|扛着|握枪|举枪|托住|递给|接过|拿着|握着|举着|端着|提着|抱着|牵着|推着|扶着|骑着|靠着|倚着|打开|关上|绳(?:子|索)?[^，,。；;]{0,8}垂(?:下|落))/u;
 
 export type FrameSpatialIntent = {
   recomposeRequired: boolean;
@@ -108,7 +123,8 @@ const ENSEMBLE_ACTION_RE =
 const PERSPECTIVE_CHANGE_RE =
   /(?:改(?:成|为).{0,14}视角|换(?:成|个).{0,14}视角|以.{0,12}(?:向上|向下|俯视|仰视|背面|侧面|高处).{0,6}视角|从.{0,10}(?:往下|向下|往上|向上)(?:看|望|拍))/u;
 const HIGH_ANGLE_DOWNWARD_RE =
-  /(?:(?:城头|墙头|城垛|楼上|屋顶|山顶|高处).{0,12}(?:向下|往下|俯视|俯拍|看下去)|(?:向下望|往下看|俯视|俯拍).{0,16}(?:城墙|城头|城垛|城下|士兵|战士|楼下|战场|街道))/u;
+  /(?:(?:城头|墙头|城垛|楼上|天台|屋顶|阳台|窗边|桥上|山顶|高台|悬崖|高处).{0,12}(?:向下|往下|俯视|俯拍|看下去)|(?:向下望|往下看|俯视|俯拍).{0,16}(?:城墙|城头|城垛|城下|士兵|战士|楼下|街面|街道|人群|路人|河面|桥下|山下|地面|下方|广场|院子|战场))/u;
+const CITY_WALL_SCENE_RE = /(?:城头|城墙|城垛|城门)/u;
 const CLOSE_UP_RE = /(?:特写|近景|近拍)/u;
 const EXPLICIT_DISTANCE_RE =
   /(?:距离|隔着|不要太近|不可能这么近|保持距离|远一点|几[十百]米|高差|落差)/u;
@@ -174,9 +190,8 @@ export function analyzeFrameSpatialIntent(text: string): FrameSpatialIntent {
 }
 
 /**
- * 零成本本地抽取：从中文描述/台词中识别四维空间调度意图
- * （朝向 · 物理距离与高差比例 · 群像/动作重构 · 显式排除），
- * 防止模型把“朝城头喊话”画成背对城墙、把群像拉远画成单人前景、或把城墙俯视压缩成 2 米阳台。
+ * 零成本本地抽取：从中文描述/台词中识别适用于任意故事题材的四维空间调度意图
+ * （朝向 · 物理距离与高差比例 · 群像/动作重构 · 显式排除）。
  */
 export function extractSpatialRelationsGuidance(text: string): {
   summaryLines: string[];
@@ -207,21 +222,45 @@ export function extractSpatialRelationsGuidance(text: string): {
   }
 
   if (intent.highAngleDownward) {
-    if (intent.closeUpRequested) {
+    const isCityWallScene = CITY_WALL_SCENE_RE.test(source);
+    if (isCityWallScene) {
+      if (intent.closeUpRequested) {
+        summaryLines.push(
+          "高差与真实距离（俯视+特写解算）：城墙高 8–12 米，下方人物距城头至少 15–35 米；用长焦景深与前景极边缘重度虚化（或省略贴近人物的城垛）拉开纵深，严禁把下方人物画成贴在垛口 2 米内。"
+        );
+        promptDirectives.push(
+          "Distance & elevation scale (CRITICAL): preserve authentic 8–12m wall height and 15–35m battle separation—NEVER place the lower actor 2 meters against the parapet like a low balcony. For a tight downward view, use telephoto compression, heavy foreground bokeh at the extreme edge, and atmospheric haze to show steep vertical drop and true distance."
+        );
+      } else {
+        summaryLines.push(
+          "高差与真实距离：保持高处与下方 8–12 米垂直落差与 15–35 米真实间距，下方人物按远近透视缩小，严禁压缩纵深贴脸。"
+        );
+        promptDirectives.push(
+          "Distance & elevation scale: maintain authentic 8–12m vertical drop and 15–35m horizontal separation; scale lower figures down in steep downward perspective—never collapse depth."
+        );
+      }
+    } else if (intent.closeUpRequested) {
       summaryLines.push(
-        "高差与真实距离（俯视+特写解算）：城墙高 8–12 米，下方人物距城头至少 15–35 米；用长焦景深与前景极边缘重度虚化（或省略贴近人物的城垛）拉开纵深，严禁把下方人物画成贴在垛口 2 米内。"
+        "高差与真实距离：保持高处机位与下方地面的真实多层建筑/地形高度落差与水平纵深，按近大远小比例缩放下方人物，严禁压缩纵深画成两米贴脸；如同时要求特写，用长焦景深与前景极边缘虚化拉开层次。"
       );
       promptDirectives.push(
-        "Distance & elevation scale (CRITICAL): preserve authentic 8–12m wall height and 15–35m battle separation—NEVER place the lower actor 2 meters against the parapet like a low balcony. For a tight downward view, use telephoto compression, heavy foreground bokeh at the extreme edge, and atmospheric haze to show steep vertical drop and true distance."
+        "Distance & elevation scale (CRITICAL): maintain authentic multi-story / terrain vertical drop and real horizontal separation—NEVER collapse depth or place lower subjects two meters away against the foreground edge. For a tight downward view, use telephoto compression, heavy foreground bokeh at the extreme edge, and natural depth haze."
       );
     } else {
       summaryLines.push(
-        "高差与真实距离：保持高处与下方 8–12 米垂直落差与 15–35 米真实间距，下方人物按远近透视缩小，严禁压缩纵深贴脸。"
+        "高差与真实距离：保持高处机位与下方地面的真实多层建筑/地形高度落差与水平纵深，按近大远小比例缩放下方人物，严禁压缩纵深画成两米贴脸。"
       );
       promptDirectives.push(
-        "Distance & elevation scale: maintain authentic 8–12m vertical drop and 15–35m horizontal separation; scale lower figures down in steep downward perspective—never collapse depth."
+        "Distance & elevation scale: maintain authentic multi-story / terrain vertical drop and real horizontal separation; scale lower figures down in steep downward perspective—never collapse depth."
       );
     }
+  } else if (intent.hasDistanceScaleRule) {
+    summaryLines.push(
+      "物理距离与纵深：严格遵守原文指定的人-人及人-物间距，按真实人体与环境比例拉开前后景层次，禁止贴脸压缩距离。"
+    );
+    promptDirectives.push(
+      "Physical distance constraint: strictly preserve the requested spatial separation between subjects and objects with authentic human-to-environment scale and depth planes—never crowd or compress distance."
+    );
   } else if (intent.perspectiveChange && !isEnsembleWide) {
     summaryLines.push(
       "机位重构：按新视角重建三维空间与机位，底图仅延续画风、服装与建筑世界观，不照搬原机位构图。"
@@ -253,8 +292,8 @@ export function extractSpatialRelationsGuidance(text: string): {
   }
 
   if (
-    /(?:城墙下|墙下|墙脚|城下|楼下|桥下)/.test(source) &&
-    /(?:城头|墙头|城垛|楼上|桥上|高处|上方)/.test(source)
+    /(?:城墙下|墙下|墙脚|城下|楼下|桥下|山下|地面|街面)/.test(source) &&
+    /(?:城头|墙头|城垛|楼上|屋顶|天台|阳台|桥上|山顶|高处|上方)/.test(source)
   ) {
     hasDirectedAction = true;
     const line =

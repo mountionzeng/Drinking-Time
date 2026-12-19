@@ -23,6 +23,7 @@ import {
   confirmedShotScene,
   formatSpatialRelationsBlock,
   latestShotSceneIssues,
+  UNIVERSAL_SPATIAL_ANALYSIS_CONTRACT,
 } from "../../shared/shotSceneDirection";
 import { storyEmotion } from "./creationEmotion";
 import { estimateStoryboardImageCost } from "../../shared/imageRenderCost";
@@ -317,6 +318,7 @@ export async function proposeSceneVisualPlan(input: {
 - 如果用户想做一段视频，或情节里有先后发生的动作、位置变化、视角切换或前后状态对比，请在 picturePlan 按剧情顺序列出每张可画的独立关键帧（通常 2-4 张，最多 6 张）；
 - 用 picturePlanReason 一句中文说明为什么需要这几张图（例如“先交代起势状态，再交代转折动作，最后落在结果画面，共 3 张图，每两张之间可直接连成视频”）；
 - 每张图给出：label（如“第 1 张 · 起势”）、summary（1-2句给用户看的人话画面描述）、imagePrompt（发给生图模型的精准视觉提示词，延续全片画风与 1:1 画幅，不新增与史实冲突的人物或血腥画面）。
+${UNIVERSAL_SPATIAL_ANALYSIS_CONTRACT}
 同时给出整体 userSummary（2句人话总结）和第一张的 imagePrompt。
 仅返回 JSON：{"userSummary":"...","imagePrompt":"...","picturePlanReason":"...","picturePlan":[{"label":"...","summary":"...","imagePrompt":"..."}]}`,
       },

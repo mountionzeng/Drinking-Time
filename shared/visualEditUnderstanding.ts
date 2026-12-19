@@ -3,6 +3,7 @@ import { z } from "zod";
 export const visualReadingSchema = z.object({
   editPromptEnglish: z.string().max(6000).optional(),
   observed: z.string().min(1).max(800),
+  spatialRelations: z.array(z.string().max(240)).max(8).optional(),
   change: z.array(z.string().max(240)).max(8).default([]),
   preserve: z.array(z.string().max(240)).max(10).default([]),
   uncertain: z.array(z.string().max(240)).max(5).default([]),
@@ -35,6 +36,9 @@ export function visualBriefReply(brief: VisualBrief, language = "zh") {
   if (!r) return zh ? `图片 #${brief.imageId} 暂时未能读取。我已记录你的原话，但不会假装看过图片，也未提交生成。` : `Image #${brief.imageId} could not be read. Your request is recorded; no generation was submitted.`;
   return [
     `${zh ? "图片" : "Image"} #${brief.imageId} · ${zh ? "我看到" : "I see"}：${r.observed}`,
+    r.spatialRelations?.length
+      ? `${zh ? "空间与动作关系" : "Spatial & action relations"}：${r.spatialRelations.join("；")}`
+      : "",
     `${zh ? "这次修改" : "Change"}：${r.change.join("；") || (zh ? "仅查看，尚未要求修改" : "Inspection only")}`,
     `${zh ? "保留" : "Preserve"}：${r.preserve.join("；") || (zh ? "未要求修改的内容" : "Everything not requested to change")}`,
     r.uncertain.length ? `${zh ? "尚不确定" : "Uncertain"}：${r.uncertain.join("；")}` : "",
