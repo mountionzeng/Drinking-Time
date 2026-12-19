@@ -3392,3 +3392,83 @@ select option {
     color-mix(in oklab, oklch(0.65 0.06 235 / 0%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 11%)) 86%,
     oklch(0.5 0.04 160 / 0%) 100%);
 }
+
+/* ===== 聊天输入区：照微信的样子，朴素一点 =====
+ * 去掉托盘插图（图片仍在 DOM 里，只是不显示，故事菜单照常能点开），换成一个小图标；
+ * 输入框是一条纯白的小圆角条，没有描边；发送是一颗平的绿色小圆；
+ * 底下「单独记一条 / 基于当前内容生成」只剩文字。 */
+[data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-composer[data-theme="shiguang"] {
+  margin-top: 0;
+  padding-left: 0;
+  align-items: center;
+  min-height: 0;
+}
+[data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-composer[data-theme="shiguang"] > [data-tour="story-menu"] {
+  position: static;
+  top: auto;
+  margin-left: 0;
+}
+[data-visual-theme="shiguang"] .story-chat-composer [data-tour="story-menu"] > button {
+  width: 28px !important;
+  height: 28px !important;
+}
+[data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] {
+  width: 28px;
+  height: 28px;
+  flex-basis: 28px;
+}
+[data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] .desktop-companion-character {
+  position: relative;
+  top: 0;
+  width: 28px;
+  height: 28px;
+}
+[data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] .desktop-companion-character img {
+  visibility: hidden;
+}
+[data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] .desktop-companion-character::after {
+  content: "";
+  position: absolute;
+  inset: 5px;
+  background: oklch(0.5 0.03 160);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M4 7h16M4 12h16M4 17h16'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M4 7h16M4 12h16M4 17h16'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+/* 输入框：纯白小圆角条，没有描边和聚焦圈 */
+[data-visual-theme="shiguang"] .story-chat-composer [data-testid="chat-input-with-references"] {
+  border: 0 !important;
+  border-radius: 6px;
+  background: oklch(0.998 0.003 118);
+  padding: 7px 10px;
+  box-shadow: none !important;
+}
+[data-visual-theme="shiguang"] .story-chat-composer [data-testid="chat-input-with-references"]:focus-within {
+  --tw-ring-shadow: 0 0 #0000;
+  box-shadow: none !important;
+}
+
+/* 发送：平的小绿圆，没有内容时是灰的 */
+[data-visual-theme="shiguang"] .story-chat-composer .chat-dock-send.shiguang-ink-button {
+  color: #fff !important;
+}
+[data-visual-theme="shiguang"] .story-chat-composer .chat-dock-send.shiguang-ink-button::before {
+  background: oklch(0.7 0.15 152);
+  filter: none;
+  inset: 0 !important;
+}
+[data-visual-theme="shiguang"] .story-chat-composer .chat-dock-send.shiguang-ink-button:disabled::before {
+  background: oklch(0.9 0.006 118);
+}
+[data-visual-theme="shiguang"] .story-chat-composer .chat-dock-send.shiguang-ink-button:disabled {
+  opacity: 1;
+  color: oklch(0.72 0.01 118) !important;
+}
+
+/* 底下两个按钮：只剩文字 */
+[data-visual-theme="shiguang"] .story-chat-composer [data-testid="chat-creation-actions"] button {
+  border: 0 !important;
+  background: transparent;
+  box-shadow: none !important;
+  color: oklch(0.5 0.02 160);
+}
