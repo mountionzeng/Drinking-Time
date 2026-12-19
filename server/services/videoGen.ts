@@ -30,6 +30,7 @@ export type ShotVideoInput = {
   renderMode?: ShotVideoRenderMode;
   prompt: string;
   sourceImage: string;
+  endImage?: string;
   subtitle?: string;
   durationSec?: number;
   aspectRatio?: string;
@@ -542,7 +543,7 @@ export async function submitShotVideoForProfile(
   options: { fetcher?: Fetcher } = {}
 ): Promise<ShotVideoSubmitResult> {
   if (profileId === "video.vidu-q2-pro-fast") return submitViduSingleVideo({ ...input, durationSec: input.durationSec ?? 5 }, options);
-  if (profileId === "video.wan-2.7-i2v") return submit302V2SingleVideo({ prompt: input.prompt, sourceImage: input.sourceImage, durationSec: input.durationSec ?? 5 }, options);
+  if (profileId === "video.wan-2.7-i2v") return submit302V2SingleVideo({ prompt: input.prompt, sourceImage: input.sourceImage, endImage: input.endImage, durationSec: input.durationSec ?? 5 }, options);
   if (isBookMotionProfile(profileId)) return submitBookMotion302(profileId,input,options.fetcher);
   const providerStatus = getShotVideoProviderStatus();
   if (resolveShotVideoProfileId(input.renderMode, providerStatus.submitPath) !== profileId) {

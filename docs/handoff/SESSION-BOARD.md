@@ -55,6 +55,8 @@
 
 ## 当前在场
 
+2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复点击「确认费用并生成视频」无响应问题（制作台透传并展示错误与提交中状态、自动提升候选首帧为当前图或新建正确引用的 V2 镜头、修正 Wan 2.7 预占计价与 2000 字上限并透传 `end_image` 首尾帧）；`tsc --noEmit` 0 错误，5 个单测文件 38 项全过，3000 热重启正常（未换模型、未产生付费调用、未 push main、未部署）。
+
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：视频制作台支持中文直接编辑与「AI 重新推导整理」自动同步英文底层提示词（默认折叠，后端补齐 `durationSec` 可选入参）；左侧聊天卡片 `SceneVisualHookTodoCard.tsx` 精简为纯粹 4 步可点击 Todo 清单并同步清理 `useSceneVisualHook.tsx` 中已下线的死代码与未使用导入；`tsc --noEmit` 0 错误，定向单测全过，3000 零付费浏览器实测通过（未 push main、未部署）。
 
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：新建宽屏双栏「镜头视频制作台」`ShotVideoComposer.tsx` 并配套 `shotVideoDraft.ts`，将左侧聊天卡片 `SceneVisualHookTodoCard.tsx` 瘦身 458 行（删除内联视频表单、预览与衔接控件，改为单一「打开视频制作台」入口），并修复 `extractImageFrameDescription` 剥离服务端前导词与覆写态历史头；`tsc --noEmit` 0 错误，33 项定向单测全过，3000 零付费浏览器实测双栏方图网格（126.5×126.5）、槽位指派与动态报价通过（未 push main、未部署）。

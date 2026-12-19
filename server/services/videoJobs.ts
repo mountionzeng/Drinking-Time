@@ -750,7 +750,7 @@ export async function startShotVideoJob(
         requestHash: idempotencyKey,
         maxCostMinor: fromYuan(
           input.reviewedRetry ? bookMotionCost(input.reviewedRetry.profile, durationSec) :
-            estimateShotVideoCost({ durationSec, motion, priceProfile: input.renderMode === "economy" ? "vidu-economy" : shotVideoPriceProfile(providerStatus.submitPath) }).estimatedCny
+            estimateShotVideoCost({ durationSec, motion, priceProfile: input.renderMode === "wan-2.7" ? "wan-2.7" : input.renderMode === "economy" ? "vidu-economy" : shotVideoPriceProfile(providerStatus.submitPath) }).estimatedCny
         ),
       });
       if (reservation.outcome === "replayed") {
@@ -816,11 +816,13 @@ export async function startShotVideoJob(
     const localDirection = sourceFrameReading.boundaries.length
       ? "Track the existing boundaries through motion; keep their contrast and material continuous."
       : "Carry local shading and fine texture through the motion.";
-    const room = isMjVideo ? 500 : input.renderMode === "economy" ? 2000 : 5000;
+    const isLimitedPromptMode = input.renderMode === "economy" || input.renderMode === "wan-2.7";
+    const room = isMjVideo ? 500 : isLimitedPromptMode ? 2000 : 5000;
     const measuredMotion = !input.directorPromptApproved && directedVideoPrompt.length + localDirection.length + 1 <= room
       ? directedVideoPrompt + "\n" + localDirection : directedVideoPrompt;
-    const authoredPrompt = withArtSystemVideoPrompt(measuredMotion, artBody, isMjVideo ? 500 : input.renderMode === "economy" ? 2000 : 5000);
-    const videoPrompt = input.reviewedOpening || input.reviewedRetry ? input.prompt : timelineDirection ? timelineDirection + "\n" + authoredPrompt : authoredPrompt;
+    const authoredPrompt = withArtSystemVideoPrompt(measuredMotion, artBody, room);
+    const rawVideoPrompt = input.reviewedOpening || input.reviewedRetry ? input.prompt : timelineDirection ? timelineDirection + "\n" + authoredPrompt : authoredPrompt;
+    const videoPrompt = isLimitedPromptMode && rawVideoPrompt.length > 2000 ? rawVideoPrompt.slice(0, 2000) : rawVideoPrompt;
 
     const renderProfile = buildRenderSnapshot(input.reviewedRetry?.profile ?? shotVideoRenderProfileId(input.renderMode), {
       endpoint: providerStatus.submitPath,
@@ -872,10 +874,22 @@ export async function startShotVideoJob(
     if (!claim.created) return matchesOpening(take) ? {status:"ok",take} : {status:"error",error:"此请求已有其他回执，请查看原任务"};
 
     providerStarted = true;
+    let endImage: string | undefined;
+    if (input.renderMode === "wan-2.7" && nextReference?.imageUrl) {
+      try {
+        endImage = await materializeImageInput(nextReference.imageUrl, userId);
+      } catch (error) {
+        console.warn(
+          "[videoJobs] end frame unavailable; continuing with start frame only:",
+          error instanceof Error ? error.message : error
+        );
+      }
+    }
     const shotInput = {
       renderMode: input.renderMode,
       prompt: videoPrompt,
       sourceImage,
+      ...(endImage ? { endImage } : {}),
       subtitle: input.subtitle,
       durationSec,
       aspectRatio,

@@ -200,6 +200,7 @@ export function useSceneVisualHook(input: {
   const refreshShotVideoStatusMut =
     trpc.creationAgent.refreshShotVideoStatus.useMutation();
   const adoptVideoTakeMut = trpc.creationAgent.adoptVideoTake.useMutation();
+  const promoteStoryImageMut = trpc.creationAgent.promoteStoryImage.useMutation();
   const autoAdoptedTakeIdsRef = useRef<Set<number>>(new Set());
   const refreshShotVideoStatusMutRef = useRef(refreshShotVideoStatusMut);
   refreshShotVideoStatusMutRef.current = refreshShotVideoStatusMut;
@@ -1919,9 +1920,30 @@ export function useSceneVisualHook(input: {
       const effectivePrompt = override?.prompt?.trim() || state?.videoPrompt?.trim();
       const effectiveDuration = override?.durationSec ?? state?.videoQuote?.durationSec ?? 5;
       const effectiveRenderMode: ShotVideoRenderMode = override?.renderMode ?? "wan-2.7";
-      if (!storyId || !state || !effectiveStartImageId || !effectivePrompt || !state.shotNo) {
+      if (!storyId || !state) {
+        toast.error("当前镜头状态尚未就绪，请重新打开制作台后再试");
         return;
       }
+      if (!effectiveStartImageId) {
+        const msg = "请先在右侧素材库选择一张首帧图片";
+        toast.error(msg);
+        setState(prev => (prev ? { ...prev, error: msg } : prev));
+        return;
+      }
+      if (!effectivePrompt) {
+        const msg = "请先填写制作内容或点击「AI 重新推导整理」生成视频描述";
+        toast.error(msg);
+        setState(prev => (prev ? { ...prev, error: msg } : prev));
+        return;
+      }
+      const fallbackShotNo =
+        state.shotNo ??
+        (state.stableShotId && timelineItems?.length
+          ? Math.max(
+              1,
+              timelineItems.findIndex(it => it.stableShotId === state.stableShotId) + 1
+            )
+          : 1);
       setBusy(true);
       let working = updateSceneStep(
         {
@@ -1958,11 +1980,29 @@ export function useSceneVisualHook(input: {
         // so V1 stays preserved and playback automatically plays the new V2 shot on top.
         // Reuse an existing empty V2 shot at the same startFrame + referencedImageId so retries never duplicate shots.
         let targetShotId = state.v2StableShotId ?? state.stableShotId;
-        let targetShotNo = state.shotNo;
+        let targetShotNo = fallbackShotNo;
         if (state.stableShotId) {
           const mat = await utils.storyAgent.storyMaterialState.fetch({ storyId });
-          const timelineItems = mat?.timeline?.items ?? [];
-          const baseItem = timelineItems.find(
+          const matTimelineItems = mat?.timeline?.items ?? [];
+          const shotOwnsImage = (shotId: string | null | undefined, imageId: number) => {
+            if (!shotId) return false;
+            const shotRec = mat?.shots.find(s => s.stableShotId === shotId);
+            if (
+              shotRec &&
+              (shotRec.currentImage?.id === imageId ||
+                shotRec.imageVersions.some(v => v.id === imageId))
+            ) {
+              return true;
+            }
+            return Boolean(
+              mat?.warehouseImages?.some(
+                w =>
+                  w.id === imageId &&
+                  (w.shotIdentity === shotId || w.libraryShotIds?.includes(shotId))
+              )
+            );
+          };
+          const baseItem = matTimelineItems.find(
             it => it.stableShotId === state.stableShotId
           );
           const startFrame =
@@ -1970,12 +2010,16 @@ export function useSceneVisualHook(input: {
             state.anchorTimelineFrame >= 0
               ? Math.round(state.anchorTimelineFrame)
               : (baseItem?.timelineStartFrame ?? 0);
+          const baseOwnsStart = baseItem
+            ? shotOwnsImage(baseItem.stableShotId, effectiveStartImageId)
+            : false;
           const existingV2 =
             baseItem &&
             (baseItem.visualLayer ?? 0) > 0 &&
-            (baseItem.timelineStartFrame ?? 0) === startFrame
+            (baseItem.timelineStartFrame ?? 0) === startFrame &&
+            (baseItem.referencedImageId === effectiveStartImageId || baseOwnsStart)
               ? baseItem
-              : timelineItems.find(
+              : matTimelineItems.find(
                   it =>
                     (it.visualLayer ?? 0) > 0 &&
                     (it.timelineStartFrame ?? 0) === startFrame &&
@@ -2003,6 +2047,19 @@ export function useSceneVisualHook(input: {
             const newShotId = ins.insertedStableShotId ?? ins.stableShotId;
             if (newShotId) {
               targetShotId = newShotId;
+            }
+          }
+          const targetShotRec = mat?.shots.find(s => s.stableShotId === targetShotId);
+          if (
+            shotOwnsImage(targetShotId, effectiveStartImageId) &&
+            targetShotRec?.currentImage?.id !== effectiveStartImageId
+          ) {
+            const promoted = await promoteStoryImageMut.mutateAsync({
+              storyId,
+              imageId: effectiveStartImageId,
+            });
+            if (promoted.status === "error") {
+              throw new Error(promoted.error || "设为本镜首帧失败");
             }
           }
           const renumbered = await renumberShotsMut.mutateAsync({ storyId });
@@ -2096,6 +2153,7 @@ export function useSceneVisualHook(input: {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "提交视频渲染失败";
+      toast.error(msg);
       setState(prev =>
         prev
           ? {
@@ -2110,7 +2168,7 @@ export function useSceneVisualHook(input: {
     } finally {
       setBusy(false);
     }
-  }, [storyId, state, insertShotMut, renumberShotsMut, generateVideoMut, utils, onSynced]);
+  }, [storyId, state, timelineItems, insertShotMut, promoteStoryImageMut, renumberShotsMut, generateVideoMut, utils, onSynced]);
 
   const bridgeKeyframeGap = useCallback(
     async (gap: KeyframeGapItem, instruction?: string) => {
@@ -2540,6 +2598,7 @@ export function useSceneVisualHook(input: {
               existingGapTakes,
               gapRenderStatus,
               busy,
+              error: state.error ?? null,
               language: "zh-CN",
             }}
             onClose={() => setVideoComposerCtx(null)}

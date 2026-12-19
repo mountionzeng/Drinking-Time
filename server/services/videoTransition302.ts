@@ -1028,6 +1028,7 @@ export async function submit302V2SingleVideo(
   input: {
     prompt: string;
     sourceImage: string;
+    endImage?: string;
     durationSec: number;
     resolution?: ViduQ2Resolution;
     v2Model?: Unified302V2Model;
@@ -1043,6 +1044,7 @@ export async function submit302V2SingleVideo(
   }
   const prompt = input.prompt.trim();
   const sourceImage = input.sourceImage.trim();
+  const endImage = input.endImage?.trim() || "";
   try {
     estimateShotVideoCost({
       durationSec: input.durationSec,
@@ -1061,50 +1063,67 @@ export async function submit302V2SingleVideo(
     };
   }
 
-  let imageUrl = sourceImage;
-  if (imageUrl.startsWith("data:")) {
+  const uploadDataUrlIfNeeded = async (
+    rawUrl: string,
+    prefix: string,
+    label: string
+  ): Promise<{ ok: true; url: string } | { ok: false; message: string }> => {
+    if (!rawUrl.startsWith("data:")) return { ok: true, url: rawUrl };
     const ossConfig = ossConfigFromEnv();
-    if (ossConfig) {
-      const match = /^data:([^;,]+);base64,(.+)$/i.exec(imageUrl);
-      if (!match) {
-        return {
-          status: "error",
-          submissionState: "not_submitted",
-          message: "首帧图片编码格式无效，本次未提交付费任务",
-        };
-      }
-      const contentType = match[1];
-      const ext =
-        contentType === "image/jpeg"
-          ? "jpg"
-          : contentType === "image/webp"
-            ? "webp"
-            : "png";
-      const bytes = Buffer.from(match[2], "base64");
-      try {
-        const publicUrl = await putPublicReference({
-          key: publicReferenceKey(`shot-i2v.${ext}`, bytes),
-          bytes,
-          contentType,
-          config: ossConfig,
-          fetcher: options.fetcher,
-        });
-        if (!publicUrl || !/^https:\/\//i.test(publicUrl)) {
-          return {
-            status: "error",
-            submissionState: "not_submitted",
-            message: "OSS 上传首帧未返回公网地址，本次未提交付费任务",
-          };
-        }
-        imageUrl = publicUrl;
-      } catch (error) {
-        return {
-          status: "error",
-          submissionState: "not_submitted",
-          message: providerErrorMessage(error, "OSS 上传首帧失败，本次未提交付费任务"),
-        };
-      }
+    if (!ossConfig) return { ok: true, url: rawUrl };
+    const match = /^data:([^;,]+);base64,(.+)$/i.exec(rawUrl);
+    if (!match) {
+      return { ok: false, message: `${label}图片编码格式无效，本次未提交付费任务` };
     }
+    const contentType = match[1];
+    const ext =
+      contentType === "image/jpeg"
+        ? "jpg"
+        : contentType === "image/webp"
+          ? "webp"
+          : "png";
+    const bytes = Buffer.from(match[2], "base64");
+    try {
+      const publicUrl = await putPublicReference({
+        key: publicReferenceKey(`${prefix}.${ext}`, bytes),
+        bytes,
+        contentType,
+        config: ossConfig,
+        fetcher: options.fetcher,
+      });
+      if (!publicUrl || !/^https:\/\//i.test(publicUrl)) {
+        return { ok: false, message: `OSS 上传${label}未返回公网地址，本次未提交付费任务` };
+      }
+      return { ok: true, url: publicUrl };
+    } catch (error) {
+      return {
+        ok: false,
+        message: providerErrorMessage(error, `OSS 上传${label}失败，本次未提交付费任务`),
+      };
+    }
+  };
+
+  const uploadedStart = await uploadDataUrlIfNeeded(sourceImage, "shot-i2v", "首帧");
+  if (!uploadedStart.ok) {
+    return {
+      status: "error",
+      submissionState: "not_submitted",
+      message: uploadedStart.message,
+    };
+  }
+  const imageUrl = uploadedStart.url;
+
+  let endImageUrl: string | undefined;
+  if (endImage) {
+    const uploadedEnd = await uploadDataUrlIfNeeded(endImage, "shot-i2v-end", "尾帧");
+    if (!uploadedEnd.ok) {
+      return {
+        status: "error",
+        submissionState: "not_submitted",
+        message: uploadedEnd.message,
+      };
+    }
+    endImageUrl = uploadedEnd.url;
   }
 
   const fetcher = guardComputeFetch(
@@ -1114,6 +1133,7 @@ export async function submit302V2SingleVideo(
     model: input.v2Model ?? "wan2.7-i2v",
     prompt,
     image: imageUrl,
+    ...(endImageUrl ? { end_image: endImageUrl } : {}),
     duration: input.durationSec,
     resolution: input.resolution ?? "720p",
     aspect_ratio: "1:1",

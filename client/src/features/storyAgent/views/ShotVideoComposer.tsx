@@ -56,6 +56,7 @@ export type ShotVideoComposerRequest = {
     { status: "rendering" | "applied" | "error"; message?: string; takeId?: number }
   >;
   busy?: boolean;
+  error?: string | null;
   language?: string;
 };
 
@@ -914,6 +915,16 @@ export function ShotVideoComposer({
               </div>
             </div>
 
+            {request.error && (
+              <div
+                role="alert"
+                data-testid="video-composer-error"
+                className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs leading-5 text-destructive"
+              >
+                {request.error}
+              </div>
+            )}
+
             {request.rendering && (
               <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-foreground">
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--nayin-accent)]" />
@@ -1130,9 +1141,16 @@ export function ShotVideoComposer({
               data-testid="video-composer-submit-btn"
               disabled={!canSubmit}
               onClick={handleSubmit}
-              className="rounded-md bg-[var(--nayin-accent)] px-4 py-1.5 text-sm font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-md bg-[var(--nayin-accent)] px-4 py-1.5 text-sm font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
             >
-              {t("确认费用并生成视频", "Confirm & generate video")}
+              {request.busy ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  {t("提交中…", "Submitting…")}
+                </>
+              ) : (
+                t("确认费用并生成视频", "Confirm & generate video")
+              )}
             </button>
           </div>
         </DialogFooter>

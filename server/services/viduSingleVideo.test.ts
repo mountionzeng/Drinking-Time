@@ -137,4 +137,24 @@ it("submits wan-2.7 single-image video via /302/v2/video/create and polls /302/v
   expect((pollFetcher.mock.calls[0] as unknown as [string])[0]).toBe(
     "https://api.302.ai/302/v2/video/fetch/wan-task-1"
   );
+
+  const startEndFetcher = vi.fn(async () => new Response(JSON.stringify({ id: "wan-task-2" })));
+  const startEndSubmitted = await submitShotVideo(
+    {
+      ...request,
+      sourceImage: "https://cdn.example/start.png",
+      endImage: "https://cdn.example/end.png",
+      durationSec: 5,
+      renderMode: "wan-2.7",
+    },
+    { fetcher: startEndFetcher }
+  );
+  expect(startEndSubmitted).toMatchObject({ status: "ok", taskId: "wan-task-2" });
+  const [, startEndInit] = startEndFetcher.mock.calls[0] as unknown as [string, RequestInit];
+  expect(JSON.parse(String(startEndInit.body))).toMatchObject({
+    model: "wan2.7-i2v",
+    image: "https://cdn.example/start.png",
+    end_image: "https://cdn.example/end.png",
+    duration: 5,
+  });
 });

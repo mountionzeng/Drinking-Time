@@ -102,4 +102,24 @@ describe("ShotVideoComposer", () => {
     expect(html).toContain("确认费用并生成视频");
     expect(html).toContain("算力");
   });
+
+  it("renders visible error alert inside dialog when submission fails", () => {
+    const html = renderToStaticMarkup(
+      <ShotVideoComposer
+        request={{
+          storyId: 1226,
+          stableShotId: "manual-sh09",
+          label: "第 09 镜",
+          images: [],
+          takes: [],
+          error: "首帧图不存在或不属于当前镜头",
+        }}
+        onClose={vi.fn()}
+        onSubmit={vi.fn()}
+      />
+    );
+
+    expect(html).toContain('data-testid="video-composer-error"');
+    expect(html).toContain("首帧图不存在或不属于当前镜头");
+  });
 });
