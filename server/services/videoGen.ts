@@ -11,8 +11,11 @@ import { singleVideoRefreshResult, submitViduSingleVideo, refreshViduSingleVideo
 import {
   VIDEO_V2_CREATE_PATH,
   VIDEO_V2_FETCH_PATH,
+  WAVESPEED_VIDU_START_END_PATH,
+  WAVESPEED_POLL_PATH,
   submit302V2SingleVideo,
   refresh302V2Transition,
+  refreshWavespeedViduTransition,
 } from "./videoTransition302";
 import { submitRender } from "./render/submitRender";
 import { resolveShotVideoProfileId } from "./render/routing";
@@ -147,7 +150,13 @@ function isViduPollPath(path: string): boolean {
 
 function isKnown302PollPath(path: string): boolean {
   const norm = normalizedPath(path);
-  return isViduPollPath(norm) || norm === VIDEO_V2_FETCH_PATH || norm.startsWith("/mj-turbo/") || norm.startsWith("/mj/");
+  return (
+    isViduPollPath(norm) ||
+    norm === VIDEO_V2_FETCH_PATH ||
+    norm === WAVESPEED_POLL_PATH ||
+    norm.startsWith("/mj-turbo/") ||
+    norm.startsWith("/mj/")
+  );
 }
 
 function snapshotLooksLikeVidu(
@@ -245,6 +254,7 @@ function isMjVideoSubmitPath(path: string): boolean {
 function defaultPollPathFor(submitPath: string): string {
   if (!submitPath) return "";
   if (normalizedPath(submitPath) === VIDEO_V2_CREATE_PATH) return VIDEO_V2_FETCH_PATH;
+  if (normalizedPath(submitPath) === WAVESPEED_VIDU_START_END_PATH) return WAVESPEED_POLL_PATH;
   if (isMjVideoSubmitPath(submitPath)) {
     return submitPath.startsWith("/mj-turbo/") ? MJ_VIDEO_POLL_PATH : "/mj/task/{taskId}/fetch";
   }
@@ -675,6 +685,13 @@ export async function refreshShotVideoTask(
   }
   if (target.pollPath === VIDEO_V2_FETCH_PATH) {
     return singleVideoRefreshResult(await refresh302V2Transition(taskId, {
+      fetcher: options.fetcher,
+      baseUrl: target.baseUrl,
+      pollPath: target.pollPath,
+    }));
+  }
+  if (target.pollPath === WAVESPEED_POLL_PATH) {
+    return singleVideoRefreshResult(await refreshWavespeedViduTransition(taskId, {
       fetcher: options.fetcher,
       baseUrl: target.baseUrl,
       pollPath: target.pollPath,

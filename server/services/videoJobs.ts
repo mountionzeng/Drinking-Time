@@ -77,6 +77,14 @@ import {
 } from "./videoPromptEngineering";
 import { storyVideoContext } from "./videoShotContext";
 import { getStoryMaterialState } from "./storyMaterials";
+import {
+  submitWavespeedViduShotVideo,
+  submit302V2SingleVideo,
+  VIDEO_V2_CREATE_PATH,
+  VIDEO_V2_FETCH_PATH,
+  WAVESPEED_VIDU_START_END_PATH,
+  WAVESPEED_POLL_PATH,
+} from "./videoTransition302";
 import { createVideoTakeIdempotently } from "../repositories/videos";
 import {
   isStartEndShotVideoTake,
@@ -892,9 +900,22 @@ export async function startShotVideoJob(
 
     providerStarted = true;
     let endImage: string | undefined;
-    if (input.renderMode === "wan-2.7" && nextReference?.imageUrl) {
+    const explicitEndAsset =
+      (input.renderMode === "wan-2.7" || input.renderMode === "economy") &&
+      input.nextReferenceImageId &&
+      input.nextReferenceImageId !== input.imageId
+        ? nextReference ??
+          assets.find(
+            candidate =>
+              candidate.id === input.nextReferenceImageId &&
+              candidate.availability !== "missing" &&
+              candidate.status !== "rejected"
+          ) ??
+          null
+        : null;
+    if (explicitEndAsset?.imageUrl) {
       try {
-        endImage = await materializeImageInput(nextReference.imageUrl, userId);
+        endImage = await materializeImageInput(explicitEndAsset.imageUrl, userId);
       } catch (error) {
         console.warn(
           "[videoJobs] end frame unavailable; continuing with start frame only:",
@@ -912,9 +933,50 @@ export async function startShotVideoJob(
       aspectRatio,
       motion,
     };
-    const submitted = input.reviewedRetry
+    let submitted = input.reviewedRetry
       ? await submitRender(input.reviewedRetry.profile, { input: shotInput })
       : await submitShotVideo(shotInput);
+    let fallbackRoute: { submitPath: string; pollPath: string; model: string } | null = null;
+    if (
+      !input.reviewedRetry &&
+      input.renderMode === "economy" &&
+      submitted.status !== "ok" &&
+      submitted.submissionState === "not_submitted" &&
+      /404/.test(submitted.message)
+    ) {
+      const safeDuration = Math.min(8, Math.max(1, Math.round(durationSec)));
+      const ruledPrompt = withVideoElementRule(videoPrompt);
+      if (endImage) {
+        submitted = await submitWavespeedViduShotVideo({
+          prompt: ruledPrompt,
+          sourceImage,
+          endImage,
+          durationSec: safeDuration,
+          resolution: "720p",
+        });
+        if (submitted.status === "ok") {
+          fallbackRoute = {
+            submitPath: WAVESPEED_VIDU_START_END_PATH,
+            pollPath: WAVESPEED_POLL_PATH,
+            model: "viduq2-turbo",
+          };
+        }
+      } else {
+        submitted = await submit302V2SingleVideo({
+          prompt: ruledPrompt,
+          sourceImage,
+          durationSec: safeDuration,
+          v2Model: "viduq2-turbo",
+        });
+        if (submitted.status === "ok") {
+          fallbackRoute = {
+            submitPath: VIDEO_V2_CREATE_PATH,
+            pollPath: VIDEO_V2_FETCH_PATH,
+            model: "viduq2-turbo",
+          };
+        }
+      }
+    }
 
     if (submitted.status !== "ok") {
       const error = explainVideoProviderError(submitted.message);
@@ -955,6 +1017,22 @@ export async function startShotVideoJob(
     await updateVideoTake(take.id, userId, {
       taskId: submitted.taskId ?? null,
       status: "processing",
+      ...(fallbackRoute ? { model: fallbackRoute.model } : {}),
+      ...(submitted.submitUrl || fallbackRoute
+        ? {
+            parameterSnapshot: {
+              ...parameterSnapshotRecord(take.parameterSnapshot),
+              ...(submitted.submitUrl ? { submitUrl: submitted.submitUrl } : {}),
+              ...(fallbackRoute
+                ? {
+                    submitPath: fallbackRoute.submitPath,
+                    pollPath: fallbackRoute.pollPath,
+                    model: fallbackRoute.model,
+                  }
+                : {}),
+            },
+          }
+        : {}),
     });
     if (submitted.taskId && !submitted.videoUrl && mediaTaskAsyncSubmitEnabled()) {
       // Background worker fetches/downloads/settles even if nobody keeps the page open.
@@ -979,6 +1057,7 @@ export async function startShotVideoJob(
         : videoPrompt;
     const updated = await updateVideoTake(take.id, userId, {
       status: submitted.videoUrl ? "available" : "processing",
+      ...(fallbackRoute ? { model: fallbackRoute.model } : {}),
       prompt: submittedPrompt,
       taskId: submitted.taskId ?? null,
       videoUrl:
@@ -988,29 +1067,38 @@ export async function startShotVideoJob(
       videoKey: managed?.status === "ok" ? managed.videoKey : null,
       extractionCapability:
         managed?.status === "ok" ? "available" : "unavailable",
-      parameterSnapshot: snapshot({
-        reviewedRetry: input.reviewedRetry,
-        sourceFrameReading,
-        fingerprint:input.reviewedOpening?.fingerprint,
-        rerenderRequestId:input.rerenderRequestId,
-        timelineCue,
-        renderMode: input.renderMode,
-        computeOperationId,
-        submitUrl: submitted.submitUrl,
-        submittedParameters: submitted.submittedParameters,
-        sourceImageId: input.imageId,
-        previousReference,
-        nextReference,
-        characterReferenceImageUrl: input.characterReferenceImageUrl,
-        storyStyleReferenceImageUrl: input.storyStyleReferenceImageUrl,
-        durationSec,
-        aspectRatio,
-        motion,
-        taskId: submitted.taskId,
-        promptDirector,
-        renderProfile,
-        ...(artRecipe?.system ? { artSystem: { version: artRecipe.version, name: artRecipe.system.name, confirmedImageId: artRecipe.system.confirmedImageId, rules: artBrief } } : {}),
-      }),
+      parameterSnapshot: {
+        ...snapshot({
+          reviewedRetry: input.reviewedRetry,
+          sourceFrameReading,
+          fingerprint:input.reviewedOpening?.fingerprint,
+          rerenderRequestId:input.rerenderRequestId,
+          timelineCue,
+          renderMode: input.renderMode,
+          computeOperationId,
+          submitUrl: submitted.submitUrl,
+          submittedParameters: submitted.submittedParameters,
+          sourceImageId: input.imageId,
+          previousReference,
+          nextReference,
+          characterReferenceImageUrl: input.characterReferenceImageUrl,
+          storyStyleReferenceImageUrl: input.storyStyleReferenceImageUrl,
+          durationSec,
+          aspectRatio,
+          motion,
+          taskId: submitted.taskId,
+          promptDirector,
+          renderProfile,
+          ...(artRecipe?.system ? { artSystem: { version: artRecipe.version, name: artRecipe.system.name, confirmedImageId: artRecipe.system.confirmedImageId, rules: artBrief } } : {}),
+        }),
+        ...(fallbackRoute
+          ? {
+              submitPath: fallbackRoute.submitPath,
+              pollPath: fallbackRoute.pollPath,
+              model: fallbackRoute.model,
+            }
+          : {}),
+      },
     });
 
     return { status: "ok", take: updated ?? take };

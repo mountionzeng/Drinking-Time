@@ -1250,3 +1250,167 @@ it("keeps duplicate failed request idempotent and creates a fresh reservation fo
     billingSpy.mockRestore();
   }
 });
+
+it("falls back from retired Vidu 404 to WaveSpeed start-end Q2 Turbo and polls its result", async () => {
+  const story = await createStory({
+    userId: 1,
+    title: "Vidu WaveSpeed fallback",
+    body: { shots: [{ shotNo: 9, stableShotId: "vidu-ws-shot" }] },
+  });
+  const startImg = await createGeneratedImage({
+    userId: 1,
+    storyId: story.id,
+    shotNo: "SH09",
+    shotIdentity: "vidu-ws-shot",
+    imageUrl: await sourceFixture("QQ=="),
+    prompt: "start",
+    isCurrent: true,
+  });
+  const endImg = await createGeneratedImage({
+    userId: 1,
+    storyId: story.id,
+    shotNo: "SH09",
+    shotIdentity: "vidu-ws-shot",
+    imageUrl: await sourceFixture("Qg=="),
+    prompt: "end",
+    isCurrent: false,
+  });
+  await createImageSignal({
+    userId: 1,
+    storyId: story.id,
+    imageId: startImg.id,
+    action: "swipe_right",
+    metadata: null,
+  });
+
+  const savedBase = ENV.api302BaseUrl;
+  const savedKey = ENV.api302Key;
+  ENV.api302BaseUrl = "https://api.302ai.cn";
+  ENV.api302Key = "test-key";
+  try {
+    const fetcher = vi.fn(async (url: unknown, init?: RequestInit) => {
+      const target = String(url);
+      if (init?.method === "PUT") {
+        return new Response("", { status: 200 });
+      }
+      if (target.endsWith("/vidu/ent/v2/img2video")) {
+        return new Response("404 page not found", { status: 404 });
+      }
+      if (target.endsWith("/ws/api/v3/vidu/start-end-to-video-q2-turbo")) {
+        return new Response(JSON.stringify({ data: { id: "ws-vidu-99" } }), { status: 200 });
+      }
+      if (target.endsWith("/ws/api/v3/predictions/ws-vidu-99/result")) {
+        return new Response(
+          JSON.stringify({ data: { status: "completed", outputs: ["https://cdn.example/out.mp4"] } }),
+          { status: 200 }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    const started = await startShotVideoJob(
+      {
+        renderMode: "economy",
+        storyId: story.id,
+        shotNo: 9,
+        stableShotId: "vidu-ws-shot",
+        imageId: startImg.id,
+        nextReferenceImageId: endImg.id,
+        prompt: "Push from start to end.",
+        durationSec: 5,
+        directorPromptApproved: true,
+      },
+      1
+    );
+
+    expect(started.status, JSON.stringify(started)).toBe("ok");
+    if (started.status !== "ok") return;
+    expect(started.take.taskId).toBe("ws-vidu-99");
+    expect(started.take.model).toBe("viduq2-turbo");
+    expect(started.take.parameterSnapshot).toMatchObject({
+      submitPath: "/ws/api/v3/vidu/start-end-to-video-q2-turbo",
+      pollPath: "/ws/api/v3/predictions/{taskId}/result",
+    });
+
+    const refreshed = await refreshVideoTakeStatus(started.take.id, 1);
+    expect(refreshed.status).toBe("ok");
+    if (refreshed.status === "ok") {
+      expect(refreshed.take.status).toBe("available");
+      expect(refreshed.take.videoUrl).toBeTruthy();
+    }
+  } finally {
+    ENV.api302BaseUrl = savedBase;
+    ENV.api302Key = savedKey;
+  }
+});
+
+it("falls back from retired Vidu 404 single-frame to /302/v2/video/create viduq2-turbo", async () => {
+  const story = await createStory({
+    userId: 1,
+    title: "Vidu V2 single fallback",
+    body: { shots: [{ shotNo: 9, stableShotId: "vidu-v2-shot" }] },
+  });
+  const startImg = await createGeneratedImage({
+    userId: 1,
+    storyId: story.id,
+    shotNo: "SH09",
+    shotIdentity: "vidu-v2-shot",
+    imageUrl: await sourceFixture("QQ=="),
+    prompt: "start",
+    isCurrent: true,
+  });
+  await createImageSignal({
+    userId: 1,
+    storyId: story.id,
+    imageId: startImg.id,
+    action: "swipe_right",
+    metadata: null,
+  });
+
+  const savedBase = ENV.api302BaseUrl;
+  const savedKey = ENV.api302Key;
+  ENV.api302BaseUrl = "https://api.302ai.cn";
+  ENV.api302Key = "test-key";
+  try {
+    const fetcher = vi.fn(async (url: unknown, init?: RequestInit) => {
+      const target = String(url);
+      if (target.endsWith("/vidu/ent/v2/img2video")) {
+        return new Response("404 page not found", { status: 404 });
+      }
+      if (target.endsWith("/302/v2/video/create")) {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { model?: string };
+        expect(parsed.model).toBe("viduq2-turbo");
+        return new Response(JSON.stringify({ id: "v2-vidu-77" }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    const started = await startShotVideoJob(
+      {
+        renderMode: "economy",
+        storyId: story.id,
+        shotNo: 9,
+        stableShotId: "vidu-v2-shot",
+        imageId: startImg.id,
+        prompt: "Single frame push.",
+        durationSec: 5,
+        directorPromptApproved: true,
+      },
+      1
+    );
+
+    expect(started.status, JSON.stringify(started)).toBe("ok");
+    if (started.status !== "ok") return;
+    expect(started.take.taskId).toBe("v2-vidu-77");
+    expect(started.take.model).toBe("viduq2-turbo");
+    expect(started.take.parameterSnapshot).toMatchObject({
+      submitPath: "/302/v2/video/create",
+      pollPath: "/302/v2/video/fetch/{taskId}",
+    });
+  } finally {
+    ENV.api302BaseUrl = savedBase;
+    ENV.api302Key = savedKey;
+  }
+});

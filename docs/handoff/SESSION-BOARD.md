@@ -55,6 +55,8 @@
 
 ## 当前在场
 
+2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复 `Vidu 经济模式` 在 302.ai 旧路径 `/vidu/ent/v2/img2video` 返回 404 导致无法提交的问题（`videoTransition302.ts` 提取共用 `uploadDataUrlIfNeeded` 并新增 `submitWavespeedViduShotVideo`，`videoGen.ts` 补齐 WaveSpeed 轮询路由，`videoJobs.ts` 在 404 `not_submitted` 后自动改走 302 现役 Vidu Q2 通道：首尾帧走 `/ws/api/v3/vidu/start-end-to-video-q2-turbo`，单首帧走 `/302/v2/video/create` `viduq2-turbo`，并修复非 `isCurrent` 尾帧被 `videoReferenceAsset` 静音丢弃的问题）；`tsc --noEmit` 0 错误，5 个测试文件 150 项全过，3000 热重启正常（未换模型、未 push main、未部署）。
+
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复点击重试时因未带 `rerenderRequestId` 命中已释放账单 `billingOp #440` 而反复回放旧失败 `Take #1771`（2155 字）的问题（`useSceneVisualHook.tsx` 每次显式确认附带新 `rerenderRequestId` 并立刻抛出 `failed`/`unfollowable` 报错；保留后端 `billingOperation` 幂等不变量）；`tsc --noEmit` 0 错误，3 个测试文件 53 项全过，3000 热重启正常（未换模型、未付费、未 push main、未部署）。
 
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复 `economy` / `wan-2.7` 在 `submitRender` 拼入 `VIDEO_ELEMENT_RULE`（155 字）后触发 `2155 > 2000` 拒单的 bug（`server/services/videoJobs.ts` 预留规则前缀空间并加回归单测）；`tsc --noEmit` 0 错误，3 个测试文件 91 项全过，3000 热重启正常（未换模型、未付费、未 push main、未部署）。

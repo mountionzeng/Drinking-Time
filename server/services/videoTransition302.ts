@@ -1024,6 +1024,47 @@ export function build302V2VideoBody(
   };
 }
 
+async function uploadDataUrlIfNeeded(
+  rawUrl: string,
+  prefix: string,
+  label: string,
+  fetcher?: Fetcher
+): Promise<{ ok: true; url: string } | { ok: false; message: string }> {
+  if (!rawUrl.startsWith("data:")) return { ok: true, url: rawUrl };
+  const ossConfig = ossConfigFromEnv();
+  if (!ossConfig) return { ok: true, url: rawUrl };
+  const match = /^data:([^;,]+);base64,(.+)$/i.exec(rawUrl);
+  if (!match) {
+    return { ok: false, message: `${label}图片编码格式无效，本次未提交付费任务` };
+  }
+  const contentType = match[1];
+  const ext =
+    contentType === "image/jpeg"
+      ? "jpg"
+      : contentType === "image/webp"
+        ? "webp"
+        : "png";
+  const bytes = Buffer.from(match[2], "base64");
+  try {
+    const publicUrl = await putPublicReference({
+      key: publicReferenceKey(`${prefix}.${ext}`, bytes),
+      bytes,
+      contentType,
+      config: ossConfig,
+      fetcher,
+    });
+    if (!publicUrl || !/^https:\/\//i.test(publicUrl)) {
+      return { ok: false, message: `OSS 上传${label}未返回公网地址，本次未提交付费任务` };
+    }
+    return { ok: true, url: publicUrl };
+  } catch (error) {
+    return {
+      ok: false,
+      message: providerErrorMessage(error, `OSS 上传${label}失败，本次未提交付费任务`),
+    };
+  }
+}
+
 export async function submit302V2SingleVideo(
   input: {
     prompt: string;
@@ -1049,61 +1090,21 @@ export async function submit302V2SingleVideo(
     estimateShotVideoCost({
       durationSec: input.durationSec,
       motion: "low",
-      priceProfile: "wan-2.7",
+      priceProfile: input.v2Model === "viduq2-turbo" ? "vidu-economy" : "wan-2.7",
     });
     if (!sourceImage) throw new Error("请先选择当前镜头图片");
     if (!prompt || prompt.length > 2000) {
-      throw new Error("Wan 2.7 视频要求须为1至2000个字符，请精简后提交");
+      throw new Error("视频要求须为1至2000个字符，请精简后提交");
     }
   } catch (error) {
     return {
       status: "error",
       submissionState: "not_submitted",
-      message: error instanceof Error ? error.message : "Wan 2.7 视频参数无效",
+      message: error instanceof Error ? error.message : "302 V2 视频参数无效",
     };
   }
 
-  const uploadDataUrlIfNeeded = async (
-    rawUrl: string,
-    prefix: string,
-    label: string
-  ): Promise<{ ok: true; url: string } | { ok: false; message: string }> => {
-    if (!rawUrl.startsWith("data:")) return { ok: true, url: rawUrl };
-    const ossConfig = ossConfigFromEnv();
-    if (!ossConfig) return { ok: true, url: rawUrl };
-    const match = /^data:([^;,]+);base64,(.+)$/i.exec(rawUrl);
-    if (!match) {
-      return { ok: false, message: `${label}图片编码格式无效，本次未提交付费任务` };
-    }
-    const contentType = match[1];
-    const ext =
-      contentType === "image/jpeg"
-        ? "jpg"
-        : contentType === "image/webp"
-          ? "webp"
-          : "png";
-    const bytes = Buffer.from(match[2], "base64");
-    try {
-      const publicUrl = await putPublicReference({
-        key: publicReferenceKey(`${prefix}.${ext}`, bytes),
-        bytes,
-        contentType,
-        config: ossConfig,
-        fetcher: options.fetcher,
-      });
-      if (!publicUrl || !/^https:\/\//i.test(publicUrl)) {
-        return { ok: false, message: `OSS 上传${label}未返回公网地址，本次未提交付费任务` };
-      }
-      return { ok: true, url: publicUrl };
-    } catch (error) {
-      return {
-        ok: false,
-        message: providerErrorMessage(error, `OSS 上传${label}失败，本次未提交付费任务`),
-      };
-    }
-  };
-
-  const uploadedStart = await uploadDataUrlIfNeeded(sourceImage, "shot-i2v", "首帧");
+  const uploadedStart = await uploadDataUrlIfNeeded(sourceImage, "shot-i2v", "首帧", options.fetcher);
   if (!uploadedStart.ok) {
     return {
       status: "error",
@@ -1115,7 +1116,7 @@ export async function submit302V2SingleVideo(
 
   let endImageUrl: string | undefined;
   if (endImage) {
-    const uploadedEnd = await uploadDataUrlIfNeeded(endImage, "shot-i2v-end", "尾帧");
+    const uploadedEnd = await uploadDataUrlIfNeeded(endImage, "shot-i2v-end", "尾帧", options.fetcher);
     if (!uploadedEnd.ok) {
       return {
         status: "error",
@@ -1535,6 +1536,77 @@ export async function submitWavespeedViduTransition(
     submitUrl: targetUrl,
     submittedParameters: body,
   };
+}
+
+export async function submitWavespeedViduShotVideo(
+  input: {
+    prompt: string;
+    sourceImage: string;
+    endImage: string;
+    durationSec: number;
+    resolution?: ViduQ2Resolution;
+  },
+  options: { fetcher?: Fetcher; timeoutMs?: number } = {}
+): Promise<ShotVideoSubmitResult> {
+  if (!ENV.api302Key) {
+    return {
+      status: "error",
+      submissionState: "not_submitted",
+      message: "API302_KEY 未配置，无法调用 302 视频接口",
+    };
+  }
+  const uploadedStart = await uploadDataUrlIfNeeded(
+    input.sourceImage.trim(),
+    "shot-vidu-start",
+    "首帧",
+    options.fetcher
+  );
+  if (!uploadedStart.ok) {
+    return { status: "error", submissionState: "not_submitted", message: uploadedStart.message };
+  }
+  const uploadedEnd = await uploadDataUrlIfNeeded(
+    input.endImage.trim(),
+    "shot-vidu-end",
+    "尾帧",
+    options.fetcher
+  );
+  if (!uploadedEnd.ok) {
+    return { status: "error", submissionState: "not_submitted", message: uploadedEnd.message };
+  }
+  const clampedDuration = Math.max(1, Math.min(8, Math.round(input.durationSec)));
+  try {
+    const submitted = await submitWavespeedViduTransition(
+      {
+        prompt: input.prompt,
+        firstImageUrl: uploadedStart.url,
+        lastImageUrl: uploadedEnd.url,
+        durationSec: clampedDuration,
+        resolution: input.resolution ?? "720p",
+        movementAmplitude: "auto",
+      },
+      options
+    );
+    return {
+      status: "ok",
+      taskId: submitted.taskId,
+      prompt: input.prompt,
+      submitUrl: submitted.submitUrl,
+      submittedParameters: submitted.submittedParameters,
+    };
+  } catch (error) {
+    if (error instanceof ViduSubmissionError) {
+      return {
+        status: "error",
+        submissionState: error.submissionState,
+        message: error.message,
+      };
+    }
+    return {
+      status: "error",
+      submissionState: "unknown",
+      message: providerErrorMessage(error, "302 Wavespeed Vidu 提交请求失败"),
+    };
+  }
 }
 
 export async function refreshWavespeedViduTransition(
