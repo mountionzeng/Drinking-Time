@@ -3409,24 +3409,24 @@ select option {
   margin-left: 0;
 }
 [data-visual-theme="shiguang"] .story-chat-composer [data-tour="story-menu"] > button {
-  width: 36px !important;
-  height: 36px !important;
+  width: 58px !important;
+  height: 34px !important;
 }
 [data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] {
-  width: 36px;
-  height: 36px;
-  flex-basis: 36px;
+  width: 58px;
+  height: 34px;
+  flex-basis: 58px;
 }
 [data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] .desktop-companion-character {
   position: relative;
   top: 0;
-  width: 36px;
-  height: 36px;
+  width: 58px;
+  height: 34px;
 }
 [data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] .desktop-companion-character img {
   visibility: hidden;
 }
-/* 小图标：全家鸟巢（原图 A044，裁到内容后缩成 96px 的 webp） */
+/* 小图标：全家鸟巢坐在发芽的树枝上（A044 + A053 合成，300px 宽 webp） */
 [data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] .desktop-companion-character::after {
   content: "";
   position: absolute;
