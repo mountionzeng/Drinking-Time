@@ -55,6 +55,8 @@
 
 ## 当前在场
 
+2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复 `economy` / `wan-2.7` 在 `submitRender` 拼入 `VIDEO_ELEMENT_RULE`（155 字）后触发 `2155 > 2000` 拒单的 bug（`server/services/videoJobs.ts` 预留规则前缀空间并加回归单测）；`tsc --noEmit` 0 错误，3 个测试文件 91 项全过，3000 热重启正常（未换模型、未付费、未 push main、未部署）。
+
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复点击「确认费用并生成视频」无响应问题（制作台透传并展示错误与提交中状态、自动提升候选首帧为当前图或新建正确引用的 V2 镜头、修正 Wan 2.7 预占计价与 2000 字上限并透传 `end_image` 首尾帧）；`tsc --noEmit` 0 错误，5 个单测文件 38 项全过，3000 热重启正常（未换模型、未产生付费调用、未 push main、未部署）。
 
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：视频制作台支持中文直接编辑与「AI 重新推导整理」自动同步英文底层提示词（默认折叠，后端补齐 `durationSec` 可选入参）；左侧聊天卡片 `SceneVisualHookTodoCard.tsx` 精简为纯粹 4 步可点击 Todo 清单并同步清理 `useSceneVisualHook.tsx` 中已下线的死代码与未使用导入；`tsc --noEmit` 0 错误，定向单测全过，3000 零付费浏览器实测通过（未 push main、未部署）。

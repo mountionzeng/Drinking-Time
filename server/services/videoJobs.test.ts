@@ -1127,3 +1127,51 @@ it("does not buy a new video while this shot's original-frame edits await review
  const result=await startShotVideoJob({storyId:story.id,shotNo:3,stableShotId:"s3",imageId:20,prompt:"render"},1);
  expect(result).toMatchObject({status:"error",error:expect.stringContaining("查看原图与新版")});expect(fetcher).not.toHaveBeenCalled();
 });
+
+it("reserves headroom for VIDEO_ELEMENT_RULE so economy mode stays within 2000 chars", async () => {
+  const story = await createStory({
+    userId: 1,
+    title: "Long economy prompt",
+    body: { shots: [{ shotNo: 9, stableShotId: "eco-long-shot" }] },
+  });
+  const image = await createGeneratedImage({
+    userId: 1,
+    storyId: story.id,
+    shotNo: "SH09",
+    shotIdentity: "eco-long-shot",
+    imageUrl: await sourceFixture("QQ=="),
+    prompt: "wall",
+    isCurrent: true,
+  });
+  await createImageSignal({
+    userId: 1,
+    storyId: story.id,
+    imageId: image.id,
+    action: "swipe_right",
+    metadata: null,
+  });
+  const fetcher = vi.fn(async () => new Response(JSON.stringify({ task_id: "eco-ok-1" })));
+  vi.stubGlobal("fetch", fetcher);
+
+  const longPrompt = "A".repeat(2200);
+  const result = await startShotVideoJob(
+    {
+      renderMode: "economy",
+      storyId: story.id,
+      shotNo: 9,
+      stableShotId: "eco-long-shot",
+      imageId: image.id,
+      prompt: longPrompt,
+      durationSec: 5,
+      directorPromptApproved: true,
+    },
+    1
+  );
+
+  expect(result.status, JSON.stringify(result)).toBe("ok");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  const sentBody = JSON.parse(
+    String((fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].body)
+  ) as { prompt: string };
+  expect(sentBody.prompt.length).toBeLessThanOrEqual(2000);
+});

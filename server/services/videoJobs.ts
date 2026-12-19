@@ -51,7 +51,11 @@ import type { VideoTake } from "../../drizzle/schema";
 import type { ImageAsset } from "../../shared/imageAsset";
 import { VIDEO_TARGET_ASPECT_RATIOS } from "../../shared/videoConform";
 import { SHOT_VIDEO_ASPECT_RATIO } from "../../shared/shotDirector";
-import { decideVideoRenderStrategy } from "../../shared/videoMotionPolicy";
+import {
+  decideVideoRenderStrategy,
+  VIDEO_ELEMENT_RULE,
+  withVideoElementRule,
+} from "../../shared/videoMotionPolicy";
 import { localVideoDir, materializeVideoUrl } from "./videoMedia";
 import {
   finalizeExpandedVideoFile,
@@ -817,12 +821,25 @@ export async function startShotVideoJob(
       ? "Track the existing boundaries through motion; keep their contrast and material continuous."
       : "Carry local shading and fine texture through the motion.";
     const isLimitedPromptMode = input.renderMode === "economy" || input.renderMode === "wan-2.7";
-    const room = isMjVideo ? 500 : isLimitedPromptMode ? 2000 : 5000;
-    const measuredMotion = !input.directorPromptApproved && directedVideoPrompt.length + localDirection.length + 1 <= room
+    const maxAuthorChars = isLimitedPromptMode
+      ? Math.max(1, 2000 - VIDEO_ELEMENT_RULE.length - 1)
+      : isMjVideo
+        ? 500
+        : 5000;
+    const measuredMotion = !input.directorPromptApproved && directedVideoPrompt.length + localDirection.length + 1 <= maxAuthorChars
       ? directedVideoPrompt + "\n" + localDirection : directedVideoPrompt;
-    const authoredPrompt = withArtSystemVideoPrompt(measuredMotion, artBody, room);
+    const authoredPrompt = withArtSystemVideoPrompt(measuredMotion, artBody, maxAuthorChars);
     const rawVideoPrompt = input.reviewedOpening || input.reviewedRetry ? input.prompt : timelineDirection ? timelineDirection + "\n" + authoredPrompt : authoredPrompt;
-    const videoPrompt = isLimitedPromptMode && rawVideoPrompt.length > 2000 ? rawVideoPrompt.slice(0, 2000) : rawVideoPrompt;
+    const fitWithinProviderLimit = (text: string): string => {
+      if (!isLimitedPromptMode || withVideoElementRule(text).length <= 2000) return text;
+      const trimmed = text.trim();
+      const overBy = withVideoElementRule(trimmed).length - 2000;
+      const next = trimmed.slice(0, Math.max(1, trimmed.length - overBy)).trimEnd();
+      return withVideoElementRule(next).length <= 2000
+        ? next
+        : next.slice(0, maxAuthorChars).trimEnd();
+    };
+    const videoPrompt = fitWithinProviderLimit(rawVideoPrompt);
 
     const renderProfile = buildRenderSnapshot(input.reviewedRetry?.profile ?? shotVideoRenderProfileId(input.renderMode), {
       endpoint: providerStatus.submitPath,
