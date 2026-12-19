@@ -15,7 +15,7 @@ import {
   renderProfileRefusal,
   type RenderProfileId,
 } from "@shared/renderProfiles";
-import { shotVideoPriceProfile } from "@shared/shotDirector";
+import { shotVideoPriceProfile, type ShotVideoRenderMode } from "@shared/shotDirector";
 import type { ImageGenOptions } from "../imageGen";
 import {
   compileMidjourneyPrompt,
@@ -140,7 +140,8 @@ export function resolveImageEditRoute(imageUrl: string, prompt: string, options:
 }
 
 /** Shot video profile for a render mode and the configured submit path. */
-export function resolveShotVideoProfileId(renderMode: "economy" | "existing" | undefined, submitPath: string): ShotVideoProfileId {
+export function resolveShotVideoProfileId(renderMode: ShotVideoRenderMode | undefined, submitPath: string): ShotVideoProfileId {
+  if (renderMode === "wan-2.7") return "video.wan-2.7-i2v";
   if (renderMode === "economy") return "video.vidu-q2-pro-fast";
   return shotVideoPriceProfile(submitPath) === "mj-turbo" ? "video.mj-video" : "video.302-configured";
 }

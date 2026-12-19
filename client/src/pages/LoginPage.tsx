@@ -160,6 +160,14 @@ export default function LoginPage() {
                 />
               </picture>
             </div>
+            <img
+              className="shiguang-login-hero-cn"
+              src="/shiguang/login-hero-shiguang.svg"
+              alt={_ui("拾光")}
+              width={133}
+              height={57}
+              decoding="async"
+            />
           </div>
         </header>
 

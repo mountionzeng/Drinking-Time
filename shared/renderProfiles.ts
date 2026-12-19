@@ -46,6 +46,7 @@ export const RENDER_PROFILE_IDS = [
   "image.local-color-transfer",
   "image.local-erase",
   "video.vidu-q2-pro-fast",
+  "video.wan-2.7-i2v",
   "video.mj-video",
   "video.302-configured",
   ...bookMotionProfiles,
@@ -323,6 +324,14 @@ const PROFILES: Record<RenderProfileId, RenderProfile> = {
     fixedParams: { model: "viduq2-pro-fast", resolution: "720p", audio: false, pollPath: "/vidu/ent/v2/tasks/{taskId}/creations" },
     allowedParams: ["durationSec", "fetcher"],
     price: { source: "shared/shotDirector.ts#estimateShotVideoCost(vidu-economy)", estimateCny: input => estimateShotVideoCost({ durationSec: input.durationSec ?? 5, motion: "low", priceProfile: "vidu-economy" }).estimatedCny },
+    maxPromptChars: 2000, overLimit: "reject", outputCount: 1, enabled: true,
+  },
+  "video.wan-2.7-i2v": {
+    id: "video.wan-2.7-i2v", media: "video", operation: "video", adapter: "shot-video",
+    label: "302 Wan 2.7 单图视频（720p）", provider: "302", model: "wan2.7-i2v", endpoint: "/302/v2/video/create",
+    fixedParams: { model: "wan2.7-i2v", resolution: "720p", aspect_ratio: "1:1", pollPath: "/302/v2/video/fetch/{taskId}" },
+    allowedParams: ["durationSec", "fetcher"],
+    price: { source: "shared/shotDirector.ts#estimateShotVideoCost(wan-2.7)", estimateCny: input => estimateShotVideoCost({ durationSec: input.durationSec ?? 5, motion: "low", priceProfile: "wan-2.7" }).estimatedCny },
     maxPromptChars: 2000, overLimit: "reject", outputCount: 1, enabled: true,
   },
   "video.mj-video": {

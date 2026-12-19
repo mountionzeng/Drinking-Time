@@ -7,7 +7,7 @@ import type { ViduTransitionSpec } from "../videoTransition302";
 import type { MidjourneyChannel } from "./adapters/midjourney302";
 
 export type LegnextProfileId = "image.legnext-v7-fast" | "image.legnext-retexture";
-export type ShotVideoProfileId = "video.vidu-q2-pro-fast" | "video.mj-video" | "video.302-configured" | BookMotionProfile;
+export type ShotVideoProfileId = "video.vidu-q2-pro-fast" | "video.wan-2.7-i2v" | "video.mj-video" | "video.302-configured" | BookMotionProfile;
 export type StartEndVideoProfileId = "video.vidu-q2-turbo-start-end";
 export type LocalColorTransferProfileId = "image.local-color-transfer";
 export type ImageProfileId = Exclude<RenderProfileId, LegnextProfileId | ShotVideoProfileId | StartEndVideoProfileId | LocalColorTransferProfileId | "image.local-erase">;

@@ -4,11 +4,16 @@ import {
   classifyActiveSceneChatMessage,
   createSceneVisualHook,
   explainRenderFailure,
+  extractInlineImageRefIds,
+  formatSyncedClipLabel,
   isSceneVisualRequest,
+  isSingleImageNewShotRequest,
   parkSceneVisualHook,
   planGapDurationAdjustment,
   reconcileKeyframesWithTimeline,
+  resolveShotAtTimelineFrame,
   resumeSceneVisualHook,
+  stripInlineImageRefTokens,
   updateSceneStep,
 } from "./sceneVisualHook";
 
@@ -236,4 +241,99 @@ it("plans gap duration edits with 1-8s clamping and downstream non-overlapping s
     newRightFrame: 825,
     newRightAtSec: 27.5,
   });
+});
+
+it("sanitizes stale extracted-frame timestamps after timeline move", () => {
+  expect(formatSyncedClipLabel("抽帧 45333ms", 2748, 50.13)).toBe("抽帧 · #2748");
+  expect(formatSyncedClipLabel("抽帧 45333ms", 2748, 45.33)).toBe("抽帧 45333ms");
+  expect(formatSyncedClipLabel("自定义命名", 2748, 50.13)).toBe("自定义命名");
+  expect(formatSyncedClipLabel("", 2748, 50.13)).toBe("时间线图 #2748");
+});
+
+it("resolves timeline frame to the authoritative V1 shot before upper overlays", () => {
+  const timeline = [
+    { stableShotId: "shot-7", timelineStartFrame: 1080, durationFrames: 330, visualLayer: 0 },
+    { stableShotId: "overlay-6", timelineStartFrame: 1080, durationFrames: 300, visualLayer: 1 },
+    { stableShotId: "shot-8", timelineStartFrame: 1410, durationFrames: 270, visualLayer: 0 },
+  ];
+  expect(resolveShotAtTimelineFrame(timeline, 1504)).toEqual({
+    stableShotId: "shot-8",
+    shotNo: 3,
+    shotStartFrame: 1410,
+    shotDurationFrames: 270,
+  });
+  expect(resolveShotAtTimelineFrame(timeline, 1200)).toMatchObject({
+    stableShotId: "shot-7",
+    shotNo: 1,
+  });
+});
+
+it("excludes moved clips outside the shot span and hides inverted empty placeholders", () => {
+  const movedClip = {
+    clipId: "extracted-frame-e0af39",
+    ownerStableShotId: "shot-7",
+    imageId: 2748,
+    imageUrl: "/api/images/2748.png",
+    label: "抽帧 45333ms",
+    timelineFrame: 1504,
+    atSec: 50.13,
+    visualLayer: 1,
+  };
+  // Shot 7 span (1080..1410) must NOT pull in #2748 at 1504 despite stale ownerStableShotId
+  expect(
+    reconcileKeyframesWithTimeline({
+      plannedFrames: [],
+      timelineClips: [movedClip],
+      stableShotId: "shot-7",
+      shotStartFrame: 1080,
+      shotDurationFrames: 330,
+    })
+  ).toEqual([]);
+
+  // Shot 8 span (1410..1680) includes #2748 with sanitized label and drops earlier unplaced 落点画面 (45.5s)
+  const shot8Synced = reconcileKeyframesWithTimeline({
+    plannedFrames: [
+      {
+        index: 2,
+        clipId: "kf-shot-8-2",
+        label: "第 2 张 · 落点画面",
+        summary: "落点",
+        imagePrompt: "",
+        timelineFrame: 1365,
+        atSec: 45.5,
+      },
+    ],
+    timelineClips: [movedClip],
+    stableShotId: "shot-8",
+    shotStartFrame: 1410,
+    shotDurationFrames: 270,
+  });
+  expect(shot8Synced).toHaveLength(1);
+  expect(shot8Synced[0]).toMatchObject({
+    clipId: "extracted-frame-e0af39",
+    label: "抽帧 · #2748",
+    atSec: 50.13,
+    onTimeline: true,
+  });
+});
+
+it("detects single-image new-shot chat intent while rejecting multi-ref, dialogue, or image-only tweaks", () => {
+  expect(isSingleImageNewShotRequest("就这一张图从新的再生成一个镜头出来", 1)).toBe(true);
+  expect(isSingleImageNewShotRequest("用这张图重新生成一个镜头", 1)).toBe(true);
+  expect(isSingleImageNewShotRequest("就这一张图让它动起来做成视频", 1)).toBe(true);
+  expect(isSingleImageNewShotRequest("就这一张图从新的再生成一个镜头出来", 0)).toBe(false);
+  expect(isSingleImageNewShotRequest("就这一张图从新的再生成一个镜头出来", 2)).toBe(false);
+  expect(isSingleImageNewShotRequest("改这张图的帽子颜色", 1)).toBe(false);
+  expect(isSingleImageNewShotRequest("05的图像慢了一点", 1)).toBe(false);
+});
+
+it("extracts deduplicated inline image refs and recognizes new-shot prompts with chip captions", () => {
+  const msg =
+    "按照这个场景，结合台词，重新给我生成一个镜头\n[[ref:image%3A2748]][[ref:image%3A2748]] 07 · 时间线图片";
+  const ids = extractInlineImageRefIds(msg);
+  expect(ids).toEqual([2748]);
+  expect(stripInlineImageRefTokens(msg)).toBe(
+    "按照这个场景，结合台词，重新给我生成一个镜头"
+  );
+  expect(isSingleImageNewShotRequest(msg, ids.length)).toBe(true);
 });

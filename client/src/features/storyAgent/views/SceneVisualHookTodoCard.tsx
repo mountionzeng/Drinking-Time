@@ -51,6 +51,7 @@ export function SceneVisualHookTodoCard({
   existingGapTakes = {},
   gapRenderStatus = {},
   onFocusKeyframe,
+  onGenerateShotFromKeyframe,
   onEditKeyframe,
   onPlaceImageOnKeyframe,
   onAddKeyframe,
@@ -89,6 +90,7 @@ export function SceneVisualHookTodoCard({
     isCurrentShot?: boolean;
   }>;
   onFocusKeyframe?: (clipId: string) => void;
+  onGenerateShotFromKeyframe?: (slot: SyncedKeyframeItem) => void;
   onEditKeyframe?: (slot: SyncedKeyframeItem) => void;
   onPlaceImageOnKeyframe?: (
     slot: SyncedKeyframeItem,
@@ -150,6 +152,10 @@ export function SceneVisualHookTodoCard({
   const renderImageStep = state.steps.find(s => s.id === "render_image");
   const videoPlanStep = state.steps.find(s => s.id === "plan_video");
   const renderVideoStep = state.steps.find(s => s.id === "render_video");
+  const isVideoFocusStage =
+    videoPlanStep?.status === "awaiting_confirm" ||
+    renderVideoStep?.status === "in_progress" ||
+    Boolean(state.videoUrl);
 
   const activeKeyframeSlot =
     syncedKeyframes.find(k => k.clipId === state.activeKeyframeClipId) ??
@@ -204,97 +210,127 @@ export function SceneVisualHookTodoCard({
       data-testid="scene-visual-hook-todo-card"
       className="my-2 space-y-2.5 rounded-xl border border-border bg-background/95 p-3 text-xs shadow-sm"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate font-medium text-foreground">
-            {state.shotNo
-              ? `第 ${String(state.shotNo).padStart(2, "0")} 镜 · 画面与视频 Todo`
-              : "画面与视频 Todo"}
-          </span>
-          <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
-            {doneCount} / {state.steps.length}
-          </span>
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {onParkCurrent && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onParkCurrent}
-              title="保留当前镜头进度，先去修改其他镜头或内容，随时可以切回继续"
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
-            >
-              <Bookmark className="h-3 w-3" />
-              先改别的 · 保留进度
-            </button>
-          )}
+      {isVideoFocusStage ? (
+        <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2">
+          <div className="flex min-w-0 items-center gap-2">
+            {(state.startImageUrl || state.targetImageUrl) ? (
+              <img
+                src={state.startImageUrl || state.targetImageUrl || ""}
+                alt={`已定位第 ${state.shotNo ?? 0} 镜画面`}
+                className="h-8 w-8 shrink-0 rounded border border-border object-cover"
+              />
+            ) : null}
+            <span className="truncate font-medium text-foreground">
+              {state.shotNo ? `第 ${String(state.shotNo).padStart(2, "0")} 镜` : "镜头视频"}
+              {state.title ? ` · ${state.title}` : ""}
+              {state.timelineSec != null ? ` · ${state.timelineSec}s` : ""}
+            </span>
+          </div>
           <button
             type="button"
             aria-label="关闭画面联动任务"
             disabled={busy}
             onClick={onDismiss}
-            className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+            className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
-      </div>
-
-      {/* Locked-in target frame preview + art style inheritance badge */}
-      {state.shotNo && (
-        <div className="flex items-center gap-2.5 rounded-lg border border-border/70 bg-muted/30 p-2">
-          {state.targetImageUrl ? (
-            <img
-              src={state.targetImageUrl}
-              alt={`已定位第 ${state.shotNo} 镜画面`}
-              className="h-11 w-11 shrink-0 rounded-md border border-border object-cover"
-            />
-          ) : (
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-dashed border-border text-[10px] text-muted-foreground">
-              空白
-            </div>
-          )}
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="truncate font-medium text-foreground">
-              已定位：第 {String(state.shotNo).padStart(2, "0")} 镜 · {state.title}
-              {state.timelineSec != null ? ` · ${state.timelineSec}s` : ""}
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-              <span className="rounded bg-emerald-600/10 px-1.5 py-0.5 text-[10px] text-emerald-700">
-                ✓ 仅改内容 · 继承全片美术风格
+      ) : (
+        <>
+          <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="truncate font-medium text-foreground">
+                {state.shotNo
+                  ? `第 ${String(state.shotNo).padStart(2, "0")} 镜 · 画面与视频 Todo`
+                  : "画面与视频 Todo"}
+              </span>
+              <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                {doneCount} / {state.steps.length}
               </span>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* 4-step Todo checklist */}
-      <ol className="space-y-1.5">
-        {state.steps.map((step, idx) => (
-          <li key={step.id} className="flex items-start gap-2">
-            <StepIcon status={step.status} />
-            <div className="min-w-0 flex-1">
-              <div
-                className={`leading-4 ${
-                  step.status === "done"
-                    ? "text-muted-foreground line-through"
-                    : step.status === "in_progress" ||
-                        step.status === "awaiting_confirm"
-                      ? "font-medium text-foreground"
-                      : "text-muted-foreground"
-                }`}
-              >
-                {idx + 1}. {step.title}
-              </div>
-              {step.detail && (
-                <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">
-                  {step.detail}
-                </p>
+            <div className="flex shrink-0 items-center gap-1">
+              {onParkCurrent && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onParkCurrent}
+                  title="保留当前镜头进度，先去修改其他镜头或内容，随时可以切回继续"
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+                >
+                  <Bookmark className="h-3 w-3" />
+                  先改别的 · 保留进度
+                </button>
               )}
+              <button
+                type="button"
+                aria-label="关闭画面联动任务"
+                disabled={busy}
+                onClick={onDismiss}
+                className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
-          </li>
-        ))}
-      </ol>
+          </div>
+
+          {/* Locked-in target frame preview + art style inheritance badge */}
+          {state.shotNo && (
+            <div className="flex items-center gap-2.5 rounded-lg border border-border/70 bg-muted/30 p-2">
+              {(state.startImageUrl || state.targetImageUrl) ? (
+                <img
+                  src={state.startImageUrl || state.targetImageUrl || ""}
+                  alt={`已定位第 ${state.shotNo} 镜画面`}
+                  className="h-11 w-11 shrink-0 rounded-md border border-border object-cover"
+                />
+              ) : (
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-dashed border-border text-[10px] text-muted-foreground">
+                  空白
+                </div>
+              )}
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="truncate font-medium text-foreground">
+                  已定位：第 {String(state.shotNo).padStart(2, "0")} 镜 · {state.title}
+                  {state.timelineSec != null ? ` · ${state.timelineSec}s` : ""}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <span className="rounded bg-emerald-600/10 px-1.5 py-0.5 text-[10px] text-emerald-700">
+                    ✓ 仅改内容 · 继承全片美术风格
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 4-step Todo checklist */}
+          <ol className="space-y-1.5">
+            {state.steps.map((step, idx) => (
+              <li key={step.id} className="flex items-start gap-2">
+                <StepIcon status={step.status} />
+                <div className="min-w-0 flex-1">
+                  <div
+                    className={`leading-4 ${
+                      step.status === "done"
+                        ? "text-muted-foreground line-through"
+                        : step.status === "in_progress" ||
+                            step.status === "awaiting_confirm"
+                          ? "font-medium text-foreground"
+                          : "text-muted-foreground"
+                    }`}
+                  >
+                    {idx + 1}. {step.title}
+                  </div>
+                  {step.detail && (
+                    <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">
+                      {step.detail}
+                    </p>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
 
       {state.error && state.steps.some(s => s.status === "error") && (() => {
         const explained = explainRenderFailure(state.error);
@@ -365,8 +401,9 @@ export function SceneVisualHookTodoCard({
         </div>
       )}
 
-      {/* Unified Image-First Keyframe Track (1:1 synced with editing timeline V2 imageClips) */}
-      {syncedKeyframes.length > 0 && (
+      {/* Unified Image-First Keyframe Track (shown when planning images or bridging 2+ keyframes) */}
+      {syncedKeyframes.length > 0 &&
+        (!isVideoFocusStage || syncedKeyframes.length >= 2) && (
         <div
           data-testid="synced-keyframe-track"
           className="space-y-2 rounded-lg border border-border/80 bg-muted/20 p-2.5"
@@ -470,6 +507,21 @@ export function SceneVisualHookTodoCard({
                                 放到剪辑栏 ({slot.atSec}s)
                               </button>
                             )}
+                          {slot.onTimeline && slot.imageId && onGenerateShotFromKeyframe && (
+                            <button
+                              type="button"
+                              data-testid={`keyframe-generate-shot-btn-${slot.index}`}
+                              disabled={busy}
+                              onClick={e => {
+                                e.stopPropagation();
+                                onGenerateShotFromKeyframe(slot);
+                              }}
+                              className="inline-flex items-center gap-1 rounded bg-[var(--nayin-accent)] px-2 py-0.5 text-[11px] font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
+                            >
+                              <Film className="h-2.5 w-2.5" />
+                              生成镜头
+                            </button>
+                          )}
                           {onEditKeyframe && (
                             <button
                               type="button"
@@ -478,10 +530,14 @@ export function SceneVisualHookTodoCard({
                                 e.stopPropagation();
                                 onEditKeyframe(slot);
                               }}
-                              className="inline-flex items-center gap-1 rounded bg-[var(--nayin-accent)] px-2 py-0.5 text-[11px] font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
+                              className={
+                                slot.onTimeline && slot.imageId && onGenerateShotFromKeyframe
+                                  ? "inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-[11px] text-foreground hover:bg-muted disabled:opacity-40"
+                                  : "inline-flex items-center gap-1 rounded bg-[var(--nayin-accent)] px-2 py-0.5 text-[11px] font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
+                              }
                             >
                               <Pencil className="h-2.5 w-2.5" />
-                              {slot.imageUrl ? "改这张" : "生成这张"}
+                              {slot.imageUrl ? "改图" : "生成这张"}
                             </button>
                           )}
                           {onPlaceImageOnKeyframe && (
@@ -598,8 +654,8 @@ export function SceneVisualHookTodoCard({
                     )}
                   </div>
 
-                  {/* Gap-to-Video Bridge Connector (one-step inline confirm & rerender) */}
-                  {gapAfter && (onRenderGapDirectly || onBridgeKeyframeGap) && (() => {
+                  {/* Gap-to-Video Bridge Connector (only shown when two placed keyframes form a bridgeable gap) */}
+                  {gapAfter && gapAfter.canBridge && (onRenderGapDirectly || onBridgeKeyframeGap) && (() => {
                     const currentSec =
                       gapAfter.requestedDurationSec >= 1
                         ? gapAfter.requestedDurationSec
@@ -725,7 +781,7 @@ export function SceneVisualHookTodoCard({
                               </span>
                             )}
                           </div>
-                          {onRenderGapDirectly && gapAfter.canBridge && (
+                          {onRenderGapDirectly && (
                             <select
                               data-testid={`gap-model-select-${idx + 1}`}
                               aria-label={`选择第 ${idx + 1} 段衔接视频模型`}
@@ -750,29 +806,23 @@ export function SceneVisualHookTodoCard({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {gapAfter.canBridge ? (
-                            <input
-                              type="text"
-                              disabled={busy}
-                              placeholder="补充这两张图之间的动作/运镜描述…"
-                              value={gapNotes[gapAfter.id] ?? ""}
-                              onChange={e =>
-                                setGapNotes(prev => ({
-                                  ...prev,
-                                  [gapAfter.id]: e.target.value,
-                                }))
-                              }
-                              className="min-w-[140px] flex-1 rounded border border-border/70 bg-background px-2 py-1 text-[11px] text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-1 focus:ring-[var(--nayin-accent)]"
-                            />
-                          ) : (
-                            <span className="flex-1 text-[10px] text-muted-foreground">
-                              先放好前后两张图到剪辑栏（间隔 ≥ 1 秒），即可把这段空白连成视频
-                            </span>
-                          )}
+                          <input
+                            type="text"
+                            disabled={busy}
+                            placeholder="补充这两张图之间的动作/运镜描述…"
+                            value={gapNotes[gapAfter.id] ?? ""}
+                            onChange={e =>
+                              setGapNotes(prev => ({
+                                ...prev,
+                                [gapAfter.id]: e.target.value,
+                              }))
+                            }
+                            className="min-w-[140px] flex-1 rounded border border-border/70 bg-background px-2 py-1 text-[11px] text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-1 focus:ring-[var(--nayin-accent)]"
+                          />
                           <button
                             type="button"
                             data-testid={`bridge-gap-btn-${idx + 1}`}
-                            disabled={busy || !gapAfter.canBridge}
+                            disabled={busy}
                             onClick={() => {
                               if (onRenderGapDirectly) {
                                 setConfirmingGapId(prev =>
@@ -799,7 +849,7 @@ export function SceneVisualHookTodoCard({
                           </button>
                         </div>
 
-                        {isConfirming && onRenderGapDirectly && gapAfter.canBridge && (
+                        {isConfirming && onRenderGapDirectly && (
                           <div
                             data-testid={`gap-inline-confirm-${idx + 1}`}
                             className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[10.5px]"
@@ -1044,149 +1094,96 @@ export function SceneVisualHookTodoCard({
                     都不满意 · 去对话框说想法
                   </button>
                 )}
-                {onParkCurrent && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={onParkCurrent}
-                    className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
-                  >
-                    <Bookmark className="h-3 w-3" />
-                    先改别的 · 保留进度
-                  </button>
-                )}
               </div>
             </div>
           )}
         </div>
       )}
 
-      {/* Stage 3: Start/End frame pair + Human-readable video plan + folded engineering prompt + quote confirm */}
+      {/* Stage 3: Compact start/end frame summary + video plan + folded prompt + 1-click render & auto-adopt */}
       {videoPlanStep?.status === "awaiting_confirm" && state.videoUserSummary && (
-        <div className="space-y-2.5 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2.5">
-          {/* Start -> End frame preview & switcher */}
-          <div className="space-y-1.5 rounded-md border border-border/70 bg-background/80 p-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-medium text-foreground">
-                {state.middleReferenceFrames?.length
-                  ? `参考帧序列（首帧${state.middleReferenceFrames.length ? ` + ${state.middleReferenceFrames.length} 张中间参考` : ""} + 尾帧）`
-                  : "首尾参考帧（AI 按两张图推导情节衔接）"}
-              </span>
-              {onRederiveVideoPlan && (
+        <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2.5">
+          <div className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-background/80 px-2 py-1.5">
+            <div className="flex min-w-0 items-center gap-2">
+              {(state.startImageUrl || state.candidates.find(c => c.imageId === state.selectedImageId)?.imageUrl) ? (
+                <img
+                  src={state.startImageUrl || state.candidates.find(c => c.imageId === state.selectedImageId)?.imageUrl}
+                  alt="首帧"
+                  className="h-9 w-9 shrink-0 rounded object-cover"
+                />
+              ) : null}
+              <div className="min-w-0 text-[11px]">
+                <div className="truncate font-medium text-foreground">
+                  首帧 #{state.selectedImageId} → {state.endImageId ? `尾帧 #${state.endImageId}` : "单首帧"}
+                </div>
+                {state.middleReferenceFrames?.length ? (
+                  <div className="truncate text-[10px] text-muted-foreground">
+                    含中间参考：{state.middleReferenceFrames.map(m => `#${m.imageId}`).join("、")}
+                  </div>
+                ) : null}
+              </div>
+              {state.endImageUrl ? (
+                <img
+                  src={state.endImageUrl}
+                  alt="尾帧"
+                  className="h-9 w-9 shrink-0 rounded object-cover"
+                />
+              ) : null}
+            </div>
+            {onRederiveVideoPlan && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onRederiveVideoPlan}
+                className="shrink-0 text-[11px] font-medium text-[var(--nayin-accent)] hover:underline disabled:opacity-40"
+              >
+                重推
+              </button>
+            )}
+          </div>
+          {onSelectEndFrame && (state.endFrameCandidates?.length ?? 0) > 0 && (
+            <details className="pt-0.5 text-[10.5px] text-muted-foreground">
+              <summary className="cursor-pointer hover:text-foreground">
+                切换尾帧（默认单首帧）
+              </summary>
+              <div className="mt-1.5 flex items-center gap-1.5 overflow-x-auto pb-0.5 custom-scrollbar">
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={onRederiveVideoPlan}
-                  className="text-[11px] font-medium text-[var(--nayin-accent)] hover:underline disabled:opacity-40"
+                  onClick={() => onSelectEndFrame(null)}
+                  className={`shrink-0 rounded border px-2 py-1 text-[10px] transition ${
+                    !state.endImageId
+                      ? "border-primary bg-primary/10 font-medium text-primary"
+                      : "border-border bg-background text-muted-foreground hover:text-foreground"
+                  }`}
                 >
-                  结合首尾帧重推方案
+                  单首帧
                 </button>
-              )}
-            </div>
-            <div
-              className={
-                state.middleReferenceFrames?.length
-                  ? "grid grid-cols-2 gap-1.5"
-                  : "flex items-center gap-2"
-              }
-            >
-              <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded border border-border/60 bg-muted/30 p-1">
-                {(state.startImageUrl || state.candidates.find(c => c.imageId === state.selectedImageId)?.imageUrl) ? (
-                  <img
-                    src={state.startImageUrl || state.candidates.find(c => c.imageId === state.selectedImageId)?.imageUrl}
-                    alt="首帧"
-                    className="h-11 w-11 shrink-0 rounded object-cover"
-                  />
-                ) : null}
-                <div className="min-w-0">
-                  <div className="text-[10px] font-medium text-foreground">首帧</div>
-                  <div className="truncate text-[10px] text-muted-foreground">#{state.selectedImageId}</div>
-                </div>
+                {(state.endFrameCandidates ?? []).map(cand => {
+                  const active = state.endImageId === cand.imageId;
+                  return (
+                    <button
+                      key={cand.imageId}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onSelectEndFrame(cand.imageId)}
+                      className={`inline-flex shrink-0 items-center gap-1 rounded border p-0.5 pr-1.5 text-[10px] transition ${
+                        active
+                          ? "border-primary bg-primary/10 font-medium text-primary"
+                          : "border-border bg-background text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      <img src={cand.imageUrl} alt={cand.label} className="h-6 w-6 rounded object-cover" />
+                      <span className="max-w-[78px] truncate">{cand.label}</span>
+                    </button>
+                  );
+                })}
               </div>
-              {!state.middleReferenceFrames?.length && (
-                <span className="shrink-0 text-xs font-semibold text-muted-foreground">→</span>
-              )}
-              {state.middleReferenceFrames?.map(mid => (
-                <div
-                  key={`mid-ref-${mid.imageId}`}
-                  data-testid={`video-plan-middle-frame-${mid.imageId}`}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 rounded border border-border/60 bg-muted/30 p-1"
-                >
-                  <img
-                    src={mid.imageUrl}
-                    alt={`中间参考 #${mid.imageId}`}
-                    className="h-11 w-11 shrink-0 rounded object-cover"
-                  />
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-medium text-foreground">中间参考</div>
-                    <div className="truncate text-[10px] text-muted-foreground">#{mid.imageId}</div>
-                  </div>
-                </div>
-              ))}
-              <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded border border-border/60 bg-muted/30 p-1">
-                {state.endImageUrl ? (
-                  <img
-                    src={state.endImageUrl}
-                    alt="尾帧"
-                    className="h-11 w-11 shrink-0 rounded object-cover"
-                  />
-                ) : (
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded bg-muted text-[10px] text-muted-foreground">
-                    自由
-                  </div>
-                )}
-                <div className="min-w-0">
-                  <div className="text-[10px] font-medium text-foreground">尾帧</div>
-                  <div className="truncate text-[10px] text-muted-foreground">
-                    {state.endImageId ? `#${state.endImageId}` : "不锁尾帧"}
-                  </div>
-                </div>
-              </div>
-            </div>
-            {onSelectEndFrame && (state.endFrameCandidates?.length ?? 0) > 0 && (
-              <div className="space-y-1 pt-0.5">
-                <span className="text-[10px] text-muted-foreground">
-                  点击切换尾帧（切换后自动按首尾两图重推情节与运镜）：
-                </span>
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 custom-scrollbar">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => onSelectEndFrame(null)}
-                    className={`shrink-0 rounded border px-2 py-1 text-[10px] transition ${
-                      !state.endImageId
-                        ? "border-primary bg-primary/10 font-medium text-primary"
-                        : "border-border bg-background text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    单首帧
-                  </button>
-                  {(state.endFrameCandidates ?? []).map(cand => {
-                    const active = state.endImageId === cand.imageId;
-                    return (
-                      <button
-                        key={cand.imageId}
-                        type="button"
-                        disabled={busy}
-                        onClick={() => onSelectEndFrame(cand.imageId)}
-                        className={`inline-flex shrink-0 items-center gap-1 rounded border p-0.5 pr-1.5 text-[10px] transition ${
-                          active
-                            ? "border-primary bg-primary/10 font-medium text-primary"
-                            : "border-border bg-background text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        <img src={cand.imageUrl} alt={cand.label} className="h-6 w-6 rounded object-cover" />
-                        <span className="max-w-[78px] truncate">{cand.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
+            </details>
+          )}
           <div className="space-y-1">
             <p className="text-[11px] font-medium text-foreground">
-              给你的视频运镜方案（{state.videoQuote?.durationSec ?? 5}s{state.endImageId ? " · 首尾帧衔接" : " · 单首帧"}）
+              视频运镜方案（{state.videoQuote?.durationSec ?? 5}s{state.endImageId ? " · 首尾帧" : " · 单首帧"}）
             </p>
             <p className="leading-relaxed text-foreground/90">
               {state.videoUserSummary}
@@ -1195,7 +1192,7 @@ export function SceneVisualHookTodoCard({
           {state.videoPrompt && (
             <details className="text-[11px] text-muted-foreground">
               <summary className="cursor-pointer hover:text-foreground">
-                查看 / 微调底层视频提示词（已带渲染前信息包）
+                查看 / 微调底层视频提示词
               </summary>
               <textarea
                 rows={4}
@@ -1209,8 +1206,7 @@ export function SceneVisualHookTodoCard({
           )}
           <div className="flex items-center justify-between gap-2 pt-1">
             <span className="text-[11px] text-muted-foreground">
-              视频渲染预计 ¥
-              {(state.videoQuote?.estimatedCny ?? 0).toFixed(2)}
+              Wan 2.7 · 720p · 预计 ¥{(state.videoQuote?.estimatedCny ?? 0).toFixed(2)}（自动上 V2 轨）
             </span>
             <button
               type="button"
@@ -1218,18 +1214,34 @@ export function SceneVisualHookTodoCard({
               onClick={onConfirmRenderVideo}
               className="rounded-md bg-[var(--nayin-accent)] px-3 py-1 text-xs font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
             >
-              确认渲染视频 (¥{(state.videoQuote?.estimatedCny ?? 0).toFixed(2)})
+              确认渲染并上轨 (¥{(state.videoQuote?.estimatedCny ?? 0).toFixed(2)})
             </button>
           </div>
         </div>
       )}
 
-      {/* Stage 4: Rendered video preview & review (accept, refine motion, or park) */}
+      {renderVideoStep?.status === "in_progress" && !state.videoUrl && (
+        <div
+          data-testid="scene-hook-video-rendering"
+          className="flex items-center gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-2 text-[11px] text-foreground"
+        >
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--nayin-accent)]" />
+          <span>
+            正在渲染 {state.videoQuote?.durationSec ?? 5}s 视频
+            {state.videoTakeId ? `（Take #${state.videoTakeId}）` : ""}
+            {state.timelineSec != null
+              ? `，完成后将自动放到 V2 轨（${state.timelineSec}s）…`
+              : "，完成后将自动放到 V2 轨…"}
+          </span>
+        </div>
+      )}
+
+      {/* Stage 4: Rendered video preview & review */}
       {state.videoUrl && renderVideoStep?.status !== "in_progress" && (
         <div className="space-y-2 rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-2.5">
           <p className="text-[11px] font-medium text-foreground">
             {state.videoAdopted
-              ? `✓ 已确认放入剪辑栏 V2 上层轨（Take #${state.videoTakeId}）`
+              ? `✓ 已自动放到 V2 上层轨（Take #${state.videoTakeId}）`
               : `V2 新镜头视频已生成（Take #${state.videoTakeId}），请预览确认`}
           </p>
           <video
@@ -1246,7 +1258,7 @@ export function SceneVisualHookTodoCard({
                 onClick={onDismiss}
                 className="rounded-md bg-[var(--nayin-accent)] px-2.5 py-1 text-[11px] font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
               >
-                完成 · 查看下一步建议
+                完成
               </button>
               {onRetryVideoPlan && (
                 <button
@@ -1255,7 +1267,7 @@ export function SceneVisualHookTodoCard({
                   onClick={onRetryVideoPlan}
                   className="rounded-md border border-border bg-background px-2 py-1 text-[11px] text-foreground hover:bg-muted disabled:opacity-40"
                 >
-                  仍想微调运镜重渲
+                  调运镜重渲
                 </button>
               )}
             </div>
@@ -1288,17 +1300,7 @@ export function SceneVisualHookTodoCard({
                   onClick={onRetryVideoPlan}
                   className="rounded-md border border-border bg-background px-2 py-1 text-[11px] text-foreground hover:bg-muted disabled:opacity-40"
                 >
-                  不满意 · 调运镜重渲
-                </button>
-              )}
-              {onParkCurrent && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={onParkCurrent}
-                  className="rounded-md border border-border bg-background px-2 py-1 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
-                >
-                  先改别的 · 保留进度
+                  调运镜重渲
                 </button>
               )}
             </div>

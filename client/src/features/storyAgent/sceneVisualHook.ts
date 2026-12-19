@@ -76,6 +76,7 @@ export type SceneVisualHookState = {
   timelineSec?: number | null;
   shotStartFrame?: number;
   shotDurationFrames?: number;
+  anchorTimelineFrame?: number | null;
   targetImageUrl?: string | null;
   styleReferenceImageUrl?: string | null;
   filmStyleImageId?: number | null;
@@ -142,6 +143,156 @@ export function isSceneVisualRequest(
     return !/放大|缩小|裁剪|变快|变慢|删除|撤销/.test(text);
   }
   return false;
+}
+
+/**
+ * Extracts deduplicated positive image IDs embedded via inline composer chips
+ * such as `[[ref:image%3A2748]]` or `[[ref:image:2748]]`.
+ */
+export function extractInlineImageRefIds(raw: string): number[] {
+  const out: number[] = [];
+  const seen = new Set<number>();
+  for (const match of raw.matchAll(/\[\[ref:image(?:%3A|:)(\d+)\]\]/gi)) {
+    const id = Number(match[1]);
+    if (Number.isSafeInteger(id) && id > 0 && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Removes inline `[[ref:image...]]` chip tokens and auto-appended timeline chip captions
+ * so user intent classification runs on the clean natural language instruction.
+ */
+export function stripInlineImageRefTokens(raw: string): string {
+  const cleaned = raw
+    .replace(/\[\[ref:image(?:%3A|:)\d+\]\]/gi, " ")
+    .replace(/(?:^|\s)\d{1,2}\s*·\s*时间线图片(?:\s*$|\s+)/g, " ")
+    .replace(/\s+\n/g, "\n")
+    .replace(/\n{2,}/g, "\n")
+    .trim();
+  return cleaned.replace(/\s*时间线图$/, "").trim();
+}
+
+/**
+ * Recognizes single-image requests asking to generate a brand-new shot/video
+ * directly from the pinned or selected timeline image (e.g. "就这一张图从新的再生成一个镜头出来").
+ */
+export function isSingleImageNewShotRequest(
+  raw: string,
+  refImageCount: number
+): boolean {
+  const text = stripInlineImageRefTokens(raw);
+  if (!text || refImageCount !== 1) return false;
+  if (isWholeFilmDialogueRewriteRequest(text) || parseShotSpeedIntent(text)) {
+    return false;
+  }
+  const hasNewShotIntent =
+    /(?:重新|从新|再|新)?(?:生成|做|建|来)(?:一|个|一个|段|一段|个新|一个新)?(?:新)?(?:镜头|视频)|(?:就|用|拿|基于|按)(?:这|该|此)?(?:一)?张(?:图|画面|抽帧).*(?:镜头|视频|动起来)|动起来|转(?:成)?视频|做成视频|变成视频/.test(
+      text
+    );
+  if (!hasNewShotIntent) return false;
+  const pureImageEditOnly =
+    /(?:改|修|换)(?:这张|这图|这个图|一下|一点)|重画|去水印|修手/.test(text) &&
+    !/镜头|视频|动起来/.test(text);
+  return !pureImageEditOnly;
+}
+
+export interface TimelineShotSpanInput {
+  stableShotId: string;
+  timelineStartFrame?: number | null;
+  durationFrames?: number | null;
+  plannedDurationMs?: number | null;
+  visualLayer?: number | null;
+}
+
+export interface ResolvedTimelineShot {
+  stableShotId: string;
+  shotNo: number;
+  shotStartFrame: number;
+  shotDurationFrames: number;
+}
+
+/**
+ * Resolves the authoritative timeline shot covering a given frame, preferring V1 primary track
+ * over upper layers when spans overlap or share a start frame.
+ */
+export function resolveShotAtTimelineFrame(
+  timelineItems: readonly TimelineShotSpanInput[],
+  timelineFrame: number
+): ResolvedTimelineShot | null {
+  if (!timelineItems.length) return null;
+  const targetFrame = Math.max(0, Math.round(timelineFrame));
+  const ordered = [...timelineItems].sort(
+    (a, b) =>
+      (a.timelineStartFrame ?? 0) - (b.timelineStartFrame ?? 0) ||
+      (a.visualLayer ?? 0) - (b.visualLayer ?? 0)
+  );
+  const durOf = (item: TimelineShotSpanInput) =>
+    Math.max(
+      1,
+      typeof item.durationFrames === "number" && item.durationFrames > 0
+        ? Math.round(item.durationFrames)
+        : Math.round(((item.plannedDurationMs ?? 8000) / 1000) * 30)
+    );
+
+  const findCovering = (primaryOnly: boolean) =>
+    ordered.findIndex(item => {
+      if (primaryOnly && (item.visualLayer ?? 0) !== 0) return false;
+      const sf = item.timelineStartFrame ?? 0;
+      return targetFrame >= sf && targetFrame < sf + durOf(item);
+    });
+
+  let hitIdx = findCovering(true);
+  if (hitIdx < 0) hitIdx = findCovering(false);
+  if (hitIdx < 0) {
+    const pickNearest = (primaryOnly: boolean) => {
+      let bestIdx = -1;
+      let bestDist = Number.POSITIVE_INFINITY;
+      ordered.forEach((item, idx) => {
+        if (primaryOnly && (item.visualLayer ?? 0) !== 0) return;
+        const dist = Math.abs((item.timelineStartFrame ?? 0) - targetFrame);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = idx;
+        }
+      });
+      return bestIdx;
+    };
+    hitIdx = pickNearest(true);
+    if (hitIdx < 0) hitIdx = pickNearest(false);
+  }
+  if (hitIdx < 0) return null;
+  const hit = ordered[hitIdx];
+  return {
+    stableShotId: hit.stableShotId,
+    shotNo: hitIdx + 1,
+    shotStartFrame: hit.timelineStartFrame ?? 0,
+    shotDurationFrames: Math.max(30, durOf(hit)),
+  };
+}
+
+/**
+ * Prevents moved extracted frames (whose legacy label records their source cut timestamp,
+ * e.g. "抽帧 45333ms") from showing a stale time that conflicts with their current timeline position.
+ */
+export function formatSyncedClipLabel(
+  rawLabel: string | undefined,
+  imageId: number,
+  liveAtSec: number
+): string {
+  const trimmed = rawLabel?.trim() || "";
+  if (!trimmed) return `时间线图 #${imageId}`;
+  const match = trimmed.match(/^抽帧\s*(\d+(?:\.\d+)?)\s*ms$/i);
+  if (match) {
+    const originalSec = Number(match[1]) / 1000;
+    if (Number.isFinite(originalSec) && Math.abs(originalSec - liveAtSec) >= 0.2) {
+      return `抽帧 · #${imageId}`;
+    }
+  }
+  return trimmed;
 }
 
 export function createSceneVisualHook(
@@ -376,6 +527,9 @@ export function reconcileKeyframesWithTimeline(input: {
       matchedClipIds.add(live.clipId);
       return {
         ...slot,
+        label: /^抽帧\s*\d/i.test(slot.label)
+          ? formatSyncedClipLabel(live.label || slot.label, live.imageId, live.atSec)
+          : slot.label,
         imageId: live.imageId,
         imageUrl: live.imageUrl,
         timelineFrame: live.timelineFrame,
@@ -405,17 +559,15 @@ export function reconcileKeyframesWithTimeline(input: {
   for (const clip of input.timelineClips) {
     if (matchedClipIds.has(clip.clipId)) continue;
     const belongsToShot =
-      (input.stableShotId && clip.ownerStableShotId === input.stableShotId) ||
-      (spanStart != null &&
-        spanEnd != null &&
-        clip.timelineFrame >= spanStart &&
-        clip.timelineFrame <= spanEnd);
+      spanStart != null && spanEnd != null
+        ? clip.timelineFrame >= spanStart && clip.timelineFrame <= spanEnd
+        : Boolean(input.stableShotId && clip.ownerStableShotId === input.stableShotId);
     if (!belongsToShot) continue;
     merged.push({
       index: merged.length + 1,
       clipId: clip.clipId,
-      label: clip.label || `时间线图 #${clip.imageId}`,
-      summary: `已在剪辑栏 ${clip.atSec}s 放好的图片（#${clip.imageId}），可随时点「改这张」或「换一张」`,
+      label: formatSyncedClipLabel(clip.label, clip.imageId, clip.atSec),
+      summary: `已在剪辑栏 ${clip.atSec}s 放好的图片（#${clip.imageId}），可随时点「改图」或「换一张」`,
       imagePrompt: "",
       timelineFrame: clip.timelineFrame,
       atSec: clip.atSec,
@@ -426,9 +578,24 @@ export function reconcileKeyframesWithTimeline(input: {
     });
   }
 
-  return merged
-    .sort((a, b) => a.timelineFrame - b.timelineFrame || a.index - b.index)
-    .map((item, idx) => ({ ...item, index: idx + 1 }));
+  const sorted = merged.sort(
+    (a, b) => a.timelineFrame - b.timelineFrame || a.index - b.index
+  );
+  const earliestPlaced =
+    sorted.find(item => item.onTimeline)?.timelineFrame ?? null;
+  const filtered =
+    earliestPlaced == null
+      ? sorted
+      : sorted.filter(item => {
+          const isInvertedEmptyPlaceholder =
+            !item.onTimeline &&
+            !item.imageId &&
+            item.timelineFrame <= earliestPlaced &&
+            (item.index > 1 || /落点|尾帧/.test(item.label));
+          return !isInvertedEmptyPlaceholder;
+        });
+
+  return filtered.map((item, idx) => ({ ...item, index: idx + 1 }));
 }
 
 export function buildKeyframeGaps(

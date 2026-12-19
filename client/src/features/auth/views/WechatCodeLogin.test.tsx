@@ -30,8 +30,10 @@ describe("WechatCodeLogin", () => {
 
   it("等待确认时显示本次二维码、倒计时，没有六位码操作", () => {
     const html = view("waiting", 87);
-    expect(html).toContain('alt="本次网页登录二维码"');
+    // 二维码用透明底的码点当蒙版、底下铺五行渐变，不再是 <img>；码图仍在 mask 里、可访问名不变。
+    expect(html).toContain('aria-label="本次网页登录二维码"');
     expect(html).toContain(created.qrDataUrl);
+    expect(html).toContain("wechat-login-qr");
     expect(html).not.toContain("输入下面的码");
     expect(html).toContain("Mac · Chrome");
     expect(html).toContain("87 秒内有效");

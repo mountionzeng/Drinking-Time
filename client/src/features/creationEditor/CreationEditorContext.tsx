@@ -114,7 +114,7 @@ import {
 import type { ShotConsistencyAnalysis } from "@shared/shotConsistency";
 import type {
   ShotDirectorResult,
-  ShotVideoMotion,
+  ShotVideoMotion, ShotVideoRenderMode,
   StoryShotEditableField,
 } from "@shared/shotDirector";
 import type { StartEndShotVideoEstimate } from "@shared/startEndVideo";
@@ -405,7 +405,7 @@ type CreationEditorContextValue = {
     videoDirection: StoryImageMaterialAdvice["videoDirection"];
   }) => Promise<void>;
   generateShotVideo: (input: {
-    renderMode?: "economy" | "existing";
+    renderMode?: ShotVideoRenderMode;
     shotNo: number;
     imageId: number;
     characterReferenceImageUrl?: string;

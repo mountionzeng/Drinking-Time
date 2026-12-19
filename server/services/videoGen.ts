@@ -8,6 +8,12 @@ import type { ShotVideoProviderStatus } from "../../shared/videoAsset";
 import { SHOT_VIDEO_ASPECT_RATIO } from "../../shared/shotDirector";
 import type { ShotVideoRenderMode } from "../../shared/shotDirector";
 import { singleVideoRefreshResult, submitViduSingleVideo, refreshViduSingleVideo, VIDU_SINGLE_MODEL, VIDU_SINGLE_PATH, VIDU_SINGLE_POLL_PATH } from "./viduSingleVideo";
+import {
+  VIDEO_V2_CREATE_PATH,
+  VIDEO_V2_FETCH_PATH,
+  submit302V2SingleVideo,
+  refresh302V2Transition,
+} from "./videoTransition302";
 import { submitRender } from "./render/submitRender";
 import { resolveShotVideoProfileId } from "./render/routing";
 import type { ShotVideoProfileId } from "./render/types";
@@ -139,7 +145,8 @@ function isViduPollPath(path: string): boolean {
 }
 
 function isKnown302PollPath(path: string): boolean {
-  return isViduPollPath(path) || path.startsWith("/mj-turbo/") || path.startsWith("/mj/");
+  const norm = normalizedPath(path);
+  return isViduPollPath(norm) || norm === VIDEO_V2_FETCH_PATH || norm.startsWith("/mj-turbo/") || norm.startsWith("/mj/");
 }
 
 function snapshotLooksLikeVidu(
@@ -236,6 +243,7 @@ function isMjVideoSubmitPath(path: string): boolean {
 /** Poll path implied by a submit path alone. Never reads VIDEO_302_POLL_PATH. */
 function defaultPollPathFor(submitPath: string): string {
   if (!submitPath) return "";
+  if (normalizedPath(submitPath) === VIDEO_V2_CREATE_PATH) return VIDEO_V2_FETCH_PATH;
   if (isMjVideoSubmitPath(submitPath)) {
     return submitPath.startsWith("/mj-turbo/") ? MJ_VIDEO_POLL_PATH : "/mj/task/{taskId}/fetch";
   }
@@ -481,14 +489,15 @@ export function buildSubmitRequest(input: ShotVideoInput) {
 export function getShotVideoProviderStatus(renderMode?: ShotVideoRenderMode, profile?: BookMotionProfile): ShotVideoProviderStatus {
   const baseUrl = normalizeBaseUrl(ENV.api302BaseUrl);
   const economy = renderMode === "economy";
+  const wan27 = renderMode === "wan-2.7";
   const bookModel = profile && bookMotionModels[profile];
-  const submitPath = bookModel?.endpoint ?? (economy ? VIDU_SINGLE_PATH : configuredSubmitPath());
-  const pollPath = bookModel?.pollPath ?? (economy ? VIDU_SINGLE_POLL_PATH : configuredPollPath(submitPath));
-  const model = bookModel?.model ?? (economy ? VIDU_SINGLE_MODEL : configuredModel(submitPath));
-  const imageField = bookModel ? (profile === "video.wan-fast" ? "image" : "content") : economy ? "images" : configuredImageField(submitPath);
+  const submitPath = bookModel?.endpoint ?? (wan27 ? VIDEO_V2_CREATE_PATH : economy ? VIDU_SINGLE_PATH : configuredSubmitPath());
+  const pollPath = bookModel?.pollPath ?? (wan27 ? VIDEO_V2_FETCH_PATH : economy ? VIDU_SINGLE_POLL_PATH : configuredPollPath(submitPath));
+  const model = bookModel?.model ?? (wan27 ? "wan2.7-i2v" : economy ? VIDU_SINGLE_MODEL : configuredModel(submitPath));
+  const imageField = bookModel ? (profile === "video.wan-fast" ? "image" : "content") : wan27 ? "image" : economy ? "images" : configuredImageField(submitPath);
   const missing = [
     !ENV.api302Key ? "API302_KEY" : "",
-    !bookModel && !economy && requiresModel(submitPath) && !ENV.video302Model.trim()
+    !bookModel && !economy && !wan27 && requiresModel(submitPath) && !ENV.video302Model.trim()
       ? "VIDEO_302_MODEL"
       : "",
   ].filter(Boolean);
@@ -533,6 +542,7 @@ export async function submitShotVideoForProfile(
   options: { fetcher?: Fetcher } = {}
 ): Promise<ShotVideoSubmitResult> {
   if (profileId === "video.vidu-q2-pro-fast") return submitViduSingleVideo({ ...input, durationSec: input.durationSec ?? 5 }, options);
+  if (profileId === "video.wan-2.7-i2v") return submit302V2SingleVideo({ prompt: input.prompt, sourceImage: input.sourceImage, durationSec: input.durationSec ?? 5 }, options);
   if (isBookMotionProfile(profileId)) return submitBookMotion302(profileId,input,options.fetcher);
   const providerStatus = getShotVideoProviderStatus();
   if (resolveShotVideoProfileId(input.renderMode, providerStatus.submitPath) !== profileId) {
@@ -661,6 +671,13 @@ export async function refreshShotVideoTask(
   }
   if (bookMotionProfiles.some(id => bookMotionModels[id].pollPath === target.pollPath)) {
     return singleVideoRefreshResult(await refreshBookSegment(taskId, target, guardComputeFetch(options.fetcher ?? fetch)));
+  }
+  if (target.pollPath === VIDEO_V2_FETCH_PATH) {
+    return singleVideoRefreshResult(await refresh302V2Transition(taskId, {
+      fetcher: options.fetcher,
+      baseUrl: target.baseUrl,
+      pollPath: target.pollPath,
+    }));
   }
   if (isViduPollPath(target.pollPath)) {
     return refreshViduSingleVideo(taskId, {

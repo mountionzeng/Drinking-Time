@@ -63,8 +63,8 @@ export type ShotVideoCostEstimate = {
   aspectRatio: typeof SHOT_VIDEO_ASPECT_RATIO;
 };
 
-export type ShotVideoRenderMode = "economy" | "existing";
-export type ShotVideoPriceProfile = "mj-turbo" | "vidu-economy" | "legacy";
+export type ShotVideoRenderMode = "economy" | "existing" | "wan-2.7";
+export type ShotVideoPriceProfile = "mj-turbo" | "vidu-economy" | "wan-2.7" | "legacy";
 
 /** New storyboard renders opt in explicitly; historical jobs keep their provider. */
 export function storyboardVideoRenderMode(params: string | null | undefined): ShotVideoRenderMode {
@@ -86,13 +86,21 @@ export function estimateShotVideoCost(input: {
   if (input.priceProfile === "vidu-economy" && (!Number.isInteger(input.durationSec) || input.durationSec < 1 || input.durationSec > 10)) {
     throw new Error("经济视频时长须为1至10秒的整数");
   }
-  const durationSec = Math.max(input.priceProfile === "vidu-economy" ? 1 : 3, Math.min(10, input.durationSec));
+  if (input.priceProfile === "wan-2.7" && (!Number.isInteger(input.durationSec) || input.durationSec < 2 || input.durationSec > 10)) {
+    throw new Error("Wan 2.7 视频时长须为2至10秒的整数");
+  }
+  const durationSec = Math.max(
+    input.priceProfile === "vidu-economy" ? 1 : input.priceProfile === "wan-2.7" ? 2 : 3,
+    Math.min(10, input.durationSec)
+  );
   const raw = input.priceProfile === "mj-turbo"
     ? (0.6 / 0.052) * 0.35
     // Vidu Q2 Pro Fast, 720p, one result: 8 credits first second, +2 per second.
     // 302 public pricing: 1 credit = .005 PTC. Inline image, no upload charge.
     : input.priceProfile === "vidu-economy"
       ? ((8 + (durationSec - 1) * 2) * 0.005 / 0.052) * 0.35
+    : input.priceProfile === "wan-2.7"
+      ? (((durationSec - 1) * 10 * 0.005 + 0.001) / 0.052) * 0.35
     : durationSec * 0.175 * (input.motion === "high" ? 1.2 : 1);
   return {
     currency: "CNY",

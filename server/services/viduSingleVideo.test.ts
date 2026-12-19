@@ -66,6 +66,18 @@ it("distinguishes definitive rejection from an unknown accepted receipt", async 
   expect(missing).toMatchObject({ submissionState: "unknown" });
 });
 
+it("treats plain-text HTTP 404 as not_submitted instead of JSON parse unknown error", async () => {
+  const notFound = await submitViduSingleVideo(request, {
+    fetcher: vi.fn(async () => new Response("404 page not found", { status: 404 })),
+  });
+  expect(notFound).toMatchObject({
+    status: "error",
+    submissionState: "not_submitted",
+  });
+  expect(notFound.status === "error" ? notFound.message : "").toContain("404");
+  expect(notFound.status === "error" ? notFound.message : "").toContain("未扣费");
+});
+
 it("refreshes the recorded economy provider even when current default is MJ", async () => {
   ENV.video302SubmitPath = "/mj-turbo/submit/video";
   ENV.api302BaseUrl = "https://api.302ai.cn";
@@ -85,4 +97,44 @@ it("keeps explicit synthetic Vidu cancellation distinct from a provider failure"
   expect(await query("cancelled")).toMatchObject({ status: "failed", providerConfirmed: true, cancelled: true });
   expect(await query("failed")).not.toHaveProperty("cancelled");
   expect(await query("processing")).toMatchObject({ status: "processing" });
+});
+
+it("submits wan-2.7 single-image video via /302/v2/video/create and polls /302/v2/video/fetch/{taskId}", async () => {
+  expect(estimateShotVideoCost({ durationSec: 9, motion: "low", priceProfile: "wan-2.7" }).estimatedCny).toBe(2.7);
+  expect(estimateShotVideoCost({ durationSec: 5, motion: "low", priceProfile: "wan-2.7" }).estimatedCny).toBe(1.36);
+
+  const submitFetcher = vi.fn(async () => new Response(JSON.stringify({ id: "wan-task-1" })));
+  const submitted = await submitShotVideo(
+    { ...request, sourceImage: "https://cdn.example/frame.png", durationSec: 9, renderMode: "wan-2.7" },
+    { fetcher: submitFetcher }
+  );
+  expect(submitted).toMatchObject({ status: "ok", taskId: "wan-task-1" });
+  const [url, init] = submitFetcher.mock.calls[0] as unknown as [string, RequestInit];
+  expect(url).toBe("https://api.302.ai/302/v2/video/create");
+  expect(JSON.parse(String(init.body))).toEqual({
+    model: "wan2.7-i2v",
+    prompt: `${VIDEO_ELEMENT_RULE} ${request.prompt}`,
+    image: "https://cdn.example/frame.png",
+    duration: 9,
+    resolution: "720p",
+    aspect_ratio: "1:1",
+  });
+
+  const notFound = await submitShotVideo(
+    { ...request, sourceImage: "https://cdn.example/frame.png", durationSec: 5, renderMode: "wan-2.7" },
+    { fetcher: vi.fn(async () => new Response("404 page not found", { status: 404 })) }
+  );
+  expect(notFound).toMatchObject({ status: "error", submissionState: "not_submitted" });
+
+  const pollFetcher = vi.fn(async () =>
+    new Response(JSON.stringify({ status: "completed", video_url: "https://cdn.example/wan.mp4" }))
+  );
+  const refreshed = await refreshShotVideoTask("wan-task-1", {
+    snapshot: { submitPath: "/302/v2/video/create" },
+    fetcher: pollFetcher,
+  });
+  expect(refreshed).toMatchObject({ status: "available", videoUrl: "https://cdn.example/wan.mp4" });
+  expect((pollFetcher.mock.calls[0] as unknown as [string])[0]).toBe(
+    "https://api.302.ai/302/v2/video/fetch/wan-task-1"
+  );
 });

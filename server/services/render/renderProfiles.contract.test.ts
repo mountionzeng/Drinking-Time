@@ -267,6 +267,23 @@ describe("render profile contracts (mock fetch, request body snapshot)", () => {
     expect(submit[0]).toMatchSnapshot();
   });
 
+  it("video.wan-2.7-i2v", async () => {
+    const { calls, fetcher } = capturingFetch();
+    const result = await submitShotVideo({ prompt: "slow push in", sourceImage: "https://cdn.example/frame.png", durationSec: 5, renderMode: "wan-2.7" }, { fetcher });
+    expect(result.status).toBe("error");
+    const submit = providerCalls(calls);
+    expect(submit).toHaveLength(1);
+    expect(submit[0].url).toBe(`${BASE}/302/v2/video/create`);
+    expect(submit[0].body).toEqual({
+      model: "wan2.7-i2v",
+      prompt: `${VIDEO_ELEMENT_RULE} slow push in`,
+      image: "https://cdn.example/frame.png",
+      duration: 5,
+      resolution: "720p",
+      aspect_ratio: "1:1",
+    });
+  });
+
   it("video.mj-video", async () => {
     ENV.video302SubmitPath = "/mj-turbo/submit/video";
     const { calls, fetcher } = capturingFetch();
@@ -489,6 +506,7 @@ describe("quote = profile price = existing imageRenderCost result", () => {
     "image.gpt-image-2.edit": () => estimateStoryboardMaskedEditCost().estimatedCny,
     "image.gpt-image.local-patch": () => estimateLocalImagePatchCost().estimatedCny,
     "video.vidu-q2-pro-fast": () => estimateShotVideoCost({ durationSec: 5, motion: "low", priceProfile: "vidu-economy" }).estimatedCny,
+    "video.wan-2.7-i2v": () => estimateShotVideoCost({ durationSec: 5, motion: "low", priceProfile: "wan-2.7" }).estimatedCny,
     "video.mj-video": () => estimateShotVideoCost({ durationSec: 5, motion: "low", priceProfile: "mj-turbo" }).estimatedCny,
     "video.302-configured": () => estimateShotVideoCost({ durationSec: 5, motion: "low", priceProfile: "legacy" }).estimatedCny,
     "video.seedance-pro-fast": () => 0.20,

@@ -158,30 +158,42 @@ async function resolveTargetShot(input: {
     () => null
   );
   const orderedItems = [...(mat?.timeline?.items ?? [])].sort(
-    (a, b) => (a.timelineStartFrame ?? 0) - (b.timelineStartFrame ?? 0)
+    (a, b) =>
+      (a.timelineStartFrame ?? 0) - (b.timelineStartFrame ?? 0) ||
+      (a.visualLayer ?? 0) - (b.visualLayer ?? 0)
   );
+  const itemDurFrames = (it: (typeof orderedItems)[number]) =>
+    Math.max(1, it.durationFrames ?? Math.round(((it.plannedDurationMs ?? 8000) / 1000) * 30));
 
   let targetShotId = input.stableShotId;
   let shotNo = 1;
   let durationMs = 8000;
   let shotStartFrame = 0;
+  let matchedByFrame = false;
 
   if (typeof input.timelineFrame === "number" && orderedItems.length) {
-    for (let i = 0; i < orderedItems.length; i++) {
-      const it = orderedItems[i];
-      const sf = it.timelineStartFrame ?? 0;
-      const durF = Math.round(((it.plannedDurationMs ?? 8000) / 1000) * 30);
-      if (input.timelineFrame >= sf && input.timelineFrame < sf + durF) {
-        targetShotId = it.stableShotId;
-        shotNo = i + 1;
-        durationMs = it.plannedDurationMs ?? 8000;
-        shotStartFrame = sf;
-        break;
-      }
+    const pickIndex = (preferPrimary: boolean) =>
+      orderedItems.findIndex(it => {
+        if (preferPrimary && (it.visualLayer ?? 0) !== 0) return false;
+        const sf = it.timelineStartFrame ?? 0;
+        const durF = itemDurFrames(it);
+        return input.timelineFrame! >= sf && input.timelineFrame! < sf + durF;
+      });
+    const hitIdx = (() => {
+      const v1Idx = pickIndex(true);
+      return v1Idx >= 0 ? v1Idx : pickIndex(false);
+    })();
+    if (hitIdx >= 0) {
+      const it = orderedItems[hitIdx];
+      targetShotId = it.stableShotId;
+      shotNo = hitIdx + 1;
+      durationMs = it.plannedDurationMs ?? 8000;
+      shotStartFrame = it.timelineStartFrame ?? 0;
+      matchedByFrame = true;
     }
   }
 
-  if (targetShotId && orderedItems.length) {
+  if (!matchedByFrame && targetShotId && orderedItems.length) {
     const idx = orderedItems.findIndex(it => it.stableShotId === targetShotId);
     if (idx >= 0) {
       shotNo = idx + 1;
@@ -475,12 +487,12 @@ export async function proposeSceneVideoPlan(input: {
   visualSummary?: string;
 }): Promise<SceneVideoPlanResult> {
   const target = await resolveTargetShot({ ...input, medium: "video" });
-  const provider = getShotVideoProviderStatus();
-  const durationSec = Math.max(1, Math.min(10, Math.round(target.durationSec)));
+  const provider = getShotVideoProviderStatus("wan-2.7");
+  const durationSec = Math.max(2, Math.min(10, Math.round(target.durationSec)));
   const videoEstimate = estimateShotVideoCost({
     durationSec,
     motion: provider.motion,
-    priceProfile: "vidu-economy",
+    priceProfile: "wan-2.7",
   });
 
   // Gather start frame + end-frame candidates from existing story/warehouse data

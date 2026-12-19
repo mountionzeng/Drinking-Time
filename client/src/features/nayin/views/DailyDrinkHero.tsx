@@ -5,6 +5,7 @@ import {
   formatTodayIdentity,
   getDailyDrinkPresentation,
 } from "@/features/nayin/dailyPresentation";
+import { BRAND_ARC_TITLE } from "./brandArcTitle.generated";
 import WuxingDrinkIcon from "./WuxingDrinkIcon";
 import { WuxingPourTrigger, WUXING_POUR_VERB } from "./WuxingPourReveal";
 
@@ -47,6 +48,15 @@ export default function DailyDrinkHero({
   const [titlePrimary, titleSecondary] = englishFirst
     ? [titleEn, titleCn]
     : [titleCn, titleEn];
+  // 已预先转成矢量轮廓的标题：不用下载品牌字体。其余文案仍走下面的 <text> 回退。
+  const outline =
+    titleEn !== "Drinking Time"
+      ? null
+      : titleCn === "拾光"
+        ? BRAND_ARC_TITLE[englishFirst ? "en" : "zh"]
+        : titleCn === "聊会儿" && !englishFirst
+          ? BRAND_ARC_TITLE.welcome
+          : null;
   const subtitleLines = presentation.subtitle
     .split("\n")
     .map(line => line.trim())
@@ -130,17 +140,23 @@ export default function DailyDrinkHero({
 
             {login ? null : (
               <>
-            {/* 动词：嵌在环口里，颜色跟着五行走 */}
-            <text
-              fill="var(--nayin-accent)"
-              style={{ letterSpacing: "0.08em" }}
-              fontSize="18"
-              fontWeight="500"
-            >
-              <textPath href="#verb-arc" startOffset="50%" textAnchor="middle">
-                {pour.open ? _ui("收起来") : _ui(WUXING_POUR_VERB[today.element])}
-              </textPath>
-            </text>
+                {/* 动词：嵌在环口里，颜色跟着五行走 */}
+                <text
+                  fill="var(--nayin-accent)"
+                  style={{ letterSpacing: "0.08em" }}
+                  fontSize="18"
+                  fontWeight="500"
+                >
+                  <textPath
+                    href="#verb-arc"
+                    startOffset="50%"
+                    textAnchor="middle"
+                  >
+                    {pour.open
+                      ? _ui("收起来")
+                      : _ui(WUXING_POUR_VERB[today.element])}
+                  </textPath>
+                </text>
               </>
             )}
             {/* 点开时品牌字跟着弹一下：像被杯子的动作带了一把 */}
@@ -157,39 +173,51 @@ export default function DailyDrinkHero({
                 }}
                 transition={{ type: "spring", stiffness: 260, damping: 13 }}
               >
-                <text
-                  fill="var(--nayin-accent)"
-                  style={{
-                    fontFamily: brandTitleFont,
-                    letterSpacing: 0,
-                    // 英文字标比中文长，字号收小；CSS 优先于下面的 fontSize 属性。
-                    ...(englishFirst ? { fontSize: 40 } : null),
-                  }}
-                  fontSize="69"
-                >
-                  <textPath
-                    href="#brand-arc"
-                    startOffset="25%"
-                    {...(englishFirst ? { startOffset: "38%" } : null)}
-                    textAnchor="middle"
-                  >
-                    {titlePrimary}
-                  </textPath>
-                </text>
-                <text
-                  fill="var(--nayin-accent-dim)"
-                  style={{ fontFamily: brandTitleFont }}
-                  fontSize="24"
-                >
-                  <textPath
-                    href="#brand-arc"
-                    startOffset="78%"
-                    {...(englishFirst ? { startOffset: "90%" } : null)}
-                    textAnchor="middle"
-                  >
-                    {titleSecondary}
-                  </textPath>
-                </text>
+                {outline ? (
+                  <>
+                    <path d={outline.primary} fill="var(--nayin-accent)" />
+                    <path
+                      d={outline.secondary}
+                      fill="var(--nayin-accent-dim)"
+                    />
+                  </>
+                ) : (
+                  <>
+                    <text
+                      fill="var(--nayin-accent)"
+                      style={{
+                        fontFamily: brandTitleFont,
+                        letterSpacing: 0,
+                        // 英文字标比中文长，字号收小；CSS 优先于下面的 fontSize 属性。
+                        ...(englishFirst ? { fontSize: 40 } : null),
+                      }}
+                      fontSize="69"
+                    >
+                      <textPath
+                        href="#brand-arc"
+                        startOffset="25%"
+                        {...(englishFirst ? { startOffset: "38%" } : null)}
+                        textAnchor="middle"
+                      >
+                        {titlePrimary}
+                      </textPath>
+                    </text>
+                    <text
+                      fill="var(--nayin-accent-dim)"
+                      style={{ fontFamily: brandTitleFont }}
+                      fontSize="24"
+                    >
+                      <textPath
+                        href="#brand-arc"
+                        startOffset="78%"
+                        {...(englishFirst ? { startOffset: "90%" } : null)}
+                        textAnchor="middle"
+                      >
+                        {titleSecondary}
+                      </textPath>
+                    </text>
+                  </>
+                )}
               </motion.g>
             </g>
           </svg>

@@ -1206,7 +1206,7 @@ export const creationAgentRouter = router({
   generateShotVideo: protectedProcedure
     .input(
       z.object({
-        renderMode: z.enum(["economy", "existing"]).optional(),
+        renderMode: z.enum(["economy", "existing", "wan-2.7"]).optional(),
         storyId: z.number(),
         shotNo: z.number(),
         stableShotId: z.string().optional(),
@@ -1233,7 +1233,7 @@ export const creationAgentRouter = router({
       const durationSec = input.durationSec ?? 5;
       const providerStatus = getShotVideoProviderStatus(input.renderMode);
       const motion = input.motion ?? providerStatus.motion;
-      if (input.renderMode !== "economy" && durationSec < 3) throw new TRPCError({ code: "BAD_REQUEST", message: "当前视频模型至少需要3秒" });
+      if (input.renderMode !== "economy" && input.renderMode !== "wan-2.7" && durationSec < 3) throw new TRPCError({ code: "BAD_REQUEST", message: "当前视频模型至少需要3秒" });
       const renderDecision = await resolveShotVideoRenderDecision(
         {
           storyId: input.storyId,
@@ -1243,7 +1243,7 @@ export const creationAgentRouter = router({
         },
         ctx.user.id
       );
-      const paidEstimate = estimateShotVideoCost({ durationSec, motion, priceProfile: input.renderMode === "economy" ? "vidu-economy" : shotVideoPriceProfile(providerStatus.submitPath) });
+      const paidEstimate = estimateShotVideoCost({ durationSec, motion, priceProfile: input.renderMode === "wan-2.7" ? "wan-2.7" : input.renderMode === "economy" ? "vidu-economy" : shotVideoPriceProfile(providerStatus.submitPath) });
       const estimate = {
         ...paidEstimate,
         estimatedCny:
