@@ -595,14 +595,14 @@ export function StoryboardEditTransport({
       <button
         type="button"
         onClick={() => timeline.onTogglePlay(!timeline.isPlaying)}
-        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border border-rose-500/45 bg-rose-500/10 text-rose-600 transition hover:bg-rose-500/20"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-sm border border-rose-500/45 bg-rose-500/10 text-rose-600 transition hover:bg-rose-500/20"
         aria-label={timeline.isPlaying ? _ui("暂停") : _ui("播放")}
         title={timeline.isPlaying ? _ui("暂停") : _ui("播放")}
       >
         {timeline.isPlaying ? (
-          <Pause className="h-3 w-3" />
+          <Pause className="h-6 w-6" />
         ) : (
-          <Play className="h-3 w-3 fill-current" />
+          <Play className="h-6 w-6 fill-current" />
         )}
       </button>
       <span className="inline-flex shrink-0 items-baseline gap-0.5 font-mono text-[10px] font-semibold tabular-nums text-rose-600 whitespace-nowrap">
