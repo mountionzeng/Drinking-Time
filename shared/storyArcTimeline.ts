@@ -37,7 +37,7 @@ const FRAME_MANIFEST_SUFFIX_RE =
 const FRAME_MANIFEST_GLOBAL_RE =
   /\n*参考图片按图1至图\d+的顺序提供[，,]?\s*仅使用描述中要求的内容[。.]?(?=\s|$)/g;
 const FRAME_CARRYOVER_RE =
-  /(?:^|\n)(?:本轮新增修改要求|New changes for this round)[：:]\s*\n/;
+  /(?:^|\n)(?:本轮新增修改要求|New changes for this round)(?:[（(][^）)]*[)）])?[：:]\s*\n/;
 const FRAME_BOILERPLATE_PREFIX_RE =
   /^(?:本次只修改图片 #\d+[（(][^）)]*[)）][：:]\s*|在候选图 #\d+\s*基础上修改画面[（(][^）)]*[)）][：:]\s*)/;
 
@@ -65,13 +65,19 @@ export function formatShotFrameTag(index: number, total: number, roleLabel?: str
   return `【分帧 ${index}/${total}${role ? ` · ${role}` : ""}】`;
 }
 
+const FRAME_SERVER_PREAMBLE_RE =
+  /^Compose (?:one new image|a NEW camera angle)[\s\S]*?Create exactly one cinematic key frame for [A-Za-z0-9_-]+\.\s*/i;
+const FRAME_SERVER_TAIL_RE = /\n*Director intent:[\s\S]*$/i;
+
 /**
- * 从已保存的图片 prompt 中提取用户描述（保留分帧标记，剔除固定尾注与上下文模板）。
+ * 从已保存的图片 prompt 中提取用户描述（保留分帧标记，剔除固定尾注、服务端前导词与上下文模板）。
  */
 export function extractImageFrameDescription(rawPrompt: string | null | undefined): string {
   if (!rawPrompt) return "";
   let text = rawPrompt
     .trim()
+    .replace(FRAME_SERVER_PREAMBLE_RE, "")
+    .replace(FRAME_SERVER_TAIL_RE, "")
     .replace(new RegExp(`\\n*${STORY_CONTEXT_MARKER}[\\s\\S]*$`), "")
     .replace(new RegExp(`\\n*${SPATIAL_RELATIONS_MARKER}[\\s\\S]*$`), "")
     .replace(/\n*【渲染前信息包】[\s\S]*$/, "")

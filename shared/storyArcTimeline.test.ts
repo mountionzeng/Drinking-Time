@@ -268,6 +268,36 @@ describe("storyArcTimeline", () => {
     ].join("\n");
     expect(extractImageFrameDescription(doublyNested)).toBe("图1 战士们一起朝城头冲锋");
 
+    const serverCompiled = [
+      "Compose a NEW camera angle, shot scale, and spatial layout using the supplied reference image(s) for visual continuity ONLY.",
+      "图1 provides ONLY art style, color palette, costume/character design.",
+      "",
+      "Create exactly one cinematic key frame for SH09.",
+      "【分帧 1/2 · 起势】图1 把场景拉得更广，显示大家都在战斗",
+      "",
+      "【时间轴剧情与情绪】",
+      "时间位置：50.1s–53.1s",
+      "Director intent: 承接上一镜",
+    ].join("\n");
+    expect(extractImageFrameDescription(serverCompiled)).toBe(
+      "【分帧 1/2 · 起势】图1 把场景拉得更广，显示大家都在战斗"
+    );
+
+    const oldPreambleWithPrecedence = [
+      "Compose one new image from the supplied reference images.",
+      "图1 is the base: its aspect ratio carries over.",
+      "",
+      "Create exactly one cinematic key frame for SH09.",
+      "历史修改要求（请继续保留未改动的设定）：",
+      "1. [第 09 镜 · 图2 · V01] 旧要求",
+      "",
+      "本轮新增修改要求（如改变了景别、机位、距离或人物动作状态，一律以本轮为准，覆写历史构图）：",
+      "【分帧 1/2 · 起势】图1 全员冲锋",
+    ].join("\n");
+    expect(extractImageFrameDescription(oldPreambleWithPrecedence)).toBe(
+      "【分帧 1/2 · 起势】图1 全员冲锋"
+    );
+
     const block = buildShotFrameDescriptionsBlock([
       { imageId: 2748, role: "首帧", label: "起势", rawPrompt: stored },
       { imageId: 2748, role: "重复", description: "应该去重" },

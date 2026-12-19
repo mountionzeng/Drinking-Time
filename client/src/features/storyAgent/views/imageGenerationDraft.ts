@@ -411,7 +411,7 @@ export type SavedImageComposerDraft = {
 };
 
 const EDITABLE_CARRYOVER_RE =
-  /(?:^|\n)(?:本轮新增修改要求|New changes for this round)[：:]\s*\n/;
+  /(?:^|\n)(?:本轮新增修改要求|New changes for this round)(?:[（(][^）)]*[)）])?[：:]\s*\n/;
 const EDITABLE_MANIFEST_GLOBAL_RE =
   /\n*参考图片按图1至图\d+的顺序提供[，,]?\s*仅使用描述中要求的内容[。.]?(?=\s|$)/g;
 const EDITABLE_FRAME_TAG_RE = /^【分帧\s+\d+\/\d+(?:\s*·\s*[^】]+)?】\s*/;

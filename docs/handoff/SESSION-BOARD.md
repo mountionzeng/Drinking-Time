@@ -55,6 +55,8 @@
 
 ## 当前在场
 
+2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：新建宽屏双栏「镜头视频制作台」`ShotVideoComposer.tsx` 并配套 `shotVideoDraft.ts`，将左侧聊天卡片 `SceneVisualHookTodoCard.tsx` 瘦身 458 行（删除内联视频表单、预览与衔接控件，改为单一「打开视频制作台」入口），并修复 `extractImageFrameDescription` 剥离服务端前导词与覆写态历史头；`tsc --noEmit` 0 错误，33 项定向单测全过，3000 零付费浏览器实测双栏方图网格（126.5×126.5）、槽位指派与动态报价通过（未 push main、未部署）。
+
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：将「人物-物体关联动作 + 朝向 + 真实物理距离与高差 + 主体人数/构图边界」四维确认流程固化为全站所有故事通用的单一权威契约（`shared/shotSceneDirection.ts`、`shared/visualEditUnderstanding.ts`、`server/services/imagePromptDirector.ts`、`server/services/shotSceneReading.ts`、`server/services/sceneVisualHookPlan.ts`、`ImageGenerationComposer.tsx`），并在未确认调度时自动展开弹窗确认栏（零新增按钮）；`tsc --noEmit` 0 错误，40 项定向单测全过，3000 热重启成功（未 push main、未部署）。
 
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：将人-物空间调度升级为四维逐帧解算（朝向 · 物理距离与高差比例 · 群像/动作重构 · 显式排除），消除 `remixEdit` 底图构图锁定与 `Shot type: 中` 矛盾，并在 `shotSceneReading.ts` 补齐 `distance` 核对（`shared/shotSceneDirection.ts`、`imageGenerationDraft.ts`、`ImageGenerationComposer.tsx`、`server/routers/storyAgent.ts`、`server/services/shotSceneReading.ts`）；`tsc --noEmit` 0 错误，53 项定向单测全过，3000 零付费浏览器实测第 1/2 帧切换动态精准匹配（未 push main、未部署）。

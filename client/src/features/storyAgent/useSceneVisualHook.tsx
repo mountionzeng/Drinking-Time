@@ -31,6 +31,16 @@ import {
   type ImageGenerationComposerRequest,
 } from "./views/ImageGenerationComposer";
 import {
+  ShotVideoComposer,
+  type ShotVideoComposerRequest,
+  type ShotVideoComposerSubmitPayload,
+} from "./views/ShotVideoComposer";
+import {
+  collectShotVideoImages,
+  collectShotVideoTakes,
+  type ShotVideoRenderMode,
+} from "./views/shotVideoDraft";
+import {
   composerDraftStorageKey,
   formatParallelFrameProgress,
   sanitizeEditablePromptSeed,
@@ -169,6 +179,16 @@ export function useSceneVisualHook(input: {
   >({});
   const [composerRequest, setComposerRequest] =
     useState<ImageGenerationComposerRequest | null>(null);
+  const [videoComposerCtx, setVideoComposerCtx] = useState<{
+    storyId: number;
+    stableShotId?: string;
+    label: string;
+    storyContext?: ShotVideoComposerRequest["storyContext"];
+    confirmedScene?: string;
+    observedIssues?: string[];
+    images: ShotVideoComposerRequest["images"];
+    takes: ShotVideoComposerRequest["takes"];
+  } | null>(null);
   const targetKeyframeSlotRef = useRef<SyncedKeyframeItem | null>(null);
   const ephemeralComposerHookIdRef = useRef<string | null>(null);
   const pinnedChatRefs = useChatImageRefs();
@@ -1629,8 +1649,12 @@ export function useSceneVisualHook(input: {
   );
 
   const deriveVideoPlan = useCallback(
-    async (imageId: number, endImageId?: number | null) => {
-      if (!storyId || !state || !state.stableShotId) return;
+    async (
+      imageId: number,
+      endImageId?: number | null,
+      overrideMiddleIds?: number[]
+    ): Promise<{ videoUserSummary?: string; videoPrompt?: string; durationSec?: number } | null> => {
+      if (!storyId || !state || !state.stableShotId) return null;
       setBusy(true);
       let working: SceneVisualHookState = {
         ...updateSceneStep(state, "render_image", {
@@ -1651,7 +1675,8 @@ export function useSceneVisualHook(input: {
       setState(working);
 
       try {
-        const middleIds = (state.middleReferenceFrames ?? []).map(f => f.imageId);
+        const middleIds =
+          overrideMiddleIds ?? (state.middleReferenceFrames ?? []).map(f => f.imageId);
         const frameDescriptions = (state.plannedFrames ?? [])
           .filter(f => f.imageId && f.summary?.trim())
           .map(f => ({
@@ -1687,6 +1712,11 @@ export function useSceneVisualHook(input: {
           videoPrompt: plan.videoPrompt,
           videoQuote: plan.videoQuote,
         });
+        return {
+          videoUserSummary: plan.userSummary,
+          videoPrompt: plan.videoPrompt,
+          durationSec: plan.durationSec,
+        };
       } catch (err) {
         const msg = err instanceof Error ? err.message : "推导视频方案失败";
         setState(prev =>
@@ -1700,12 +1730,59 @@ export function useSceneVisualHook(input: {
               }
             : null
         );
+        throw err;
       } finally {
         setBusy(false);
       }
     },
     [storyId, state, proposeVideoMut]
   );
+
+  const openVideoComposer = useCallback(async () => {
+    if (!storyId || !state) return;
+    setBusy(true);
+    try {
+      const [material, story] = await Promise.all([
+        utils.storyAgent.storyMaterialState.fetch({ storyId }),
+        Promise.resolve(utils.storyAgent.storyGet.getData({ id: storyId })).then(
+          cached => cached ?? utils.storyAgent.storyGet.fetch({ id: storyId }).catch(() => null)
+        ),
+      ]);
+      if (!material) {
+        toast.error("当前故事素材库尚未加载完成，请稍后重试");
+        return;
+      }
+      const primaryShotId = state.stableShotId ?? state.v2StableShotId ?? undefined;
+      const resolvedStoryCtx = resolveTimelineShotContext({
+        body: story?.body,
+        timeline: material.timeline,
+        stableShotId: state.v2StableShotId ?? state.stableShotId ?? null,
+        shotNo: state.shotNo,
+        timelineFrame: state.anchorTimelineFrame,
+        durationFrames: state.shotDurationFrames,
+      });
+      const storyBodyRec =
+        story?.body && typeof story.body === "object" && !Array.isArray(story.body)
+          ? (story.body as Record<string, unknown>)
+          : {};
+      const targetShotRec = { stableShotId: primaryShotId ?? "" };
+      const shotNoLabel = String(state.shotNo ?? 0).padStart(2, "0");
+      setVideoComposerCtx({
+        storyId,
+        stableShotId: primaryShotId,
+        label: `第 ${shotNoLabel} 镜${state.title ? ` · ${state.title}` : ""}`,
+        storyContext: resolvedStoryCtx.imageContext,
+        confirmedScene: confirmedShotScene(storyBodyRec, targetShotRec),
+        observedIssues: latestShotSceneIssues(storyBodyRec, targetShotRec),
+        images: collectShotVideoImages(material, primaryShotId, "zh-CN"),
+        takes: collectShotVideoTakes(material, primaryShotId, state.v2StableShotId),
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "无法打开视频制作台，请稍后重试");
+    } finally {
+      setBusy(false);
+    }
+  }, [storyId, state, utils]);
 
   const selectCandidate = useCallback(
     async (imageId: number) => {
@@ -1909,135 +1986,153 @@ export function useSceneVisualHook(input: {
     [timelineItems, state?.stableShotId, state?.shotNo, state?.instruction, startVideoPlanForShot]
   );
 
-  const confirmRenderVideo = useCallback(async () => {
-    if (
-      !storyId ||
-      !state ||
-      !state.selectedImageId ||
-      !state.videoPrompt ||
-      !state.videoQuote ||
-      !state.shotNo
-    ) {
-      return;
-    }
-    setBusy(true);
-    let working = updateSceneStep(state, "plan_video", {
-      status: "done",
-      detail: "已确认视频方案与报价",
-    });
-    working = updateSceneStep(working, "render_video", {
-      status: "in_progress",
-      detail: "正在提交视频渲染…",
-    });
-    setState({ ...working, error: undefined });
-
-    try {
-      // Place the newly created shot on V2 (visualLayer: 1) at the same timelineStartFrame
-      // so V1 stays preserved and playback automatically plays the new V2 shot on top.
-      // Reuse an existing empty V2 shot at the same startFrame + referencedImageId so retries never duplicate shots.
-      let targetShotId = state.v2StableShotId ?? state.stableShotId;
-      let targetShotNo = state.shotNo;
-      if (state.stableShotId) {
-        const mat = await utils.storyAgent.storyMaterialState.fetch({ storyId });
-        const timelineItems = mat?.timeline?.items ?? [];
-        const baseItem = timelineItems.find(
-          it => it.stableShotId === state.stableShotId
-        );
-        const startFrame =
-          typeof state.anchorTimelineFrame === "number" &&
-          state.anchorTimelineFrame >= 0
-            ? Math.round(state.anchorTimelineFrame)
-            : (baseItem?.timelineStartFrame ?? 0);
-        const existingV2 =
-          baseItem &&
-          (baseItem.visualLayer ?? 0) > 0 &&
-          (baseItem.timelineStartFrame ?? 0) === startFrame
-            ? baseItem
-            : timelineItems.find(
-                it =>
-                  (it.visualLayer ?? 0) > 0 &&
-                  (it.timelineStartFrame ?? 0) === startFrame &&
-                  it.referencedImageId === state.selectedImageId
-              );
-        if (existingV2?.stableShotId) {
-          targetShotId = existingV2.stableShotId;
-        } else {
-          const inserted = await insertShotMut.mutateAsync({
-            storyId,
-            stableShotId: state.stableShotId,
-            timelineFrame: startFrame,
-            visualLayer: 1,
-            referencedImageId: state.selectedImageId,
-          });
-          const ins = inserted as {
-            status?: string;
-            error?: string;
-            insertedStableShotId?: string;
-            stableShotId?: string;
-          };
-          if (ins.status === "error") {
-            throw new Error(ins.error || "在 V2 轨插入新镜头失败");
-          }
-          const newShotId = ins.insertedStableShotId ?? ins.stableShotId;
-          if (newShotId) {
-            targetShotId = newShotId;
-          }
-        }
-        const renumbered = await renumberShotsMut.mutateAsync({ storyId });
-        const matched = renumbered.order.find(o => o.stableShotId === targetShotId);
-        if (matched) targetShotNo = matched.shotNo;
+  const confirmRenderVideo = useCallback(
+    async (override?: Partial<ShotVideoComposerSubmitPayload>) => {
+      const effectiveStartImageId = override?.startImageId ?? state?.selectedImageId;
+      const effectiveEndImageId =
+        override?.endImageId !== undefined ? override.endImageId : state?.endImageId;
+      const effectivePrompt = override?.prompt?.trim() || state?.videoPrompt?.trim();
+      const effectiveDuration = override?.durationSec ?? state?.videoQuote?.durationSec ?? 5;
+      const effectiveRenderMode: ShotVideoRenderMode = override?.renderMode ?? "wan-2.7";
+      if (!storyId || !state || !effectiveStartImageId || !effectivePrompt || !state.shotNo) {
+        return;
       }
-
-      const durationSec = Math.max(
-        2,
-        Math.min(10, Math.round(state.videoQuote.durationSec))
-      );
-      const wanEstimatedCny = estimateShotVideoCost({
-        durationSec,
-        motion: "low",
-        priceProfile: "wan-2.7",
-      }).estimatedCny;
-      const storyCached = utils.storyAgent.storyGet.getData({ id: storyId });
-      const matForCtx = await utils.storyAgent.storyMaterialState.fetch({ storyId }).catch(() => null);
-      const videoStoryCtx = resolveTimelineShotContext({
-        body: storyCached?.body,
-        timeline: matForCtx?.timeline,
-        stableShotId: targetShotId,
-        shotNo: targetShotNo,
-        timelineFrame: state.anchorTimelineFrame,
-        durationFrames: durationSec * 30,
-      });
-      const mainVideoPrompt =
-        state.videoPrompt.split("【渲染前信息包】")[0]?.trim() ||
-        state.videoPrompt.trim();
-      const hasEmbeddedArcBlock = mainVideoPrompt.includes("【时间轴情绪与节奏】");
-      const cleanVideoPrompt = hasEmbeddedArcBlock
-        ? mainVideoPrompt
-        : [
-            mainVideoPrompt,
-            videoStoryCtx.arcPoint
-              ? `【时间轴情绪与节奏】${videoStoryCtx.arcPoint.beat} · ${videoStoryCtx.arcPoint.emotion}（${videoStoryCtx.arcPoint.intensity}/100 · ${videoStoryCtx.arcPoint.trend}）；${videoStoryCtx.pacingInstruction}`
-              : "",
-          ]
-            .filter(Boolean)
-            .join("\n\n");
-
-      const res = await generateVideoMut.mutateAsync({
-        renderMode: "wan-2.7",
-        storyId,
-        shotNo: targetShotNo,
-        stableShotId: targetShotId,
-        imageId: state.selectedImageId,
-        ...(state.endImageId ? { nextReferenceImageId: state.endImageId } : {}),
-        ...(videoStoryCtx.alignedDialogue ? { subtitle: videoStoryCtx.alignedDialogue } : {}),
-        prompt: cleanVideoPrompt,
-        durationSec,
-        directorPromptApproved: true,
-        costConfirmation: {
-          accepted: true,
-          estimatedCny: wanEstimatedCny,
+      setBusy(true);
+      let working = updateSceneStep(
+        {
+          ...state,
+          selectedImageId: effectiveStartImageId,
+          endImageId: effectiveEndImageId ?? null,
+          ...(override?.middleReferenceFrames
+            ? { middleReferenceFrames: override.middleReferenceFrames }
+            : {}),
+          videoPrompt: effectivePrompt,
+          videoQuote: {
+            estimatedCny: estimateShotVideoCost({
+              durationSec: Math.max(2, Math.min(10, Math.round(effectiveDuration))),
+              motion: "low",
+              priceProfile: effectiveRenderMode === "economy" ? "vidu-economy" : "wan-2.7",
+            }).estimatedCny,
+            durationSec: Math.max(2, Math.min(10, Math.round(effectiveDuration))),
+          },
         },
+        "plan_video",
+        {
+          status: "done",
+          detail: "已确认视频方案与报价",
+        }
+      );
+      working = updateSceneStep(working, "render_video", {
+        status: "in_progress",
+        detail: "正在提交视频渲染…",
       });
+      setState({ ...working, error: undefined });
+
+      try {
+        // Place the newly created shot on V2 (visualLayer: 1) at the same timelineStartFrame
+        // so V1 stays preserved and playback automatically plays the new V2 shot on top.
+        // Reuse an existing empty V2 shot at the same startFrame + referencedImageId so retries never duplicate shots.
+        let targetShotId = state.v2StableShotId ?? state.stableShotId;
+        let targetShotNo = state.shotNo;
+        if (state.stableShotId) {
+          const mat = await utils.storyAgent.storyMaterialState.fetch({ storyId });
+          const timelineItems = mat?.timeline?.items ?? [];
+          const baseItem = timelineItems.find(
+            it => it.stableShotId === state.stableShotId
+          );
+          const startFrame =
+            typeof state.anchorTimelineFrame === "number" &&
+            state.anchorTimelineFrame >= 0
+              ? Math.round(state.anchorTimelineFrame)
+              : (baseItem?.timelineStartFrame ?? 0);
+          const existingV2 =
+            baseItem &&
+            (baseItem.visualLayer ?? 0) > 0 &&
+            (baseItem.timelineStartFrame ?? 0) === startFrame
+              ? baseItem
+              : timelineItems.find(
+                  it =>
+                    (it.visualLayer ?? 0) > 0 &&
+                    (it.timelineStartFrame ?? 0) === startFrame &&
+                    it.referencedImageId === effectiveStartImageId
+                );
+          if (existingV2?.stableShotId) {
+            targetShotId = existingV2.stableShotId;
+          } else {
+            const inserted = await insertShotMut.mutateAsync({
+              storyId,
+              stableShotId: state.stableShotId,
+              timelineFrame: startFrame,
+              visualLayer: 1,
+              referencedImageId: effectiveStartImageId,
+            });
+            const ins = inserted as {
+              status?: string;
+              error?: string;
+              insertedStableShotId?: string;
+              stableShotId?: string;
+            };
+            if (ins.status === "error") {
+              throw new Error(ins.error || "在 V2 轨插入新镜头失败");
+            }
+            const newShotId = ins.insertedStableShotId ?? ins.stableShotId;
+            if (newShotId) {
+              targetShotId = newShotId;
+            }
+          }
+          const renumbered = await renumberShotsMut.mutateAsync({ storyId });
+          const matched = renumbered.order.find(o => o.stableShotId === targetShotId);
+          if (matched) targetShotNo = matched.shotNo;
+        }
+
+        const durationSec = Math.max(2, Math.min(10, Math.round(effectiveDuration)));
+        const priceProfile =
+          effectiveRenderMode === "economy" ? "vidu-economy" : "wan-2.7";
+        const estimatedCny = estimateShotVideoCost({
+          durationSec,
+          motion: "low",
+          priceProfile,
+        }).estimatedCny;
+        const storyCached = utils.storyAgent.storyGet.getData({ id: storyId });
+        const matForCtx = await utils.storyAgent.storyMaterialState.fetch({ storyId }).catch(() => null);
+        const videoStoryCtx = resolveTimelineShotContext({
+          body: storyCached?.body,
+          timeline: matForCtx?.timeline,
+          stableShotId: targetShotId,
+          shotNo: targetShotNo,
+          timelineFrame: state.anchorTimelineFrame,
+          durationFrames: durationSec * 30,
+        });
+        const mainVideoPrompt =
+          effectivePrompt.split("【渲染前信息包】")[0]?.trim() || effectivePrompt;
+        const hasEmbeddedArcBlock = mainVideoPrompt.includes("【时间轴情绪与节奏】");
+        const cleanVideoPrompt = hasEmbeddedArcBlock
+          ? mainVideoPrompt
+          : [
+              mainVideoPrompt,
+              videoStoryCtx.arcPoint
+                ? `【时间轴情绪与节奏】${videoStoryCtx.arcPoint.beat} · ${videoStoryCtx.arcPoint.emotion}（${videoStoryCtx.arcPoint.intensity}/100 · ${videoStoryCtx.arcPoint.trend}）；${videoStoryCtx.pacingInstruction}`
+                : "",
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+
+        const res = await generateVideoMut.mutateAsync({
+          renderMode: effectiveRenderMode,
+          storyId,
+          shotNo: targetShotNo,
+          stableShotId: targetShotId,
+          imageId: effectiveStartImageId,
+          ...(effectiveEndImageId ? { nextReferenceImageId: effectiveEndImageId } : {}),
+          ...(videoStoryCtx.alignedDialogue ? { subtitle: videoStoryCtx.alignedDialogue } : {}),
+          prompt: cleanVideoPrompt,
+          durationSec,
+          directorPromptApproved: true,
+          costConfirmation: {
+            accepted: true,
+            estimatedCny,
+          },
+        });
       const vRes = res as {
         status?: string;
         error?: string;
@@ -2704,12 +2799,8 @@ export function useSceneVisualHook(input: {
             state={state}
             busy={busy}
             syncedKeyframes={syncedKeyframes}
-            keyframeGaps={keyframeGaps}
             warehouseImages={warehouseSwapImages}
-            existingGapTakes={existingGapTakes}
-            gapRenderStatus={gapRenderStatus}
-            onChangeGapDuration={(gap, sec) => void changeGapDuration(gap, sec)}
-            onRenderGapDirectly={(gap, opts) => void renderGapDirectly(gap, opts)}
+            bridgeableGapCount={keyframeGaps.filter(g => g.canBridge).length}
             onFocusKeyframe={clipId =>
               setState(prev =>
                 prev ? { ...prev, activeKeyframeClipId: clipId } : prev
@@ -2722,9 +2813,6 @@ export function useSceneVisualHook(input: {
             }
             onAddKeyframe={addKeyframeSlot}
             onRemoveKeyframe={slot => void removeKeyframeSlot(slot)}
-            onBridgeKeyframeGap={(gap, instruction) =>
-              void bridgeKeyframeGap(gap, instruction)
-            }
             onEditImagePrompt={prompt =>
               setState(prev => (prev ? { ...prev, imagePrompt: prompt } : null))
             }
@@ -2750,112 +2838,7 @@ export function useSceneVisualHook(input: {
             pinnedImageIds={pinnedChatRefs.map(r => r.imageId)}
             onFocusChatForFeedback={() => onFocusComposer?.()}
             onParkCurrent={parkCurrent}
-            onEditVideoPrompt={prompt =>
-              setState(prev => (prev ? { ...prev, videoPrompt: prompt } : null))
-            }
-            onSelectEndFrame={endId => {
-              if (state.selectedImageId) {
-                void deriveVideoPlan(state.selectedImageId, endId);
-              }
-            }}
-            onRederiveVideoPlan={() => {
-              if (state.selectedImageId) {
-                void deriveVideoPlan(state.selectedImageId, state.endImageId);
-              }
-            }}
-            onConfirmRenderVideo={() => void confirmRenderVideo()}
-            onAcceptVideo={() => {
-              if (!storyId || !state) return;
-              const targetShotId = state.v2StableShotId ?? state.stableShotId;
-              const takeId = state.videoTakeId;
-              setBusy(true);
-              void (async () => {
-                try {
-                  if (targetShotId && takeId) {
-                    const plannedSec = Math.max(
-                      0.1,
-                      Math.min(30, Number(state.videoQuote?.durationSec ?? 10))
-                    );
-                    await adoptVideoTakeMut.mutateAsync({
-                      storyId,
-                      stableShotId: targetShotId,
-                      takeId,
-                      plannedDurationSec: plannedSec,
-                      replacePrimary: true,
-                    });
-                    await utils.storyAgent.storyMaterialState.invalidate({ storyId });
-                    await onSynced?.();
-                  }
-                  setState(prev =>
-                    prev
-                      ? {
-                          ...updateSceneStep(prev, "render_video", {
-                            status: "done",
-                            detail: `已确认放入剪辑栏 V2 上层轨（Take #${takeId ?? ""}），播放时自动优先播放新镜头`,
-                          }),
-                          videoAdopted: true,
-                          error: undefined,
-                        }
-                      : null
-                  );
-                  onShotCompleted?.({
-                    shotNo: state.shotNo,
-                    takeId,
-                    stableShotId: targetShotId ?? undefined,
-                  });
-                } finally {
-                  setBusy(false);
-                }
-              })();
-            }}
-            onAcceptAndNext={() => {
-              if (!storyId || !state) return;
-              const targetShotId = state.v2StableShotId ?? state.stableShotId;
-              const takeId = state.videoTakeId;
-              setBusy(true);
-              void (async () => {
-                try {
-                  if (targetShotId && takeId) {
-                    const plannedSec = Math.max(
-                      0.1,
-                      Math.min(30, Number(state.videoQuote?.durationSec ?? 10))
-                    );
-                    await adoptVideoTakeMut.mutateAsync({
-                      storyId,
-                      stableShotId: targetShotId,
-                      takeId,
-                      plannedDurationSec: plannedSec,
-                      replacePrimary: true,
-                    });
-                    await utils.storyAgent.storyMaterialState.invalidate({ storyId });
-                    await onSynced?.();
-                  }
-                  onShotCompleted?.({
-                    shotNo: state.shotNo,
-                    takeId,
-                    stableShotId: targetShotId ?? undefined,
-                  });
-                  setState(null);
-                  onFocusComposer?.();
-                } finally {
-                  setBusy(false);
-                }
-              })();
-            }}
-            onRetryVideoPlan={() =>
-              setState(prev =>
-                prev
-                  ? {
-                      ...updateSceneStep(
-                        updateSceneStep(prev, "render_video", { status: "pending", detail: undefined }),
-                        "plan_video",
-                        { status: "awaiting_confirm", detail: "请微调运镜方案或提示词后重新提交视频渲染" }
-                      ),
-                      error: undefined,
-                    }
-                  : null
-              )
-            }
+            onOpenVideoComposer={() => void openVideoComposer()}
             onOpenStudioRender={
               storyId && (state.v2StableShotId || state.stableShotId)
                 ? () => openShotWarehouse(storyId, (state.v2StableShotId ?? state.stableShotId)!)
@@ -2868,6 +2851,124 @@ export function useSceneVisualHook(input: {
           <ImageGenerationComposer
             request={composerRequest}
             onResolve={handleComposerResolve}
+          />
+        )}
+        {videoComposerCtx && state && (
+          <ShotVideoComposer
+            request={{
+              ...videoComposerCtx,
+              timelineSec: state.timelineSec,
+              spatialBlocking: {
+                confirmedScene: videoComposerCtx.confirmedScene,
+                observedIssues: videoComposerCtx.observedIssues,
+              },
+              initialStartImageId: state.selectedImageId,
+              initialEndImageId: state.endImageId,
+              initialMiddleImageIds: (state.middleReferenceFrames ?? []).map(m => m.imageId),
+              initialPrompt: state.videoPrompt,
+              initialSummary: state.videoUserSummary,
+              initialDurationSec: state.videoQuote?.durationSec ?? state.durationSec,
+              rendering:
+                state.steps.find(s => s.id === "render_video")?.status === "in_progress",
+              renderingTakeId: state.videoTakeId,
+              currentVideoUrl: state.videoUrl,
+              currentVideoTakeId: state.videoTakeId,
+              currentVideoAdopted: state.videoAdopted,
+              keyframeGaps,
+              existingGapTakes,
+              gapRenderStatus,
+              busy,
+              language: "zh-CN",
+            }}
+            onClose={() => setVideoComposerCtx(null)}
+            onSubmit={payload => void confirmRenderVideo(payload)}
+            onDerivePlan={({ startImageId, endImageId, middleImageIds }) =>
+              deriveVideoPlan(startImageId, endImageId, middleImageIds)
+            }
+            onAcceptCurrentVideo={() => {
+              if (!storyId || !state) return;
+              const targetShotId = state.v2StableShotId ?? state.stableShotId;
+              const takeId = state.videoTakeId;
+              if (!targetShotId || !takeId) return;
+              setBusy(true);
+              void (async () => {
+                try {
+                  const plannedSec = Math.max(
+                    0.1,
+                    Math.min(30, Number(state.videoQuote?.durationSec ?? 10))
+                  );
+                  await adoptVideoTakeMut.mutateAsync({
+                    storyId,
+                    stableShotId: targetShotId,
+                    takeId,
+                    plannedDurationSec: plannedSec,
+                    replacePrimary: true,
+                  });
+                  await utils.storyAgent.storyMaterialState.invalidate({ storyId });
+                  await onSynced?.();
+                  setState(prev =>
+                    prev
+                      ? {
+                          ...updateSceneStep(prev, "render_video", {
+                            status: "done",
+                            detail: `已确认放入剪辑栏 V2 上层轨（Take #${takeId}）`,
+                          }),
+                          videoAdopted: true,
+                          error: undefined,
+                        }
+                      : null
+                  );
+                  onShotCompleted?.({
+                    shotNo: state.shotNo,
+                    takeId,
+                    stableShotId: targetShotId,
+                  });
+                } finally {
+                  setBusy(false);
+                }
+              })();
+            }}
+            onAdoptTake={(takeId, sec) => {
+              if (!storyId || !state) return;
+              const targetShotId = state.v2StableShotId ?? state.stableShotId;
+              if (!targetShotId) return;
+              setBusy(true);
+              void (async () => {
+                try {
+                  await adoptVideoTakeMut.mutateAsync({
+                    storyId,
+                    stableShotId: targetShotId,
+                    takeId,
+                    plannedDurationSec: Math.max(0.1, Math.min(30, sec)),
+                    replacePrimary: true,
+                  });
+                  await utils.storyAgent.storyMaterialState.invalidate({ storyId });
+                  await onSynced?.();
+                  toast.success(`已采用 Take #${takeId} 上轨`);
+                  const freshMat = await utils.storyAgent.storyMaterialState
+                    .fetch({ storyId })
+                    .catch(() => null);
+                  if (freshMat) {
+                    setVideoComposerCtx(prev =>
+                      prev
+                        ? {
+                            ...prev,
+                            takes: collectShotVideoTakes(
+                              freshMat,
+                              prev.stableShotId,
+                              state.v2StableShotId
+                            ),
+                          }
+                        : null
+                    );
+                  }
+                } finally {
+                  setBusy(false);
+                }
+              })();
+            }}
+            onRenderGapDirectly={(gap, opts) => void renderGapDirectly(gap, opts)}
+            onChangeGapDuration={(gap, sec) => void changeGapDuration(gap, sec)}
           />
         )}
       </>

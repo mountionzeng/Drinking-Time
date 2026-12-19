@@ -1,0 +1,293 @@
+import { formatComputeQuote } from "@shared/computeMoney";
+import { estimateShotVideoCost } from "@shared/shotDirector";
+import { extractImageFrameDescription } from "@shared/storyArcTimeline";
+import { formatHumanFrameLabel, keyframesByImage } from "@shared/storyKeyframes";
+import type { ImageAsset } from "@shared/imageAsset";
+import type { StoryMaterialState } from "@shared/storyMaterial";
+import { displayShotCode } from "@shared/shotIdentity";
+
+export type ShotVideoRenderMode = "wan-2.7" | "economy";
+export type ShotVideoGapModel = "wan-2.7" | "seedance-2.0" | "vidu-q2-v2";
+
+export type ShotVideoAssetImage = {
+  imageId: number;
+  imageUrl: string;
+  label: string;
+  description: string;
+  isCurrentShot: boolean;
+};
+
+export type ShotVideoTakeItem = {
+  id: number;
+  status: string;
+  videoUrl?: string | null;
+  durationSec?: number | null;
+  prompt?: string | null;
+  isAdopted?: boolean;
+  createdAt?: string;
+};
+
+export type SavedShotVideoDraft = {
+  version: 1;
+  updatedAt: number;
+  startImageId?: number | null;
+  endImageId?: number | null;
+  middleImageIds?: number[];
+  prompt?: string;
+  durationSec?: number;
+  renderMode?: ShotVideoRenderMode;
+};
+
+export function videoComposerDraftStorageKey(
+  storyId: number | null | undefined,
+  stableShotId: string | null | undefined,
+  fallbackLabel?: string
+): string | null {
+  if (!storyId || storyId <= 0) return null;
+  const scope = stableShotId?.trim() || fallbackLabel?.trim() || "";
+  if (!scope) return null;
+  return `dt:video-composer-draft:${storyId}:${scope}`;
+}
+
+function defaultStorage(): Storage | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+export function clampShotVideoDuration(sec: unknown): number {
+  const n = Number(sec);
+  if (!Number.isFinite(n)) return 5;
+  return Math.max(2, Math.min(10, Math.round(n)));
+}
+
+export function loadShotVideoDraft(
+  key: string | null,
+  storage?: Pick<Storage, "getItem">
+): SavedShotVideoDraft | null {
+  if (!key) return null;
+  const target = storage ?? defaultStorage();
+  if (!target) return null;
+  try {
+    const raw = target.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedShotVideoDraft> | null;
+    if (!parsed || parsed.version !== 1) return null;
+    const startImageId =
+      typeof parsed.startImageId === "number" && parsed.startImageId > 0
+        ? parsed.startImageId
+        : null;
+    const endImageId =
+      typeof parsed.endImageId === "number" && parsed.endImageId > 0
+        ? parsed.endImageId
+        : null;
+    const middleImageIds = Array.isArray(parsed.middleImageIds)
+      ? [
+          ...new Set(
+            parsed.middleImageIds.filter(
+              (id): id is number => typeof id === "number" && id > 0
+            )
+          ),
+        ].slice(0, 2)
+      : [];
+    const prompt = typeof parsed.prompt === "string" ? parsed.prompt : undefined;
+    const hasContent =
+      Boolean(startImageId) ||
+      Boolean(endImageId) ||
+      middleImageIds.length > 0 ||
+      Boolean(prompt && prompt.trim().length > 0);
+    if (!hasContent) return null;
+    return {
+      version: 1,
+      updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
+      ...(startImageId !== null ? { startImageId } : {}),
+      ...(endImageId !== null ? { endImageId } : {}),
+      ...(middleImageIds.length ? { middleImageIds } : {}),
+      ...(prompt !== undefined ? { prompt } : {}),
+      ...(parsed.durationSec !== undefined
+        ? { durationSec: clampShotVideoDuration(parsed.durationSec) }
+        : {}),
+      ...(parsed.renderMode === "wan-2.7" || parsed.renderMode === "economy"
+        ? { renderMode: parsed.renderMode }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveShotVideoDraft(
+  key: string | null,
+  draft: Omit<SavedShotVideoDraft, "version" | "updatedAt">,
+  storage?: Pick<Storage, "setItem">
+): SavedShotVideoDraft | null {
+  if (!key) return null;
+  const target = storage ?? defaultStorage();
+  if (!target) return null;
+  const startImageId =
+    typeof draft.startImageId === "number" && draft.startImageId > 0
+      ? draft.startImageId
+      : null;
+  const endImageId =
+    typeof draft.endImageId === "number" && draft.endImageId > 0
+      ? draft.endImageId
+      : null;
+  const middleImageIds = Array.isArray(draft.middleImageIds)
+    ? [
+        ...new Set(
+          draft.middleImageIds.filter(
+            (id): id is number => typeof id === "number" && id > 0
+          )
+        ),
+      ].slice(0, 2)
+    : [];
+  const prompt = typeof draft.prompt === "string" ? draft.prompt : undefined;
+  const hasContent =
+    Boolean(startImageId) ||
+    Boolean(endImageId) ||
+    middleImageIds.length > 0 ||
+    Boolean(prompt && prompt.trim().length > 0);
+  if (!hasContent) return null;
+  const record: SavedShotVideoDraft = {
+    version: 1,
+    updatedAt: Date.now(),
+    ...(startImageId !== null ? { startImageId } : {}),
+    ...(endImageId !== null ? { endImageId } : {}),
+    ...(middleImageIds.length ? { middleImageIds } : {}),
+    ...(prompt !== undefined ? { prompt } : {}),
+    ...(draft.durationSec !== undefined
+      ? { durationSec: clampShotVideoDuration(draft.durationSec) }
+      : {}),
+    ...(draft.renderMode ? { renderMode: draft.renderMode } : {}),
+  };
+  try {
+    target.setItem(key, JSON.stringify(record));
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+export function collectShotVideoImages(
+  material: StoryMaterialState,
+  stableShotId: string | null | undefined,
+  language = "zh-CN"
+): ShotVideoAssetImage[] {
+  const zh = language.toLowerCase().startsWith("zh");
+  const families = keyframesByImage(material.keyframeFamilies);
+  const shotCodes = new Map(
+    material.shots.map(shot => [shot.stableShotId, displayShotCode(shot)])
+  );
+  const map = new Map<number, ImageAsset>();
+  for (const img of [
+    ...material.unassignedImages,
+    ...material.shots.flatMap(shot => [
+      ...shot.imageVersions,
+      ...(shot.relatedImages ?? []),
+      ...(shot.currentImage ? [shot.currentImage] : []),
+    ]),
+    ...(material.warehouseImages ?? []),
+  ]) {
+    if (
+      img &&
+      img.imageUrl &&
+      img.availability !== "missing" &&
+      (!img.storyId || img.storyId === material.storyId)
+    ) {
+      map.set(img.id, img);
+    }
+  }
+  const targetShot = stableShotId
+    ? material.shots.find(s => s.stableShotId === stableShotId)
+    : undefined;
+  const currentShotIds = new Set<number>([
+    ...(targetShot?.imageVersions ?? []).map(i => i.id),
+    ...(targetShot?.currentImage ? [targetShot.currentImage.id] : []),
+  ]);
+
+  const isOwnedByShot = (img: ImageAsset): boolean => {
+    if (!stableShotId) return false;
+    if (currentShotIds.has(img.id)) return true;
+    if (img.shotIdentity === stableShotId) return true;
+    if (img.libraryShotIds?.includes(stableShotId)) return true;
+    return false;
+  };
+
+  const labelFor = (img: ImageAsset): string => {
+    const frame = families.get(img.id);
+    if (frame) return formatHumanFrameLabel(frame, img.id, language);
+    const ids = img.libraryShotIds ?? (img.shotIdentity ? [img.shotIdentity] : []);
+    const codes = ids.flatMap(id => (shotCodes.has(id) ? [shotCodes.get(id)!] : []));
+    const source = codes.length
+      ? `${zh ? "镜头" : "Shot"} ${codes.join(" / ")}`
+      : zh
+        ? "仓库图片"
+        : "Library image";
+    return `${source} · #${img.id}`;
+  };
+
+  const items: ShotVideoAssetImage[] = Array.from(map.values()).map(img => ({
+    imageId: img.id,
+    imageUrl: img.imageUrl,
+    label: labelFor(img),
+    description: extractImageFrameDescription(img.prompt),
+    isCurrentShot: isOwnedByShot(img),
+  }));
+
+  items.sort((a, b) => {
+    if (a.isCurrentShot !== b.isCurrentShot) return a.isCurrentShot ? -1 : 1;
+    return b.imageId - a.imageId;
+  });
+  return items;
+}
+
+export function collectShotVideoTakes(
+  material: StoryMaterialState,
+  stableShotId: string | null | undefined,
+  secondaryStableShotId?: string | null
+): ShotVideoTakeItem[] {
+  const targetIds = new Set(
+    [stableShotId, secondaryStableShotId].filter((id): id is string => Boolean(id?.trim()))
+  );
+  if (!targetIds.size) return [];
+  const byId = new Map<number, ShotVideoTakeItem>();
+  for (const shot of material.shots) {
+    if (!targetIds.has(shot.stableShotId)) continue;
+    const adoptedId = shot.currentVideo?.id ?? null;
+    for (const take of shot.videoTakes ?? []) {
+      const existing = byId.get(take.id);
+      const isAdopted = Boolean(existing?.isAdopted) || adoptedId === take.id;
+      byId.set(take.id, {
+        id: take.id,
+        status: take.status,
+        videoUrl: take.videoUrl,
+        durationSec: take.durationSec,
+        prompt: take.prompt,
+        isAdopted,
+        createdAt: take.createdAt,
+      });
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => b.id - a.id);
+}
+
+export function estimateShotVideoComposerCost(input: {
+  durationSec: number;
+  renderMode: ShotVideoRenderMode;
+}): { durationSec: number; estimatedCny: number; label: string } {
+  const durationSec = clampShotVideoDuration(input.durationSec);
+  const priceProfile = input.renderMode === "economy" ? "vidu-economy" : "wan-2.7";
+  const estimate = estimateShotVideoCost({
+    durationSec,
+    motion: "low",
+    priceProfile,
+  });
+  return {
+    durationSec,
+    estimatedCny: estimate.estimatedCny,
+    label: formatComputeQuote(estimate.estimatedCny),
+  };
+}
