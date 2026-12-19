@@ -3409,19 +3409,19 @@ select option {
   margin-left: 0;
 }
 [data-visual-theme="shiguang"] .story-chat-composer [data-tour="story-menu"] > button {
-  width: 58px !important;
-  height: 34px !important;
+  width: 96px !important;
+  height: 56px !important;
 }
 [data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] {
-  width: 58px;
-  height: 34px;
-  flex-basis: 58px;
+  width: 96px;
+  height: 56px;
+  flex-basis: 96px;
 }
 [data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] .desktop-companion-character {
   position: relative;
   top: 0;
-  width: 58px;
-  height: 34px;
+  width: 96px;
+  height: 56px;
 }
 [data-visual-theme="shiguang"] .story-chat-composer .desktop-companion-peek[data-theme="shiguang"] .desktop-companion-character img {
   visibility: hidden;
