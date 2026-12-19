@@ -26,6 +26,7 @@ const network = vi.fn(async (url: string, _options?: RequestInit) => Response.js
   url.includes("query_order") ? { errcode: 0, order: receipt } : { errcode: deliveryError }
 ));
 beforeEach(() => {
+  vi.stubEnv("SHIGUANG_XPAY_TRIAL",undefined);
   vi.stubEnv("SHIGUANG_XPAY_ENABLED","true");
   vi.stubEnv("SHIGUANG_XPAY_OFFER_ID","123");
   vi.stubEnv("SHIGUANG_XPAY_PRODUCT_ID","compute");
@@ -38,6 +39,27 @@ beforeEach(() => {
   deliveryError = 0;
 });
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+it("restricts the trial to one payer, one yuan and one reusable order until expiry",async()=>{
+  vi.stubEnv("SHIGUANG_XPAY_ENABLED","false");
+  const trial = {subject, until:Date.now()+60000, requestId:orderId};
+  vi.stubEnv("SHIGUANG_XPAY_TRIAL",JSON.stringify(trial));
+  const one = {...create,units:1};
+  const other = "shiguang:"+sha(appid+":other");
+  expect(await miniPayment(6,other,{...one,openid:"other"})).toEqual({status:"disabled"});
+  expect(await miniPayment(6,other,{op:"list",openid:"other"})).toMatchObject({enabled:false});
+  expect(await miniPayment(5,subject,create)).toEqual({status:"disabled"});
+  expect(network).not.toHaveBeenCalled();
+  expect(await miniPayment(5,subject,{op:"list",openid})).toMatchObject({enabled:true});
+  for(let i=0;i<2;i++) expect(await miniPayment(5,subject,one)).toMatchObject({status:"created"});
+  expect(vi.mocked(createComputePaymentOrder).mock.calls.map(([o])=>[o.requestId,o.amountFen])).toEqual([[orderId,100],[orderId,100]]);
+  vi.mocked(createComputePaymentOrder).mockResolvedValueOnce({...order,status:"paid"} as never);
+  expect(await miniPayment(5,subject,one)).toMatchObject({status:"paid"});
+  for(const value of ["bad",JSON.stringify({...trial,until:Date.now()-1})]){
+    vi.stubEnv("SHIGUANG_XPAY_TRIAL",value);
+    expect(await miniPayment(5,subject,one)).toEqual({status:"disabled"});
+    expect(await miniPayment(5,subject,check)).toEqual({status:"paid"});
+  }
+});
 it("signs the exact payload for 10 units and never returns the session key", async () => {
   const result = await miniPayment(5,subject,create);
   expect(createComputePaymentOrder).toHaveBeenCalledWith(expect.objectContaining({

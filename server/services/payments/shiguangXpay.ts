@@ -58,6 +58,19 @@ export function watchMiniOrder(userId: number, subject: string, openid: string, 
   schedule();
 }
 
+const trialSchema = z.object({
+  subject:z.string().regex(/^shiguang:[a-f0-9]{64}$/),
+  until:z.number().int().positive(),
+  requestId:z.string().uuid(),
+}).strict();
+
+function activeTrial(subject: string) {
+  try {
+    const trial = trialSchema.parse(JSON.parse(process.env.SHIGUANG_XPAY_TRIAL || "null"));
+    return trial.subject === subject && Date.now() < trial.until ? trial : undefined;
+  } catch { return undefined; }
+}
+
 export async function miniPayment(userId: number, subject: string, input: z.infer<typeof miniRequest>) {
   const { SHIGUANG_XPAY_OFFER_ID: offerId, SHIGUANG_XPAY_APP_KEY: key,
     SHIGUANG_XPAY_PRODUCT_ID: productId, SHIGUANG_XPAY_APP_SECRET: secret,
@@ -66,7 +79,8 @@ export async function miniPayment(userId: number, subject: string, input: z.infe
   const { openid } = input;
   if (subject !== "shiguang:" + sha(appid + ":" + openid)) return { status: "invalid" };
   const merchantId = sha(JSON.stringify([appid, offerId, openid]));
-  const enabled = SHIGUANG_XPAY_ENABLED === "true";
+  const trial = process.env.SHIGUANG_XPAY_TRIAL ? activeTrial(subject) : undefined;
+  const enabled = process.env.SHIGUANG_XPAY_TRIAL ? !!trial : SHIGUANG_XPAY_ENABLED === "true";
   try {
     if (input.op === "list") {
       const orders = await miniOrders(userId, merchantId);
@@ -74,15 +88,17 @@ export async function miniPayment(userId: number, subject: string, input: z.infe
         ({ orderId, status, units: amountFen / 100 })) };
     }
     if (input.op === "create") {
-      if (!enabled) return { status: "disabled" };
+      if (!enabled || (trial && input.units !== 1)) return { status: "disabled" };
       const session = await wechat("/sns/jscode2session", {
         appid, secret, js_code: input.code, grant_type: "authorization_code",
       });
       if (session.openid !== openid || !session.session_key || session.errcode) return { status: "invalid" };
+      if (trial && Date.now() >= trial.until) return { status: "disabled" };
       const { amountFen, creditMinor } = getComputeTopUpTerms(input.units);
       const order = await createComputePaymentOrder({
-        userId, merchantId, channel: "wechat", requestId: randomUUID(), amountFen, creditMinor,
+        userId, merchantId, channel: "wechat", requestId: trial?.requestId ?? randomUUID(), amountFen, creditMinor,
       });
+      if (trial && order.status === "paid") return { status: "paid", orderId:order.orderId };
       const signData = JSON.stringify({
         offerId, buyQuantity: input.units, env: 0, currencyType: "CNY", productId,
         goodsPrice: 100, outTradeNo: external(order.orderId), attach: order.orderId,
