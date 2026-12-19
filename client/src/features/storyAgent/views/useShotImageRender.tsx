@@ -176,6 +176,7 @@ export function useShotImageRender(
       explicitInstruction: string;
       imageProvider: "midjourney" | "gpt-image";
       candidateCount?: 4;
+      multiFrameSlot?: number;
       reference: { selection: ShotImageRenderSettings["references"]; referenceRevision?: boolean; conversationRevision?: boolean };
       costConfirmation: { accepted: true; estimatedCny: number; continueAfterUnknownRequestId?: string };
     }) => Promise<{
@@ -349,34 +350,57 @@ export function useShotImageRender(
       const multiFrames = edited?.frames && edited.frames.length > 1 ? edited.frames : null;
       if (multiFrames) {
         const unitCost = +((edited?.estimatedCny ?? estimatedCny) / multiFrames.length).toFixed(2);
-        let generatedTotal = 0;
-        let lastId: number | undefined;
-        let lastUrl: string | undefined;
         const activeProvider = edited?.imageProvider ?? provider;
-        for (let i = 0; i < multiFrames.length; i += 1) {
-          if (scope !== imageBatchScope.current) {
-            return { status: "cancelled" as const, message: "已离开当前故事，停止后续生成" };
-          }
-          const frame = multiFrames[i]!;
-          const result = await input.generate({
-            shotNo: shot.shotNo,
-            rows,
-            explicitInstruction: frame.instruction,
-            imageProvider: activeProvider,
-            candidateCount: activeProvider === "gpt-image" ? undefined : 4,
-            reference: { selection: frame.references },
-            costConfirmation: { accepted: true, estimatedCny: unitCost, continueAfterUnknownRequestId: input.continueAfterUnknownRequestId },
-          });
-          if (!result.imageId || !result.imageUrl) {
-            throw new Error(`第 ${i + 1}/${multiFrames.length} 张未返回图片，已停止后续生成`);
-          }
-          generatedTotal += result.generatedCount || 1;
-          lastId = result.imageId;
-          lastUrl = result.imageUrl;
+        const settled = await Promise.allSettled(
+          multiFrames.map(async frame => {
+            if (scope !== imageBatchScope.current) {
+              throw new Error("已离开当前故事，未提交生成");
+            }
+            const result = await input.generate({
+              shotNo: shot.shotNo,
+              rows,
+              explicitInstruction: frame.instruction,
+              imageProvider: activeProvider,
+              candidateCount: activeProvider === "gpt-image" ? undefined : 4,
+              multiFrameSlot: frame.index,
+              reference: { selection: frame.references },
+              costConfirmation: { accepted: true, estimatedCny: unitCost, continueAfterUnknownRequestId: input.continueAfterUnknownRequestId },
+            });
+            if (!result.imageId || !result.imageUrl) {
+              throw new Error(`第 ${frame.index}/${multiFrames.length} 张未返回图片`);
+            }
+            return {
+              frameIndex: frame.index,
+              generatedCount: result.generatedCount || 1,
+              imageId: result.imageId,
+              imageUrl: result.imageUrl,
+            };
+          })
+        );
+        if (scope !== imageBatchScope.current) {
+          return { status: "cancelled" as const, message: "已离开当前故事，停止后续展示" };
         }
-        const message = `${label} 已按分帧描述生成 ${multiFrames.length} 组共 ${generatedTotal} 张图片，已归属本镜仓库`;
+        const succeeded = settled
+          .flatMap(item => (item.status === "fulfilled" ? [item.value] : []))
+          .sort((a, b) => a.frameIndex - b.frameIndex);
+        const failedMessages = settled.flatMap((item, idx) =>
+          item.status === "rejected"
+            ? [`第 ${multiFrames[idx]!.index} 张：${item.reason instanceof Error ? item.reason.message : "生图失败"}`]
+            : []
+        );
+        if (succeeded.length === 0) {
+          throw new Error(`${label} 并行生成 ${multiFrames.length} 张均失败：${failedMessages.join("；")}`);
+        }
+        const generatedTotal = succeeded.reduce((sum, item) => sum + item.generatedCount, 0);
+        const lastSucceeded = succeeded[succeeded.length - 1]!;
+        if (failedMessages.length > 0) {
+          const message = `${label} 已并行生成 ${succeeded.length}/${multiFrames.length} 组共 ${generatedTotal} 张图片（成功结果已保留），失败：${failedMessages.join("；")}`;
+          toast.warning(message);
+          return { status: "success" as const, message, imageId: lastSucceeded.imageId, imageUrl: lastSucceeded.imageUrl };
+        }
+        const message = `${label} 已并行生成 ${multiFrames.length} 组共 ${generatedTotal} 张图片，已归属本镜仓库`;
         toast.success(message);
-        return { status: "success" as const, message, imageId: lastId, imageUrl: lastUrl };
+        return { status: "success" as const, message, imageId: lastSucceeded.imageId, imageUrl: lastSucceeded.imageUrl };
       }
       const generate = async () => {
         if (scope !== imageBatchScope.current)

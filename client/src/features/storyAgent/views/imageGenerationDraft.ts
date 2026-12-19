@@ -331,3 +331,40 @@ export function compileMultiFrameImageDraft(input: {
 
   return { ok: true, frames };
 }
+
+export type ParallelFrameRenderStatus = {
+  index: number;
+  roleLabel?: string;
+  state: "running" | "done" | "error";
+  imageId?: number;
+  error?: string;
+};
+
+export function formatParallelFrameProgress(
+  statuses: readonly ParallelFrameRenderStatus[],
+  finished = false,
+): string {
+  const total = statuses.length;
+  if (total === 0) return "";
+  const doneItems = statuses.filter(s => s.state === "done");
+  const errorItems = statuses.filter(s => s.state === "error");
+  const itemText = (s: ParallelFrameRenderStatus) => {
+    const label = `第 ${s.index} 张${s.roleLabel ? `（${s.roleLabel}）` : ""}`;
+    if (s.state === "done") return `${label}${s.imageId ? `已完成 #${s.imageId}` : "已完成"}`;
+    if (s.state === "error") return `${label}失败${s.error ? `（${s.error}）` : ""}`;
+    return `${label}生成中`;
+  };
+  const summary = statuses.map(itemText).join(" · ");
+  if (!finished) {
+    return doneItems.length > 0 || errorItems.length > 0
+      ? `${total} 张并行生成中（已完成 ${doneItems.length}/${total}）：${summary}`
+      : `正在同时生成 ${total} 张图：${summary}`;
+  }
+  if (errorItems.length === 0) {
+    return `已并行生成 ${doneItems.length} 张分帧（${doneItems.map(s => (s.imageId ? `#${s.imageId}` : `第 ${s.index} 张`)).join("、")}），已全部归属本镜并可供视频分析参考`;
+  }
+  if (doneItems.length === 0) {
+    return `${total} 张并行生成全部失败：${summary}`;
+  }
+  return `已并行生成 ${doneItems.length}/${total} 张（其余失败已保留成功结果）：${summary}`;
+}

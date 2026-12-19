@@ -392,6 +392,7 @@ export default function StoryboardPanel({
           costConfirmation: input.costConfirmation,
           imageProvider: input.imageProvider,
           editMaskImageUrl: input.editMaskImageUrl,
+          multiFrameSlot: input.multiFrameSlot,
         })
       }
       generatingVideoShotNos={generatingVideoShotNos}

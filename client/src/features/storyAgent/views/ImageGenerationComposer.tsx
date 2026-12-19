@@ -727,8 +727,8 @@ export function ImageGenerationComposer({ request, onResolve }: {
             <div className="space-y-2.5">
               <p className="text-[11px] leading-4 text-muted-foreground">
                 {t(
-                  `本镜将按顺序生成 ${frameCount} 张图并全部归属本镜；下方每张的画面描述会自动供后续视频分析参考。`,
-                  `Will generate ${frameCount} frames for this shot in order; each description will inform video analysis.`
+                  `本镜将同时并行生成 ${frameCount} 张图并全部归属本镜；每张完成后即时展示，且画面描述会自动供后续视频分析参考。`,
+                  `Will generate ${frameCount} frames for this shot in parallel; each appears as it finishes and informs video analysis.`
                 )}
               </p>
               {Array.from({ length: frameCount }, (_, idx) => {

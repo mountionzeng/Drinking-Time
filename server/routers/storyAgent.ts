@@ -2035,6 +2035,7 @@ export const storyAgentRouter = router({
         bookBackgroundReplacement: z.literal(true).optional(),
         bookPortraitParentId: z.number().int().positive().optional(),
         shotImageRequestId: z.string().uuid().optional(),
+        multiFrameSlot: z.number().int().min(1).max(4).optional(),
         chatImageRemixQuoteId: z.string().min(1).max(500).optional(),
         retryFailedImageRequestId: z.string().uuid().optional(),
         imageEditPlanOutput: z.object({ planMessageId: z.string().min(1).max(500), imageId: z.number().int().positive(), copy: z.number().int().min(1).max(4) }).optional(),
@@ -3574,7 +3575,7 @@ export const storyAgentRouter = router({
         if (!identity) throw new TRPCError({ code: "BAD_REQUEST", message: "镜头已变化，请重新打开分镜表" });
         if (input.imageEditPlanOutput && identity !== input.conversationShotId)
           throw new TRPCError({ code: "CONFLICT", message: "镜头顺序已变化，请查看原图的最新报价。" });
-        return runStoryboardImageTask({ reviewedOutput: input.imageEditPlanOutput, continueAfterUnknownRequestId: input.costConfirmation?.accepted ? input.costConfirmation.continueAfterUnknownRequestId : undefined, requireNewIntent: input.conversationRevision || Boolean(input.imageEditPlanOutput || input.chatImageRemixQuoteId), storyId: input.storyId, userId: ctx.user.id, shotIdentity: input.previewBatchId ? `preview:${input.previewBatchId}:${identity}` : identity, requestId: input.shotImageRequestId }, async render => {
+        return runStoryboardImageTask({ reviewedOutput: input.imageEditPlanOutput, continueAfterUnknownRequestId: input.costConfirmation?.accepted ? input.costConfirmation.continueAfterUnknownRequestId : undefined, requireNewIntent: input.conversationRevision || Boolean(input.imageEditPlanOutput || input.chatImageRemixQuoteId), storyId: input.storyId, userId: ctx.user.id, shotIdentity: input.previewBatchId ? `preview:${input.previewBatchId}:${identity}` : input.multiFrameSlot ? `${identity}:frame-${input.multiFrameSlot}` : identity, requestId: input.shotImageRequestId }, async render => {
           if (input.imageEditPlanOutput && input.imageProvider === "gpt-image" && await checkReviewedImageBalance() === "insufficient")
             return { status: "error" as const, error: "图片服务商 302 可用余额不足以覆盖本次预估费用，尚未提交渲染。补足后可在这里重新渲染。" };
           const result = await execute(undefined, render);

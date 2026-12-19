@@ -407,6 +407,7 @@ export function StoryboardReviewBoard({
     candidateCount?: 4;
     imageProvider?: ImageProvider;
     editMaskImageUrl?: string;
+    multiFrameSlot?: number;
     reference?: {
       selection?: ShotRenderReferences;
       referenceRevision?: boolean;

@@ -26,6 +26,7 @@ export type RerenderReference = {
 
 export type GenerateForMobileInput = {
   shotImageRequestId?: string;
+  multiFrameSlot?: number;
   renderReferences?: ShotRenderReferences;
   referenceRevision?: boolean;
   conversationRevision?: boolean;
@@ -121,6 +122,7 @@ export function createGenerateForMobileInput(params: {
   };
   imageProvider?: ImageProvider;
   editMaskImageUrl?: string;
+  multiFrameSlot?: number;
 }): GenerateForMobileInput {
   const basePrompt = buildRerenderPrompt({
     shot: params.shot,
@@ -128,6 +130,7 @@ export function createGenerateForMobileInput(params: {
   });
   return {
     shotImageRequestId: crypto.randomUUID(),
+    ...(params.multiFrameSlot ? { multiFrameSlot: params.multiFrameSlot } : {}),
     renderReferences: params.reference?.selection,
     referenceRevision: params.reference?.referenceRevision,
     conversationRevision: params.reference?.conversationRevision,
@@ -168,6 +171,7 @@ export async function rerenderShotImage(params: {
   };
   imageProvider?: ImageProvider;
   editMaskImageUrl?: string;
+  multiFrameSlot?: number;
   generate: (input: GenerateForMobileInput) => Promise<GenerateForMobileResult>;
 }): Promise<GenerateForMobileResult> {
   const input = createGenerateForMobileInput(params);
@@ -227,6 +231,7 @@ export async function rerenderShotImageCandidates(params: {
     accepted: true;
     estimatedCny: number; continueAfterUnknownRequestId?: string;
   };
+  multiFrameSlot?: number;
   generate: (input: GenerateForMobileInput) => Promise<GenerateForMobileResult>;
 }): Promise<RerenderShotImageCandidatesResult> {
   const estimate = estimateStoryboardImageCost();
@@ -249,6 +254,7 @@ export async function rerenderShotImageCandidates(params: {
     explicitInstruction: params.explicitInstruction,
     exactFrameEdit: params.exactFrameEdit,
     costConfirmation: params.costConfirmation,
+    multiFrameSlot: params.multiFrameSlot,
     generate: params.generate,
   });
   // The provider may return one complete fallback frame instead of a four-up

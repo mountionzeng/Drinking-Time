@@ -55,6 +55,8 @@
 
 ## 当前在场
 
+2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：同镜多图分帧改为并行渲染（`Promise.allSettled`），按帧实时显示进展并增量回写候选；后端任务锁按 `multiFrameSlot` 隔离（不影响 `generatedImages.shotIdentity`），并打通 `useSceneVisualHook.tsx` 与 `useShotImageRender.tsx` → `StoryboardReviewBoard.tsx`（5598 ≤ 5632）→ `StoryboardPanel.tsx` → `CreationEditorContext.tsx`（4319 ≤ 4329）→ `rerender.ts` 双链路；`tsc --noEmit` 0 错误，21 项定向单测全过，3000 热重启成功（未 push main、未部署）。
+
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：强化人-物空间关系与朝向分析（`shared/shotSceneDirection.ts`、`shared/bookFrameBlocking.ts`、`shared/storyArcTimeline.ts`），并在生图弹窗（`ImageGenerationComposer.tsx`、`imageGenerationDraft.ts`）、生图网关/场景分析（`shotSceneReading.ts`、`server/routers/storyAgent.ts`、`renderGate.ts`）与视频规划/上下文（`sceneVisualHookPlan.ts`、`videoShotContext.ts`）全链路打通防背对朝向约束；`tsc --noEmit` 0 错误，69 项定向单测全过，3000 零付费实测通过（未 push main、未部署）。
 
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：生图弹窗支持 1–4 张同镜分帧描述与逐张报价（`ImageGenerationComposer.tsx`、`InlineImagePrompt.tsx`、`imageGenerationDraft.ts`、`useSceneVisualHook.tsx`、`useShotImageRender.tsx`），并将本镜全部图片的用户描述统一收敛（`shared/storyArcTimeline.ts`）注入视频分析与渲染链路（`sceneVisualHookPlan.ts`、`server/routers/storyAgent.ts`、`videoShotContext.ts`、`videoJobs.ts`）；`tsc --noEmit` 0 错误，32 项定向单测全过，3000 零付费实测通过（未 push main、未部署）。

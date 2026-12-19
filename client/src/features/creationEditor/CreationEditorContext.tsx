@@ -350,6 +350,7 @@ type CreationEditorContextValue = {
       };
       imageProvider?: ImageProvider;
       editMaskImageUrl?: string;
+      multiFrameSlot?: number;
     }
   ) => Promise<{
     generatedCount: number;
@@ -2894,6 +2895,7 @@ export function CreationEditorProvider({
       };
       imageProvider?: ImageProvider;
       editMaskImageUrl?: string;
+      multiFrameSlot?: number;
     }
   ) => {
     if (activeId == null) throw new Error("故事尚未加载，无法重渲");
@@ -2920,6 +2922,7 @@ export function CreationEditorProvider({
           exactFrameEdit: options.exactFrameEdit,
           candidateCount: options.candidateCount,
           costConfirmation: options.costConfirmation,
+          multiFrameSlot: options.multiFrameSlot,
           generate: input => generateForMobileMut.mutateAsync(input),
         });
       } else {
@@ -2935,6 +2938,7 @@ export function CreationEditorProvider({
               costConfirmation: options?.costConfirmation,
               imageProvider: options?.imageProvider,
               editMaskImageUrl: options?.editMaskImageUrl,
+              multiFrameSlot: options?.multiFrameSlot,
               generate: input => generateForMobileMut.mutateAsync(input),
             }),
           ],

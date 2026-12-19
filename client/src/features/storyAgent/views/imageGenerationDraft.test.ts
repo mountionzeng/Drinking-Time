@@ -8,6 +8,7 @@ import {
   composerImages,
   extractCleanUserFeedback,
   extractImageRevisionHistory,
+  formatParallelFrameProgress,
   initialImagePrompt,
   referenceToken,
 } from './imageGenerationDraft';
@@ -167,4 +168,56 @@ it('appends spatial relations block idempotently before the reference manifest',
   expect(next).toContain('【人-物空间关系与朝向】');
   expect(next.indexOf('【人-物空间关系与朝向】')).toBeLessThan(next.indexOf('参考图片按图1至图1'));
   expect(appendSpatialRelationsToInstruction(next, spatial)).toBe(next);
+});
+
+it('formats parallel multi-frame render progress across all states', () => {
+  expect(
+    formatParallelFrameProgress(
+      [
+        { index: 1, roleLabel: '起势', state: 'running' },
+        { index: 2, roleLabel: '落点', state: 'running' },
+      ],
+      false,
+    ),
+  ).toBe('正在同时生成 2 张图：第 1 张（起势）生成中 · 第 2 张（落点）生成中');
+
+  expect(
+    formatParallelFrameProgress(
+      [
+        { index: 1, roleLabel: '起势', state: 'done', imageId: 2801 },
+        { index: 2, roleLabel: '落点', state: 'running' },
+      ],
+      false,
+    ),
+  ).toBe('2 张并行生成中（已完成 1/2）：第 1 张（起势）已完成 #2801 · 第 2 张（落点）生成中');
+
+  expect(
+    formatParallelFrameProgress(
+      [
+        { index: 1, roleLabel: '起势', state: 'done', imageId: 2801 },
+        { index: 2, roleLabel: '落点', state: 'done', imageId: 2802 },
+      ],
+      true,
+    ),
+  ).toBe('已并行生成 2 张分帧（#2801、#2802），已全部归属本镜并可供视频分析参考');
+
+  expect(
+    formatParallelFrameProgress(
+      [
+        { index: 1, roleLabel: '起势', state: 'done', imageId: 2801 },
+        { index: 2, roleLabel: '落点', state: 'error', error: '超时' },
+      ],
+      true,
+    ),
+  ).toBe('已并行生成 1/2 张（其余失败已保留成功结果）：第 1 张（起势）已完成 #2801 · 第 2 张（落点）失败（超时）');
+
+  expect(
+    formatParallelFrameProgress(
+      [
+        { index: 1, roleLabel: '起势', state: 'error', error: '超时' },
+        { index: 2, roleLabel: '落点', state: 'error', error: '余额不足' },
+      ],
+      true,
+    ),
+  ).toBe('2 张并行生成全部失败：第 1 张（起势）失败（超时） · 第 2 张（落点）失败（余额不足）');
 });
