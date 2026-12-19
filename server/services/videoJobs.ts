@@ -80,10 +80,9 @@ import { storyVideoContext } from "./videoShotContext";
 import { getStoryMaterialState } from "./storyMaterials";
 import {
   submitWavespeedViduShotVideo,
-  submit302V2SingleVideo,
-  VIDEO_V2_CREATE_PATH,
-  VIDEO_V2_FETCH_PATH,
+  submitWavespeedViduSingleVideo,
   WAVESPEED_VIDU_START_END_PATH,
+  WAVESPEED_VIDU_I2V_PATH,
   WAVESPEED_POLL_PATH,
 } from "./videoTransition302";
 import { createVideoTakeIdempotently } from "../repositories/videos";
@@ -971,16 +970,16 @@ export async function startShotVideoJob(
           };
         }
       } else {
-        submitted = await submit302V2SingleVideo({
+        submitted = await submitWavespeedViduSingleVideo({
           prompt: ruledPrompt,
           sourceImage,
           durationSec: safeDuration,
-          v2Model: "viduq2-turbo",
+          resolution: "720p",
         });
         if (submitted.status === "ok") {
           fallbackRoute = {
-            submitPath: VIDEO_V2_CREATE_PATH,
-            pollPath: VIDEO_V2_FETCH_PATH,
+            submitPath: WAVESPEED_VIDU_I2V_PATH,
+            pollPath: WAVESPEED_POLL_PATH,
             model: "viduq2-turbo",
           };
         }

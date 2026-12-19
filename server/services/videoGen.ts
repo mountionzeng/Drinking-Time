@@ -12,6 +12,7 @@ import {
   VIDEO_V2_CREATE_PATH,
   VIDEO_V2_FETCH_PATH,
   WAVESPEED_VIDU_START_END_PATH,
+  WAVESPEED_VIDU_I2V_PATH,
   WAVESPEED_POLL_PATH,
   submit302V2SingleVideo,
   refresh302V2Transition,
@@ -254,7 +255,12 @@ function isMjVideoSubmitPath(path: string): boolean {
 function defaultPollPathFor(submitPath: string): string {
   if (!submitPath) return "";
   if (normalizedPath(submitPath) === VIDEO_V2_CREATE_PATH) return VIDEO_V2_FETCH_PATH;
-  if (normalizedPath(submitPath) === WAVESPEED_VIDU_START_END_PATH) return WAVESPEED_POLL_PATH;
+  if (
+    normalizedPath(submitPath) === WAVESPEED_VIDU_START_END_PATH ||
+    normalizedPath(submitPath) === WAVESPEED_VIDU_I2V_PATH
+  ) {
+    return WAVESPEED_POLL_PATH;
+  }
   if (isMjVideoSubmitPath(submitPath)) {
     return submitPath.startsWith("/mj-turbo/") ? MJ_VIDEO_POLL_PATH : "/mj/task/{taskId}/fetch";
   }

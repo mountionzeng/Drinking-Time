@@ -1345,17 +1345,17 @@ it("falls back from retired Vidu 404 to WaveSpeed start-end Q2 Turbo and polls i
   }
 });
 
-it("falls back from retired Vidu 404 single-frame to /302/v2/video/create viduq2-turbo", async () => {
+it("falls back from retired Vidu 404 single-frame to WaveSpeed image-to-video Q2 Turbo and polls its result", async () => {
   const story = await createStory({
     userId: 1,
-    title: "Vidu V2 single fallback",
-    body: { shots: [{ shotNo: 9, stableShotId: "vidu-v2-shot" }] },
+    title: "Vidu WaveSpeed single fallback",
+    body: { shots: [{ shotNo: 9, stableShotId: "vidu-ws-single-shot" }] },
   });
   const startImg = await createGeneratedImage({
     userId: 1,
     storyId: story.id,
     shotNo: "SH09",
-    shotIdentity: "vidu-v2-shot",
+    shotIdentity: "vidu-ws-single-shot",
     imageUrl: await sourceFixture("QQ=="),
     prompt: "start",
     isCurrent: true,
@@ -1375,13 +1375,28 @@ it("falls back from retired Vidu 404 single-frame to /302/v2/video/create viduq2
   try {
     const fetcher = vi.fn(async (url: unknown, init?: RequestInit) => {
       const target = String(url);
+      if (init?.method === "PUT") {
+        return new Response("", { status: 200 });
+      }
       if (target.endsWith("/vidu/ent/v2/img2video")) {
         return new Response("404 page not found", { status: 404 });
       }
-      if (target.endsWith("/302/v2/video/create")) {
-        const parsed = JSON.parse(String(init?.body ?? "{}")) as { model?: string };
-        expect(parsed.model).toBe("viduq2-turbo");
-        return new Response(JSON.stringify({ id: "v2-vidu-77" }), { status: 200 });
+      if (target.endsWith("/ws/api/v3/vidu/image-to-video-q2-turbo")) {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        expect(typeof parsed.image).toBe("string");
+        expect(typeof parsed.prompt).toBe("string");
+        expect(parsed.duration).toBe(5);
+        expect(parsed.resolution).toBe("720p");
+        expect(parsed.bgm).toBe(false);
+        expect(parsed.movement_amplitude).toBe("auto");
+        expect(parsed.last_image).toBeUndefined();
+        return new Response(JSON.stringify({ data: { id: "ws-vidu-single-77" } }), { status: 200 });
+      }
+      if (target.endsWith("/ws/api/v3/predictions/ws-vidu-single-77/result")) {
+        return new Response(
+          JSON.stringify({ data: { status: "completed", outputs: ["https://cdn.example/single-out.mp4"] } }),
+          { status: 200 }
+        );
       }
       return new Response("not found", { status: 404 });
     });
@@ -1392,7 +1407,7 @@ it("falls back from retired Vidu 404 single-frame to /302/v2/video/create viduq2
         renderMode: "economy",
         storyId: story.id,
         shotNo: 9,
-        stableShotId: "vidu-v2-shot",
+        stableShotId: "vidu-ws-single-shot",
         imageId: startImg.id,
         prompt: "Single frame push.",
         durationSec: 5,
@@ -1403,12 +1418,19 @@ it("falls back from retired Vidu 404 single-frame to /302/v2/video/create viduq2
 
     expect(started.status, JSON.stringify(started)).toBe("ok");
     if (started.status !== "ok") return;
-    expect(started.take.taskId).toBe("v2-vidu-77");
+    expect(started.take.taskId).toBe("ws-vidu-single-77");
     expect(started.take.model).toBe("viduq2-turbo");
     expect(started.take.parameterSnapshot).toMatchObject({
-      submitPath: "/302/v2/video/create",
-      pollPath: "/302/v2/video/fetch/{taskId}",
+      submitPath: "/ws/api/v3/vidu/image-to-video-q2-turbo",
+      pollPath: "/ws/api/v3/predictions/{taskId}/result",
     });
+
+    const refreshed = await refreshVideoTakeStatus(started.take.id, 1);
+    expect(refreshed.status).toBe("ok");
+    if (refreshed.status === "ok") {
+      expect(refreshed.take.status).toBe("available");
+      expect(refreshed.take.videoUrl).toBeTruthy();
+    }
   } finally {
     ENV.api302BaseUrl = savedBase;
     ENV.api302Key = savedKey;

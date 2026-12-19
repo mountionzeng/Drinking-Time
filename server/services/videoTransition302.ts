@@ -38,6 +38,8 @@ export const VIDEO_V2_CREATE_PATH = "/302/v2/video/create";
 export const VIDEO_V2_FETCH_PATH = "/302/v2/video/fetch/{taskId}";
 export const WAVESPEED_VIDU_START_END_PATH =
   "/ws/api/v3/vidu/start-end-to-video-q2-turbo";
+export const WAVESPEED_VIDU_I2V_PATH =
+  "/ws/api/v3/vidu/image-to-video-q2-turbo";
 export const WAVESPEED_POLL_PATH = "/ws/api/v3/predictions/{taskId}/result";
 /** Known 302 origin for historical Vidu polls with no stored host. Not the current API302_BASE_URL. */
 export const DEFAULT_302_BASE_URL = "https://api.302.ai";
@@ -1467,16 +1469,43 @@ export function buildWavespeedViduBody(input: ViduTransitionSpec) {
   };
 }
 
-export async function submitWavespeedViduTransition(
-  input: ViduTransitionSpec,
+export function buildWavespeedViduSingleBody(input: {
+  prompt: string;
+  imageUrl: string;
+  durationSec: number;
+  resolution: ViduQ2Resolution;
+  movementAmplitude?: "auto" | "small" | "medium" | "large";
+}) {
+  if (!input.imageUrl.trim()) {
+    throw new Error("首帧 URL 不能为空");
+  }
+  const prompt = input.prompt.trim().slice(0, 2_000);
+  if (!prompt) {
+    throw new Error("视频提示词不能为空");
+  }
+  if (!Number.isInteger(input.durationSec) || input.durationSec < 1 || input.durationSec > 8) {
+    throw new Error("Vidu 单图视频时长必须是 1 到 8 秒的整数");
+  }
+  return {
+    prompt,
+    image: input.imageUrl,
+    duration: input.durationSec,
+    resolution: input.resolution === "1080p" ? "1080p" : "720p",
+    bgm: false,
+    movement_amplitude: input.movementAmplitude ?? "auto",
+  };
+}
+
+async function postWavespeedViduTask(
+  submitPath: string,
+  body: Record<string, unknown>,
   options: { fetcher?: Fetcher; timeoutMs?: number } = {}
 ) {
   requireApiKey();
   const fetcher = guardComputeFetch(
     (options.fetcher ?? globalThis.fetch) as Fetcher
   );
-  const body = buildWavespeedViduBody(input);
-  const targetUrl = endpoint(WAVESPEED_VIDU_START_END_PATH).toString();
+  const targetUrl = endpoint(submitPath).toString();
   let response: Response;
   let json: unknown;
   let rawText = "";
@@ -1538,6 +1567,17 @@ export async function submitWavespeedViduTransition(
   };
 }
 
+export async function submitWavespeedViduTransition(
+  input: ViduTransitionSpec,
+  options: { fetcher?: Fetcher; timeoutMs?: number } = {}
+) {
+  return postWavespeedViduTask(
+    WAVESPEED_VIDU_START_END_PATH,
+    buildWavespeedViduBody(input),
+    options
+  );
+}
+
 export async function submitWavespeedViduShotVideo(
   input: {
     prompt: string;
@@ -1584,6 +1624,67 @@ export async function submitWavespeedViduShotVideo(
         resolution: input.resolution ?? "720p",
         movementAmplitude: "auto",
       },
+      options
+    );
+    return {
+      status: "ok",
+      taskId: submitted.taskId,
+      prompt: input.prompt,
+      submitUrl: submitted.submitUrl,
+      submittedParameters: submitted.submittedParameters,
+    };
+  } catch (error) {
+    if (error instanceof ViduSubmissionError) {
+      return {
+        status: "error",
+        submissionState: error.submissionState,
+        message: error.message,
+      };
+    }
+    return {
+      status: "error",
+      submissionState: "unknown",
+      message: providerErrorMessage(error, "302 Wavespeed Vidu 提交请求失败"),
+    };
+  }
+}
+
+export async function submitWavespeedViduSingleVideo(
+  input: {
+    prompt: string;
+    sourceImage: string;
+    durationSec: number;
+    resolution?: ViduQ2Resolution;
+  },
+  options: { fetcher?: Fetcher; timeoutMs?: number } = {}
+): Promise<ShotVideoSubmitResult> {
+  if (!ENV.api302Key) {
+    return {
+      status: "error",
+      submissionState: "not_submitted",
+      message: "API302_KEY 未配置，无法调用 302 视频接口",
+    };
+  }
+  const uploadedStart = await uploadDataUrlIfNeeded(
+    input.sourceImage.trim(),
+    "shot-vidu-start",
+    "首帧",
+    options.fetcher
+  );
+  if (!uploadedStart.ok) {
+    return { status: "error", submissionState: "not_submitted", message: uploadedStart.message };
+  }
+  const clampedDuration = Math.max(1, Math.min(8, Math.round(input.durationSec)));
+  try {
+    const submitted = await postWavespeedViduTask(
+      WAVESPEED_VIDU_I2V_PATH,
+      buildWavespeedViduSingleBody({
+        prompt: input.prompt,
+        imageUrl: uploadedStart.url,
+        durationSec: clampedDuration,
+        resolution: input.resolution ?? "720p",
+        movementAmplitude: "auto",
+      }),
       options
     );
     return {

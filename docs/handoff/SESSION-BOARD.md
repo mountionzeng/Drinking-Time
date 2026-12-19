@@ -55,6 +55,8 @@
 
 ## 当前在场
 
+2026-12-20 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复 `Vidu 经济模式` 单首帧在旧路径 `/vidu/ent/v2/img2video` 404 后回落 `/302/v2/video/create`（仍内部转发已下线路径导致 404/502）的问题；`videoTransition302.ts` 新增 `WAVESPEED_VIDU_I2V_PATH`（`/ws/api/v3/vidu/image-to-video-q2-turbo`）、`buildWavespeedViduSingleBody` 与 `submitWavespeedViduSingleVideo` 并抽共用 `postWavespeedViduTask`，`videoGen.ts` 补齐轮询路由，`videoJobs.ts` 切到 WaveSpeed 单图通道并清理 3 个无用导入；6 个测试文件 153 项全过，零新增按钮。
+
 2026-12-20 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：建立视频模型能力契约（`shared/videoModelCapabilities.ts`）与 AI 语义精炼器（`server/services/videoPromptCondense.ts`），过滤生图覆写词并改为句/词边界安全收口；对齐制作台与规划器真实模型上限（Vidu Q2 单次最多 2 图、单段最长 8s、总提示词 ≤ 2000 字），零新增按钮；`tsc --noEmit` 0 错误，8 个单测文件 70 项全过，3000 热重启正常（未产生付费调用、未 push main、未部署）。
 
 2026-12-19 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：构建共享空间 AI 机位导演与多段镜头视频管线（`shared/shotVideoCameraPlan.ts`、`sceneVisualHookPlan.ts`、`shotVideoSequence.ts`、`videoJobs.ts`、`creationAgent.ts`、`shotVideoDraft.ts`、`ShotVideoComposer.tsx`、`useSceneVisualHook.tsx`、`sceneVisualHook.ts`），确保全部关键帧（含中间帧）真实入模、解耦物体/相机运动并支持 `ffmpeg` 自动拼接上 V2 轨（零新增按钮）；`tsc --noEmit` 0 错误，8 个单测文件 70 项全过（含真实 ffmpeg 拼接测试），3000 零付费浏览器实测通过（未产生付费调用、未 push main、未部署）。
