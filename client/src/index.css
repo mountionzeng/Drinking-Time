@@ -2969,9 +2969,11 @@ select option {
 
 [data-visual-theme="shiguang"] .shiguang-quiet-bar [aria-label="视频工作区视图"] button[aria-pressed="true"] {
   color: var(--shiguang-sage-deep);
+  /* closest-side：渐变在碰到按钮边之前就淡成透明，不会被盒子边硬切出一个矩形 */
   background: radial-gradient(
-    ellipse 90% 80% at 50% 55%,
-    color-mix(in oklab, var(--shiguang-sage) 24%, transparent),
+    ellipse closest-side at 50% 52%,
+    color-mix(in oklab, var(--shiguang-sage) 34%, transparent) 0%,
+    color-mix(in oklab, var(--shiguang-sage) 16%, transparent) 62%,
     transparent 100%
   ) !important;
 }
