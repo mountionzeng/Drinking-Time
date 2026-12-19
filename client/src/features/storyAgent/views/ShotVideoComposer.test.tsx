@@ -122,4 +122,39 @@ describe("ShotVideoComposer", () => {
     expect(html).toContain('data-testid="video-composer-error"');
     expect(html).toContain("首帧图不存在或不属于当前镜头");
   });
+
+  it("renders shared-space camera plan breakdown covering middle frames with summed quote", () => {
+    const html = renderToStaticMarkup(
+      <ShotVideoComposer
+        request={{
+          storyId: 1226,
+          stableShotId: "manual-sh09",
+          label: "第 09 镜",
+          images: [
+            { imageId: 2755, imageUrl: "/2755.png", label: "图1", description: "城下全景", isCurrentShot: true },
+            { imageId: 2752, imageUrl: "/2752.png", label: "图2", description: "城下中景", isCurrentShot: true },
+            { imageId: 2754, imageUrl: "/2754.png", label: "图3", description: "城头俯拍", isCurrentShot: true },
+          ],
+          takes: [],
+          initialStartImageId: 2755,
+          initialMiddleImageIds: [2752],
+          initialEndImageId: 2754,
+          initialSummary: "同一城墙战场空间内的推近与反打。",
+          initialDurationSec: 8,
+        }}
+        onClose={vi.fn()}
+        onSubmit={vi.fn()}
+        onDerivePlan={vi.fn()}
+      />
+    );
+
+    expect(html).toContain('data-testid="video-composer-camera-plan"');
+    expect(html).toContain('data-testid="camera-plan-seg-1"');
+    expect(html).toContain('data-testid="camera-plan-seg-2"');
+    expect(html).toContain("#2755 → #2752");
+    expect(html).toContain("#2754");
+    expect(html).toContain("物体：");
+    expect(html).toContain("相机：");
+    expect(html).toContain("2 段共 8s（自动拼接上 V2 轨）");
+  });
 });

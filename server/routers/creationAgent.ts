@@ -97,6 +97,7 @@ import {
 } from "../services/storyVisualObjectEditing";
 import { activateVisualEditSession } from "../services/visualEditSessionRegistry";
 import { retireVisualEditUndoScope } from "../services/visualEditUndoJournal";
+import { startShotCameraSequence } from "../services/shotVideoSequence";
 import { runSponsoredSegmentation } from "../services/segmentationRequestGuard";
 import {
   previewMaskedImageInputHash,
@@ -1304,6 +1305,59 @@ export const creationAgentRouter = router({
         estimatedCny: estimate.estimatedCny,
         renderStrategy: renderDecision.strategy,
         renderReason: renderDecision.reason,
+      };
+    }),
+
+  generateShotVideoSequence: protectedProcedure
+    .input(
+      z.object({
+        storyId: z.number().int().positive(),
+        shotNo: z.number().int().positive(),
+        stableShotId: z.string().min(1),
+        renderMode: z.enum(["wan-2.7", "economy"]),
+        sharedSpaceSummary: z.string().max(500).optional(),
+        cameraArcSummary: z.string().max(500).optional(),
+        subtitle: z.string().max(1000).optional(),
+        rerenderRequestId: z.string().trim().min(1).max(128).optional(),
+        segments: z
+          .array(
+            z.object({
+              index: z.number().int().min(1).max(4),
+              startImageId: z.number().int().positive(),
+              endImageId: z.number().int().positive().nullable(),
+              mode: z.enum(["start_end", "single_start"]),
+              transitionFromPrev: z.enum(["continuous", "cut_on_action"]).nullable(),
+              durationSec: z.number().int().min(2).max(8),
+              vantagePoint: z.string().max(200),
+              objectMotion: z.string().max(400),
+              cameraMotion: z.string().max(400),
+              prompt: z.string().min(1).max(1200),
+            })
+          )
+          .min(1)
+          .max(4),
+        costConfirmation: z.object({
+          accepted: z.literal(true),
+          estimatedCny: z.number().nonnegative(),
+        }),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const result = await startShotCameraSequence(input, ctx.user.id);
+      if (result.status !== "ok") {
+        return {
+          status: "error" as const,
+          error: result.error,
+          take: result.take ?? null,
+        };
+      }
+      return {
+        status: "ok" as const,
+        take: result.take,
+        takeId: result.take.id,
+        videoStatus: result.take.status,
+        videoUrl: result.take.videoUrl ?? undefined,
+        estimatedCny: result.estimatedCny,
       };
     }),
 

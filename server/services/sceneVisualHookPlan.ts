@@ -30,6 +30,12 @@ import { estimateStoryboardImageCost } from "../../shared/imageRenderCost";
 import {
   estimateShotVideoCost,
 } from "../../shared/shotDirector";
+import {
+  estimateShotVideoCameraPlanCost,
+  normalizeShotVideoCameraPlan,
+  orderedShotVideoFrameIds,
+  type ShotVideoCameraPlan,
+} from "../../shared/shotVideoCameraPlan";
 import { suggestBookPictureSequence } from "../../shared/bookShotActions";
 import { getShotVideoProviderStatus } from "./videoGen";
 
@@ -126,6 +132,7 @@ export type SceneVideoPlanResult = {
   endFrameCandidates: EndFrameCandidate[];
   userSummary: string;
   videoPrompt: string;
+  cameraPlan?: ShotVideoCameraPlan;
   contextSummary: string;
   videoQuote: {
     estimatedCny: number;
@@ -709,23 +716,33 @@ export async function proposeSceneVideoPlan(input: {
 
   let userSummary = "";
   let rawPrompt = "";
+  let rawCameraPlan: unknown = null;
+  const orderedFrameIds = orderedShotVideoFrameIds({
+    startImageId: input.selectedImageId,
+    middleImageIds: referenceFrames.map(r => r.imageId),
+    endImageId: resolvedEndId,
+  });
 
   try {
     const hasEndFrame = Boolean(resolvedEndId && endDataUrl);
     const hasMiddleFrames = referenceFrames.length > 0;
+    const frameSequenceLabel = orderedFrameIds
+      .map((id, idx) => `图${idx + 1}=#${id}`)
+      .join(" → ");
     const middleHint = hasMiddleFrames
-      ? `中间参考帧：${referenceFrames.map(r => `#${r.imageId}`).join("、")}（见中间附图，表示过渡中段需要经过的状态/视角）`
+      ? `中间关键帧：${referenceFrames.map(r => `#${r.imageId}`).join("、")}（见中间附图；底层视频模型一次只能吃2张图，请务必通过 cameraPlan.segments 让每一张关键帧都真实进入渲染分段，严禁跳过中间帧！）`
       : "";
     const userContentParts: MessageContent[] = [
       {
         type: "text",
         text: [
-          `目标镜头：第 ${String(target.shotNo).padStart(2, "0")} 镜 · ${target.title}（${durationSec}秒）`,
+          `目标镜头：第 ${String(target.shotNo).padStart(2, "0")} 镜 · ${target.title}（总时长约 ${durationSec}秒）`,
+          `全部关键帧（同一重叠 3D 空间的不同视角，按叙事顺序）：${frameSequenceLabel}`,
           `首帧图片：#${input.selectedImageId}${startDataUrl ? "（见图1）" : ""}`,
           middleHint,
           hasEndFrame
-            ? `尾帧图片：#${resolvedEndId}（见最后一张图）——请认真观察首帧${hasMiddleFrames ? "、中间参考帧" : ""}和尾帧的画面构图、人物站位/动作/表情与光线差异，推导出如何用 ${durationSec} 秒把首帧${hasMiddleFrames ? "经过中间参考" : ""}自然连贯地过渡、演进到尾帧，讲清楚这段情节！`
-            : "尾帧：未指定（单首帧演进）——请认真观察首帧里的具体人物、道具、环境与情绪，结合本镜台词和前后镜衔接，设计具体的表演与运镜。",
+            ? `尾帧图片：#${resolvedEndId}（见最后一张图）`
+            : "尾帧：未指定（单首帧演进）",
           `用户原始需求：${input.instruction}`,
           input.visualSummary ? `已确认画面说明：${input.visualSummary}` : "",
           frameDescriptionsBlock ? `\n${frameDescriptionsBlock}` : "",
@@ -750,15 +767,39 @@ export async function proposeSceneVideoPlan(input: {
     const messages: Message[] = [
       {
         role: "system",
-        content: `你是影视动态分镜导演助手。你现在能直接看到用户选定的首帧（以及可选的尾帧）真实画面，并掌握本镜的重叠台词、在整片情绪曲线上的位置/趋势、创作意图与前后镜上下文。
-请务必紧扣图里真实可见的人物、动作、道具与环境来写，严禁套用“烟尘自然动起来”之类与当前画面无关的空泛模板！
-同时必须严格对齐整片情绪起伏与节奏（低谷/承重转折段放慢克制、留停顿与余震；蓄势/拉升段由静入动渐紧；高潮顶点推进有力、关键瞬间凝滞；收束段平稳放慢留余韵）。
-如果提供了【本镜用户画面描述与分帧意图】，说明用户已经明确写出了这几张图分别想表达的画面与感受，请务必把这些分帧描述串联进动作演进与运镜方案中，不能忽略或篡改用户本意。
-如果提供了【人-物空间关系与朝向】，必须严格遵守每个人物的正面朝向与目标物体空间关系；若首帧存在背对目标的朝向偏差，动作起势必须先自然转身或抬头面向目标，绝不允许背对目标做定向动作。
-输出两份内容：
-1. userSummary（给用户看的人话视频方案）：3-4句具体自然的中文，说清楚：① 从首帧的哪个具体画面/人物状态切入；② 中间 ${durationSec} 秒内人物怎么动、节奏快慢与停顿如何对齐本镜台词和情绪起伏（参考【时间轴情绪与节奏】）；③ ${hasEndFrame ? "最后如何自然衔接并落定到尾帧的画面状态" : "最后落在什么情绪与画面状态衔接下一镜"}。不要写机器参数。
-2. videoPrompt（发给图生视频/首尾帧模型的工程提示词）：精确描述从首帧${hasEndFrame ? "到尾帧" : "出发"}的连续物理动作、速度与停顿节奏、人物五官与服装一致性、机位轨迹、光影细节，保持全片画风一致、动作稳健不畸变。
-仅返回 JSON：{"userSummary":"...","videoPrompt":"..."}`,
+        content: `你是影视动态分镜与三维空间机位导演助手。你现在能直接看到用户选定的全部关键帧真实画面，并掌握本镜台词、整片情绪曲线与创作意图。
+核心导演原则：
+1. **同一镜头默认是一个重叠的 3D 空间**：这些关键帧只是同一个真实场景的不同观察视角，不是割裂的画面。你必须先看清它们共享哪些空间锚点（建筑/墙体/高差/距离/光线）与人物站位/朝向，再自主判断相邻视角之间应该用「连续运镜（start_end）」还是「动作切镜/反打（cut_on_action + single_start）」。
+   - 例如：同一侧由远推近适合 \`start_end\` 连续运镜；
+   - 若从城下仰拍切换到城头长焦俯拍等大角度翻转/反打，优先用 \`cut_on_action\` 动作切镜（\`mode: "single_start"\`，以新视角图作首帧承接同一个正在发生的动作），绝不强行插值扭曲空间！
+2. **每一张关键帧都必须真实进入 \`cameraPlan.segments\`**（严禁漏掉任何中间帧！底层视频模型单次只吃1-2张图，有3张及以上帧时请合理拆成 2–3 段）。
+3. **严格解耦「物体怎么动」与「相机怎么动」**：每段必须分别写清世界坐标里的 \`objectMotion\`（人物/道具/环境动作与朝向）和 \`cameraMotion\`（摄影机位置/焦段/运动轨迹或动作切镜点）。
+4. 严格对齐整片情绪起伏与节奏；严格遵守【人-物空间关系与朝向】，严禁背对目标做定向动作；紧扣【本镜用户画面描述与分帧意图】。
+5. 每段 \`durationSec\` 为 2–8 的整数秒，各段之和尽量接近总时长 ${durationSec}s。
+
+仅返回严格 JSON（不要 markdown）：
+{
+  "userSummary": "给用户看的人话整体视频方案（3-4句中文，说明共享空间、各视角如何串联、动作与情绪起伏）",
+  "videoPrompt": "整体英文工程提示词（用于单段预览兜底）",
+  "cameraPlan": {
+    "sharedSpaceSummary": "一句话总结这些关键帧共享的同一空间结构、高差与主体位置朝向",
+    "cameraArcSummary": "一句话总结相机如何把几个视角连成一段完整叙事",
+    "segments": [
+      {
+        "index": 1,
+        "startImageId": 0,
+        "endImageId": null,
+        "mode": "start_end",
+        "transitionFromPrev": null,
+        "durationSec": 4,
+        "vantagePoint": "该段机位视角简述（中文）",
+        "objectMotion": "该段物体/人物在世界坐标中怎么动（中文）",
+        "cameraMotion": "该段相机怎么动或如何动作切镜（中文）",
+        "prompt": "发给视频模型的该段英文/中英精炼提示词（<900字，明确区分 Object motion 与 Camera motion，只描述本段起止帧）"
+      }
+    ]
+  }
+}`,
       },
       {
         role: "user",
@@ -796,7 +837,7 @@ export async function proposeSceneVideoPlan(input: {
             ],
           }
         : {}),
-      maxTokens: 1024,
+      maxTokens: 2048,
       responseFormat: { type: "json_object" },
       replaySafe: true,
       retryRejected: true,
@@ -814,9 +855,11 @@ export async function proposeSceneVideoPlan(input: {
     const parsed = parseJsonLoose<{
       userSummary?: string;
       videoPrompt?: string;
+      cameraPlan?: unknown;
     }>(text);
     userSummary = parsed?.userSummary?.trim() || "";
     rawPrompt = parsed?.videoPrompt?.trim() || "";
+    rawCameraPlan = parsed?.cameraPlan ?? null;
   } catch (err) {
     console.warn("[proposeSceneVideoPlan] multimodal LLM derivation failed:", err instanceof Error ? err.message : err);
   }
@@ -846,12 +889,29 @@ export async function proposeSceneVideoPlan(input: {
   const videoPrompt = [rawPrompt, spatialBlock, frameDescriptionsBlock, target.timelineCtx.videoDirectorBlock]
     .filter(Boolean)
     .join("\n\n");
+  const cameraPlan = normalizeShotVideoCameraPlan(
+    rawCameraPlan,
+    orderedFrameIds,
+    durationSec,
+    rawPrompt
+  );
+  const effectiveDurationSec =
+    cameraPlan.segments.length >= 2
+      ? cameraPlan.segments.reduce((sum, s) => sum + s.durationSec, 0)
+      : durationSec;
+  const effectiveEstimatedCny =
+    cameraPlan.segments.length >= 2
+      ? estimateShotVideoCameraPlanCost({
+          segments: cameraPlan.segments,
+          renderMode: "wan-2.7",
+        }).totalEstimatedCny
+      : videoEstimate.estimatedCny;
 
   return {
     shotNo: target.shotNo,
     stableShotId: target.stableShotId,
     title: target.title,
-    durationSec,
+    durationSec: effectiveDurationSec,
     selectedImageId: input.selectedImageId,
     startImageUrl,
     endImageId: resolvedEndId,
@@ -860,12 +920,13 @@ export async function proposeSceneVideoPlan(input: {
     endFrameCandidates,
     userSummary,
     videoPrompt,
+    cameraPlan,
     contextSummary:
       [spatialBlock, frameDescriptionsBlock, target.contextText].filter(Boolean).join("\n\n") ||
       "已绑定当前镜头台词、首尾帧与前后镜上下文",
     videoQuote: {
-      estimatedCny: videoEstimate.estimatedCny,
-      durationSec,
+      estimatedCny: effectiveEstimatedCny,
+      durationSec: effectiveDurationSec,
     },
   };
 }

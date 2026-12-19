@@ -87,6 +87,10 @@ import {
 } from "./videoTransition302";
 import { createVideoTakeIdempotently } from "../repositories/videos";
 import {
+  isShotCameraSequenceTake,
+  refreshShotCameraSequenceTake,
+} from "./shotVideoSequence";
+import {
   isStartEndShotVideoTake,
   refreshStartEndShotVideoTake,
 } from "./startEndShotVideoWorkflow";
@@ -499,6 +503,8 @@ export type StartShotVideoJobInput = {
   durationSec?: number;
   aspectRatio?: string;
   motion?: "low" | "high";
+  /** Internal server-only flag for child segments of a confirmed shot camera sequence. Never exposed via tRPC. */
+  allowStoryImageFrame?: boolean;
   directorPromptApproved?: boolean;
   rerenderRequestId?: string;
 };
@@ -582,7 +588,12 @@ export async function startShotVideoJob(
     !asset ||
     asset.availability === "missing" ||
     asset.status === "rejected" ||
-    (!isOwnedBookImage && !isOwnedShotImage && !isReferencedShotImage && !isConfiguredFirstFrame && !input.reviewedOpening)
+    (!input.allowStoryImageFrame &&
+      !isOwnedBookImage &&
+      !isOwnedShotImage &&
+      !isReferencedShotImage &&
+      !isConfiguredFirstFrame &&
+      !input.reviewedOpening)
   ) {
     return { status: "error", error: "首帧图不存在或不属于当前镜头" };
   }
@@ -1132,6 +1143,9 @@ export async function refreshVideoTakeStatus(
   }
   if (isStartEndShotVideoTake(take)) {
     return refreshStartEndShotVideoTake(take, userId);
+  }
+  if (isShotCameraSequenceTake(take)) {
+    return refreshShotCameraSequenceTake(take, userId);
   }
   if (!take.taskId) {
     // The take is persisted before submitting to the provider. A concurrent

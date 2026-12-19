@@ -3,6 +3,10 @@ import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { estimateShotVideoCost } from "@shared/shotDirector";
 import { recommendImageModel } from "@shared/imageModelRecommendation";
+import {
+  estimateShotVideoCameraPlanCost,
+  type ShotVideoCameraPlan,
+} from "@shared/shotVideoCameraPlan";
 import { resolveTimelineShotContext } from "@shared/storyArcTimeline";
 import { confirmedShotScene, latestShotSceneIssues } from "@shared/shotSceneDirection";
 import type { ShotRenderReferences } from "@shared/shotImageRender";
@@ -197,6 +201,7 @@ export function useSceneVisualHook(input: {
   const insertShotMut = trpc.storyAgent.insertStoryShotAfter.useMutation();
   const renumberShotsMut = trpc.storyAgent.renumberShotsByTimeline.useMutation();
   const generateVideoMut = trpc.creationAgent.generateShotVideo.useMutation();
+  const generateVideoSequenceMut = trpc.creationAgent.generateShotVideoSequence.useMutation();
   const refreshShotVideoStatusMut =
     trpc.creationAgent.refreshShotVideoStatus.useMutation();
   const adoptVideoTakeMut = trpc.creationAgent.adoptVideoTake.useMutation();
@@ -1610,7 +1615,12 @@ export function useSceneVisualHook(input: {
       endImageId?: number | null,
       overrideMiddleIds?: number[],
       options?: { instruction?: string; durationSec?: number }
-    ): Promise<{ videoUserSummary?: string; videoPrompt?: string; durationSec?: number } | null> => {
+    ): Promise<{
+      videoUserSummary?: string;
+      videoPrompt?: string;
+      cameraPlan?: ShotVideoCameraPlan;
+      durationSec?: number;
+    } | null> => {
       if (!storyId || !state || !state.stableShotId) return null;
       setBusy(true);
       let working: SceneVisualHookState = {
@@ -1668,11 +1678,13 @@ export function useSceneVisualHook(input: {
           endFrameCandidates: plan.endFrameCandidates,
           videoUserSummary: plan.userSummary,
           videoPrompt: plan.videoPrompt,
+          videoCameraPlan: plan.cameraPlan,
           videoQuote: plan.videoQuote,
         });
         return {
           videoUserSummary: plan.userSummary,
           videoPrompt: plan.videoPrompt,
+          cameraPlan: plan.cameraPlan,
           durationSec: plan.durationSec,
         };
       } catch (err) {
@@ -1886,6 +1898,7 @@ export function useSceneVisualHook(input: {
             endFrameCandidates: plan.endFrameCandidates,
             videoUserSummary: plan.userSummary,
             videoPrompt: plan.videoPrompt,
+            videoCameraPlan: plan.cameraPlan,
             videoQuote: plan.videoQuote,
           };
         });
@@ -2099,23 +2112,48 @@ export function useSceneVisualHook(input: {
               .filter(Boolean)
               .join("\n\n");
 
-        const res = await generateVideoMut.mutateAsync({
-          renderMode: effectiveRenderMode,
-          storyId,
-          shotNo: targetShotNo,
-          stableShotId: targetShotId,
-          imageId: effectiveStartImageId,
-          ...(effectiveEndImageId ? { nextReferenceImageId: effectiveEndImageId } : {}),
-          ...(videoStoryCtx.alignedDialogue ? { subtitle: videoStoryCtx.alignedDialogue } : {}),
-          prompt: cleanVideoPrompt,
-          durationSec,
-          directorPromptApproved: true,
-          rerenderRequestId: crypto.randomUUID(),
-          costConfirmation: {
-            accepted: true,
-            estimatedCny,
-          },
-        });
+        const multiPlan =
+          override?.cameraPlan?.segments &&
+          override.cameraPlan.segments.length >= 2 &&
+          targetShotId
+            ? override.cameraPlan
+            : null;
+        const res = multiPlan
+          ? await generateVideoSequenceMut.mutateAsync({
+              storyId,
+              shotNo: targetShotNo,
+              stableShotId: targetShotId!,
+              renderMode: effectiveRenderMode,
+              sharedSpaceSummary: multiPlan.sharedSpaceSummary,
+              cameraArcSummary: multiPlan.cameraArcSummary,
+              ...(videoStoryCtx.alignedDialogue ? { subtitle: videoStoryCtx.alignedDialogue } : {}),
+              rerenderRequestId: crypto.randomUUID(),
+              segments: multiPlan.segments,
+              costConfirmation: {
+                accepted: true,
+                estimatedCny: estimateShotVideoCameraPlanCost({
+                  segments: multiPlan.segments,
+                  renderMode: effectiveRenderMode,
+                }).totalEstimatedCny,
+              },
+            })
+          : await generateVideoMut.mutateAsync({
+              renderMode: effectiveRenderMode,
+              storyId,
+              shotNo: targetShotNo,
+              stableShotId: targetShotId,
+              imageId: effectiveStartImageId,
+              ...(effectiveEndImageId ? { nextReferenceImageId: effectiveEndImageId } : {}),
+              ...(videoStoryCtx.alignedDialogue ? { subtitle: videoStoryCtx.alignedDialogue } : {}),
+              prompt: cleanVideoPrompt,
+              durationSec,
+              directorPromptApproved: true,
+              rerenderRequestId: crypto.randomUUID(),
+              costConfirmation: {
+                accepted: true,
+                estimatedCny,
+              },
+            });
       const vRes = res as {
         status?: string;
         error?: string;
@@ -2172,7 +2210,7 @@ export function useSceneVisualHook(input: {
     } finally {
       setBusy(false);
     }
-  }, [storyId, state, timelineItems, insertShotMut, promoteStoryImageMut, renumberShotsMut, generateVideoMut, utils, onSynced]);
+  }, [storyId, state, timelineItems, insertShotMut, promoteStoryImageMut, renumberShotsMut, generateVideoMut, generateVideoSequenceMut, utils, onSynced]);
 
   const bridgeKeyframeGap = useCallback(
     async (gap: KeyframeGapItem, instruction?: string) => {
@@ -2591,6 +2629,7 @@ export function useSceneVisualHook(input: {
               initialMiddleImageIds: (state.middleReferenceFrames ?? []).map(m => m.imageId),
               initialPrompt: state.videoPrompt,
               initialSummary: state.videoUserSummary,
+              initialCameraPlan: state.videoCameraPlan,
               initialDurationSec: state.videoQuote?.durationSec ?? state.durationSec,
               rendering:
                 state.steps.find(s => s.id === "render_video")?.status === "in_progress",

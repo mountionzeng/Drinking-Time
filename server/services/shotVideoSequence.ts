@@ -1,0 +1,351 @@
+import { createHash, randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import type { VideoTake } from "../../drizzle/schema";
+import { formatComputeQuote } from "../../shared/computeMoney";
+import {
+  estimateShotVideoCameraPlanCost,
+  type ShotVideoCameraSegment,
+} from "../../shared/shotVideoCameraPlan";
+import {
+  SHOT_VIDEO_ASPECT_RATIO,
+  type ShotVideoRenderMode,
+} from "../../shared/shotDirector";
+import {
+  createVideoTake,
+  getVideoTakeById,
+  updateVideoTake,
+} from "../repositories/videos";
+import { probeVideoFileMetadata } from "./videoConform";
+import { localVideoDir, materializeVideoUrl } from "./videoMedia";
+import { refreshVideoTakeStatus, startShotVideoJob } from "./videoJobs";
+
+const runFile = promisify(execFile);
+
+const record = (v: unknown): Record<string, unknown> =>
+  v && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : {};
+
+export const isShotCameraSequenceTake = (take: VideoTake): boolean =>
+  record(take.parameterSnapshot).kind === "shot-camera-sequence";
+
+export type StartShotCameraSequenceInput = {
+  storyId: number;
+  shotNo: number;
+  stableShotId: string;
+  renderMode: Extract<ShotVideoRenderMode, "wan-2.7" | "economy">;
+  segments: ShotVideoCameraSegment[];
+  sharedSpaceSummary?: string;
+  cameraArcSummary?: string;
+  subtitle?: string;
+  rerenderRequestId?: string;
+  costConfirmation: {
+    accepted: true;
+    estimatedCny: number;
+  };
+};
+
+export async function startShotCameraSequence(
+  input: StartShotCameraSequenceInput,
+  userId: number
+): Promise<
+  | { status: "ok"; take: VideoTake; estimatedCny: number }
+  | { status: "error"; error: string; take?: VideoTake }
+> {
+  if (!input.segments.length || input.segments.length > 4) {
+    return { status: "error", error: "视频分段数量须为 1–4 段" };
+  }
+  const quote = estimateShotVideoCameraPlanCost({
+    segments: input.segments,
+    renderMode: input.renderMode,
+  });
+  if (Math.abs(input.costConfirmation.estimatedCny - quote.totalEstimatedCny) > 0.005) {
+    return {
+      status: "error",
+      error: `多段视频费用预估已变化，请重新确认预计 ${formatComputeQuote(quote.totalEstimatedCny)}`,
+    };
+  }
+
+  const baseReqId = input.rerenderRequestId?.trim() || randomUUID();
+
+  // Single-segment plans stay on the existing single-take path with zero extra wrapper.
+  if (input.segments.length === 1) {
+    const seg = input.segments[0]!;
+    const single = await startShotVideoJob(
+      {
+        renderMode: input.renderMode,
+        storyId: input.storyId,
+        shotNo: input.shotNo,
+        stableShotId: input.stableShotId,
+        imageId: seg.startImageId,
+        ...(seg.endImageId ? { nextReferenceImageId: seg.endImageId } : {}),
+        ...(input.subtitle ? { subtitle: input.subtitle } : {}),
+        prompt: seg.prompt,
+        durationSec: Math.max(2, Math.min(10, Math.round(seg.durationSec))),
+        directorPromptApproved: true,
+        rerenderRequestId: `${baseReqId}:seg-1`,
+        allowStoryImageFrame: true,
+      },
+      userId
+    );
+    if (single.status !== "ok") {
+      return { status: "error", error: single.error, take: single.take };
+    }
+    return { status: "ok", take: single.take, estimatedCny: quote.totalEstimatedCny };
+  }
+
+  const parentIdempotencyKey = createHash("sha256")
+    .update(`shot-camera-sequence:${input.storyId}:${input.stableShotId}:${baseReqId}`)
+    .digest("hex")
+    .slice(0, 32);
+
+  const parent = await createVideoTake({
+    storyId: input.storyId,
+    userId,
+    stableShotId: input.stableShotId,
+    sourceImageId: input.segments[0]!.startImageId,
+    promptCompilationId: null,
+    status: "processing",
+    provider: "302",
+    model: input.renderMode === "economy" ? "viduq2-turbo" : "wan2.7-i2v",
+    prompt: input.cameraArcSummary?.trim() || input.segments.map(s => s.prompt).join(" | ").slice(0, 1000),
+    subtitle: input.subtitle ?? null,
+    durationSec: quote.totalDurationSec,
+    aspectRatio: SHOT_VIDEO_ASPECT_RATIO,
+    parameterSnapshot: {
+      kind: "shot-camera-sequence",
+      renderMode: input.renderMode,
+      sharedSpaceSummary: input.sharedSpaceSummary ?? "",
+      cameraArcSummary: input.cameraArcSummary ?? "",
+      segments: input.segments,
+      childTakeIds: [] as number[],
+      childStatuses: {} as Record<string, string>,
+      estimatedCny: quote.totalEstimatedCny,
+    },
+    idempotencyKey: parentIdempotencyKey,
+    extractionCapability: "unavailable",
+  });
+
+  const childTakeIds: number[] = [];
+  const childStatuses: Record<string, string> = {};
+
+  for (const seg of input.segments) {
+    const res = await startShotVideoJob(
+      {
+        renderMode: input.renderMode,
+        storyId: input.storyId,
+        shotNo: input.shotNo,
+        stableShotId: input.stableShotId,
+        imageId: seg.startImageId,
+        ...(seg.endImageId ? { nextReferenceImageId: seg.endImageId } : {}),
+        ...(input.subtitle ? { subtitle: input.subtitle } : {}),
+        prompt: seg.prompt,
+        durationSec: Math.max(2, Math.min(8, Math.round(seg.durationSec))),
+        directorPromptApproved: true,
+        rerenderRequestId: `${baseReqId}:seg-${seg.index}`,
+        allowStoryImageFrame: true,
+      },
+      userId
+    );
+    if (res.take?.id) {
+      childTakeIds.push(res.take.id);
+      childStatuses[String(res.take.id)] = res.take.status;
+    }
+    if (res.status !== "ok") {
+      const msg = `第 ${seg.index} 段（#${seg.startImageId}${seg.endImageId ? ` → #${seg.endImageId}` : ""}）提交失败：${res.error}`;
+      const failed = await updateVideoTake(parent.id, userId, {
+        status: "failed",
+        errorMessage: msg,
+        parameterSnapshot: {
+          ...record(parent.parameterSnapshot),
+          childTakeIds,
+          childStatuses,
+        },
+      });
+      return { status: "error", error: msg, take: failed ?? parent };
+    }
+  }
+
+  const updated = await updateVideoTake(parent.id, userId, {
+    status: "processing",
+    parameterSnapshot: {
+      ...record(parent.parameterSnapshot),
+      childTakeIds,
+      childStatuses,
+    },
+  });
+  return { status: "ok", take: updated ?? parent, estimatedCny: quote.totalEstimatedCny };
+}
+
+function localFilePathForVideoUrl(videoUrl: string | null | undefined): string | null {
+  if (!videoUrl) return null;
+  const match = /^\/api\/videos\/([^/?#]+)$/.exec(videoUrl.trim());
+  if (!match) return null;
+  return path.join(localVideoDir(), path.basename(match[1]));
+}
+
+export async function stitchCameraSequenceFiles(input: {
+  outputPath: string;
+  inputPaths: string[];
+}): Promise<{ width: number; height: number; durationSec: number }> {
+  if (input.inputPaths.length < 2) {
+    throw new Error("至少需要 2 个分段视频才能拼接");
+  }
+  const firstMeta = await probeVideoFileMetadata(input.inputPaths[0]!);
+  const width = firstMeta.width && firstMeta.width > 0 ? firstMeta.width : 960;
+  const height = firstMeta.height && firstMeta.height > 0 ? firstMeta.height : 960;
+  const temporary = `${input.outputPath}.${process.pid}.${Date.now()}.tmp.mp4`;
+  const filter =
+    input.inputPaths
+      .map(
+        (_, i) =>
+          `[${i}:v]fps=30,scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[v${i}]`
+      )
+      .join(";") +
+    ";" +
+    input.inputPaths.map((_, i) => `[v${i}]`).join("") +
+    `concat=n=${input.inputPaths.length}:v=1:a=0[out]`;
+  try {
+    await runFile(
+      process.env.FFMPEG_PATH ?? "ffmpeg",
+      [
+        "-y",
+        ...input.inputPaths.flatMap(file => ["-i", file]),
+        "-filter_complex",
+        filter,
+        "-map",
+        "[out]",
+        "-an",
+        "-c:v",
+        "libx264",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        temporary,
+      ],
+      { timeout: 180_000, maxBuffer: 1024 * 1024 }
+    );
+    const meta = await probeVideoFileMetadata(temporary);
+    if (!meta.durationSec || meta.durationSec <= 0) {
+      throw new Error("拼接输出时长无效");
+    }
+    await fs.rename(temporary, input.outputPath);
+    return {
+      width: meta.width ?? width,
+      height: meta.height ?? height,
+      durationSec: meta.durationSec,
+    };
+  } finally {
+    await fs.rm(temporary, { force: true }).catch(() => undefined);
+  }
+}
+
+export async function refreshShotCameraSequenceTake(
+  take: VideoTake,
+  userId: number
+): Promise<{ status: "ok"; take: VideoTake } | { status: "error"; error: string }> {
+  const snap = record(take.parameterSnapshot);
+  const childTakeIds = Array.isArray(snap.childTakeIds)
+    ? snap.childTakeIds.filter((id): id is number => typeof id === "number" && id > 0)
+    : [];
+  if (!childTakeIds.length) {
+    return { status: "ok", take };
+  }
+  if (take.status === "available" && take.videoUrl) {
+    return { status: "ok", take };
+  }
+
+  const children: VideoTake[] = [];
+  const childStatuses: Record<string, string> = {};
+  for (let i = 0; i < childTakeIds.length; i++) {
+    const childId = childTakeIds[i]!;
+    let child = await getVideoTakeById(childId, userId);
+    if (!child || child.userId !== userId) {
+      const msg = `分段视频 Take #${childId} 不存在或无权访问`;
+      const failed = await updateVideoTake(take.id, userId, { status: "failed", errorMessage: msg });
+      return { status: "ok", take: failed ?? take };
+    }
+    if (child.status !== "available" && child.status !== "failed" && child.status !== "unfollowable") {
+      const refreshed = await refreshVideoTakeStatus(child.id, userId);
+      if (refreshed.status === "ok") {
+        child = refreshed.take;
+      }
+    }
+    children.push(child);
+    childStatuses[String(child.id)] = child.status;
+    if (child.status === "failed" || child.status === "unfollowable" || child.status === "timeout") {
+      const msg = `第 ${i + 1} 段（Take #${child.id}）失败：${child.errorMessage || child.status}`;
+      const failed = await updateVideoTake(take.id, userId, {
+        status: "failed",
+        errorMessage: msg,
+        parameterSnapshot: { ...snap, childStatuses },
+      });
+      return { status: "ok", take: failed ?? take };
+    }
+  }
+
+  if (children.some(c => c.status !== "available")) {
+    const updated = await updateVideoTake(take.id, userId, {
+      status: "processing",
+      parameterSnapshot: { ...snap, childStatuses },
+    });
+    return { status: "ok", take: updated ?? take };
+  }
+
+  const localPaths: string[] = [];
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i]!;
+    let localPath = localFilePathForVideoUrl(child.videoUrl);
+    if (!localPath && child.videoUrl) {
+      const managed = await materializeVideoUrl(child.videoUrl, child.id);
+      if (managed.status === "ok") {
+        localPath = localFilePathForVideoUrl(managed.videoUrl);
+      }
+    }
+    if (!localPath) {
+      const msg = `第 ${i + 1} 段（Take #${child.id}）缺少本地视频文件，无法拼接`;
+      const failed = await updateVideoTake(take.id, userId, {
+        status: "failed",
+        errorMessage: msg,
+        parameterSnapshot: { ...snap, childStatuses },
+      });
+      return { status: "ok", take: failed ?? take };
+    }
+    localPaths.push(localPath);
+  }
+
+  const outputName = `take-${take.id}.mp4`;
+  const outputPath = path.join(localVideoDir(), outputName);
+  try {
+    const meta = await stitchCameraSequenceFiles({ outputPath, inputPaths: localPaths });
+    const updated = await updateVideoTake(take.id, userId, {
+      status: "available",
+      videoKey: outputName,
+      videoUrl: `/api/videos/${outputName}`,
+      durationSec: meta.durationSec,
+      extractionCapability: "available",
+      errorMessage: null,
+      parameterSnapshot: {
+        ...snap,
+        childStatuses,
+        sourceWidth: meta.width,
+        sourceHeight: meta.height,
+      },
+    });
+    return { status: "ok", take: updated ?? take };
+  } catch (error) {
+    const msg = `分段已保留，拼接失败：${error instanceof Error ? error.message : "未知错误"}`;
+    const failed = await updateVideoTake(take.id, userId, {
+      status: "failed",
+      errorMessage: msg,
+      parameterSnapshot: { ...snap, childStatuses, assemblyFailed: true },
+    });
+    return { status: "ok", take: failed ?? take };
+  }
+}

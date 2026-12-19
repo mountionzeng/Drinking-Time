@@ -10,6 +10,13 @@ import {
 } from "@/components/ui/dialog";
 import { formatComputeQuote } from "@shared/computeMoney";
 import { extractSpatialRelationsGuidance } from "@shared/shotSceneDirection";
+import {
+  cameraPlanMatchesFrames,
+  estimateShotVideoCameraPlanCost,
+  normalizeShotVideoCameraPlan,
+  orderedShotVideoFrameIds,
+  type ShotVideoCameraPlan,
+} from "@shared/shotVideoCameraPlan";
 import type { TimelineImageStoryContext } from "@shared/storyArcTimeline";
 import { estimateViduQ2TransitionCny } from "@shared/videoRenderCost";
 import type { KeyframeGapItem } from "../sceneVisualHook";
@@ -42,6 +49,7 @@ export type ShotVideoComposerRequest = {
   initialMiddleImageIds?: number[];
   initialPrompt?: string;
   initialSummary?: string;
+  initialCameraPlan?: ShotVideoCameraPlan;
   initialDurationSec?: number;
   initialRenderMode?: ShotVideoRenderMode;
   rendering?: boolean;
@@ -65,6 +73,7 @@ export type ShotVideoComposerSubmitPayload = {
   endImageId: number | null;
   middleReferenceFrames: Array<{ imageId: number; imageUrl: string }>;
   prompt: string;
+  cameraPlan?: ShotVideoCameraPlan;
   durationSec: number;
   renderMode: ShotVideoRenderMode;
 };
@@ -90,7 +99,12 @@ export function ShotVideoComposer({
     middleImageIds: number[];
     durationSec: number;
     userContent?: string;
-  }) => Promise<{ videoUserSummary?: string; videoPrompt?: string; durationSec?: number } | null>;
+  }) => Promise<{
+    videoUserSummary?: string;
+    videoPrompt?: string;
+    cameraPlan?: ShotVideoCameraPlan;
+    durationSec?: number;
+  } | null>;
   onAcceptCurrentVideo?: () => void;
   onAdoptTake?: (takeId: number, durationSec: number) => void;
   onRenderGapDirectly?: (
@@ -142,6 +156,9 @@ export function ShotVideoComposer({
   const [compiledPrompt, setCompiledPrompt] = useState<string>(
     () => request.initialPrompt?.trim() || saved?.prompt || ""
   );
+  const [cameraPlan, setCameraPlan] = useState<ShotVideoCameraPlan | null>(
+    () => request.initialCameraPlan ?? saved?.cameraPlan ?? null
+  );
   const [needsRederive, setNeedsRederive] = useState<boolean>(
     () => !Boolean(request.initialPrompt?.trim() || saved?.prompt?.trim())
   );
@@ -171,6 +188,7 @@ export function ShotVideoComposer({
       middleImageIds,
       userContent,
       prompt: compiledPrompt,
+      ...(cameraPlan ? { cameraPlan } : {}),
       durationSec,
       renderMode,
     });
@@ -192,6 +210,7 @@ export function ShotVideoComposer({
     middleImageIds,
     userContent,
     compiledPrompt,
+    cameraPlan,
     durationSec,
     renderMode,
   ]);
@@ -231,9 +250,48 @@ export function ShotVideoComposer({
     compiledPrompt,
   ]);
 
+  const orderedFrameIds = useMemo(
+    () =>
+      startImageId
+        ? orderedShotVideoFrameIds({ startImageId, middleImageIds, endImageId })
+        : [],
+    [startImageId, middleImageIds, endImageId]
+  );
+
+  const activeCameraPlan = useMemo<ShotVideoCameraPlan | null>(() => {
+    if (!orderedFrameIds.length) return null;
+    if (cameraPlan && cameraPlanMatchesFrames(cameraPlan, orderedFrameIds)) {
+      return cameraPlan;
+    }
+    if (orderedFrameIds.length >= 3) {
+      return normalizeShotVideoCameraPlan(
+        null,
+        orderedFrameIds,
+        durationSec,
+        compiledPrompt || userContent
+      );
+    }
+    return null;
+  }, [cameraPlan, orderedFrameIds, durationSec, compiledPrompt, userContent]);
+
+  const multiSegmentQuote = useMemo(() => {
+    if (!activeCameraPlan || activeCameraPlan.segments.length < 2) return null;
+    return estimateShotVideoCameraPlanCost({
+      segments: activeCameraPlan.segments,
+      renderMode,
+    });
+  }, [activeCameraPlan, renderMode]);
+
   const quote = useMemo(
-    () => estimateShotVideoComposerCost({ durationSec, renderMode }),
-    [durationSec, renderMode]
+    () =>
+      multiSegmentQuote
+        ? {
+            durationSec: multiSegmentQuote.totalDurationSec,
+            estimatedCny: multiSegmentQuote.totalEstimatedCny,
+            label: multiSegmentQuote.label,
+          }
+        : estimateShotVideoComposerCost({ durationSec, renderMode }),
+    [multiSegmentQuote, durationSec, renderMode]
   );
 
   const bridgeableGaps = useMemo(
@@ -302,6 +360,7 @@ export function ShotVideoComposer({
       if (result) {
         if (result.videoUserSummary) setUserContent(result.videoUserSummary);
         if (result.videoPrompt) setCompiledPrompt(result.videoPrompt);
+        if (result.cameraPlan) setCameraPlan(result.cameraPlan);
         if (result.durationSec) setDurationSec(clampShotVideoDuration(result.durationSec));
         setNeedsRederive(false);
       }
@@ -330,7 +389,8 @@ export function ShotVideoComposer({
         imageUrl: img.imageUrl,
       })),
       prompt: effectiveFinalPrompt,
-      durationSec,
+      ...(activeCameraPlan ? { cameraPlan: activeCameraPlan } : {}),
+      durationSec: quote.durationSec,
       renderMode,
     });
   };
@@ -825,6 +885,68 @@ export function ShotVideoComposer({
                   )}
                 </p>
               )}
+              {activeCameraPlan && (
+                <div
+                  data-testid="video-composer-camera-plan"
+                  className="space-y-1.5 rounded-lg border border-border/80 bg-muted/25 px-3 py-2 text-[11px]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="font-medium text-foreground">
+                      {t("AI 空间与机位分段方案", "AI shared-space camera plan")}
+                    </span>
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      {activeCameraPlan.segments.length >= 2
+                        ? t(
+                            `${activeCameraPlan.segments.length} 段自动拼接 · 每张帧都会入模`,
+                            `${activeCameraPlan.segments.length} segments stitched`
+                          )
+                        : t("单段连贯镜头", "Single continuous shot")}
+                    </span>
+                  </div>
+                  <p className="leading-4 text-muted-foreground">
+                    <span className="font-medium text-foreground/85">{t("共享空间：", "Shared space: ")}</span>
+                    {activeCameraPlan.sharedSpaceSummary}
+                  </p>
+                  <p className="leading-4 text-muted-foreground">
+                    <span className="font-medium text-foreground/85">{t("视角串联：", "Camera arc: ")}</span>
+                    {activeCameraPlan.cameraArcSummary}
+                  </p>
+                  <div className="space-y-1 pt-0.5">
+                    {activeCameraPlan.segments.map(seg => (
+                      <div
+                        key={seg.index}
+                        data-testid={`camera-plan-seg-${seg.index}`}
+                        className="rounded border border-border/70 bg-background/75 px-2 py-1.5 leading-4"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 font-medium text-foreground">
+                          <span>
+                            {seg.transitionFromPrev === "cut_on_action"
+                              ? t(`动作切镜 → 段 ${seg.index}`, `Cut → Seg ${seg.index}`)
+                              : seg.transitionFromPrev === "continuous"
+                                ? t(`连续衔接 → 段 ${seg.index}`, `Cont. → Seg ${seg.index}`)
+                                : t(`段 ${seg.index}`, `Seg ${seg.index}`)}
+                            {" · "}#{seg.startImageId}
+                            {seg.endImageId ? ` → #${seg.endImageId}` : ""}
+                            {" · "}
+                            {seg.vantagePoint}
+                          </span>
+                          <span className="font-mono text-[10px] text-muted-foreground">
+                            {seg.durationSec}s · {seg.endImageId ? t("首尾帧", "Start-End") : t("单首帧", "Single")}
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] text-muted-foreground">
+                          <span className="text-foreground/80">{t("物体：", "Object: ")}</span>
+                          {seg.objectMotion}
+                        </p>
+                        <p className="text-[10.5px] text-muted-foreground">
+                          <span className="text-foreground/80">{t("相机：", "Camera: ")}</span>
+                          {seg.cameraMotion}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               <details
                 data-testid="video-composer-raw-prompt-details"
                 className="text-[11px] text-muted-foreground"
@@ -1122,7 +1244,14 @@ export function ShotVideoComposer({
         <DialogFooter className="shrink-0 items-center justify-between gap-3 border-t pt-3 sm:justify-between">
           <div className="text-xs leading-5">
             <p className="font-medium text-foreground">
-              {modelLabel} · {durationSec}s · {endImageId ? t("首尾帧", "Start-End") : t("单首帧", "Single start")}（{t("自动上 V2 轨", "Auto V2")}） · {t("预计", "Est.")} {quote.label}
+              {modelLabel} ·{" "}
+              {multiSegmentQuote
+                ? t(
+                    `${activeCameraPlan!.segments.length} 段共 ${quote.durationSec}s（自动拼接上 V2 轨）`,
+                    `${activeCameraPlan!.segments.length} segs / ${quote.durationSec}s (Auto V2)`
+                  )
+                : `${quote.durationSec}s · ${endImageId ? t("首尾帧", "Start-End") : t("单首帧", "Single start")}（${t("自动上 V2 轨", "Auto V2")}）`}{" "}
+              · {t("预计", "Est.")} {quote.label}
             </p>
             <p className="text-[11px] text-muted-foreground">
               {t("最终以服务商实际扣费为准；确认前不会提交渲染。", "Final charge follows provider billing.")}

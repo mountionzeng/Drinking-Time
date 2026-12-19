@@ -1,3 +1,4 @@
+import type { ShotVideoCameraPlan } from "@shared/shotVideoCameraPlan";
 import { isWholeFilmDialogueRewriteRequest } from "./dialogueHookPipeline";
 import { parseShotSpeedIntent } from "./shotSpeedChat";
 
@@ -108,6 +109,8 @@ export type SceneVisualHookState = {
   videoUserSummary?: string;
   /** Underlying engineering prompt sent to the video model (folded by default). */
   videoPrompt?: string;
+  /** Shared-space AI camera plan covering every selected keyframe across 1–4 segments. */
+  videoCameraPlan?: ShotVideoCameraPlan;
   videoQuote?: { estimatedCny: number; durationSec: number };
   videoTakeId?: number;
   videoUrl?: string | null;

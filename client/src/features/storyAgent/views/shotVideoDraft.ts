@@ -3,6 +3,7 @@ import { estimateShotVideoCost } from "@shared/shotDirector";
 import { extractImageFrameDescription } from "@shared/storyArcTimeline";
 import { formatHumanFrameLabel, keyframesByImage } from "@shared/storyKeyframes";
 import type { ImageAsset } from "@shared/imageAsset";
+import type { ShotVideoCameraPlan } from "@shared/shotVideoCameraPlan";
 import type { StoryMaterialState } from "@shared/storyMaterial";
 import { displayShotCode } from "@shared/shotIdentity";
 
@@ -35,6 +36,7 @@ export type SavedShotVideoDraft = {
   middleImageIds?: number[];
   userContent?: string;
   prompt?: string;
+  cameraPlan?: ShotVideoCameraPlan;
   durationSec?: number;
   renderMode?: ShotVideoRenderMode;
 };
@@ -97,12 +99,20 @@ export function loadShotVideoDraft(
     const userContent =
       typeof parsed.userContent === "string" ? parsed.userContent : undefined;
     const prompt = typeof parsed.prompt === "string" ? parsed.prompt : undefined;
+    const cameraPlan =
+      parsed.cameraPlan &&
+      typeof parsed.cameraPlan === "object" &&
+      Array.isArray(parsed.cameraPlan.segments) &&
+      parsed.cameraPlan.segments.length > 0
+        ? parsed.cameraPlan
+        : undefined;
     const hasContent =
       Boolean(startImageId) ||
       Boolean(endImageId) ||
       middleImageIds.length > 0 ||
       Boolean(userContent && userContent.trim().length > 0) ||
-      Boolean(prompt && prompt.trim().length > 0);
+      Boolean(prompt && prompt.trim().length > 0) ||
+      Boolean(cameraPlan);
     if (!hasContent) return null;
     return {
       version: 1,
@@ -112,6 +122,7 @@ export function loadShotVideoDraft(
       ...(middleImageIds.length ? { middleImageIds } : {}),
       ...(userContent !== undefined ? { userContent } : {}),
       ...(prompt !== undefined ? { prompt } : {}),
+      ...(cameraPlan ? { cameraPlan } : {}),
       ...(parsed.durationSec !== undefined
         ? { durationSec: clampShotVideoDuration(parsed.durationSec) }
         : {}),
@@ -152,12 +163,19 @@ export function saveShotVideoDraft(
   const userContent =
     typeof draft.userContent === "string" ? draft.userContent : undefined;
   const prompt = typeof draft.prompt === "string" ? draft.prompt : undefined;
+  const cameraPlan =
+    draft.cameraPlan &&
+    Array.isArray(draft.cameraPlan.segments) &&
+    draft.cameraPlan.segments.length > 0
+      ? draft.cameraPlan
+      : undefined;
   const hasContent =
     Boolean(startImageId) ||
     Boolean(endImageId) ||
     middleImageIds.length > 0 ||
     Boolean(userContent && userContent.trim().length > 0) ||
-    Boolean(prompt && prompt.trim().length > 0);
+    Boolean(prompt && prompt.trim().length > 0) ||
+    Boolean(cameraPlan);
   if (!hasContent) return null;
   const record: SavedShotVideoDraft = {
     version: 1,
@@ -167,6 +185,7 @@ export function saveShotVideoDraft(
     ...(middleImageIds.length ? { middleImageIds } : {}),
     ...(userContent !== undefined ? { userContent } : {}),
     ...(prompt !== undefined ? { prompt } : {}),
+    ...(cameraPlan ? { cameraPlan } : {}),
     ...(draft.durationSec !== undefined
       ? { durationSec: clampShotVideoDuration(draft.durationSec) }
       : {}),
