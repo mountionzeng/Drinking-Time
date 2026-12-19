@@ -8,10 +8,10 @@ import { useEffect } from "react";
  *   每帧重绘，逐帧写值能保证每一帧都重新算渐变，切换才是连续的。
  * 只写属性和一个自定义属性，不碰布局。
  */
-const IDLE_MS = 160; // 最后一次滚动事件之后多久算"停下"
-const RISE_TAU_MS = 110; // 涨：时间常数短，墨很快跟上手
-const FALL_TAU_MS = 380; // 落：时间常数长，墨慢慢收回去
-const DONE = 0.004;
+const IDLE_MS = 240; // 最后一次滚动事件之后多久算"停下"
+const RISE_TAU_MS = 280; // 涨：时间常数短，墨很快跟上手
+const FALL_TAU_MS = 900; // 落：时间常数长，墨慢慢收回去
+const DONE = 0.01;
 
 export function inkDirection(prev: number, next: number, axis: "y" | "x") {
   if (next === prev) return null;

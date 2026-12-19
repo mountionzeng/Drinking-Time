@@ -17,15 +17,15 @@ describe("inkDirection", () => {
 
 describe("approach", () => {
   it("单调趋近目标，不越过，且与帧拆分无关", () => {
-    const once = approach(0, 1, 32, 110);
-    const twice = approach(approach(0, 1, 16, 110), 1, 16, 110);
+    const once = approach(0, 1, 32, 280);
+    const twice = approach(approach(0, 1, 16, 280), 1, 16, 280);
     expect(once).toBeGreaterThan(0);
     expect(once).toBeLessThan(1);
     expect(twice).toBeCloseTo(once, 6);
   });
   it("落得比涨得慢（时间常数大）", () => {
-    const rise = approach(0, 1, 100, 110);
-    const fall = 1 - approach(1, 0, 100, 380);
+    const rise = approach(0, 1, 100, 280);
+    const fall = 1 - approach(1, 0, 100, 900);
     expect(fall).toBeLessThan(rise);
   });
 });
