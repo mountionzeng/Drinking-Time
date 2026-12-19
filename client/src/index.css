@@ -3344,8 +3344,25 @@ select option {
   background: none !important;
 }
 
-/* 滚动条：一笔淡墨。静止时是两头渐隐的淡绿；滚动时头朝前进方向，彩色只落在前 26%，到 38% 处消失，尾巴向身后淡出。
-   向上滚 = 头在上、墨迹向下拖；向下滚 = 头在下、墨迹向上拖。 */
+/* 滚动条：一笔淡墨，只用三种颜色（松绿、淡赭、青蓝）。
+   --ink-k 是 0→1 的"墨有多活"：静止 0，滚动 1，注册成 <number> 后可以做 transition，
+   所以静止与滚动之间是柔和的渐变，不会跳。向上滚 = 头在上、墨迹向下拖；向下滚反之。 */
+@property --ink-k {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+[data-visual-theme="shiguang"] [data-ink-y],
+[data-visual-theme="shiguang"] [data-ink-x] {
+  --ink-k: 0;
+  transition: --ink-k 520ms ease;
+}
+[data-visual-theme="shiguang"] [data-ink-live] {
+  --ink-k: 1;
+}
+[data-visual-theme="shiguang"] [data-ink-y="down"] { --ink-dir-y: to top; }
+[data-visual-theme="shiguang"] [data-ink-x="right"] { --ink-dir-x: to left; }
+
 [data-visual-theme="shiguang"] *::-webkit-scrollbar {
   width: 10px;
   height: 10px;
@@ -3361,28 +3378,20 @@ select option {
   background-color: transparent;
 }
 [data-visual-theme="shiguang"] *::-webkit-scrollbar-thumb:vertical {
-  background-image: linear-gradient(to bottom, transparent 0%, oklch(0.5 0.04 160 / 20%) 25%, oklch(0.5 0.04 160 / 16%) 75%, transparent 100%);
+  background-image: linear-gradient(var(--ink-dir-y, to bottom),
+    color-mix(in oklab, oklch(0.58 0.11 160 / 55%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 0%)) 0%,
+    color-mix(in oklab, oklch(0.72 0.11 85 / 45%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 12%)) 14%,
+    color-mix(in oklab, oklch(0.64 0.09 235 / 32%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 20%)) 28%,
+    color-mix(in oklab, oklch(0.64 0.09 235 / 0%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 20%)) 40%,
+    color-mix(in oklab, oklch(0.64 0.09 235 / 0%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 16%)) 75%,
+    oklch(0.5 0.04 160 / 0%) 100%);
 }
 [data-visual-theme="shiguang"] *::-webkit-scrollbar-thumb:horizontal {
-  background-image: linear-gradient(to right, transparent 0%, oklch(0.5 0.04 160 / 20%) 25%, oklch(0.5 0.04 160 / 16%) 75%, transparent 100%);
-}
-[data-visual-theme="shiguang"] [data-ink-y="up"]::-webkit-scrollbar-thumb:vertical {
-  background-image: linear-gradient(to bottom,
-    oklch(0.55 0.13 160 / 66%) 0%, oklch(0.68 0.14 85 / 58%) 8%, oklch(0.6 0.12 245 / 50%) 17%,
-    oklch(0.62 0.14 20 / 38%) 26%, transparent 38%);
-}
-[data-visual-theme="shiguang"] [data-ink-y="down"]::-webkit-scrollbar-thumb:vertical {
-  background-image: linear-gradient(to top,
-    oklch(0.55 0.13 160 / 66%) 0%, oklch(0.68 0.14 85 / 58%) 8%, oklch(0.6 0.12 245 / 50%) 17%,
-    oklch(0.62 0.14 20 / 38%) 26%, transparent 38%);
-}
-[data-visual-theme="shiguang"] [data-ink-x="left"]::-webkit-scrollbar-thumb:horizontal {
-  background-image: linear-gradient(to right,
-    oklch(0.55 0.13 160 / 66%) 0%, oklch(0.68 0.14 85 / 58%) 8%, oklch(0.6 0.12 245 / 50%) 17%,
-    oklch(0.62 0.14 20 / 38%) 26%, transparent 38%);
-}
-[data-visual-theme="shiguang"] [data-ink-x="right"]::-webkit-scrollbar-thumb:horizontal {
-  background-image: linear-gradient(to left,
-    oklch(0.55 0.13 160 / 66%) 0%, oklch(0.68 0.14 85 / 58%) 8%, oklch(0.6 0.12 245 / 50%) 17%,
-    oklch(0.62 0.14 20 / 38%) 26%, transparent 38%);
+  background-image: linear-gradient(var(--ink-dir-x, to right),
+    color-mix(in oklab, oklch(0.58 0.11 160 / 55%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 0%)) 0%,
+    color-mix(in oklab, oklch(0.72 0.11 85 / 45%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 12%)) 14%,
+    color-mix(in oklab, oklch(0.64 0.09 235 / 32%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 20%)) 28%,
+    color-mix(in oklab, oklch(0.64 0.09 235 / 0%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 20%)) 40%,
+    color-mix(in oklab, oklch(0.64 0.09 235 / 0%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 16%)) 75%,
+    oklch(0.5 0.04 160 / 0%) 100%);
 }
