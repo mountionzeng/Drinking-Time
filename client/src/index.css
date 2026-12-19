@@ -3317,3 +3317,27 @@ select option {
     transparent 100%
   );
 }
+
+/* ===== 选中态按钮：半透明渐变，不用实心底和硬边 =====
+ * 页面里选中的按钮写法很多（aria-pressed、aria-selected、data-state=active、
+ * 各自的 bg-* 类），在拾光主题下统一处理：去掉底色和描边，换成一团半透明的渐变，
+ * 中间略浓、四周化开，文字颜色加深一点来表示选中。 */
+[data-visual-theme="shiguang"] .shiguang-workspace :is(button, [role="tab"])[aria-pressed="true"],
+[data-visual-theme="shiguang"] .shiguang-workspace :is(button, [role="tab"])[aria-selected="true"],
+[data-visual-theme="shiguang"] .shiguang-workspace :is(button, [role="tab"])[data-state="active"],
+[data-visual-theme="shiguang"] [data-slot="popover-content"] :is(button, [role="tab"])[aria-pressed="true"],
+[data-visual-theme="shiguang"] [data-slot="popover-content"] :is(button, [role="tab"])[aria-selected="true"] {
+  border-color: transparent !important;
+  box-shadow: none !important;
+  color: var(--shiguang-sage-deep) !important;
+  background:
+    radial-gradient(ellipse closest-side at 50% 52%,
+      color-mix(in oklab, var(--shiguang-sage) 34%, transparent) 0%,
+      color-mix(in oklab, var(--shiguang-sage) 16%, transparent) 62%,
+      transparent 100%) !important;
+}
+
+/* 视图切换器外面那个托盘也不要底 */
+[data-visual-theme="shiguang"] .shiguang-quiet-bar [aria-label="视频工作区视图"] {
+  background: none !important;
+}

@@ -29,16 +29,16 @@ def norm(a):
 
 
 # 1. 纸浆细颗粒：1 像素级的白噪声，轻微模糊一点点，避免像电视雪花
-pulp = norm(tile_blur(rng.standard_normal((SIZE, SIZE)), 0.6))
+pulp = norm(tile_blur(rng.standard_normal((SIZE, SIZE)), 0.45))
 
 # 2. 压纹：大小在 3~7 像素的凹凸，再用一个方向的光照出明暗（像斜着看纸）
-bump = norm(tile_blur(rng.standard_normal((SIZE, SIZE)), 1.3))
+bump = norm(tile_blur(rng.standard_normal((SIZE, SIZE)), 0.9))
 gy, gx = np.gradient(bump)
 emboss = norm(gx * 0.8 + gy * 0.6)
 
 # 3. 纤维：随机撒一些很短的细线
 fiber = np.zeros((SIZE, SIZE))
-for _ in range(160):
+for _ in range(70):
     x, y = rng.uniform(0, SIZE, 2)
     ang = rng.uniform(0, np.pi)
     length = rng.uniform(5, 16)
@@ -50,10 +50,10 @@ fiber = tile_blur(fiber, 0.5)
 fiber = fiber / (fiber.max() + 1e-9)
 
 # 合成明暗：颗粒 + 压纹为主，纤维只点缀。数值是亮度偏移（0~1 范围内的小量）
-shade = pulp * 0.008 + emboss * 0.006 - fiber * 0.014
+shade = pulp * 0.0075 + emboss * 0.0032 - fiber * 0.009
 
 # 米白纸底（和页面纸张同一个色相）
 base = np.array([0.975, 0.968, 0.940])
 img = np.clip(base[None, None, :] + shade[:, :, None], 0, 1)
-Image.fromarray((img * 255).round().astype(np.uint8)).save(OUT, quality=92, method=6)
+Image.fromarray((img * 255).round().astype(np.uint8)).save(OUT, quality=98, method=6)
 print("写出", OUT, f"{OUT.stat().st_size // 1024} KB")
