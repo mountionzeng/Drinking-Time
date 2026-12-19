@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import {
+  appendSpatialRelationsToInstruction,
   appendStoryContextToInstruction,
   compileImageDraft,
   compileMultiFrameImageDraft,
@@ -157,4 +158,13 @@ it('compiles multi-frame image drafts with per-frame tags, descriptions and refe
     initial: { imageIds: [], assets: {}, filmStyleVersion: 0 },
   });
   expect(invalid).toEqual({ ok: false, frameIndex: 1, code: 'empty-prompt' });
+});
+
+it('appends spatial relations block idempotently before the reference manifest', () => {
+  const spatial = '【人-物空间关系与朝向】\n已确认调度：前景战士侧背对镜头面向城头';
+  const raw = '图1 战士朝城头喊话\n\n参考图片按图1至图1的顺序提供，仅使用描述中要求的内容。';
+  const next = appendSpatialRelationsToInstruction(raw, spatial);
+  expect(next).toContain('【人-物空间关系与朝向】');
+  expect(next.indexOf('【人-物空间关系与朝向】')).toBeLessThan(next.indexOf('参考图片按图1至图1'));
+  expect(appendSpatialRelationsToInstruction(next, spatial)).toBe(next);
 });

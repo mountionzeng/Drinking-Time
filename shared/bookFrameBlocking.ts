@@ -75,6 +75,10 @@ export const frameSlotLabels = {
 function actionRoles(text: string) {
   return [
     "Keep each gesture, gaze and held object with its stated actor.",
+    /朝|朝着|对着|冲着|面向|面对|背对|侧身|喊话|呼喊|瞄准|仰望|抬头|挥手|招手|\b(?:aims?|shouts?|waves?|faces?|looks? (?:up |down )?at)\b/iu.test(
+      text
+    ) &&
+      "Orient each actor's torso, face, gaze, and active hand or prop directly toward their named target; never turn an actor's back to their target just to face the camera.",
     /递给|递出|交给|传给|接过|接住|递到|\b(?:gives?|receives?|hands? .+ to)\b/iu.test(
       text
     ) && "Preserve the giver, the object being passed, and its recipient.",
@@ -85,7 +89,7 @@ function actionRoles(text: string) {
     .join(" ");
 }
 const relationalAction =
-  /挥手|举手|递给|递出|交给|传给|接过|接住|抱着|牵着|拿着|遮住|遮挡|露出|挡在|对视|看向|望向|望着|看着|目光|视线|递到|骑着|骑马|\b(?:hands? to|hands? .+ to|gives?|receives?|holds?|waves?|occludes?|looks? (?:up |down )?at)\b/iu;
+  /挥手|举手|喊话|呼喊|朝.{0,8}喊|对着.{0,8}喊|冲着|面向|面对|背对|侧身|抬头|仰头|仰望|举枪|瞄准|开火|抬着|扛着|握着|扶着|递给|递出|交给|传给|接过|接住|抱着|牵着|拿着|遮住|遮挡|露出|挡在|对视|看向|望向|望着|看着|目光|视线|递到|骑着|骑马|\b(?:hands? to|hands? .+ to|gives?|receives?|holds?|waves?|shouts?|aims?|faces?|occludes?|looks? (?:up |down )?at)\b/iu;
 
 /** Free-form staging stays in the author's own words even when there is no unique pair of screen positions. */
 export function frameActionGuidance(picture: string) {

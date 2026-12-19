@@ -19,6 +19,11 @@ import {
   extractImageFrameDescription,
   resolveTimelineShotContext,
 } from "../../shared/storyArcTimeline";
+import {
+  confirmedShotScene,
+  formatSpatialRelationsBlock,
+  latestShotSceneIssues,
+} from "../../shared/shotSceneDirection";
 import { storyEmotion } from "./creationEmotion";
 import { estimateStoryboardImageCost } from "../../shared/imageRenderCost";
 import {
@@ -686,6 +691,18 @@ export async function proposeSceneVideoPlan(input: {
     ? explicitDescMap.get(resolvedEndId)?.description?.trim() ||
       extractImageFrameDescription(endImgRecord?.prompt)
     : "";
+  const targetShotObjForScene = { stableShotId: target.stableShotId };
+  const confirmedScene = confirmedShotScene(target.body, targetShotObjForScene);
+  const observedIssues = latestShotSceneIssues(target.body, targetShotObjForScene);
+  const spatialBlock = formatSpatialRelationsBlock({
+    confirmedScene,
+    sourceText: [confirmedScene, target.dialogue, input.instruction, frameDescriptionsBlock]
+      .filter(Boolean)
+      .join("\n"),
+  });
+  const spatialIssuesNote = observedIssues.length
+    ? `需通过动作纠偏的原图朝向问题：\n${observedIssues.map(i => `- ${i}`).join("\n")}`
+    : "";
 
   let userSummary = "";
   let rawPrompt = "";
@@ -709,6 +726,8 @@ export async function proposeSceneVideoPlan(input: {
           `用户原始需求：${input.instruction}`,
           input.visualSummary ? `已确认画面说明：${input.visualSummary}` : "",
           frameDescriptionsBlock ? `\n${frameDescriptionsBlock}` : "",
+          spatialBlock ? `\n${spatialBlock}` : "",
+          spatialIssuesNote ? `\n${spatialIssuesNote}` : "",
           target.contextText ? `\n${target.contextText}` : "",
         ]
           .filter(Boolean)
@@ -732,6 +751,7 @@ export async function proposeSceneVideoPlan(input: {
 请务必紧扣图里真实可见的人物、动作、道具与环境来写，严禁套用“烟尘自然动起来”之类与当前画面无关的空泛模板！
 同时必须严格对齐整片情绪起伏与节奏（低谷/承重转折段放慢克制、留停顿与余震；蓄势/拉升段由静入动渐紧；高潮顶点推进有力、关键瞬间凝滞；收束段平稳放慢留余韵）。
 如果提供了【本镜用户画面描述与分帧意图】，说明用户已经明确写出了这几张图分别想表达的画面与感受，请务必把这些分帧描述串联进动作演进与运镜方案中，不能忽略或篡改用户本意。
+如果提供了【人-物空间关系与朝向】，必须严格遵守每个人物的正面朝向与目标物体空间关系；若首帧存在背对目标的朝向偏差，动作起势必须先自然转身或抬头面向目标，绝不允许背对目标做定向动作。
 输出两份内容：
 1. userSummary（给用户看的人话视频方案）：3-4句具体自然的中文，说清楚：① 从首帧的哪个具体画面/人物状态切入；② 中间 ${durationSec} 秒内人物怎么动、节奏快慢与停顿如何对齐本镜台词和情绪起伏（参考【时间轴情绪与节奏】）；③ ${hasEndFrame ? "最后如何自然衔接并落定到尾帧的画面状态" : "最后落在什么情绪与画面状态衔接下一镜"}。不要写机器参数。
 2. videoPrompt（发给图生视频/首尾帧模型的工程提示词）：精确描述从首帧${hasEndFrame ? "到尾帧" : "出发"}的连续物理动作、速度与停顿节奏、人物五官与服装一致性、机位轨迹、光影细节，保持全片画风一致、动作稳健不畸变。
@@ -820,7 +840,7 @@ export async function proposeSceneVideoPlan(input: {
       : `以图片 #${input.selectedImageId} 为首帧，${durationSec}秒连续镜头${arcSummaryTag ? `，情绪阶段：${arcSummaryTag}` : ""}${descBridge ? `，${descBridge}` : ""}，${target.timelineCtx.pacingInstruction}；围绕「${target.title}」展开自然的人物表演与契合节奏的运镜，保持人物身份、服装与全片画风一致，动作稳健不抖动。`;
   }
 
-  const videoPrompt = [rawPrompt, frameDescriptionsBlock, target.timelineCtx.videoDirectorBlock]
+  const videoPrompt = [rawPrompt, spatialBlock, frameDescriptionsBlock, target.timelineCtx.videoDirectorBlock]
     .filter(Boolean)
     .join("\n\n");
 
@@ -838,7 +858,7 @@ export async function proposeSceneVideoPlan(input: {
     userSummary,
     videoPrompt,
     contextSummary:
-      [frameDescriptionsBlock, target.contextText].filter(Boolean).join("\n\n") ||
+      [spatialBlock, frameDescriptionsBlock, target.contextText].filter(Boolean).join("\n\n") ||
       "已绑定当前镜头台词、首尾帧与前后镜上下文",
     videoQuote: {
       estimatedCny: videoEstimate.estimatedCny,

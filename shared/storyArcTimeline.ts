@@ -20,6 +20,7 @@ import {
   type RhythmProfile,
 } from "./narrativeRhythm";
 import { storyIntentProfileFromLegacy } from "./storyIntentProfile";
+import { SPATIAL_RELATIONS_MARKER } from "./shotSceneDirection";
 
 export const STORY_ARC_FPS = 30;
 export const STORY_ARC_BEATS = ["开场", "起势", "转折", "高潮", "收束"] as const;
@@ -71,6 +72,7 @@ export function extractImageFrameDescription(rawPrompt: string | null | undefine
     .trim()
     .replace(FRAME_MANIFEST_SUFFIX_RE, "")
     .replace(new RegExp(`\\n*${STORY_CONTEXT_MARKER}[\\s\\S]*$`), "")
+    .replace(new RegExp(`\\n*${SPATIAL_RELATIONS_MARKER}[\\s\\S]*$`), "")
     .replace(/\n*【渲染前信息包】[\s\S]*$/, "")
     .trim();
   const carryover = FRAME_CARRYOVER_RE.exec(text);

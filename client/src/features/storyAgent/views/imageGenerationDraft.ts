@@ -5,6 +5,7 @@ import {
   extractImageFrameDescription,
   formatShotFrameTag,
 } from "@shared/storyArcTimeline";
+import { SPATIAL_RELATIONS_MARKER } from "@shared/shotSceneDirection";
 import { displayShotCode } from '@shared/shotIdentity';
 import type { StoryMaterialState } from '@shared/storyMaterial';
 import type { ImageAsset } from '@shared/imageAsset';
@@ -229,21 +230,38 @@ export function composeInstructionWithCarryover(
   return `${body}${manifest}`;
 }
 
+function appendSectionBeforeManifest(
+  instruction: string,
+  sectionBlock: string | null | undefined,
+  marker: string,
+  maxLen = 2000,
+): string {
+  const cleanSection = sectionBlock?.trim();
+  if (!cleanSection || instruction.includes(marker)) return instruction;
+  const manifestMatch = MANIFEST_SUFFIX_RE.exec(instruction);
+  const manifest = manifestMatch ? `\n\n${manifestMatch[0].trim()}` : '';
+  const body = (manifestMatch ? instruction.slice(0, manifestMatch.index) : instruction).trim();
+  const combined = `${body}\n\n${cleanSection}${manifest}`;
+  if (combined.length <= maxLen) return combined;
+  const budget = maxLen - body.length - manifest.length - 2;
+  if (budget <= marker.length + 12) return instruction;
+  return `${body}\n\n${cleanSection.slice(0, budget).trim()}${manifest}`;
+}
+
 export function appendStoryContextToInstruction(
   instruction: string,
   contextBlock?: string | null,
   maxLen = 2000,
 ): string {
-  const cleanCtx = contextBlock?.trim();
-  if (!cleanCtx || instruction.includes(STORY_CONTEXT_MARKER)) return instruction;
-  const manifestMatch = MANIFEST_SUFFIX_RE.exec(instruction);
-  const manifest = manifestMatch ? `\n\n${manifestMatch[0].trim()}` : '';
-  const body = (manifestMatch ? instruction.slice(0, manifestMatch.index) : instruction).trim();
-  const combined = `${body}\n\n${cleanCtx}${manifest}`;
-  if (combined.length <= maxLen) return combined;
-  const budget = maxLen - body.length - manifest.length - 2;
-  if (budget <= STORY_CONTEXT_MARKER.length + 12) return instruction;
-  return `${body}\n\n${cleanCtx.slice(0, budget).trim()}${manifest}`;
+  return appendSectionBeforeManifest(instruction, contextBlock, STORY_CONTEXT_MARKER, maxLen);
+}
+
+export function appendSpatialRelationsToInstruction(
+  instruction: string,
+  spatialBlock?: string | null,
+  maxLen = 2000,
+): string {
+  return appendSectionBeforeManifest(instruction, spatialBlock, SPATIAL_RELATIONS_MARKER, maxLen);
 }
 
 export type MultiFrameCompileResult =
@@ -257,6 +275,7 @@ export function compileMultiFrameImageDraft(input: {
   priorRounds?: readonly ImageRevisionRound[];
   carryPreviousFeedback?: boolean;
   storyContextBlock?: string | null;
+  spatialRelationsBlock?: string | null;
   language?: string;
 }): MultiFrameCompileResult {
   const language = input.language ?? "zh-CN";
@@ -291,9 +310,12 @@ export function compileMultiFrameImageDraft(input: {
       i === 0
         ? composeInstructionWithCarryover(taggedInstruction, priorRounds, carryPreviousFeedback, language)
         : taggedInstruction;
-    const finalInstruction = input.storyContextBlock
+    const withStoryContext = input.storyContextBlock
       ? appendStoryContextToInstruction(withCarryover, input.storyContextBlock)
       : withCarryover;
+    const finalInstruction = input.spatialRelationsBlock
+      ? appendSpatialRelationsToInstruction(withStoryContext, input.spatialRelationsBlock)
+      : withStoryContext;
     const referenceUrls = compiled.references.imageIds
       .map(id => input.options.find(img => img.key === `image:${id}`)?.imageUrl)
       .filter((url): url is string => Boolean(url));

@@ -5,6 +5,10 @@ import {
   buildShotFrameDescriptionsBlock,
   resolveTimelineShotContext,
 } from "../../shared/storyArcTimeline";
+import {
+  confirmedShotScene,
+  formatSpatialRelationsBlock,
+} from "../../shared/shotSceneDirection";
 import type { VideoPromptShotContext } from "./videoPromptDirector";
 
 export function storyVideoContext(
@@ -80,7 +84,18 @@ export function storyVideoContext(
         4
       )
     : "";
-  const emotionPacing = [baseEmotionPacing, arcPacingLine, shotFramesBlock]
+  const spatialBlock = formatSpatialRelationsBlock({
+    confirmedScene: confirmedShotScene(record, current),
+    sourceText: [
+      typeof current.dialogue === "string" ? current.dialogue : "",
+      timelineCtx.alignedDialogue,
+      typeof current.action === "string" ? current.action : "",
+      shotFramesBlock,
+    ]
+      .filter(Boolean)
+      .join("\n"),
+  });
+  const emotionPacing = [baseEmotionPacing, arcPacingLine, spatialBlock, shotFramesBlock]
     .filter(Boolean)
     .join("\n");
 

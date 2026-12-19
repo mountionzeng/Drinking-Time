@@ -37,6 +37,7 @@ import {
 } from "@shared/shotImageRender";
 import { renderContextFromStory } from "@shared/renderContextPack";
 import { resolveTimelineShotContext } from "@shared/storyArcTimeline";
+import { confirmedShotScene, latestShotSceneIssues } from "@shared/shotSceneDirection";
 
 type RecoveryOutcome = { status: "success" | "error" | "cancelled"; message: string; imageId?: number; imageUrl?: string };
 
@@ -270,12 +271,23 @@ export function useShotImageRender(
     }).imageContext;
     const editable = !isRevision && provider === "midjourney" && (needsStyleConsent ||
       (!input.skipCostConfirmation && !(storyId && hasMediaChatSession(storyId))));
+    const storyBodyRec =
+      storyBody && typeof storyBody === "object" && !Array.isArray(storyBody)
+        ? (storyBody as Record<string, unknown>)
+        : {};
+    const targetShotRec = { stableShotId: shot.stableShotId ?? shot.shotIdentity ?? "" };
     const edited = editable ? await composeImage({
       label,
       instruction,
       references,
       material: material!,
       storyContext: timelineStoryContext,
+      spatialBlocking: {
+        storyId: storyId ?? undefined,
+        stableShotId: targetShotRec.stableShotId || undefined,
+        confirmedScene: confirmedShotScene(storyBodyRec, targetShotRec),
+        observedIssues: latestShotSceneIssues(storyBodyRec, targetShotRec),
+      },
       estimatedCny,
       language,
       onImportImage: storyId ? async file => {

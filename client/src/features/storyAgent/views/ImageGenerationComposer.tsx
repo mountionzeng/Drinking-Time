@@ -3,10 +3,15 @@ import { createPortal } from 'react-dom';
 import { Loader2, Sparkles, Upload } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { formatComputeQuote } from '@shared/computeMoney';
+import { trpc } from '@/lib/trpc';
 import { recommendImageModel, type RecommendedImageOption } from '@shared/imageModelRecommendation';
 import { estimateGptImageEditCost } from '@shared/imageRenderCost';
 import { needsProviderImageCopy } from '@shared/providerImageUrl';
 import { requestsStrictReferenceFidelity, type ShotRenderReferences } from '@shared/shotImageRender';
+import {
+  extractSpatialRelationsGuidance,
+  formatSpatialRelationsBlock,
+} from '@shared/shotSceneDirection';
 import {
   defaultFrameRoleLabel,
   type TimelineImageStoryContext,
@@ -14,6 +19,7 @@ import {
 import type { StoryMaterialState } from '@shared/storyMaterial';
 import { InlineImagePrompt, type InlineImagePromptHandle } from './InlineImagePrompt';
 import {
+  appendSpatialRelationsToInstruction,
   appendStoryContextToInstruction,
   compileImageDraft,
   compileMultiFrameImageDraft,
@@ -51,6 +57,13 @@ export type ImageGenerationComposerRequest = {
   allowMultiFrame?: boolean;
   /** Optional initial per-frame descriptions. */
   initialFrameDescriptions?: string[];
+  /** Optional saved person-object spatial relations & observed orientation issues. */
+  spatialBlocking?: {
+    storyId?: number;
+    stableShotId?: string;
+    confirmedScene?: string;
+    observedIssues?: string[];
+  };
   /** Optional external image import handler (auto-normalizes for models & binds to this shot's warehouse). */
   onImportImage?: (file: {
     fileName: string;
@@ -114,6 +127,21 @@ export function ImageGenerationComposer({ request, onResolve }: {
   const [includeStoryContext, setIncludeStoryContext] = useState(
     Boolean(request.storyContext?.promptContextBlock)
   );
+  const [spatialOpen, setSpatialOpen] = useState(
+    Boolean(request.spatialBlocking?.observedIssues?.length)
+  );
+  const [spatialNote, setSpatialNote] = useState(
+    () => request.spatialBlocking?.confirmedScene ?? ''
+  );
+  const [includeSpatialGuidance, setIncludeSpatialGuidance] = useState(true);
+  const [sceneSaveHint, setSceneSaveHint] = useState('');
+  const spatialStoryId = request.spatialBlocking?.storyId;
+  const spatialShotId = request.spatialBlocking?.stableShotId;
+  const sceneBasisQuery = trpc.artSystems.sceneBasis.useQuery(
+    { storyId: spatialStoryId!, stableShotId: spatialShotId! },
+    { enabled: spatialOpen && Boolean(spatialStoryId && spatialShotId), retry: false }
+  );
+  const sceneConfirmMut = trpc.artSystems.sceneConfirm.useMutation({ retry: false });
   const [importedImageIds, setImportedImageIds] = useState<number[]>([]);
   const [preview, setPreview] = useState<{ image: ComposerImage; anchor?: DOMRect } | null>(null);
   const [dimensions, setDimensions] = useState('');
@@ -129,6 +157,43 @@ export function ImageGenerationComposer({ request, onResolve }: {
   let draft: ImageGenerationDraft | undefined;
   let error = '';
   const activeDocs = frameDocs.slice(0, frameCount);
+  const spatialSourceText = [
+    request.storyContext?.dialogue,
+    activeDocs.join('\n'),
+    request.spatialBlocking?.confirmedScene,
+    spatialNote,
+  ]
+    .filter(Boolean)
+    .join('\n');
+  const detectedSpatial = useMemo(
+    () => extractSpatialRelationsGuidance(spatialSourceText),
+    [spatialSourceText]
+  );
+  const observedOrientationIssues = useMemo(() => {
+    const fromReq = request.spatialBlocking?.observedIssues ?? [];
+    const fromBasis = sceneBasisQuery.data?.reading?.layout?.orientationIssues ?? [];
+    return [...new Set([...fromReq, ...fromBasis].map(s => s.trim()).filter(Boolean))];
+  }, [request.spatialBlocking?.observedIssues, sceneBasisQuery.data?.reading?.layout?.orientationIssues]);
+  const handleSaveSpatialScene = async () => {
+    if (!spatialStoryId || !spatialShotId || !spatialNote.trim()) return;
+    const basisKey = sceneBasisQuery.data?.basisKey;
+    if (!basisKey) {
+      setSceneSaveHint(t('当前镜头暂无可保存的调度依据，生成时仍会直接生效。', 'Applied for this generation.'));
+      return;
+    }
+    setSceneSaveHint(t('正在保存…', 'Saving…'));
+    try {
+      await sceneConfirmMut.mutateAsync({
+        storyId: spatialStoryId,
+        stableShotId: spatialShotId,
+        basisKey,
+        text: spatialNote.trim(),
+      });
+      setSceneSaveHint(t('已保存为本镜调度，后续生图与视频都会沿用。', 'Saved as shot blocking for future image & video steps.'));
+    } catch (cause) {
+      setSceneSaveHint(cause instanceof Error ? cause.message : t('保存失败，本次生成仍会生效。', 'Save failed; still applied to this run.'));
+    }
+  };
   try {
     draft = compileImageDraft(document, images, request.references);
   } catch (cause) {
@@ -336,6 +401,13 @@ export function ImageGenerationComposer({ request, onResolve }: {
       editorRefs.current[idx]?.read() ?? frameDocs[idx] ?? ''
     );
     const contextBlock = includeStoryContext ? request.storyContext?.promptContextBlock : null;
+    const spatialBlock = includeSpatialGuidance
+      ? formatSpatialRelationsBlock({
+          confirmedScene: request.spatialBlocking?.confirmedScene,
+          userSpatialNote: spatialNote,
+          sourceText: [request.storyContext?.dialogue, liveDocs.join('\n')].filter(Boolean).join('\n'),
+        })
+      : '';
     if (frameCount > 1) {
       const multi = compileMultiFrameImageDraft({
         documents: liveDocs,
@@ -344,6 +416,7 @@ export function ImageGenerationComposer({ request, onResolve }: {
         priorRounds,
         carryPreviousFeedback,
         storyContextBlock: contextBlock,
+        spatialRelationsBlock: spatialBlock,
         language: request.language,
       });
       if (!multi.ok) {
@@ -395,9 +468,12 @@ export function ImageGenerationComposer({ request, onResolve }: {
       carryPreviousFeedback,
       request.language,
     );
-    const finalInstruction = includeStoryContext
+    const withStoryCtx = includeStoryContext
       ? appendStoryContextToInstruction(baseInstruction, contextBlock)
       : baseInstruction;
+    const finalInstruction = spatialBlock
+      ? appendSpatialRelationsToInstruction(withStoryCtx, spatialBlock)
+      : withStoryCtx;
     settle({
       ...value,
       instruction: finalInstruction,
@@ -559,6 +635,85 @@ export function ImageGenerationComposer({ request, onResolve }: {
               )}
             </div>
           )}
+          <details
+            data-testid="composer-spatial-relations"
+            open={spatialOpen}
+            onToggle={event => setSpatialOpen(event.currentTarget.open)}
+            className="rounded-md border border-border/80 bg-muted/25 px-2.5 py-1.5 text-xs"
+          >
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-foreground">
+              <span>{t('人-物空间关系与朝向', 'Subject-object blocking & facing')}</span>
+              <span className={`rounded px-1.5 py-0.5 text-[10.5px] font-normal ${
+                observedOrientationIssues.length > 0
+                  ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                  : spatialNote.trim()
+                    ? 'bg-primary/15 text-primary'
+                    : detectedSpatial.hasDirectedAction
+                      ? 'bg-primary/10 text-primary'
+                      : 'text-muted-foreground'
+              }`}>
+                {observedOrientationIssues.length > 0
+                  ? t(`发现 ${observedOrientationIssues.length} 处朝向偏差`, `${observedOrientationIssues.length} facing issue(s)`)
+                  : spatialNote.trim()
+                    ? t('已填写调度', 'Custom blocking')
+                    : detectedSpatial.hasDirectedAction
+                      ? t('已自动识别定向朝向约束', 'Auto orientation rule')
+                      : t('可选：明确谁面向谁、人与物体位置', 'Optional')}
+              </span>
+            </summary>
+            <div className="mt-2 space-y-2 border-t border-border/60 pt-2">
+              {observedOrientationIssues.length > 0 && (
+                <div className="rounded bg-amber-500/10 px-2 py-1.5 text-[11px] leading-4 text-amber-900 dark:text-amber-200">
+                  <p className="font-medium">{t('原图朝向待纠正：', 'Detected facing issues:')}</p>
+                  <ul className="list-disc pl-4">
+                    {observedOrientationIssues.map((issue, i) => (
+                      <li key={i}>{issue}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {detectedSpatial.summaryLines.length > 0 && (
+                <ul className="space-y-0.5 rounded bg-background/70 px-2.5 py-1.5 text-[11px] leading-4 text-muted-foreground">
+                  {detectedSpatial.summaryLines.map((line, i) => (
+                    <li key={i} className="list-disc ml-3.5">{line}</li>
+                  ))}
+                </ul>
+              )}
+              <textarea
+                rows={2}
+                maxLength={1200}
+                value={spatialNote}
+                onChange={event => { setSpatialNote(event.target.value); setSceneSaveHint(''); }}
+                placeholder={t(
+                  '例如：前景喊话战士位于城墙下，转身面向后方高处城头仰头喊话（侧背对镜头），绝不背对城墙；右下两人抬担架撤离。',
+                  'e.g. Foreground soldier stands at the wall foot facing up toward the parapet (three-quarter rear view), never back-turned to the wall.'
+                )}
+                className="w-full rounded border bg-background px-2 py-1.5 text-xs leading-5 outline-none focus:ring-1 focus:ring-primary/40"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <label className="flex cursor-pointer items-center gap-1.5 text-foreground/85">
+                  <input
+                    type="checkbox"
+                    checked={includeSpatialGuidance}
+                    onChange={event => setIncludeSpatialGuidance(event.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-border"
+                  />
+                  <span>{t('生成时强制带入朝向与空间约束', 'Enforce facing & spatial constraints')}</span>
+                </label>
+                {spatialStoryId && spatialShotId && spatialNote.trim() && (
+                  <button
+                    type="button"
+                    disabled={sceneConfirmMut.isPending}
+                    onClick={() => void handleSaveSpatialScene()}
+                    className="text-primary underline underline-offset-2 disabled:opacity-40"
+                  >
+                    {sceneConfirmMut.isPending ? t('保存中…', 'Saving…') : t('保存为本镜调度', 'Save as shot blocking')}
+                  </button>
+                )}
+              </div>
+              {sceneSaveHint && <p className="text-[10.5px] text-muted-foreground">{sceneSaveHint}</p>}
+            </div>
+          </details>
           {frameCount === 1 ? (
             <InlineImagePrompt
               ref={el => { editorRefs.current[0] = el; }}

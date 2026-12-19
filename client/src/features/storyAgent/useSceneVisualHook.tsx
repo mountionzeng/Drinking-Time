@@ -4,6 +4,7 @@ import { trpc } from "@/lib/trpc";
 import { estimateShotVideoCost } from "@shared/shotDirector";
 import { recommendImageModel } from "@shared/imageModelRecommendation";
 import { resolveTimelineShotContext } from "@shared/storyArcTimeline";
+import { confirmedShotScene, latestShotSceneIssues } from "@shared/shotSceneDirection";
 import type { ShotRenderReferences } from "@shared/shotImageRender";
 import type { ImageAsset } from "@shared/imageAsset";
 import type { StoryTimelineItem } from "@shared/storyMaterial";
@@ -1319,12 +1320,23 @@ export function useSceneVisualHook(input: {
             referenceCount: refIds.length,
           }).provider;
         const shotNoLabel = String(targetHook.shotNo ?? 0).padStart(2, "0");
+        const storyBodyRec =
+          story?.body && typeof story.body === "object" && !Array.isArray(story.body)
+            ? (story.body as Record<string, unknown>)
+            : {};
+        const targetShotRec = { stableShotId: targetShotIdForImport ?? "" };
         setComposerRequest({
           label: `第 ${shotNoLabel} 镜${targetHook.title ? ` · ${targetHook.title}` : ""}`,
           instruction: initialPromptText,
           references,
           material,
           storyContext: resolvedStoryCtx.imageContext,
+          spatialBlocking: {
+            storyId,
+            stableShotId: targetShotIdForImport ?? undefined,
+            confirmedScene: confirmedShotScene(storyBodyRec, targetShotRec),
+            observedIssues: latestShotSceneIssues(storyBodyRec, targetShotRec),
+          },
           estimatedCny: targetHook.imageQuote?.estimatedCny ?? 0.68,
           language: "zh-CN",
           defaultCopyConsent: true,

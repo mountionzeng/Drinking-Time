@@ -1,6 +1,7 @@
 import { pictureDirections } from "../../shared/stillVisualDescription";
 import { bookExposureDirection, overridesBookExposure, type BookExposure } from "../../shared/bookExposure";
 import { frameSetting, frameSpaceGuidance } from "../../shared/bookFrameBlocking";
+import { extractSpatialRelationsGuidance } from "../../shared/shotSceneDirection";
 import { pictureSourcePages } from "../../shared/pictureSourcePages";
 import { activeArtSystemRecipe, storyImageStyleOverride } from "../../shared/artSystem";
 import { normalizeStoryArtDirection } from "../../shared/artDirection";
@@ -464,7 +465,13 @@ function compileStoryImage(ctx: RenderContext, budget: number): CompiledImagePro
   const original = corrected(frame.source || ctx.prompt);
   const currentPicture = corrected(frame.pictureDescription ?? (frame.descriptionFirst ? ctx.prompt : ""));
   const setting = frameSetting(currentPicture);
-  const space = currentPicture && frameSpaceGuidance(currentPicture, setting);
+  const rawSpace = currentPicture && frameSpaceGuidance(currentPicture, setting);
+  const spatialDirectives = !ctx.strictReferenceFidelity
+    ? extractSpatialRelationsGuidance(
+        [original, currentPicture, frame.instruction].filter(Boolean).join("\n")
+      ).promptDirectives.join(" ")
+    : "";
+  const space = [rawSpace, spatialDirectives].filter(Boolean).join(" ");
   const applicable = memory.decisions.filter(decision => {
     if (decision.kind !== "lighting" && decision.kind !== "timeOfDay") return true;
     if (sameShot(decision, frame.shot ?? {})) return true;

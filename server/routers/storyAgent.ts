@@ -12,7 +12,14 @@ import { readStoryImageMemory, readStoryMemory } from "../repositories/storyMemo
 import { storyImageAspectRatio } from "../../shared/storyCreativeMemory";
 import { storyImageStyleOverride } from "../../shared/artSystem";
 import { withDeadline } from "../services/providerDeadline";
-import { sceneAllowanceSchema, sceneRenderTotal, type SceneAllowance } from "../../shared/shotSceneDirection";
+import {
+  confirmedShotScene,
+  formatSpatialRelationsBlock,
+  sceneAllowanceSchema,
+  sceneRenderTotal,
+  SPATIAL_RELATIONS_MARKER,
+  type SceneAllowance,
+} from "../../shared/shotSceneDirection";
 import { bookSceneStaging } from "../services/shotSceneReading";
 import { bindBookFrame, bookFrameSource, frameActionGuidance, frameSetting } from "../../shared/bookFrameBlocking";
 import { reviewBookFrameCandidates } from "../services/bookFrameCandidateReview";
@@ -2966,6 +2973,26 @@ export const storyAgentRouter = router({
         // receive the same subject and staging, including unlinked book modules.
         const frameDirection = input.moduleTarget?.frameDirection;
         if (frameDirection) prompt = `本轮画面要求优先：${frameDirection}\n${prompt}`;
+        const savedShotScene = storyShot ? confirmedShotScene(storyBody, storyShot) : "";
+        const alreadyHasSpatialBlock =
+          prompt.includes(SPATIAL_RELATIONS_MARKER) ||
+          Boolean(input.explicitInstruction?.includes(SPATIAL_RELATIONS_MARKER));
+        const autoSpatialBlock =
+          !strictReferenceFidelity && !alreadyHasSpatialBlock
+            ? formatSpatialRelationsBlock({
+                confirmedScene: savedShotScene,
+                sourceText: [savedShotScene, prompt, input.explicitInstruction]
+                  .filter(Boolean)
+                  .join("\n"),
+              })
+            : "";
+        if (
+          autoSpatialBlock &&
+          !memory &&
+          prompt.length + autoSpatialBlock.length + 2 <= (input.imageProvider === "gpt-image" ? 5000 : 3500)
+        ) {
+          prompt = `${prompt}\n\n${autoSpatialBlock}`;
+        }
         const gateContext = {
           storyImage: memory ? {
             body: storyBody, memory: moduleStyle?.separatePicture || authoredBlocking ? { ...memory, staging: "" } : memory,
@@ -2982,7 +3009,7 @@ export const storyAgentRouter = router({
               !composedFrame && input.sceneAnalysis && [input.sceneAnalysis.subjectDescription, input.sceneAnalysis.action].filter(Boolean).join("，")]
               .filter(Boolean).join("\n"),
             staging: [!moduleStyle?.separatePicture && !authoredBlocking && (staging || memory.staging || (!compactStoryImage && moduleStyle?.sceneFacts)),
-              bookReferenceDescription, directorSuggestion].filter(Boolean).join("\n"),
+              autoSpatialBlock, bookReferenceDescription, directorSuggestion].filter(Boolean).join("\n"),
             instruction: [frameDirection, input.moduleTarget?.adjustment, previewAdjustment, input.explicitInstruction].filter(Boolean).join("\n"),
             aspectRatio: moduleImage ? bookRatio : storyboardRatio,
           } : undefined,
