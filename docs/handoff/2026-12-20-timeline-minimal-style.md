@@ -63,3 +63,15 @@
 `TimelineEmotionArcRow.tsx`：平时每个镜头只画一根从底部到张力高度的竖线（`data-testid="emotion-arc-stem-<stableShotId>"`），不再画连续曲线和渐变面积。拖动某个节点调张力时才出现连起各节点的线（`emotion-arc-drag-line`），松手即消失。节点、点击弹窗、保存逻辑不变。`TimelineEmotionArcRow.test.tsx` 中原来断言 `<path` 的一条改成断言竖线存在、静止时没有 `<path`。
 
 预览实测：9 个镜头 9 根竖线、0 条 path；模拟按下并下拖时出现连线、竖线随之变短，回到原位松手后连线消失，数据版本未变（344）。
+
+### 情节阶段扩充（改了 shared/，需要另一个 Agent 知情）
+
+用户明确同意改 `shared/storyArcTimeline.ts`（本地规则，不调用任何模型，零付费）。
+
+- 阶段从 5 个扩到 12 个：开场、铺垫、起势、冲突、受挫、悬念、转折、反转、高潮、释然、收束、余韵。原 5 个核心阶段（`STORY_ARC_CORE_BEATS`）全部保留，库里 `beat` 本来是自由文本，**无需迁移**，旧数据原样可用。
+- 新增 `storyArcCoreBeat(beat)`：每个细阶段映射回一个核心阶段（如 受挫/反转→转折，悬念/冲突/铺垫→起势，释然/余韵→收束）。走势判断与节奏提示仍按核心阶段算，所以节奏预算 `narrativeRhythm.ts`、`publishingArticleVideo.ts` 等只认 4 个旧阶段的地方不受影响。
+- 自动判断：补了反转、受挫、冲突、悬念、释然、铺垫、余韵的台词线索词；用户手写的 beat 永远优先，不被覆盖。悬念/反转/余韵各有一句专属节奏提示。
+- 行为变化：原来写成「转折」的“强攻受挫、一人牺牲”现在显示「受挫」。`storyArcTimeline.test.ts` 里对应断言已改为 `受挫`（核心阶段仍是转折），并新增 11 条用例。
+- 前端：弹窗阶段按钮自动变成 12 个；阶段标签直接显示原文，不走 i18n。
+- 不影响：`shared/narrativeRhythm.ts`、`shared/publishingArticleVideo.ts`、`server/**` 未改。
+- 已知风险：关键词是启发式的，如“不知道/谁/为什么”会判为悬念，可能有误判；用户手动选阶段始终有效。
