@@ -75,3 +75,15 @@
 - 前端：弹窗阶段按钮自动变成 12 个；阶段标签直接显示原文，不走 i18n。
 - 不影响：`shared/narrativeRhythm.ts`、`shared/publishingArticleVideo.ts`、`server/**` 未改。
 - 已知风险：关键词是启发式的，如“不知道/谁/为什么”会判为悬念，可能有误判；用户手动选阶段始终有效。
+
+### 修复：放在 V2 的镜头，其内部视频片段在时间线上看不见
+
+现象：第 08 镜（`manual-sh09-…`）的 Take 1782/1783 在仓库里显示「已放入第 08 镜 段1/段2」，时间线上却看不到。
+
+原因（用 storyMaterialState 的实际数据核对）：该镜本身在 V2（`visualLayer: 1`），它的两个视频片段 `camera-seg:1/2` 的 `visualLayer` 是 0，且 `visualClipsReplacePrimary: true`。V1 主轨（`StoryboardEditTrack`）把「层号大于 0 的镜头」整个跳过（`excludedShotIds`），V2 行又只画层号等于 2 的片段，所以层号为 0 的片段两边都没人画。数据完整，纯渲染遗漏。
+
+修复：`StoryboardEditRow.tsx` 在 V1 主轨里，对被排除的镜头补画它层号为 0 的片段（复用 `StoryboardOwnedVideoClipBlock`，选中、拖动、右键菜单、键盘微移都沿用）。未改任何数据，未改 `shared/`。
+
+没处理的问题：片段层号 0 而镜头层号 1 本身就不一致，是之前「把镜头拖到 V2」时没有把它的内部片段一起换层。这里只让它们看得见，没有改写数据；需要的话应在移动镜头的命令里处理（属于 `shared/`/`server/`，未动）。
+
+实测：预览里 V1 出现 `storyboard-owned-video-clip-1-camera-seg:1/2`，宽度各 42px，相邻排列。
