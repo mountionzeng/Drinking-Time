@@ -55,7 +55,7 @@
 
 ## 当前在场
 
-2026-12-20 进行中（`feat/ui-design-20261220` / `drinking-time-ui-20261220`，基线 `80e30507`）：只改剪辑时间轴的视觉样式，使其更简洁——轨道标签 V/C/A/弧 与选中镜头徽标去掉彩色底块，改为统一的灰绿色小字。触及 `creationEditor/timelineMedia/{SubtitleTrackRow,AudioTrackRow}.tsx`、`creationEditor/views/{StoryboardEditRow,StoryboardVisualLayerRow,TimelineContextActionBar,TimelineEmotionArcRow}.tsx`，每处仅改 className。未改 `server/`、`shared/`、状态逻辑与 `data-testid`；零付费调用；未 push、未合并、未部署。交接文档 `docs/handoff/2026-12-20-timeline-minimal-style.md`。
+2026-12-20 进行中（`feat/ui-design-20261220` / `drinking-time-ui-20261220`，基线 `80e30507`）：只改剪辑时间轴的视觉样式，使其更简洁——轨道标签 V/C/A/弧 与选中镜头徽标去掉彩色底块，改为统一的灰绿色小字。触及 `creationEditor/timelineMedia/{SubtitleTrackRow,AudioTrackRow}.tsx`、`creationEditor/views/{StoryboardEditRow,StoryboardVisualLayerRow,TimelineContextActionBar,TimelineEmotionArcRow}.tsx`，每处仅改 className；另把时间刻度行与情绪曲线行合成一行（`StoryboardTimelineRuler.tsx`、`TimelineEmotionArcRow.tsx` 的网格定位、高度与阶段标签位置）。未改 `server/`、`shared/`、状态逻辑与 `data-testid`；零付费调用；未 push、未合并、未部署。交接文档 `docs/handoff/2026-12-20-timeline-minimal-style.md`。
 
 
 

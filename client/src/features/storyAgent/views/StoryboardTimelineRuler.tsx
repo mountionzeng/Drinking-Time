@@ -206,6 +206,9 @@ export function rulerMsFromClientX(
  * 标尺行：左边一格 sticky 标签，右边跨全部镜头列的刻度带。
  * 无边框轻量设计：支持高密刻度、悬浮时间预览，以及点击任意时间点后让红线落位并播放。
  */
+/** 刻度条高度。有情绪曲线行时，刻度叠在曲线行顶部，两者共用网格第一行（见 TimelineEmotionArcRow）。 */
+export const STORYBOARD_RULER_HEIGHT = 14;
+
 export function StoryboardTimelineRulerRow({
   viewport,
   columnSpan,
@@ -303,7 +306,8 @@ export function StoryboardTimelineRulerRow({
     <>
       <div
         role="rowheader"
-        className="sticky left-0 z-30 flex h-6 items-center bg-background px-2 text-[10px] font-medium text-muted-foreground/80 select-none"
+        className="pointer-events-none sticky left-0 z-30 flex items-center bg-transparent px-2 text-[10px] font-medium text-muted-foreground/80 select-none"
+        style={{ gridRow: 1, gridColumn: 1, height: STORYBOARD_RULER_HEIGHT }}
       >
         {_ui("时间")}
       </div>
@@ -317,9 +321,11 @@ export function StoryboardTimelineRulerRow({
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
         onPointerLeave={() => setHoverState(null)}
-        className={`relative h-6 select-none overflow-hidden bg-transparent outline-none ${onSeek ? "cursor-pointer" : ""}`}
+        className={`relative z-30 select-none overflow-hidden bg-transparent outline-none ${onSeek ? "cursor-pointer" : ""}`}
         style={{
-          gridColumn: `span ${Math.max(1, columnSpan)}`,
+          gridRow: 1,
+          gridColumn: `2 / span ${Math.max(1, columnSpan)}`,
+          height: STORYBOARD_RULER_HEIGHT,
         }}
       >
         {ticks.map(tick => (

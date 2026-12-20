@@ -22,8 +22,9 @@ import {
 import { useTrackHeaderRail } from "./StoryboardHeaderRailContext";
 import type { StoryboardEditShot } from "./StoryboardVisualLayerRow";
 
-export const EMOTION_ARC_HEIGHT = 40;
-const ARC_PAD_TOP = 11;
+/** 时间刻度叠在曲线行顶部 14px（见 StoryboardTimelineRuler），所以顶部留白比原来大。 */
+export const EMOTION_ARC_HEIGHT = 44;
+const ARC_PAD_TOP = 19;
 const ARC_PAD_BOTTOM = 7;
 const DRAG_THRESHOLD_PX = 3;
 
@@ -107,6 +108,8 @@ function TimelineEmotionArcHeader({ rhythmSummary }: { rhythmSummary: string }) 
         expanded ? "z-50" : "z-20"
       }`}
       style={{
+        gridRow: 1,
+        gridColumn: 1,
         height: EMOTION_ARC_HEIGHT,
         borderColor: "color-mix(in srgb, var(--panel-border) 56%, transparent)",
         background: "var(--background)",
@@ -436,7 +439,8 @@ export function TimelineEmotionArcRow({
         aria-label={_ui("剧情与情绪起伏曲线")}
         className="relative overflow-hidden border-b"
         style={{
-          gridColumn: `span ${Math.max(1, columnSpan)}`,
+          gridRow: 1,
+          gridColumn: `2 / span ${Math.max(1, columnSpan)}`,
           height: EMOTION_ARC_HEIGHT,
           width: Math.max(1, viewport.contentWidth),
           borderColor: "color-mix(in srgb, var(--panel-border) 50%, transparent)",
@@ -481,11 +485,11 @@ export function TimelineEmotionArcRow({
           <span
             key={lbl.key}
             aria-hidden="true"
-            className={`pointer-events-none absolute select-none whitespace-nowrap text-[8.5px] font-medium leading-none ${
-              lbl.y <= 17 ? "bottom-0.5" : "top-0.5"
-            }`}
+            className="pointer-events-none absolute select-none whitespace-nowrap text-[8.5px] font-medium leading-none"
             style={{
-              left: Math.max(4, Math.min(viewport.contentWidth - 26, lbl.x - 10)),
+              // 标签放在节点正下方（曲线低处则放正上方），避免被曲线从字中划过。
+              left: Math.max(4, Math.min(viewport.contentWidth - 26, lbl.x - 8)),
+              top: lbl.y <= 28 ? lbl.y + 7 : Math.max(14, lbl.y - 16),
               color: "rgba(128, 72, 38, 0.72)",
             }}
           >

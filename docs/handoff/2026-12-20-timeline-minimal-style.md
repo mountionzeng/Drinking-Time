@@ -11,10 +11,19 @@
 
 共 6 个文件，7 行新增、13 行删除。
 
+### 时间刻度与情绪曲线合成一行
+
+原来「时间」刻度条（24px）和「弧」情绪曲线行（40px）上下两行。现在合成一条 44px 的带子：
+
+- `StoryboardTimelineRuler.tsx`：刻度行固定在网格第 1 行，高度改为导出常量 `STORYBOARD_RULER_HEIGHT = 14`，表头背景透明且不拦截指针（`pointer-events-none`），刻度格 `z-30` 叠在曲线上方。点击/拖动跳转、悬浮时间码、红色播放头逻辑不动。
+- `TimelineEmotionArcRow.tsx`：曲线行也在网格第 1 行，`EMOTION_ARC_HEIGHT` 40→44，`ARC_PAD_TOP` 11→19（顶部让出刻度的位置）。阶段标签（开场/起势/转折）统一放在节点下方，曲线低处时放上方。节点拖动、弹层、红色细线不动。
+- 由于刻度格叠在曲线行上方，**刻度条 14px 高的区域内无法拖动弧线节点**；节点最高点位于 y=19 以下，不在这个区域内。
+
 ## 验证
 
 - `tsc --noEmit` 0 错误。
 - `vitest run client/src/features/creationEditor`：731 项通过、42 项失败。42 项全部在 `StoryboardEditRow.test.tsx`，报 `Unable to find tRPC Context`。**暂存本次修改后基线同样是 42 项失败，与本次改动无关**，是测试缺 tRPC Provider 的既有问题。
+- 合并后：预览里刻度与曲线同在 y=199，高度 14 和 44，V3 起点从 283 上移到 271；点击刻度条红色播放头从 0 跳到 462px；前 5 个弧线节点中心命中测试指向节点自身。
 - 前端预览（只跑前端，`/api` 转发到 3000）打开 storyId=1226 视频页，用 `getComputedStyle` 核对：标签背景全部透明、字色统一、字号 10px，徽标背景透明。
 
 ## 没验证
