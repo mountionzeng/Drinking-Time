@@ -35,3 +35,16 @@
 ## 合并
 
 从 `80e30507` 切出，与主线无其他分歧，预期可快进合入 `feat/render-continue-20261219`。未 push、未合并、未部署。
+
+## 追加：操作栏横向滚动与整条时间轴隔离
+
+选中镜头后出现的「切一刀 / 抽帧 / 交给聊聊 …」操作栏，原来是 `gridColumn: 1 / -1` 的一格，按钮多了会跟着整条时间轴一起横向滚走。
+
+- `TimelineContextActionBar.tsx`：内层改为 `sticky left-0 w-[100cqw] overflow-x-auto overscroll-x-contain`，隐藏滚动条。宽度等于时间轴可视宽度，按钮超出时只在栏内滚。
+- `StoryboardReviewBoard.tsx`：时间轴滚动容器加 `[container-type:inline-size]`，供 `cqw` 取值。**注意**：这会让该容器成为 size containment 的包含块，其内部 `position: fixed` 不受影响，但如有依赖它尺寸的后代需留意。
+- 预览实测：滚操作栏时整条时间轴 scrollLeft 不变（0）；滚时间轴 200px 时操作栏位置不变（x=356）。
+- 仅改 className，未动 `data-testid`（新增 `timeline-context-action-bar-scroller`）。
+
+## 追加：已删除的空音轨刷新后不再回来
+
+`AudioTrackRow.tsx`：「删除空音轨」原来只存在组件内存里，刷新即丢，A3 会重新出现。现在按故事写入 `localStorage`（键 `dt:audio-dismissed-empty:<storyId>`）。这是行为改动，不是纯样式；仅本机浏览器有效。

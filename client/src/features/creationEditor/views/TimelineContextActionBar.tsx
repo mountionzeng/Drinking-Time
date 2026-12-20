@@ -967,7 +967,13 @@ export function renderTimelineContextActionBar(
       className="min-h-7 bg-transparent text-xs"
       aria-label="画面多选操作"
     >
-      <div className="sticky left-0 inline-flex min-h-7 w-max max-w-full flex-nowrap items-center gap-1 overflow-x-auto px-2 py-0.5">
+      {/* 这一行占满整张时间轴的宽度，直接 overflow 不会生效，按钮多了只会跟着整片横向滚走。
+          钉在可视区左边，宽度取滚动视口（100cqw，见 StoryboardReviewBoard 的 container-type），
+          超出的按钮在栏内单独横向滚动，且不再把滚动传给整条时间轴。 */}
+      <div
+        data-testid="timeline-context-action-bar-scroller"
+        className="sticky left-0 flex min-h-7 w-[100cqw] flex-nowrap items-center gap-1 overflow-x-auto overscroll-x-contain px-2 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
         {domainControls}
         {showTrailingActions && props.canPasteVisualObject && props.onPasteAtPlayhead ? (
           <button

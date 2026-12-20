@@ -3339,7 +3339,7 @@ export function StoryboardReviewBoard({
                   event.currentTarget.focus({ preventScroll: true });
                 }
               }}
-              className="min-h-0 flex-1 overflow-auto outline-none custom-scrollbar"
+              className="min-h-0 flex-1 overflow-auto outline-none custom-scrollbar [container-type:inline-size]"
               style={{ scrollPaddingLeft: STORYBOARD_TRACK_HEADER_WIDTH, overscrollBehaviorX: "contain" }}
               data-storyboard-edit-surface data-testid="storyboard-scroll-viewport"
             >
