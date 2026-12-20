@@ -19,6 +19,7 @@ import type {
   StoryTimelineImageTextOverlay,
   StoryTimelineItem,
   StoryTimelineOverlay,
+  StoryTimelineVisualClip,
   TimelineTransform,
 } from "../../shared/storyMaterial";
 import {
@@ -1888,22 +1889,48 @@ export async function updateVideoEditForStory(input: {
  * 时长取采用片段的实际长度；播放速度、静音、画面变换沿用原主视频。没有主视频或已是这条时不写。
  */
 export async function promoteAdoptedTakeToPrimary(input: {
-  storyId: number; userId: number; stableShotId: string; takeId: number; sourceEndSec: number;
+  storyId: number;
+  userId: number;
+  stableShotId: string;
+  takeId: number;
+  sourceEndSec: number;
   lockHeld?: boolean;
+  segmentPlacement?: {
+    parentTakeId: number;
+    segmentIndex: number;
+    segmentCount: number;
+    offsetSec: number;
+    videoUrl: string;
+    rangeId: number;
+    existingPrimarySegment?: {
+      takeId: number;
+      segmentIndex: number;
+      offsetSec: number;
+      videoUrl: string;
+      durationSec: number;
+      rangeId?: number;
+    } | null;
+  };
 }): Promise<VisualClipEditResult> {
   return withVisualEditDocument(
-    { storyId: input.storyId, userId: input.userId, lockHeld: input.lockHeld, failureMessage: "主视频更新失败",
-      normalizeLegacy: () => ({ kind: "sources", sourceStableShotIds: [input.stableShotId] }) },
+    {
+      storyId: input.storyId,
+      userId: input.userId,
+      lockHeld: input.lockHeld,
+      failureMessage: "主视频更新失败",
+      normalizeLegacy: () => ({ kind: "sources", sourceStableShotIds: [input.stableShotId] }),
+    },
     document => {
       const item = document.items.find(candidate => candidate.stableShotId === input.stableShotId);
-      const primary = item?.primaryVideoEdit;
-      if (!item || !item.included || item.visualClipsReplacePrimary) {
+      if (!item || !item.included) {
         return { status: "ok", document, changed: false };
       }
-      if (!primary) {
-        const rows = buildTimelineLayout(document.items);
-        const row = rows.find(candidate => candidate.item === item);
-        if (!row) return { status: "ok", document, changed: false };
+      const primary = item.primaryVideoEdit;
+      const rows = buildTimelineLayout(document.items);
+      const row = rows.find(candidate => candidate.item === item);
+      if (!row) return { status: "ok", document, changed: false };
+
+      const computeRoomFrames = () => {
         const layer = item.visualLayer ?? 0;
         const hasImplicitFollower = rows.some(
           other => other.item.position > item.position && other.item.timelineStartFrame == null
@@ -1920,26 +1947,97 @@ export async function promoteAdoptedTakeToPrimary(input: {
             )
             .map(other => other.startFrame)
         );
-        const room = hasImplicitFollower
+        return hasImplicitFollower
           ? row.durationFrames
           : Math.max(row.durationFrames, nextStart - row.startFrame);
-        const desiredSec = Math.max(1 / STORY_TIMELINE_FPS, input.sourceEndSec);
-        const lengthFrames = Math.min(
-          Math.max(1, Math.round(desiredSec * STORY_TIMELINE_FPS)),
+      };
+
+      if (input.segmentPlacement) {
+        const seg = input.segmentPlacement;
+        const clipId = `camera-seg:${seg.segmentIndex}`;
+        const existingPrimarySeg = seg.existingPrimarySegment;
+        const baseClips: StoryTimelineVisualClip[] =
+          item.visualClipsReplacePrimary && (item.visualClips?.length ?? 0) > 0
+            ? [...item.visualClips!]
+            : primary &&
+                existingPrimarySeg &&
+                primary.takeId === existingPrimarySeg.takeId &&
+                existingPrimarySeg.segmentIndex !== seg.segmentIndex
+              ? [
+                  {
+                    id: `camera-seg:${existingPrimarySeg.segmentIndex}`,
+                    takeId: existingPrimarySeg.takeId,
+                    rangeId: existingPrimarySeg.rangeId ?? 0,
+                    sourceStableShotId: input.stableShotId,
+                    videoUrl: existingPrimarySeg.videoUrl,
+                    visualLayer: item.visualLayer ?? 0,
+                    label: `段${existingPrimarySeg.segmentIndex}`,
+                    sourceStartSec: primary.sourceStartSec,
+                    sourceEndSec: primary.sourceEndSec,
+                    offsetMs: Math.round(Math.max(0, existingPrimarySeg.offsetSec) * 1000),
+                    durationMs: Math.max(
+                      100,
+                      Math.round(
+                        Math.max(1 / STORY_TIMELINE_FPS, primary.sourceEndSec - primary.sourceStartSec) *
+                          1000
+                      )
+                    ),
+                    effects: primary.effects,
+                    transform: { ...item.transform },
+                  },
+                ]
+              : [];
+        const existingSlot = baseClips.find(c => c.id === clipId);
+        const targetOffsetMs = existingSlot
+          ? existingSlot.offsetMs
+          : Math.round(Math.max(0, seg.offsetSec) * 1000);
+        const targetLayer = existingSlot?.visualLayer ?? (item.visualLayer ?? 0);
+        const sourceEndSec = Math.max(1 / STORY_TIMELINE_FPS, input.sourceEndSec);
+        const durationMs = Math.max(100, Math.round(sourceEndSec * 1000));
+        if (
+          item.visualClipsReplacePrimary &&
+          existingSlot &&
+          existingSlot.takeId === input.takeId &&
+          existingSlot.offsetMs === targetOffsetMs &&
+          existingSlot.durationMs === durationMs
+        ) {
+          return { status: "ok", document, changed: false };
+        }
+        const nextClip: StoryTimelineVisualClip = {
+          id: clipId,
+          takeId: input.takeId,
+          rangeId: seg.rangeId,
+          sourceStableShotId: input.stableShotId,
+          videoUrl: seg.videoUrl,
+          visualLayer: targetLayer,
+          label: `段${seg.segmentIndex}`,
+          sourceStartSec: 0,
+          sourceEndSec,
+          offsetMs: targetOffsetMs,
+          durationMs,
+          effects: existingSlot?.effects ?? { ...DEFAULT_TIMELINE_VIDEO_EFFECTS },
+          transform: existingSlot?.transform ?? { ...item.transform },
+        };
+        const nextClips = [...baseClips.filter(c => c.id !== clipId), nextClip].sort(
+          (a, b) => a.offsetMs - b.offsetMs || a.id.localeCompare(b.id)
+        );
+        const maxEndMs = Math.max(...nextClips.map(c => c.offsetMs + c.durationMs));
+        const room = computeRoomFrames();
+        const nextFrames = Math.min(
+          Math.max(row.durationFrames, Math.ceil((maxEndMs / 1000) * STORY_TIMELINE_FPS)),
           room
         );
-        const sourceEndSec = Math.min(desiredSec, lengthFrames / STORY_TIMELINE_FPS);
-        const placed = {
-          ...withTimelineDurationMs(
-            item,
-            (Math.max(row.durationFrames, lengthFrames) * 1000) / STORY_TIMELINE_FPS
-          ),
+        const leadClip = nextClips[0]!;
+        const placed: StoryTimelineItem = {
+          ...withTimelineDurationMs(item, (nextFrames * 1000) / STORY_TIMELINE_FPS),
           primaryVideoEdit: {
-            takeId: input.takeId,
-            sourceStartSec: 0,
-            sourceEndSec,
-            effects: { ...DEFAULT_TIMELINE_VIDEO_EFFECTS },
+            takeId: leadClip.takeId,
+            sourceStartSec: leadClip.sourceStartSec,
+            sourceEndSec: leadClip.sourceEndSec,
+            effects: leadClip.effects ?? { ...DEFAULT_TIMELINE_VIDEO_EFFECTS },
           },
+          visualClips: nextClips,
+          visualClipsReplacePrimary: true,
         };
         return {
           status: "ok",
@@ -1949,9 +2047,49 @@ export async function promoteAdoptedTakeToPrimary(input: {
           },
         };
       }
+
+      if (!primary || item.visualClipsReplacePrimary) {
+        const room = computeRoomFrames();
+        const desiredSec = Math.max(1 / STORY_TIMELINE_FPS, input.sourceEndSec);
+        const lengthFrames = Math.min(
+          Math.max(1, Math.round(desiredSec * STORY_TIMELINE_FPS)),
+          room
+        );
+        const sourceEndSec = Math.min(desiredSec, lengthFrames / STORY_TIMELINE_FPS);
+        const placed: StoryTimelineItem = {
+          ...withTimelineDurationMs(
+            item,
+            (Math.max(row.durationFrames, lengthFrames) * 1000) / STORY_TIMELINE_FPS
+          ),
+          primaryVideoEdit: {
+            takeId: input.takeId,
+            sourceStartSec: 0,
+            sourceEndSec,
+            effects: primary?.effects ?? { ...DEFAULT_TIMELINE_VIDEO_EFFECTS },
+          },
+          ...(item.visualClipsReplacePrimary
+            ? { visualClips: undefined, visualClipsReplacePrimary: false }
+            : {}),
+        };
+        return {
+          status: "ok",
+          document: {
+            ...document,
+            items: document.items.map(candidate => (candidate === item ? placed : candidate)),
+          },
+        };
+      }
+
       if (primary.takeId === input.takeId) return { status: "ok", document, changed: false };
-      const edited = applyTimelineVideoEdit(document.items, { stableShotId: input.stableShotId, takeId: input.takeId, clipId: null,
-        sourceStartSec: 0, sourceEndSec: input.sourceEndSec, effects: primary.effects, transform: item.transform });
+      const edited = applyTimelineVideoEdit(document.items, {
+        stableShotId: input.stableShotId,
+        takeId: input.takeId,
+        clipId: null,
+        sourceStartSec: 0,
+        sourceEndSec: input.sourceEndSec,
+        effects: primary.effects,
+        transform: item.transform,
+      });
       if (edited.status === "error") return { status: "error", message: edited.message };
       return { status: "ok", document: { ...document, items: edited.items } };
     }

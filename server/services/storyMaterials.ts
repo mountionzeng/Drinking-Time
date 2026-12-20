@@ -1048,7 +1048,21 @@ export async function getStoryMaterialState(
       };
     });
     const videoTakes = ownVideoTakes;
+    const currentVideoFromVisualClips =
+      timelineItem?.visualClipsReplacePrimary && timelineItem.visualClips?.length
+        ? timelineItem.visualClips
+            .map(clip =>
+              videoTakes.find(
+                take =>
+                  take.id === clip.takeId &&
+                  take.status === "available" &&
+                  Boolean(take.videoUrl)
+              )
+            )
+            .find((take): take is NonNullable<typeof take> => Boolean(take)) ?? null
+        : null;
     const currentVideo =
+      currentVideoFromVisualClips ??
       videoTakes.find(
         take =>
           take.id === timelineItem?.primaryVideoEdit?.takeId &&

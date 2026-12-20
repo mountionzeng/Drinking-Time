@@ -1239,8 +1239,20 @@ export default function MaterialWarehousePanel({
     if (take.stableShotId.startsWith("book:")) return <BookRenderAdoption warehouse segment={Boolean(take.parameterSnapshot?.sequenceParentTakeId)} storyId={take.storyId} stableShotId={take.stableShotId} takeId={take.id}/>;
     const source = materialState?.shots.find(shot => shot.stableShotId === take.stableShotId);
     if (!source?.timelineItem?.included) return null;
-    const placed = source.currentVideo?.id === take.id;
-    const label = "第 " + String(source.shotNo).padStart(2, "0") + " 镜";
+    const rawSegIndex = Number(take.parameterSnapshot?.sequenceSegmentIndex);
+    const segIndex =
+      Number.isSafeInteger(rawSegIndex) && rawSegIndex > 0 ? rawSegIndex : null;
+    const placedInVisualClips = Boolean(
+      source.timelineItem?.visualClips?.some(clip => clip.takeId === take.id)
+    );
+    const placed = source.timelineItem?.visualClipsReplacePrimary
+      ? placedInVisualClips
+      : source.currentVideo?.id === take.id || placedInVisualClips;
+    const label =
+      "第 " +
+      String(source.shotNo).padStart(2, "0") +
+      " 镜" +
+      (segIndex != null ? ` · 段${segIndex}` : "");
     return <button type="button" disabled={placed || busyKey === `video:${take.id}`}
       className="rounded-md border border-primary/40 px-2 py-1 text-xs text-primary disabled:opacity-60"
       onClick={async event => {

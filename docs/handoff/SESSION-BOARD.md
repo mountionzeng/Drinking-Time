@@ -55,6 +55,8 @@
 
 ## 当前在场
 
+2026-12-20 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复多段视频子片段（如第 09 镜 V13/V14）在时间轴上相互覆盖丢失位置的问题：`shotVideoSequence.ts` 与 `videoAssets.ts` 持久化并回溯解析 `sequenceSegmentIndex` / `sequenceOffsetSec`；`visualClipEditing.ts` 与 `creationAgent.ts` 将同序列分段写入独立 `visualClips`（`camera-seg:1` 0s、`camera-seg:2` 5s）并在首次切入时迁移旧 `primaryVideoEdit` 兄弟段，采用整段拼接成片时自动切回单主视频；`storyMaterials.ts` 支持 `currentVideo` 从 `visualClips` 读出；`MaterialWarehousePanel.tsx` 区分段号与放入状态；`StoryboardVisualLayerRow.tsx` 在 V2+ `visualClipsReplacePrimary` 时隐藏重复底座块；`tsc --noEmit` 0 错误，5 组单测 78 项全过，零新增按钮。
+
 2026-12-20 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复第 09 镜视频 V13/V14 无法放入时间轴与无法直接拖拽的问题：① `visualClipEditing.ts` 的 `promoteAdoptedTakeToPrimary` 在无 `primaryVideoEdit` 时也按无碰撞空间规则写入主视频并扩展时长；② `creationAgent.ts` 的 `reuseVideoTake` 同步写入 `primaryVideoEdit`；③ `storyMaterials.ts` 避免跨镜 `referencedImageId` 误判本镜新视频为 stale；④ `WarehouseShotGroups.tsx` 与 `MaterialWarehousePanel.tsx` 支持直接拖拽且「放入第 XX 镜」传完整视频时长；⑤ `useSceneVisualHook.tsx` 在已有更晚可用成片时自愈旧失败态（2155 字）；`tsc --noEmit` 0 错误，6 个测试文件 85 项全过，零新增按钮。
 
 2026-12-20 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复 `Vidu 经济模式` 单首帧在旧路径 `/vidu/ent/v2/img2video` 404 后回落 `/302/v2/video/create`（仍内部转发已下线路径导致 404/502）的问题；`videoTransition302.ts` 新增 `WAVESPEED_VIDU_I2V_PATH`（`/ws/api/v3/vidu/image-to-video-q2-turbo`）、`buildWavespeedViduSingleBody` 与 `submitWavespeedViduSingleVideo` 并抽共用 `postWavespeedViduTask`，`videoGen.ts` 补齐轮询路由，`videoJobs.ts` 切到 WaveSpeed 单图通道并清理 3 个无用导入；6 个测试文件 153 项全过，零新增按钮。

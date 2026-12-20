@@ -2491,7 +2491,12 @@ export function StoryboardVisualLayerRow({
           ) : null}
           {shots
             .filter(
-              shot => (shot.timelineItem?.visualLayer ?? 0) === visualLayer
+              shot =>
+                (shot.timelineItem?.visualLayer ?? 0) === visualLayer &&
+                !(
+                  shot.timelineItem?.visualClipsReplacePrimary &&
+                  (shot.timelineItem?.visualClips?.length ?? 0) > 0
+                )
             )
             .map(shot => {
               const leftPx = msToPx(viewport, shot.timing.startMs);

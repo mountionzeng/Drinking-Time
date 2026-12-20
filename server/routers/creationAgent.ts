@@ -37,6 +37,8 @@ import {
   getProjectById,
   replaceDirectorShotsForStory,
   getStoryById,
+  getStoryVideoTakeRanges,
+  getStoryVideoTakes,
   createGeneratedImage,
   getGeneratedImageById,
   getLatestSucceededPreviewMaskedImageOperationForTarget,
@@ -52,6 +54,7 @@ import {
   updateVideoTake,
 } from "../db";
 import { getStoryTimeline as readPictureTimeline } from "../repositories/timelines";
+import { resolveCameraSequenceSegmentSlot } from "../services/shotVideoSequence";
 import { bookShotPictures, reflectVideoPictures } from "../services/bookShotPictures";
 import { bookVideoShotId } from "../../shared/warehouseVideoSequence";
 import { timelineFramesToMs } from "../../shared/storyMaterial";
@@ -1755,9 +1758,76 @@ export const creationAgentRouter = router({
         return await withVisualEditServiceLock(input.storyId, ctx.user.id, async () => {
           const result = await adoptVideoTake(adoptInput, ctx.user.id);
           if (replacePrimary) {
+            const storyTakes = await getStoryVideoTakes(input.storyId, ctx.user.id);
+            const adoptedTake = storyTakes.find(t => t.id === input.takeId);
+            const slot = adoptedTake
+              ? resolveCameraSequenceSegmentSlot(storyTakes, adoptedTake)
+              : null;
+            let segmentPlacement:
+              | Parameters<typeof promoteAdoptedTakeToPrimary>[0]["segmentPlacement"]
+              | undefined;
+            if (slot && adoptedTake?.videoUrl) {
+              const timelineRow = await readPictureTimeline(input.storyId, ctx.user.id);
+              const rawItems = Array.isArray(timelineRow?.items)
+                ? timelineRow.items
+                : Array.isArray((timelineRow?.items as { items?: unknown[] } | null)?.items)
+                  ? ((timelineRow?.items as { items?: unknown[] }).items ?? [])
+                  : [];
+              const existingItem = rawItems.find(
+                candidate =>
+                  candidate &&
+                  typeof candidate === "object" &&
+                  (candidate as { stableShotId?: unknown }).stableShotId ===
+                    result.range.stableShotId
+              ) as { primaryVideoEdit?: { takeId?: number } } | undefined;
+              const existingPrimaryTakeId = existingItem?.primaryVideoEdit?.takeId;
+              const existingPrimaryTake =
+                typeof existingPrimaryTakeId === "number"
+                  ? storyTakes.find(t => t.id === existingPrimaryTakeId)
+                  : undefined;
+              const siblingSlot = existingPrimaryTake
+                ? resolveCameraSequenceSegmentSlot(storyTakes, existingPrimaryTake)
+                : null;
+              const storyRanges = existingPrimaryTake
+                ? await getStoryVideoTakeRanges(input.storyId, ctx.user.id)
+                : [];
+              const existingPrimaryRange = existingPrimaryTake
+                ? storyRanges
+                    .filter(r => r.takeId === existingPrimaryTake.id)
+                    .sort((a, b) => b.id - a.id)[0]
+                : undefined;
+              const existingPrimarySegment =
+                existingPrimaryTake?.videoUrl &&
+                siblingSlot &&
+                siblingSlot.parentTakeId === slot.parentTakeId &&
+                siblingSlot.segmentIndex !== slot.segmentIndex
+                  ? {
+                      takeId: existingPrimaryTake.id,
+                      segmentIndex: siblingSlot.segmentIndex,
+                      offsetSec: siblingSlot.offsetSec,
+                      videoUrl: existingPrimaryTake.videoUrl,
+                      durationSec: siblingSlot.durationSec,
+                      ...(existingPrimaryRange ? { rangeId: existingPrimaryRange.id } : {}),
+                    }
+                  : null;
+              segmentPlacement = {
+                parentTakeId: slot.parentTakeId,
+                segmentIndex: slot.segmentIndex,
+                segmentCount: slot.segmentCount,
+                offsetSec: slot.offsetSec,
+                videoUrl: adoptedTake.videoUrl,
+                rangeId: result.range.id,
+                existingPrimarySegment,
+              };
+            }
             const promoted = await promoteAdoptedTakeToPrimary({
-              storyId: input.storyId, userId: ctx.user.id, lockHeld: true,
-              stableShotId: result.range.stableShotId, takeId: input.takeId, sourceEndSec: result.range.endSec,
+              storyId: input.storyId,
+              userId: ctx.user.id,
+              lockHeld: true,
+              stableShotId: result.range.stableShotId,
+              takeId: input.takeId,
+              sourceEndSec: result.range.endSec,
+              ...(segmentPlacement ? { segmentPlacement } : {}),
             });
             if (promoted.status !== "ok") throw new Error(`视频已采用，但主视频没有换成功：${promoted.error}`);
             return { status: "ok" as const, ...result, primaryReplaced: promoted.changed };

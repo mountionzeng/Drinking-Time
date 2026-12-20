@@ -347,6 +347,141 @@ describe("creationAgent.adoptVideoTake replacePrimary（对话「采用视频 Ta
     });
     expect(dst.durationFrames).toBe(153);
   });
+
+  it("keeps both segments of a shot-camera-sequence at their own offsets, migrates legacy primary sibling, and reverts cleanly on whole-shot adopt", async () => {
+    const { getStoryVideoAssets } = await import("./services/videoAssets");
+    const story = await caller().storyAgent.storyUpsert({
+      title: "多段视频同镜保位",
+      body: { shots: [{ shotNo: 9, stableShotId: "sh-09-seq", durationSec: 10 }] },
+    });
+    if (!story) throw new Error("story creation failed");
+    const seg1 = await createVideoTake({
+      storyId: story.id,
+      userId: USER,
+      stableShotId: "sh-09-seq",
+      status: "available",
+      provider: "302",
+      model: "viduq2-turbo",
+      prompt: "seg1",
+      durationSec: 5,
+      videoUrl: "/api/videos/seg1.mp4",
+    });
+    const seg2 = await createVideoTake({
+      storyId: story.id,
+      userId: USER,
+      stableShotId: "sh-09-seq",
+      status: "available",
+      provider: "302",
+      model: "viduq2-turbo",
+      prompt: "seg2",
+      durationSec: 5,
+      videoUrl: "/api/videos/seg2.mp4",
+    });
+    const parent = await createVideoTake({
+      storyId: story.id,
+      userId: USER,
+      stableShotId: "sh-09-seq",
+      status: "available",
+      provider: "302",
+      model: "viduq2-turbo",
+      prompt: "stitched",
+      durationSec: 10.2,
+      videoUrl: "/api/videos/parent.mp4",
+      parameterSnapshot: {
+        kind: "shot-camera-sequence",
+        childTakeIds: [seg1.id, seg2.id],
+        segments: [
+          { index: 1, durationSec: 5 },
+          { index: 2, durationSec: 5 },
+        ],
+      },
+    });
+    // Seed exact live state: seg2 alone in legacy primaryVideoEdit on a V2 5s item.
+    await updateStoryTimeline({
+      storyId: story.id,
+      userId: USER,
+      expectedVersion: 0,
+      items: [
+        {
+          stableShotId: "sh-09-seq",
+          included: true,
+          position: 0,
+          plannedDurationMs: 5000,
+          durationFrames: 150,
+          timelineStartFrame: 1504,
+          visualLayer: 1,
+          transform: TRANSFORM,
+          primaryVideoEdit: {
+            takeId: seg2.id,
+            sourceStartSec: 0,
+            sourceEndSec: 5,
+            effects: { playbackRate: 1, reverse: false, volume: 1, muted: false },
+          },
+        },
+      ],
+    });
+
+    // Retroactive metadata on getStoryVideoAssets
+    const assets = await getStoryVideoAssets(story.id, USER);
+    expect(assets.find(a => a.id === seg1.id)?.parameterSnapshot).toMatchObject({
+      sequenceParentTakeId: parent.id,
+      sequenceSegmentIndex: 1,
+      sequenceSegmentCount: 2,
+      sequenceOffsetSec: 0,
+    });
+    expect(assets.find(a => a.id === seg2.id)?.parameterSnapshot).toMatchObject({
+      sequenceParentTakeId: parent.id,
+      sequenceSegmentIndex: 2,
+      sequenceSegmentCount: 2,
+      sequenceOffsetSec: 5,
+    });
+
+    // Adopt seg1: seg2 must be migrated to offsetMs=5000, NOT overwritten.
+    const res1 = await caller().creationAgent.adoptVideoTake({
+      storyId: story.id,
+      stableShotId: "sh-09-seq",
+      takeId: seg1.id,
+      plannedDurationSec: 5,
+    });
+    expect(res1).toMatchObject({ status: "ok", primaryReplaced: true });
+    let item = ((await getStoryTimeline(story.id, USER))!.items as VisualEditDocument["items"]).find(
+      entry => entry.stableShotId === "sh-09-seq"
+    )!;
+    expect(item.visualClipsReplacePrimary).toBe(true);
+    expect(item.durationFrames).toBe(300);
+    expect(item.visualClips?.map(c => ({ id: c.id, takeId: c.takeId, offsetMs: c.offsetMs, durationMs: c.durationMs, layer: c.visualLayer }))).toEqual([
+      { id: "camera-seg:1", takeId: seg1.id, offsetMs: 0, durationMs: 5000, layer: 1 },
+      { id: "camera-seg:2", takeId: seg2.id, offsetMs: 5000, durationMs: 5000, layer: 1 },
+    ]);
+
+    // Re-adopting seg2 preserves seg1 at 0 and seg2 at 5000.
+    const res2 = await caller().creationAgent.adoptVideoTake({
+      storyId: story.id,
+      stableShotId: "sh-09-seq",
+      takeId: seg2.id,
+      plannedDurationSec: 5,
+    });
+    expect(res2).toMatchObject({ status: "ok" });
+    item = ((await getStoryTimeline(story.id, USER))!.items as VisualEditDocument["items"]).find(
+      entry => entry.stableShotId === "sh-09-seq"
+    )!;
+    expect(item.visualClips?.map(c => c.takeId)).toEqual([seg1.id, seg2.id]);
+
+    // Adopting whole stitched parent switches back to single primaryVideoEdit cleanly.
+    const resParent = await caller().creationAgent.adoptVideoTake({
+      storyId: story.id,
+      stableShotId: "sh-09-seq",
+      takeId: parent.id,
+      plannedDurationSec: 10.2,
+    });
+    expect(resParent).toMatchObject({ status: "ok", primaryReplaced: true });
+    item = ((await getStoryTimeline(story.id, USER))!.items as VisualEditDocument["items"]).find(
+      entry => entry.stableShotId === "sh-09-seq"
+    )!;
+    expect(item.visualClipsReplacePrimary).toBe(false);
+    expect(item.primaryVideoEdit?.takeId).toBe(parent.id);
+    expect(item.visualClips).toBeUndefined();
+  });
 });
 
 describe.skipIf(!hasFfmpeg)("creationAgent.importStoryMaterial video duration", () => {

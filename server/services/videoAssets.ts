@@ -9,6 +9,7 @@ import type {
   VideoTimelineSelection,
 } from "../../shared/videoAsset";
 import { reviewedBookSequenceFailure } from "../../shared/bookMotionModels";
+import { resolveCameraSequenceSegmentSlot } from "./shotVideoSequence";
 import {
   getStoryById,
   getStoryVideoTakeRanges,
@@ -126,12 +127,21 @@ function projectTake(
   rangesByTake: ReadonlyMap<number, VideoTakeRange[]>,
   selectedByShot: ReadonlyMap<string, VideoTimelineSelection>,
   takesById: ReadonlyMap<number, DbVideoTake>,
+  allTakes: readonly DbVideoTake[]
 ): VideoTakeAsset {
   const selection = selectedByShot.get(take.stableShotId);
-  const snapshot = safeSnapshot(take.parameterSnapshot);
+  let snapshot = safeSnapshot(take.parameterSnapshot);
   if (take.status === "failed" && typeof snapshot?.sequenceParentTakeId === "number") {
     const parent = takesById.get(snapshot.sequenceParentTakeId);
     if (!parent || !reviewedBookSequenceFailure(parent)) snapshot.sequenceRetryUnavailable = true;
+  }
+  const segmentSlot = resolveCameraSequenceSegmentSlot(allTakes, take);
+  if (segmentSlot) {
+    snapshot = snapshot ? { ...snapshot } : {};
+    snapshot.sequenceParentTakeId = segmentSlot.parentTakeId;
+    snapshot.sequenceSegmentIndex = segmentSlot.segmentIndex;
+    snapshot.sequenceSegmentCount = segmentSlot.segmentCount;
+    snapshot.sequenceOffsetSec = segmentSlot.offsetSec;
   }
   return {
     id: take.id,
@@ -191,5 +201,5 @@ export async function getStoryVideoAssets(
   );
 
   const takesById = new Map(takes.map(take => [take.id, take]));
-  return takes.map(take => projectTake(take, rangesByTake, selectedByShot, takesById));
+  return takes.map(take => projectTake(take, rangesByTake, selectedByShot, takesById, takes));
 }

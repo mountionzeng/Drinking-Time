@@ -32,6 +32,93 @@ const record = (v: unknown): Record<string, unknown> =>
 export const isShotCameraSequenceTake = (take: VideoTake): boolean =>
   record(take.parameterSnapshot).kind === "shot-camera-sequence";
 
+export type CameraSequenceSegmentSlot = {
+  parentTakeId: number;
+  segmentIndex: number;
+  segmentCount: number;
+  offsetSec: number;
+  durationSec: number;
+};
+
+/**
+ * Resolve which segment slot (1-based index, cumulative offsetSec) a take belongs to
+ * inside a `shot-camera-sequence`. Works both from persisted metadata on newly rendered
+ * child takes and retroactively by scanning parent takes' `childTakeIds`.
+ */
+export function resolveCameraSequenceSegmentSlot(
+  allTakes: readonly VideoTake[],
+  take: VideoTake
+): CameraSequenceSegmentSlot | null {
+  const snap = record(take.parameterSnapshot);
+  const directParent = Number(snap.sequenceParentTakeId);
+  const directIndex = Number(snap.sequenceSegmentIndex);
+  if (
+    Number.isSafeInteger(directParent) &&
+    directParent > 0 &&
+    Number.isSafeInteger(directIndex) &&
+    directIndex > 0
+  ) {
+    const directCount = Number(snap.sequenceSegmentCount);
+    const directOffset = Number(snap.sequenceOffsetSec);
+    return {
+      parentTakeId: directParent,
+      segmentIndex: directIndex,
+      segmentCount:
+        Number.isSafeInteger(directCount) && directCount >= directIndex
+          ? directCount
+          : directIndex,
+      offsetSec: Number.isFinite(directOffset) && directOffset >= 0 ? directOffset : 0,
+      durationSec:
+        typeof take.durationSec === "number" && Number.isFinite(take.durationSec) && take.durationSec > 0
+          ? take.durationSec
+          : 5,
+    };
+  }
+
+  const takesById = new Map(allTakes.map(t => [t.id, t]));
+  const parents = allTakes
+    .filter(candidate => isShotCameraSequenceTake(candidate))
+    .sort((a, b) => b.id - a.id);
+
+  for (const parent of parents) {
+    const pSnap = record(parent.parameterSnapshot);
+    const childIds = Array.isArray(pSnap.childTakeIds)
+      ? pSnap.childTakeIds.filter((id): id is number => typeof id === "number" && id > 0)
+      : [];
+    const idx = childIds.indexOf(take.id);
+    if (idx < 0) continue;
+    const segments = Array.isArray(pSnap.segments)
+      ? pSnap.segments.map(seg => record(seg))
+      : [];
+    let offsetSec = 0;
+    for (let j = 0; j < idx; j++) {
+      const segDur = Number(segments[j]?.durationSec);
+      const childDur = Number(takesById.get(childIds[j]!)?.durationSec);
+      offsetSec +=
+        Number.isFinite(segDur) && segDur > 0
+          ? segDur
+          : Number.isFinite(childDur) && childDur > 0
+            ? childDur
+            : 5;
+    }
+    const ownSegDur = Number(segments[idx]?.durationSec);
+    const durationSec =
+      typeof take.durationSec === "number" && Number.isFinite(take.durationSec) && take.durationSec > 0
+        ? take.durationSec
+        : Number.isFinite(ownSegDur) && ownSegDur > 0
+          ? ownSegDur
+          : 5;
+    return {
+      parentTakeId: parent.id,
+      segmentIndex: idx + 1,
+      segmentCount: childIds.length,
+      offsetSec,
+      durationSec,
+    };
+  }
+  return null;
+}
+
 export type StartShotCameraSequenceInput = {
   storyId: number;
   shotNo: number;
@@ -131,8 +218,10 @@ export async function startShotCameraSequence(
 
   const childTakeIds: number[] = [];
   const childStatuses: Record<string, string> = {};
+  let runningOffsetSec = 0;
 
   for (const seg of input.segments) {
+    const clampedDurationSec = Math.max(2, Math.min(8, Math.round(seg.durationSec)));
     const res = await startShotVideoJob(
       {
         renderMode: input.renderMode,
@@ -143,7 +232,7 @@ export async function startShotCameraSequence(
         ...(seg.endImageId ? { nextReferenceImageId: seg.endImageId } : {}),
         ...(input.subtitle ? { subtitle: input.subtitle } : {}),
         prompt: seg.prompt,
-        durationSec: Math.max(2, Math.min(8, Math.round(seg.durationSec))),
+        durationSec: clampedDurationSec,
         directorPromptApproved: true,
         rerenderRequestId: `${baseReqId}:seg-${seg.index}`,
         allowStoryImageFrame: true,
@@ -153,7 +242,17 @@ export async function startShotCameraSequence(
     if (res.take?.id) {
       childTakeIds.push(res.take.id);
       childStatuses[String(res.take.id)] = res.take.status;
+      await updateVideoTake(res.take.id, userId, {
+        parameterSnapshot: {
+          ...record(res.take.parameterSnapshot),
+          sequenceParentTakeId: parent.id,
+          sequenceSegmentIndex: seg.index,
+          sequenceSegmentCount: input.segments.length,
+          sequenceOffsetSec: runningOffsetSec,
+        },
+      });
     }
+    runningOffsetSec += clampedDurationSec;
     if (res.status !== "ok") {
       const msg = `第 ${seg.index} 段（#${seg.startImageId}${seg.endImageId ? ` → #${seg.endImageId}` : ""}）提交失败：${res.error}`;
       const failed = await updateVideoTake(parent.id, userId, {
