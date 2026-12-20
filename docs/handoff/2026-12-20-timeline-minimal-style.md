@@ -48,3 +48,12 @@
 ## 追加：已删除的空音轨刷新后不再回来
 
 `AudioTrackRow.tsx`：「删除空音轨」原来只存在组件内存里，刷新即丢，A3 会重新出现。现在按故事写入 `localStorage`（键 `dt:audio-dismissed-empty:<storyId>`）。这是行为改动，不是纯样式；仅本机浏览器有效。
+
+### 修正：操作栏要能用触控板自己左右滑
+
+上一版只做了「栏内可滚」，但整条时间轴在 `storyboardViewportGestures.ts` 里监听了横向 wheel 并 `preventDefault`，栏上的左右滑还是被它抢去平移整条时间轴。
+
+- `TimelineContextActionBar.tsx`：滚动层加 `data-own-horizontal-scroll`。
+- `storyboardViewportGestures.ts`：横向 wheel 若落在带该属性、且确实溢出的元素里，直接放行给它自己；双指捏合缩放（ctrl/meta）仍归时间轴。没有溢出时照旧平移时间轴。
+- `storyboardViewportGestures.test.ts` 新增一条用例。
+- 预览实测（真实滚轮落在操作栏上）：操作栏 scrollLeft 0 → 95.5（到头），时间轴 scrollLeft 保持 0。

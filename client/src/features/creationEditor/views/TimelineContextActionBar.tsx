@@ -972,6 +972,7 @@ export function renderTimelineContextActionBar(
           超出的按钮在栏内单独横向滚动，且不再把滚动传给整条时间轴。 */}
       <div
         data-testid="timeline-context-action-bar-scroller"
+        data-own-horizontal-scroll=""
         className="sticky left-0 flex min-h-7 w-[100cqw] flex-nowrap items-center gap-1 overflow-x-auto overscroll-x-contain px-2 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {domainControls}
