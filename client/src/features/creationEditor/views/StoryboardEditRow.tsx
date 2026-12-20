@@ -207,7 +207,7 @@ function StoryboardAudioRowHeader({ legacy = false }: { legacy?: boolean }) {
           {legacy ? _ui("显式导入后可剪辑") : _ui("强弱 · 停顿")}
         </span>
         {!expanded ? (
-          <span className="rounded-sm bg-emerald-600/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+          <span className="font-mono text-[10px] font-medium text-muted-foreground">
             A
           </span>
         ) : null}

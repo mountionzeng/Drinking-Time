@@ -161,7 +161,7 @@ export function SubtitleRowHeader({
           }`}
         >
           <span className="flex min-w-0 items-center gap-1 whitespace-nowrap">
-            <span className="shrink-0 rounded-sm bg-sky-600/15 px-1 font-mono font-semibold text-sky-700 dark:text-sky-300">
+            <span className="shrink-0 font-mono text-[10px] font-medium text-muted-foreground">
               C{trackNumber}
             </span>
             <span className={expanded ? "truncate" : "sr-only"}>

@@ -625,11 +625,11 @@ function AudioTrackHeader({
         >
           <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
             {trackNumber != null ? (
-              <span className="rounded-sm bg-emerald-600/15 px-1 font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+              <span className="font-mono text-[10px] font-medium text-muted-foreground">
                 A{trackNumber}
               </span>
             ) : !expanded ? (
-              <span className="rounded-sm bg-emerald-600/15 px-1 font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+              <span className="font-mono text-[10px] font-medium text-muted-foreground">
                 A
               </span>
             ) : null}

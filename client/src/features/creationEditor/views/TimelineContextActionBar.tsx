@@ -318,7 +318,7 @@ export function renderTimelineContextActionBar(
   const badge = (text: string) => (
     <span
       data-testid="context-bar-target-badge"
-      className="shrink-0 whitespace-nowrap rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground/85"
+      className="shrink-0 whitespace-nowrap text-[11px] font-medium text-foreground/70"
     >
       {text}
     </span>

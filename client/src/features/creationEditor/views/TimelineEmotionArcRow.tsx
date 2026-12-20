@@ -137,13 +137,7 @@ function TimelineEmotionArcHeader({ rhythmSummary }: { rhythmSummary: string }) 
           {rhythmSummary || _ui("拖调张力 · 点改阶段")}
         </span>
         {!expanded ? (
-          <span
-            className="rounded-sm px-1.5 py-0.5 text-[10px] font-semibold"
-            style={{
-              background: "rgba(180, 106, 62, 0.14)",
-              color: "rgb(142, 78, 41)",
-            }}
-          >
+          <span className="text-[10px] font-medium text-muted-foreground">
             {_ui("弧")}
           </span>
         ) : null}
