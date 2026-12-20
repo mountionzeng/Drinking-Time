@@ -57,3 +57,9 @@
 - `storyboardViewportGestures.ts`：横向 wheel 若落在带该属性、且确实溢出的元素里，直接放行给它自己；双指捏合缩放（ctrl/meta）仍归时间轴。没有溢出时照旧平移时间轴。
 - `storyboardViewportGestures.test.ts` 新增一条用例。
 - 预览实测（真实滚轮落在操作栏上）：操作栏 scrollLeft 0 → 95.5（到头），时间轴 scrollLeft 保持 0。
+
+### 情绪曲带改成竖线
+
+`TimelineEmotionArcRow.tsx`：平时每个镜头只画一根从底部到张力高度的竖线（`data-testid="emotion-arc-stem-<stableShotId>"`），不再画连续曲线和渐变面积。拖动某个节点调张力时才出现连起各节点的线（`emotion-arc-drag-line`），松手即消失。节点、点击弹窗、保存逻辑不变。`TimelineEmotionArcRow.test.tsx` 中原来断言 `<path` 的一条改成断言竖线存在、静止时没有 `<path`。
+
+预览实测：9 个镜头 9 根竖线、0 条 path；模拟按下并下拖时出现连线、竖线随之变短，回到原位松手后连线消失，数据版本未变（344）。

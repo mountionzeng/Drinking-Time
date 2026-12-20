@@ -264,7 +264,6 @@ export function TimelineEmotionArcRow({
   );
 
   const strokePath = useMemo(() => buildEmotionArcPath(plotted), [plotted]);
-  const areaPath = useMemo(() => buildEmotionArcAreaPath(plotted), [plotted]);
 
   const stageLabels = useMemo(() => {
     const out: Array<{ key: string; label: string; x: number; y: number }> = [];
@@ -427,8 +426,6 @@ export function TimelineEmotionArcRow({
 
   if (plotted.length === 0) return null;
 
-  const gradId = `emotion-arc-fill-${storyId ?? "default"}`;
-
   return (
     <>
       <TimelineEmotionArcHeader rhythmSummary={arc.rhythmSummary} />
@@ -448,34 +445,36 @@ export function TimelineEmotionArcRow({
             "linear-gradient(180deg, rgba(180,106,62,0.03) 0%, rgba(180,106,62,0.01) 50%, transparent 100%)",
         }}
       >
-        {/* Midline guide */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-1/2 border-t border-dashed"
-          style={{ borderColor: "color-mix(in srgb, var(--panel-border) 42%, transparent)" }}
-        />
-
-        {/* Smooth SVG curve */}
+        {/* 每个镜头一根竖线：从底部长到该镜头的张力高度，平时不画连续曲线。
+            拖动某个节点时才画出连起各节点的线，方便和相邻镜头比高低。 */}
         <svg
           width={Math.max(1, viewport.contentWidth)}
           height={EMOTION_ARC_HEIGHT}
           className="pointer-events-none block"
           aria-hidden="true"
         >
-          <defs>
-            <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="rgba(180, 106, 62, 0.22)" />
-              <stop offset="100%" stopColor="rgba(180, 106, 62, 0.02)" />
-            </linearGradient>
-          </defs>
-          {areaPath ? <path d={areaPath} fill={`url(#${gradId})`} /> : null}
-          {strokePath ? (
+          {plotted.map(({ point, x, y }) => (
+            <line
+              key={`stem-${point.stableShotId}`}
+              data-testid={`emotion-arc-stem-${point.stableShotId}`}
+              x1={x}
+              x2={x}
+              y1={EMOTION_ARC_HEIGHT}
+              y2={y}
+              stroke="rgba(155, 91, 52, 0.55)"
+              strokeWidth={1.25}
+              strokeLinecap="round"
+            />
+          ))}
+          {dragOverride && strokePath ? (
             <path
+              data-testid="emotion-arc-drag-line"
               d={strokePath}
               fill="none"
-              stroke="rgba(155, 91, 52, 0.8)"
-              strokeWidth={1.75}
+              stroke="rgba(155, 91, 52, 0.85)"
+              strokeWidth={1.5}
               strokeLinecap="round"
+              strokeLinejoin="round"
             />
           ) : null}
         </svg>
