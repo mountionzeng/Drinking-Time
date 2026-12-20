@@ -417,3 +417,79 @@ describe("removeVisualClip", () => {
     });
   });
 });
+
+describe("book-pacing internal visual clips", () => {
+  it("skips book-pacing clips in projectVisualClips while keeping standalone clips", () => {
+    const doc = fixture();
+    doc.items[0].visualClips = [
+      {
+        id: "book-pacing:1735:0",
+        takeId: 1735,
+        rangeId: 1272,
+        sourceStableShotId: "sh-01",
+        videoUrl: "/api/videos/1735.mp4",
+        visualLayer: 0,
+        label: "有人喊话",
+        sourceStartSec: 0,
+        sourceEndSec: 5,
+        offsetMs: 0,
+        durationMs: 5_000,
+      },
+      {
+        id: "camera-seg:1",
+        takeId: 1782,
+        rangeId: 101,
+        sourceStableShotId: "sh-01",
+        videoUrl: "/api/videos/1782.mp4",
+        visualLayer: 1,
+        label: "段1",
+        sourceStartSec: 0,
+        sourceEndSec: 5,
+        offsetMs: 0,
+        durationMs: 5_000,
+      },
+    ];
+    const projected = projectVisualClips(doc);
+    expect(projected.some(clip => clip.id === "shot:sh-01")).toBe(true);
+    expect(projected.some(clip => clip.id === "video:book-pacing:1735:0")).toBe(false);
+    expect(projected.some(clip => clip.id === "video:camera-seg:1")).toBe(true);
+  });
+
+  it("moves book-pacing clip visualLayer together with its owning story-shot", () => {
+    const doc = fixture();
+    doc.items[0].visualLayer = 0;
+    doc.items[0].visualClips = [
+      {
+        id: "book-pacing:1735:0",
+        takeId: 1735,
+        rangeId: 1272,
+        sourceStableShotId: "sh-01",
+        videoUrl: "/api/videos/1735.mp4",
+        visualLayer: 0,
+        label: "有人喊话",
+        sourceStartSec: 0,
+        sourceEndSec: 5,
+        offsetMs: 0,
+        durationMs: 5_000,
+      },
+      {
+        id: "camera-seg:1",
+        takeId: 1782,
+        rangeId: 101,
+        sourceStableShotId: "sh-01",
+        videoUrl: "/api/videos/1782.mp4",
+        visualLayer: 1,
+        label: "段1",
+        sourceStartSec: 0,
+        sourceEndSec: 5,
+        offsetMs: 0,
+        durationMs: 5_000,
+      },
+    ];
+    const moved = moveOk(doc, "shot:sh-01", visualTrackId(2), 0);
+    const updatedItem = moved.document.items.find(item => item.stableShotId === "sh-01");
+    expect(updatedItem?.visualLayer).toBe(2);
+    expect(updatedItem?.visualClips?.find(clip => clip.id === "book-pacing:1735:0")?.visualLayer).toBe(2);
+    expect(updatedItem?.visualClips?.find(clip => clip.id === "camera-seg:1")?.visualLayer).toBe(1);
+  });
+});

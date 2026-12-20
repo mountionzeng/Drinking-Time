@@ -35,6 +35,7 @@ import {
   SUBTITLE_TRACK_ID,
   visibleSubtitleTracks,
 } from "@shared/timelineSubtitleModel";
+import { isBookPacingVisualClip } from "@shared/bookVideoPacing";
 import { timelineImageClipStartFrame } from "@shared/storyMaterial";
 import { imageClipId, shotClipId, videoClipId, projectVisualClips, parseVisualTrackId } from "@shared/visualClipModel";
 import { visualObjectRefKey, visualObjectRefFromClip, type VisualObjectRef } from "@shared/visualObject";
@@ -1626,6 +1627,7 @@ function StoryboardEditTrack({
               drawnWidthPx={drawnWidthPx}
               durationMs={durationMs}
               selected={selected}
+              selectedVisualObject={selectedVisualObject}
               batchSelected={batchSelected}
               dropTarget={dropTargetShotId === shot.stableShotId}
               anchors={anchors}
@@ -2342,6 +2344,7 @@ export function StoryboardEditRow({
         })
       );
       for (const clip of shot.timelineItem?.visualClips ?? []) {
+        if (isBookPacingVisualClip(clip)) continue;
         availableKeys.add(
           visualObjectRefKey({
             type: "owned-video-clip",

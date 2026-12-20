@@ -27,6 +27,7 @@ import {
   durationFramesForItem,
   overlayVisualLayer,
 } from "./timelineLayout";
+import { isBookPacingVisualClip } from "./bookVideoPacing";
 import { normalizeVisualLayer } from "./timelineVisualPriority";
 
 export type VisualEditDocument = {
@@ -180,6 +181,7 @@ export function projectVisualClips(doc: VisualEditDocument): VisualClip[] {
       });
     }
     for (const clip of item.visualClips ?? []) {
+      if (isBookPacingVisualClip(clip)) continue;
       clips.push({
         id: videoClipId(clip.id),
         kind: "video",
@@ -331,6 +333,13 @@ export function moveVisualClip(
                 toStartFrame
             ),
           }));
+        }
+        if (item.visualClips?.some(isBookPacingVisualClip)) {
+          moved.visualClips = item.visualClips.map(visualClip =>
+            isBookPacingVisualClip(visualClip)
+              ? { ...visualClip, visualLayer: layer }
+              : visualClip
+          );
         }
         return moved;
       });

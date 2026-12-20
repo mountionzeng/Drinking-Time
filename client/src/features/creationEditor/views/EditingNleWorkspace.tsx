@@ -24,6 +24,7 @@ import {
   type ChangeEvent,
 } from "react";
 import { toast } from "sonner";
+import { isBookPacingVisualClip } from "@shared/bookVideoPacing";
 import { displayShotCode } from "@shared/shotIdentity";
 import type {
   StoryTimelineVisualClip,
@@ -673,8 +674,7 @@ export function buildTimelineLanes(
             })
           : undefined,
     };
-    const derivedVideoClips = (shot?.timelineItem?.visualClips ?? []).map(
-      clip => {
+    const derivedVideoClips = (shot?.timelineItem?.visualClips ?? []).filter(clip => !isBookPacingVisualClip(clip)).map(clip => {
         const take = shot?.videoTakes?.find(item => item.id === clip.takeId);
         const posterUrl = clipPosterUrl(clip) ?? shot?.imageUrl;
         return {
@@ -733,7 +733,7 @@ export function buildTimelineLanes(
         };
       }
     );
-    return shot?.timelineItem?.visualClipsReplacePrimary
+    return shot?.timelineItem?.visualClipsReplacePrimary && derivedVideoClips.length > 0
       ? [...derivedVideoClips, ...derivedImageClips]
       : [baseClip, ...derivedVideoClips, ...derivedImageClips];
   });

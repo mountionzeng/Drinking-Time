@@ -55,6 +55,8 @@
 
 ## 当前在场
 
+2026-12-20 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：将 `book-pacing:*` 统一定义为「主视频内部节奏表，非独立可编辑视觉对象」（单一权威入口 `shared/bookVideoPacing.ts` 的 `BOOK_PACING_CLIP_ID_PREFIX` / `isBookPacingVisualClip`），在 `visualClipModel.ts` 投影与移动、`StoryboardVisualLayerRow.tsx`、`StoryboardEditRow.tsx`、`EditingNleWorkspace.tsx` 统一按 `story-shot` 处理（解除对点击/选中/拖移/右键与整镜删除的拦截），并补齐真正独立 V1 `owned-video-clip` 单选 `aria-selected` 与边框高亮；`tsc --noEmit` 0 错误，5 组定向单测（68 项）全过，热点行数基线通过（`EditingNleWorkspace.tsx` 3011 ≤ 3014、`StoryboardEditRow.tsx` 3952 ≤ 3992），3000 零付费浏览器实测第 08 镜可直接选中与显示 `删除`、右键含 `删掉 08`、V2 第 09 镜两段 `09` 不受影响，零新增控件。（`architecture-boundaries.test.ts` 另有既有无关 `CollaborationReviewDialog.tsx` 3 条未缩窄 invalidate 报错，未动。）
+
 2026-12-20 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：统一 V2+ 多段视频子片段底部角标为所属镜头号（如第 09 镜两段均显示 `09`，悬停 `title` 与 `aria-label` 保留 `09 · 段1` / `09 · 段2` 且不重复 `09 · 09`）；触达 `StoryboardOwnedVideoClipBlock.tsx` 与新增 `StoryboardOwnedVideoClipBlock.test.tsx`，`tsc --noEmit` 0 错误，2 组单测 10 项全过，3000 零付费浏览器实测通过，零新增控件。
 
 2026-12-20 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复多段视频子片段（如第 09 镜 V13/V14）在时间轴上相互覆盖丢失位置的问题：`shotVideoSequence.ts` 与 `videoAssets.ts` 持久化并回溯解析 `sequenceSegmentIndex` / `sequenceOffsetSec`；`visualClipEditing.ts` 与 `creationAgent.ts` 将同序列分段写入独立 `visualClips`（`camera-seg:1` 0s、`camera-seg:2` 5s）并在首次切入时迁移旧 `primaryVideoEdit` 兄弟段，采用整段拼接成片时自动切回单主视频；`storyMaterials.ts` 支持 `currentVideo` 从 `visualClips` 读出；`MaterialWarehousePanel.tsx` 区分段号与放入状态；`StoryboardVisualLayerRow.tsx` 在 V2+ `visualClipsReplacePrimary` 时隐藏重复底座块；`tsc --noEmit` 0 错误，5 组单测 78 项全过，零新增按钮。

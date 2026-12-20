@@ -19,7 +19,7 @@ vi.mock("react", async () => {
     const host = h.active;
     memo(() => { host.effects.push(fn); }, deps);
   };
-  return { ...real, useContext: (context: any) => context._currentValue, useMemo: memo, useCallback: (fn: any, deps: any[]) => memo(() => fn, deps),
+  return { ...real, useContext: (context: any) => context._currentValue, useSyncExternalStore: (_sub: any, snap: () => any) => snap(), useMemo: memo, useCallback: (fn: any, deps: any[]) => memo(() => fn, deps),
     useRef: (value: any) => memo(() => ({ current: value }), []),
     useState: (initial: any) => {
       const host = h.active; const slot = memo(() => ({ value: typeof initial === "function" ? initial() : initial }), []);
@@ -32,7 +32,7 @@ vi.mock("@/features/uiLanguage/UiLanguage", () => ({
   useUiText: () => (key: string, values: unknown[] = []) => key.replace(/\{(\d+)\}/g, (_, i) => String(values[Number(i)])),
 }));
 import { StoryboardEditRow, type StoryboardEditShot, type StoryboardBoardTimeline } from "./StoryboardEditRow";
-import { StoryboardVisualLayerRow } from "./StoryboardVisualLayerRow";
+import { StoryboardVisualLayerRow, StoryboardShotBlock } from "./StoryboardVisualLayerRow";
 import { EditingConfirmationDialog } from "../EditingConfirmationDialog";
 
 function host() {
@@ -164,4 +164,246 @@ it("the V2 context menu uses the same scoped confirmation", () => {
 it("changing story clears the previous editing selection", () => {
   const s = setup(); s.clickImage(); s.timeline.storySessionKey = "story-2";
   expect(s.v2().props.selectedVisualObject).toBeNull();
+});
+
+it("keeps book-pacing shots directly selectable as story-shot without owned-video-clip overlay", () => {
+  let selectedShotNo: number | null = 1;
+  const shots: StoryboardEditShot[] = [
+    {
+      shotNo: 8,
+      shotLabel: "08",
+      stableShotId: "s8",
+      posterUrl: null,
+      extractedFrames: [],
+      timing: {
+        stableShotId: "s8",
+        shotNo: 8,
+        position: 0,
+        startMs: 0,
+        endMs: 5000,
+        durationMs: 5000,
+        startFrame: 0,
+        durationFrames: 150,
+        visualLayer: 0,
+        stackOrder: 0,
+        anchorFrames: [],
+      },
+      timelineItem: {
+        stableShotId: "s8",
+        position: 0,
+        timelineStartFrame: 0,
+        durationFrames: 150,
+        included: true,
+        plannedDurationMs: 5000,
+        visualLayer: 0,
+        visualClipsReplacePrimary: true,
+        transform: DEFAULT_TIMELINE_TRANSFORM,
+        visualClips: [
+          {
+            id: "book-pacing:1735:0",
+            takeId: 1735,
+            rangeId: 1272,
+            sourceStableShotId: "s8",
+            videoUrl: "/api/videos/1735.mp4",
+            visualLayer: 0,
+            label: "有人喊话",
+            sourceStartSec: 0,
+            sourceEndSec: 5,
+            offsetMs: 0,
+            durationMs: 5000,
+          },
+        ],
+      },
+    },
+  ];
+  const timeline: StoryboardBoardTimeline = {
+    storySessionKey: "story-1226",
+    playheadMs: 1000,
+    isPlaying: false,
+    totalMs: 5000,
+    audioClips: [],
+    selectedRange: null,
+    canSplitAt: () => true,
+    canExtractAt: () => true,
+    onTogglePlay: vi.fn(),
+    onSeek: vi.fn(),
+    onSelectRange: vi.fn(),
+    onTrimShotDuration: vi.fn(),
+    onSplitAt: vi.fn(),
+    onExtractFrameAt: vi.fn(),
+    onReorderShot: vi.fn(),
+    onMoveVisualClip: vi.fn(),
+    onDeleteSelectedVisualObjects: vi.fn(),
+    onVisualObjectCommand: vi.fn(),
+  };
+  const v1TrackHost = createHost();
+  const shotBlockHost = createHost();
+  const rowHost = createHost();
+  const shotActions = { onDeleteShot: vi.fn() };
+  const rowTree = rowHost.render(() =>
+    StoryboardEditRow({
+      timeline,
+      shots,
+      selectedShotNo,
+      onSelectShot: no => {
+        selectedShotNo = no;
+      },
+      columnSpan: 2,
+      shotActions,
+    })
+  );
+  const v1Track = nodes(rowTree).find(
+    n => typeof n.type === "function" && n.type.name === "StoryboardEditTrack"
+  );
+  expect(v1Track).toBeDefined();
+  const trackTree = v1TrackHost.render(() => v1Track.type(v1Track.props));
+  const s8Block = nodes(trackTree).find(
+    n => n.type === StoryboardShotBlock && n.props?.testId === "storyboard-edit-block-s8"
+  );
+  expect(s8Block).toBeDefined();
+  const blockTree = shotBlockHost.render(() => StoryboardShotBlock(s8Block.props));
+  const overlayButtons = nodes(blockTree).filter(
+    n => n.props?.["data-visual-object-type"] === "owned-video-clip"
+  );
+  expect(overlayButtons).toHaveLength(0);
+
+  s8Block.props.onPointerDown({
+    button: 0,
+    shiftKey: false,
+    pointerId: 1,
+    clientX: 40,
+    clientY: 20,
+    preventDefault: vi.fn(),
+    stopPropagation: vi.fn(),
+    currentTarget: {
+      focus: vi.fn(),
+      setPointerCapture: vi.fn(),
+      releasePointerCapture: vi.fn(),
+      hasPointerCapture: () => false,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 120, height: 44 }),
+    },
+  });
+  const afterTree = rowHost.render(() =>
+    StoryboardEditRow({
+      timeline,
+      shots,
+      selectedShotNo,
+      onSelectShot: no => {
+        selectedShotNo = no;
+      },
+      columnSpan: 2,
+      shotActions,
+    })
+  );
+  expect(selectedShotNo).toBe(8);
+  expect(
+    nodes(afterTree).find(n => n.props?.["data-testid"] === "context-bar-shot-delete")
+  ).toBeDefined();
+});
+
+it("keeps standalone V1 owned-video-clip selectable with aria-selected and highlight border", () => {
+  const shot: StoryboardEditShot = {
+    shotNo: 1,
+    shotLabel: "01",
+    stableShotId: "s1",
+    posterUrl: null,
+    extractedFrames: [],
+    timing: {
+      stableShotId: "s1",
+      shotNo: 1,
+      position: 0,
+      startMs: 0,
+      endMs: 2000,
+      durationMs: 2000,
+      startFrame: 0,
+      durationFrames: 60,
+      visualLayer: 0,
+      stackOrder: 0,
+      anchorFrames: [],
+    },
+    timelineItem: {
+      stableShotId: "s1",
+      position: 0,
+      timelineStartFrame: 0,
+      durationFrames: 60,
+      included: true,
+      plannedDurationMs: 2000,
+      visualLayer: 0,
+      transform: DEFAULT_TIMELINE_TRANSFORM,
+      visualClips: [
+        {
+          id: "vid-one",
+          takeId: 5,
+          rangeId: 6,
+          sourceStableShotId: "s1",
+          videoUrl: "/one.mp4",
+          label: "内部片段",
+          sourceStartSec: 0,
+          sourceEndSec: 1,
+          offsetMs: 500,
+          durationMs: 500,
+          visualLayer: 0,
+        },
+      ],
+    },
+  };
+  const timeline: StoryboardBoardTimeline = {
+    storySessionKey: "story-1",
+    playheadMs: 0,
+    isPlaying: false,
+    totalMs: 2000,
+    audioClips: [],
+    selectedRange: null,
+    canSplitAt: () => true,
+    canExtractAt: () => true,
+    onTogglePlay: vi.fn(),
+    onSeek: vi.fn(),
+    onSelectRange: vi.fn(),
+    onTrimShotDuration: vi.fn(),
+    onSplitAt: vi.fn(),
+    onExtractFrameAt: vi.fn(),
+    onReorderShot: vi.fn(),
+    onMoveVisualClip: vi.fn(),
+  };
+  const blockHost = createHost();
+  const blockTree = blockHost.render(() =>
+    StoryboardShotBlock({
+      shot,
+      visualLayer: 0,
+      drawnLeftPx: 0,
+      drawnWidthPx: 120,
+      durationMs: 2000,
+      selected: false,
+      selectedVisualObject: {
+        type: "owned-video-clip",
+        clipId: "vid-one",
+        ownerStableShotId: "s1",
+      },
+      batchSelected: false,
+      dropTarget: false,
+      anchors: [],
+      timeline,
+      singleMoveEnabled: true,
+      groupEnabled: false,
+      testId: "storyboard-edit-block-s1",
+      filmstripTestIdMode: "v1",
+      title: "01",
+      onSelectVisualObject: vi.fn(),
+      onNudgeVisualClip: vi.fn(),
+      onOpenObjectMenu: vi.fn(),
+      onStartTrim: vi.fn(),
+      onMoveTrim: vi.fn(),
+      onEndTrim: vi.fn(),
+      onCancelTrim: vi.fn(),
+      gripProps: { draggable: false },
+    })
+  );
+  const clipBtn = nodes(blockTree).find(
+    n =>
+      n.props?.["data-visual-object-type"] === "owned-video-clip" &&
+      n.props?.["data-visual-object-id"] === "vid-one"
+  );
+  expect(clipBtn).toBeDefined();
+  expect(clipBtn.props["aria-selected"]).toBe(true);
+  expect(clipBtn.props.className).toContain("border-primary");
 });
