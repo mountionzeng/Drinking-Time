@@ -90,6 +90,7 @@ import {
   storyboardGripDragMode,
   storyboardGroupDragStep,
   storyboardGroupDragSummary,
+  storyboardOwnedClipVisualLayer,
   storyboardTrimmedBoundaryFrame,
   storyboardVisualClipShotTimingPreview,
   storyboardVisualObjectMenuFocusIndex,
@@ -99,6 +100,7 @@ import {
   type StoryboardShotTimingPreview,
 } from "../storyboardEditRow";
 import { StoryboardAudioTrack } from "./StoryboardAudioWaveform";
+import { StoryboardOwnedVideoClipBlock } from "./StoryboardOwnedVideoClipBlock";
 import {
   StoryboardShotBlock,
   StoryboardVisualLayerDropZone,
@@ -1591,6 +1593,10 @@ function StoryboardEditTrack({
             item => item.stableShotId === timing.stableShotId
           );
           if (!shot) return null;
+          if (
+            shot.timelineItem?.visualClipsReplacePrimary &&
+            (shot.timelineItem?.visualClips ?? []).some(clip => !isBookPacingVisualClip(clip))
+          ) return null;
           const selected =
             selectedVisualObject?.type === "story-shot" &&
             selectedVisualObject.stableShotId === shot.stableShotId;
@@ -1867,6 +1873,22 @@ function StoryboardEditTrack({
               }}
             />
           );
+        })}
+        {shots.flatMap(shot => {
+          const drawsStandaloneInline =
+            !excludedShotIds?.has(shot.stableShotId) &&
+            !shot.timelineItem?.visualClipsReplacePrimary;
+          if (drawsStandaloneInline) return [];
+          return (shot.timelineItem?.visualClips ?? [])
+            .filter(clip => !isBookPacingVisualClip(clip) && storyboardOwnedClipVisualLayer(clip) === 0)
+            .map(clip => (
+              <StoryboardOwnedVideoClipBlock
+                key={`owned-video-${shot.stableShotId}-${clip.id}`}
+                shot={shot} clip={clip} visualLayer={0} viewport={viewport} timeline={timeline}
+                selectedVisualObject={selectedVisualObject} onSelectVisualObject={onSelectVisualObject}
+                onNudgeVisualClip={onNudgeVisualClip} onOpenObjectMenu={onOpenObjectMenu}
+              />
+            ));
         })}
         {(timeline.magneticJoins ?? []).map(join => {
           const leftPx = frameToPx(viewport, join.boundaryFrame);

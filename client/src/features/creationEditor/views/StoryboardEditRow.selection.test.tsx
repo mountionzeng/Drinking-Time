@@ -33,6 +33,7 @@ vi.mock("@/features/uiLanguage/UiLanguage", () => ({
 }));
 import { StoryboardEditRow, type StoryboardEditShot, type StoryboardBoardTimeline } from "./StoryboardEditRow";
 import { StoryboardVisualLayerRow, StoryboardShotBlock } from "./StoryboardVisualLayerRow";
+import { StoryboardOwnedVideoClipBlock } from "./StoryboardOwnedVideoClipBlock";
 import { EditingConfirmationDialog } from "../EditingConfirmationDialog";
 
 function host() {
@@ -406,4 +407,110 @@ it("keeps standalone V1 owned-video-clip selectable with aria-selected and highl
   expect(clipBtn).toBeDefined();
   expect(clipBtn.props["aria-selected"]).toBe(true);
   expect(clipBtn.props.className).toContain("border-primary");
+});
+
+it("projects standalone V1 owned video clips when a replace-primary shot moves down from V2 to V1", () => {
+  for (const itemVisualLayer of [1, 0]) {
+    const shots: StoryboardEditShot[] = [
+      {
+        shotNo: 9,
+        shotLabel: "09",
+        stableShotId: "s9",
+        posterUrl: null,
+        extractedFrames: [],
+        timing: {
+          stableShotId: "s9",
+          shotNo: 9,
+          position: 0,
+          startMs: 50_000,
+          endMs: 60_000,
+          durationMs: 10_000,
+          startFrame: 1500,
+          durationFrames: 300,
+          visualLayer: itemVisualLayer,
+          stackOrder: 0,
+          anchorFrames: [],
+        },
+        timelineItem: {
+          stableShotId: "s9",
+          position: 0,
+          timelineStartFrame: 1500,
+          durationFrames: 300,
+          included: true,
+          plannedDurationMs: 10_000,
+          visualLayer: itemVisualLayer,
+          visualClipsReplacePrimary: true,
+          transform: DEFAULT_TIMELINE_TRANSFORM,
+          visualClips: [
+            {
+              id: "camera-seg:1",
+              takeId: 1782,
+              rangeId: 101,
+              sourceStableShotId: "s9",
+              videoUrl: "/api/videos/1782.mp4",
+              visualLayer: 0,
+              label: "段1",
+              sourceStartSec: 0,
+              sourceEndSec: 5,
+              offsetMs: 0,
+              durationMs: 5_000,
+            },
+            {
+              id: "camera-seg:2",
+              takeId: 1783,
+              rangeId: 102,
+              sourceStableShotId: "s9",
+              videoUrl: "/api/videos/1783.mp4",
+              visualLayer: 0,
+              label: "段2",
+              sourceStartSec: 0,
+              sourceEndSec: 5,
+              offsetMs: 5_000,
+              durationMs: 5_000,
+            },
+          ],
+        },
+      },
+    ];
+    const timeline: StoryboardBoardTimeline = {
+      storySessionKey: "story-1226",
+      playheadMs: 0,
+      isPlaying: false,
+      totalMs: 60_000,
+      audioClips: [],
+      selectedRange: null,
+      canSplitAt: () => true,
+      canExtractAt: () => true,
+      onTogglePlay: vi.fn(),
+      onSeek: vi.fn(),
+      onSelectRange: vi.fn(),
+      onTrimShotDuration: vi.fn(),
+      onSplitAt: vi.fn(),
+      onExtractFrameAt: vi.fn(),
+      onReorderShot: vi.fn(),
+      onMoveVisualClip: vi.fn(),
+    };
+    const rowHost = createHost();
+    const v1TrackHost = createHost();
+    const rowTree = rowHost.render(() =>
+      StoryboardEditRow({
+        timeline,
+        shots,
+        selectedShotNo: null,
+        onSelectShot: vi.fn(),
+        columnSpan: 2,
+      })
+    );
+    const v1Track = nodes(rowTree).find(
+      n => typeof n.type === "function" && n.type.name === "StoryboardEditTrack"
+    );
+    expect(v1Track).toBeDefined();
+    const trackTree = v1TrackHost.render(() => v1Track.type(v1Track.props));
+    const shotBlocks = nodes(trackTree).filter(n => n.type === StoryboardShotBlock);
+    const ownedBlocks = nodes(trackTree).filter(
+      n => n.type === StoryboardOwnedVideoClipBlock && n.props.visualLayer === 0
+    );
+    expect(shotBlocks).toHaveLength(0);
+    expect(ownedBlocks.map(n => n.props.clip.id)).toEqual(["camera-seg:1", "camera-seg:2"]);
+  }
 });

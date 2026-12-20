@@ -1,3 +1,4 @@
+import { isBookPacingVisualClip } from "./bookVideoPacing";
 import {
   STORY_TIMELINE_FPS,
   timelineFramesToMs,
@@ -111,11 +112,23 @@ function isAnchored(row: TimelineLayoutRow): boolean {
   return (row.item.anchors?.length ?? 0) > 0;
 }
 
+export function effectiveItemVisualLayer(item: StoryTimelineItem): number {
+  if (item.visualClipsReplacePrimary && item.visualClips?.length) {
+    const standalone = item.visualClips.filter(clip => !isBookPacingVisualClip(clip));
+    const pool = standalone.length > 0 ? standalone : item.visualClips;
+    const firstLayer = normalizeVisualLayer(pool[0].visualLayer);
+    if (pool.every(clip => normalizeVisualLayer(clip.visualLayer) === firstLayer)) {
+      return firstLayer;
+    }
+  }
+  return normalizeVisualLayer(item.visualLayer);
+}
+
 /** 镜头行的统一优先级；预览、剪辑行、导出共用同一份。 */
 export function timelineRowVisualPriority(row: TimelineLayoutRow): VisualPriority {
   return {
     anchored: isAnchored(row),
-    visualLayer: normalizeVisualLayer(row.item.visualLayer),
+    visualLayer: effectiveItemVisualLayer(row.item),
     stackOrder: row.stackOrder,
     position: row.item.position,
     tieId: row.item.stableShotId,
@@ -179,7 +192,7 @@ export function resolveTimelineDocumentFrame(input: {
   // 先按全部素材排版，再丢掉隐藏层的行：隐藏一层不能改变其它层的隐式起点。
   const allRows = buildTimelineLayout(input.items);
   const rows = allRows.filter(
-    row => !hidden.has(normalizeVisualLayer(row.item.visualLayer))
+    row => !hidden.has(effectiveItemVisualLayer(row.item))
   );
   const anchored = rows.filter(
     row =>
@@ -198,7 +211,7 @@ export function resolveTimelineDocumentFrame(input: {
   }
   const migratedOverlayShots = new Set(
     rows
-      .filter(row => normalizeVisualLayer(row.item.visualLayer) > 0)
+      .filter(row => effectiveItemVisualLayer(row.item) > 0)
       .map(row => row.item.stableShotId)
   );
   const overlay = pickVisualWinner(

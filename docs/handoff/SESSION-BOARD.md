@@ -55,6 +55,8 @@
 
 ## 当前在场
 
+2026-12-20 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复 V2 独立子片段（如 `camera-seg:1/2`）下移到 V1 后因 V1 漏投影 `StoryboardOwnedVideoClipBlock` 而不可见的问题，并在 `shared/timelineLayout.ts` 新增 `effectiveItemVisualLayer`、`shared/visualClipModel.ts` 在全部独立片段收敛到同一图层时同步更新 `item.visualLayer`、`StoryboardEditRow.tsx` 对称投影 V1 `StoryboardOwnedVideoClipBlock`；`tsc --noEmit` 0 错误，4 组定向单测（57 项）全过，热点行数基线通过（`StoryboardEditRow.tsx` 3974 ≤ 3992），3000 零付费浏览器实测原第 09 镜（删旧 08 后现编号 `08`）两段已完整恢复显示在 V1 轨（无重复底座块，数据未丢失），零新增控件。（`architecture-boundaries.test.ts` 另有既有无关 `CollaborationReviewDialog.tsx` 3 条未缩窄 invalidate 报错，未动。）
+
 2026-12-20 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：将 `book-pacing:*` 统一定义为「主视频内部节奏表，非独立可编辑视觉对象」（单一权威入口 `shared/bookVideoPacing.ts` 的 `BOOK_PACING_CLIP_ID_PREFIX` / `isBookPacingVisualClip`），在 `visualClipModel.ts` 投影与移动、`StoryboardVisualLayerRow.tsx`、`StoryboardEditRow.tsx`、`EditingNleWorkspace.tsx` 统一按 `story-shot` 处理（解除对点击/选中/拖移/右键与整镜删除的拦截），并补齐真正独立 V1 `owned-video-clip` 单选 `aria-selected` 与边框高亮；`tsc --noEmit` 0 错误，5 组定向单测（68 项）全过，热点行数基线通过（`EditingNleWorkspace.tsx` 3011 ≤ 3014、`StoryboardEditRow.tsx` 3952 ≤ 3992），3000 零付费浏览器实测第 08 镜可直接选中与显示 `删除`、右键含 `删掉 08`、V2 第 09 镜两段 `09` 不受影响，零新增控件。（`architecture-boundaries.test.ts` 另有既有无关 `CollaborationReviewDialog.tsx` 3 条未缩窄 invalidate 报错，未动。）
 
 2026-12-20 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：统一 V2+ 多段视频子片段底部角标为所属镜头号（如第 09 镜两段均显示 `09`，悬停 `title` 与 `aria-label` 保留 `09 · 段1` / `09 · 段2` 且不重复 `09 · 09`）；触达 `StoryboardOwnedVideoClipBlock.tsx` 与新增 `StoryboardOwnedVideoClipBlock.test.tsx`，`tsc --noEmit` 0 错误，2 组单测 10 项全过，3000 零付费浏览器实测通过，零新增控件。
