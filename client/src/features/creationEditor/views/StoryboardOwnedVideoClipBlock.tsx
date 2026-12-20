@@ -60,6 +60,11 @@ export function StoryboardOwnedVideoClipBlock({
   const selected =
     selectedVisualObject?.type === "owned-video-clip" &&
     visualObjectRefKey(selectedVisualObject) === visualObjectRefKey(object);
+  const clipDetail = clip.label.trim();
+  const clipTitle =
+    clipDetail && clipDetail !== shot.shotLabel
+      ? `${shot.shotLabel} · ${clipDetail}`
+      : shot.shotLabel;
   const openMenu = (target: HTMLElement, clientX: number, clientY: number) => {
     onSelectVisualObject(object, target);
     onOpenObjectMenu({ object, clientX, clientY });
@@ -83,7 +88,8 @@ export function StoryboardOwnedVideoClipBlock({
         timeline.multipleSelectedKeys?.has(visualObjectRefKey(object)) ||
         selected
       }
-      aria-label={`${clip.label}，视频片段，视觉层 ${visualLayer + 1}`}
+      title={clipTitle}
+      aria-label={`${clipTitle}，视频片段，视觉层 ${visualLayer + 1}`}
       aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Shift+F10 ContextMenu"
       draggable={Boolean(timeline.onMoveVisualClip)}
       onPointerDown={event => {
@@ -158,7 +164,7 @@ export function StoryboardOwnedVideoClipBlock({
         testId={`storyboard-owned-video-filmstrip-${clip.id}`}
       />
       <span className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex h-4 items-end justify-center bg-gradient-to-t from-black/70 to-transparent px-1 pb-0.5 font-mono text-[8px] leading-none text-white drop-shadow-sm">
-        <span className="truncate">{clip.label}</span>
+        <span className="truncate">{shot.shotLabel}</span>
       </span>
     </button>
   );
