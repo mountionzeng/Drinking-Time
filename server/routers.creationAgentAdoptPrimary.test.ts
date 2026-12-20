@@ -193,6 +193,160 @@ describe("creationAgent.adoptVideoTake replacePrimary（对话「采用视频 Ta
     expect(item.primaryVideoEdit?.takeId).toBe(graded);
     expect(await getVideoTakeById(original, USER)).toMatchObject({ status: "available" });
   });
+
+  it("populates primaryVideoEdit and expands a still-only V2 shot with a foreign referencedImageId, clamped by the next clip on the same layer", async () => {
+    const { createGeneratedImage } = await import("./db");
+    const story = await caller().storyAgent.storyUpsert({
+      title: "跨镜底图 V2 上轨",
+      body: {
+        shots: [
+          { shotNo: 6, stableShotId: "sh-06", durationSec: 10 },
+          { shotNo: 9, stableShotId: "sh-09", durationSec: 3 },
+          { shotNo: 10, stableShotId: "sh-10", durationSec: 4 },
+        ],
+      },
+    });
+    if (!story) throw new Error("story creation failed");
+    const foreignImg = await createGeneratedImage({
+      projectId: null,
+      storyId: story.id,
+      userId: USER,
+      shotNo: "SH06",
+      shotIdentity: "sh-06",
+      imageUrl: "data:image/png;base64,AAAA",
+      prompt: "foreign frame",
+      isCurrent: false,
+    });
+    const ownedImg = await createGeneratedImage({
+      projectId: null,
+      storyId: story.id,
+      userId: USER,
+      shotNo: "SH09",
+      shotIdentity: "sh-09",
+      imageUrl: "data:image/png;base64,BBBB",
+      prompt: "owned frame",
+      isCurrent: true,
+    });
+    const take = await createVideoTake({
+      storyId: story.id,
+      userId: USER,
+      stableShotId: "sh-09",
+      sourceImageId: ownedImg.id,
+      status: "available",
+      provider: "302",
+      model: "viduq2-turbo",
+      prompt: "push",
+      durationSec: 10,
+      videoUrl: "/api/videos/take-sh09.mp4",
+    });
+    await updateStoryTimeline({
+      storyId: story.id,
+      userId: USER,
+      expectedVersion: 0,
+      items: [
+        {
+          stableShotId: "sh-09",
+          included: true,
+          position: 0,
+          plannedDurationMs: 3000,
+          durationFrames: 90,
+          timelineStartFrame: 100,
+          visualLayer: 1,
+          referencedImageId: foreignImg.id,
+          transform: TRANSFORM,
+        },
+        {
+          stableShotId: "sh-10",
+          included: true,
+          position: 1,
+          plannedDurationMs: 4000,
+          durationFrames: 120,
+          timelineStartFrame: 310, // 210 frames = 7s room from frame 100
+          visualLayer: 1,
+          transform: TRANSFORM,
+        },
+      ],
+    });
+    const adopted = await caller().creationAgent.adoptVideoTake({
+      storyId: story.id,
+      stableShotId: "sh-09",
+      takeId: take.id,
+      plannedDurationSec: 10,
+    });
+    expect(adopted).toMatchObject({ status: "ok", primaryReplaced: true });
+    const placed = ((await getStoryTimeline(story.id, USER))!.items as VisualEditDocument["items"]).find(
+      entry => entry.stableShotId === "sh-09"
+    )!;
+    expect(placed.durationFrames).toBe(210);
+    expect(placed.plannedDurationMs).toBe(7000);
+    expect(placed.primaryVideoEdit).toMatchObject({
+      takeId: take.id,
+      sourceStartSec: 0,
+      sourceEndSec: 7,
+    });
+    const materials = await getStoryMaterialState(story.id, USER);
+    const sh09 = materials?.shots.find(s => s.stableShotId === "sh-09");
+    expect(sh09?.currentVideo?.id).toBe(take.id);
+    expect(sh09?.videoTakes.find(t => t.id === take.id)?.isStale).toBe(false);
+  });
+
+  it("sets primaryVideoEdit and full duration when reusing a video take onto a newly inserted 3s shot", async () => {
+    const story = await caller().storyAgent.storyUpsert({
+      title: "拖拽复用上轨",
+      body: {
+        shots: [
+          { shotNo: 1, stableShotId: "src-shot", durationSec: 6 },
+          { shotNo: 2, stableShotId: "dst-shot", durationSec: 3 },
+        ],
+      },
+    });
+    if (!story) throw new Error("story creation failed");
+    const srcTake = await createVideoTake({
+      storyId: story.id,
+      userId: USER,
+      stableShotId: "src-shot",
+      status: "available",
+      provider: "302",
+      model: "viduq2-turbo",
+      prompt: "clip",
+      durationSec: 5.1,
+      videoUrl: "/api/videos/src.mp4",
+    });
+    await updateStoryTimeline({
+      storyId: story.id,
+      userId: USER,
+      expectedVersion: 0,
+      items: [
+        {
+          stableShotId: "dst-shot",
+          included: true,
+          position: 0,
+          plannedDurationMs: 3000,
+          durationFrames: 90,
+          timelineStartFrame: 300,
+          visualLayer: 2,
+          transform: TRANSFORM,
+        },
+      ],
+    });
+    const reused = await caller().creationAgent.reuseVideoTake({
+      storyId: story.id,
+      sourceTakeId: srcTake.id,
+      targetStableShotId: "dst-shot",
+      plannedDurationSec: 5.1,
+    });
+    expect(reused.status).toBe("ok");
+    if (reused.status !== "ok") return;
+    const dst = ((await getStoryTimeline(story.id, USER))!.items as VisualEditDocument["items"]).find(
+      entry => entry.stableShotId === "dst-shot"
+    )!;
+    expect(dst.primaryVideoEdit).toMatchObject({
+      takeId: reused.take.id,
+      sourceStartSec: 0,
+      sourceEndSec: 5.1,
+    });
+    expect(dst.durationFrames).toBe(153);
+  });
 });
 
 describe.skipIf(!hasFfmpeg)("creationAgent.importStoryMaterial video duration", () => {

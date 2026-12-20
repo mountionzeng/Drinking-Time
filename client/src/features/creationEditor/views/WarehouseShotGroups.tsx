@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type DragEvent, type ReactNode } from "react";
 import { Music2 } from "lucide-react";
 import {
   Select,
@@ -131,6 +131,8 @@ export function WarehouseShotGroups({
   renderImage,
   onSelectVideo,
   renderVideoAction,
+  canDragVideo,
+  onDragStartVideo,
   loading,
   error,
   leading,
@@ -146,6 +148,8 @@ export function WarehouseShotGroups({
   ) => ReactNode;
   onSelectVideo: (id: number, sourceTimeSec?: number) => void;
   renderVideoAction?: (id: number) => ReactNode;
+  canDragVideo?: (id: number) => boolean;
+  onDragStartVideo?: (event: DragEvent<HTMLElement>, id: number) => void;
   loading: boolean;
   error: unknown;
   leading?: ReactNode;
@@ -190,6 +194,12 @@ export function WarehouseShotGroups({
               key={item.key}
               data-warehouse-media-key={item.key}
               data-conversation-focus={focusedKeys.includes(item.key) || undefined}
+              draggable={item.kind === "video" && Boolean(canDragVideo?.(item.id))}
+              onDragStart={
+                item.kind === "video" && onDragStartVideo
+                  ? event => onDragStartVideo(event, item.id)
+                  : undefined
+              }
               className={`relative flex ${item.kind === "image" ? "w-[84px]" : "w-[128px]"} shrink-0 flex-col overflow-hidden rounded-md bg-background ${focusedKeys.includes(item.key) ? "after:pointer-events-none after:absolute after:inset-0 after:rounded-md after:border-2 after:border-primary" : ""}`}
               title={item.originalName || name}
             >

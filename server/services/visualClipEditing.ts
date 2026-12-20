@@ -21,7 +21,11 @@ import type {
   StoryTimelineOverlay,
   TimelineTransform,
 } from "../../shared/storyMaterial";
-import { withTimelineDurationMs } from "../../shared/storyMaterial";
+import {
+  DEFAULT_TIMELINE_VIDEO_EFFECTS,
+  STORY_TIMELINE_FPS,
+  withTimelineDurationMs,
+} from "../../shared/storyMaterial";
 import {
   insertVisualImageClip,
   moveVisualClip,
@@ -1893,7 +1897,59 @@ export async function promoteAdoptedTakeToPrimary(input: {
     document => {
       const item = document.items.find(candidate => candidate.stableShotId === input.stableShotId);
       const primary = item?.primaryVideoEdit;
-      if (!item || !primary || primary.takeId === input.takeId) return { status: "ok", document, changed: false };
+      if (!item || !item.included || item.visualClipsReplacePrimary) {
+        return { status: "ok", document, changed: false };
+      }
+      if (!primary) {
+        const rows = buildTimelineLayout(document.items);
+        const row = rows.find(candidate => candidate.item === item);
+        if (!row) return { status: "ok", document, changed: false };
+        const layer = item.visualLayer ?? 0;
+        const hasImplicitFollower = rows.some(
+          other => other.item.position > item.position && other.item.timelineStartFrame == null
+        );
+        const nextStart = Math.min(
+          Infinity,
+          ...rows
+            .filter(
+              other =>
+                other !== row &&
+                other.item.included &&
+                (other.item.visualLayer ?? 0) === layer &&
+                other.endFrame > row.startFrame
+            )
+            .map(other => other.startFrame)
+        );
+        const room = hasImplicitFollower
+          ? row.durationFrames
+          : Math.max(row.durationFrames, nextStart - row.startFrame);
+        const desiredSec = Math.max(1 / STORY_TIMELINE_FPS, input.sourceEndSec);
+        const lengthFrames = Math.min(
+          Math.max(1, Math.round(desiredSec * STORY_TIMELINE_FPS)),
+          room
+        );
+        const sourceEndSec = Math.min(desiredSec, lengthFrames / STORY_TIMELINE_FPS);
+        const placed = {
+          ...withTimelineDurationMs(
+            item,
+            (Math.max(row.durationFrames, lengthFrames) * 1000) / STORY_TIMELINE_FPS
+          ),
+          primaryVideoEdit: {
+            takeId: input.takeId,
+            sourceStartSec: 0,
+            sourceEndSec,
+            effects: { ...DEFAULT_TIMELINE_VIDEO_EFFECTS },
+          },
+        };
+        return {
+          status: "ok",
+          document: {
+            ...document,
+            items: document.items.map(candidate => (candidate === item ? placed : candidate)),
+          },
+        };
+      }
+      if (primary.takeId === input.takeId) return { status: "ok", document, changed: false };
       const edited = applyTimelineVideoEdit(document.items, { stableShotId: input.stableShotId, takeId: input.takeId, clipId: null,
         sourceStartSec: 0, sourceEndSec: input.sourceEndSec, effects: primary.effects, transform: item.transform });
       if (edited.status === "error") return { status: "error", message: edited.message };

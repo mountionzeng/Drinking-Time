@@ -1783,8 +1783,21 @@ export const creationAgentRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       try {
-        const result = await reuseVideoTakeForShot(input, ctx.user.id);
-        return { status: "ok" as const, ...result };
+        return await withVisualEditServiceLock(input.storyId, ctx.user.id, async () => {
+          const result = await reuseVideoTakeForShot(input, ctx.user.id);
+          const promoted = await promoteAdoptedTakeToPrimary({
+            storyId: input.storyId,
+            userId: ctx.user.id,
+            lockHeld: true,
+            stableShotId: result.range.stableShotId,
+            takeId: result.take.id,
+            sourceEndSec: result.range.endSec,
+          });
+          if (promoted.status !== "ok") {
+            throw new Error(`视频已复用，但主视频没有换成功：${promoted.error}`);
+          }
+          return { status: "ok" as const, ...result };
+        });
       } catch (error) {
         return {
           status: "error" as const,

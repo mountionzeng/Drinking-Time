@@ -1247,8 +1247,18 @@ export default function MaterialWarehousePanel({
         event.stopPropagation();
         setBusyKey(`video:${take.id}`);
         try {
-          await adoptVideoTake({stableShotId: take.stableShotId, takeId: take.id,
-            plannedDurationSec: plannedDurationSec(shots.find(s => s.stableShotId === take.stableShotId) ?? null, source.timelineItem?.plannedDurationMs)});
+          const targetDurationSec =
+            take.durationSec && take.durationSec > 0
+              ? take.durationSec
+              : plannedDurationSec(
+                  shots.find(s => s.stableShotId === take.stableShotId) ?? null,
+                  source.timelineItem?.plannedDurationMs
+                );
+          await adoptVideoTake({
+            stableShotId: take.stableShotId,
+            takeId: take.id,
+            plannedDurationSec: targetDurationSec,
+          });
           await sourceFrameUtils.chapters.shotPictures.invalidate({storyId: take.storyId});
         } catch (error) { toast.error(error instanceof Error ? error.message : "视频采用失败"); }
         finally { setBusyKey(null); }
@@ -1807,7 +1817,19 @@ export default function MaterialWarehousePanel({
                     )
                     .sort((a, b) => b.take.id - a.take.id)
                     .map(item => (
-                      <article key={item.take.id} aria-label={`Take ${item.take.id}`} className="w-32 shrink-0 space-y-1">
+                      <article
+                        key={item.take.id}
+                        aria-label={`Take ${item.take.id}`}
+                        draggable={Boolean(videoActions && item.take.status === "available" && item.take.videoUrl && !placingAtTail)}
+                        onDragStart={event => {
+                          writeVideoTakeDragPayload(event.dataTransfer, {
+                            takeId: item.take.id,
+                            sourceStableShotId: item.take.stableShotId,
+                            sourceShotNo: item.shotNo ?? 0,
+                          });
+                        }}
+                        className="w-32 shrink-0 space-y-1"
+                      >
                         <WarehouseVideoThumbnail url={item.take.videoUrl} ready={item.take.status === "available"}
                           state={item.take.status === "failed" ? "failed" : undefined} errorMessage={item.take.errorMessage} label={`引用视频 #${item.take.id}`}
                           durationSec={item.take.durationSec ?? undefined} aspectRatio={item.take.aspectRatio}
@@ -1832,6 +1854,19 @@ export default function MaterialWarehousePanel({
             leading={renderCards} storyId={activeStoryId ?? 0} focusedKeys={conversationFocus?.mediaKeys}
             {...grouped} error={grouped.error} groupId={activeGroupId}
             renderVideoAction={id => { const item = videoItems.find(v => v.take.id === id); return item && originalShotAction(item); }}
+            canDragVideo={id => {
+              const item = videoItems.find(v => v.take.id === id);
+              return Boolean(videoActions && item && item.take.status === "available" && item.take.videoUrl && !placingAtTail);
+            }}
+            onDragStartVideo={(event, id) => {
+              const item = videoItems.find(v => v.take.id === id);
+              if (!item) return;
+              writeVideoTakeDragPayload(event.dataTransfer, {
+                takeId: item.take.id,
+                sourceStableShotId: item.take.stableShotId,
+                sourceShotNo: item.shotNo ?? 0,
+              });
+            }}
             renderImage={renderGroupedImage} onSelectVideo={(id, time) => {const item = videoItems.find(v => v.take.id === id); if (item) selectVideoMaterial(item, time);}} /> : (drawerTab === "music" || drawerTab === "text") && activeStoryId ? <WarehouseBookMedia key={`${activeStoryId}:${drawerTab}`} storyId={activeStoryId} kind={drawerTab} leading={drawerTab === "music" ? renderCards : undefined}/> : drawerTab === "assets" ? (
             <>
             <ArtSystemLibrary storyId={activeStoryId ?? null} images={visualAssetImages} />

@@ -1004,6 +1004,17 @@ export async function getStoryMaterialState(
             ]
           : [];
       });
+    const ownedPrimaryImage =
+      ownedImageVersions.find(image => image.isPrimary) ??
+      ownedImageVersions.find(image => image.isCurrent) ??
+      null;
+    const referencedIsForeign =
+      referencedImage != null &&
+      !ownedImageVersions.some(image => image.id === referencedImage.id);
+    const staleBaselineImageId =
+      referencedIsForeign && ownedPrimaryImage
+        ? ownedPrimaryImage.id
+        : (currentImage?.id ?? null);
     const ownVideoTakes = rawOwnVideoTakes.map(take => {
       // 尺寸统一等派生变体（parameterSnapshot.sourceTakeId 指向源 take）：
       // 画面内容与源一致，不参与 prompt 新鲜度审判——否则统一完的方形版
@@ -1026,7 +1037,7 @@ export async function getStoryMaterialState(
         ? []
         : resolveVideoStaleReasons({
             sourceImageId: take.sourceImageId,
-            currentImageId: currentImage?.id ?? null,
+            currentImageId: staleBaselineImageId,
             promptFreshness,
           });
       return {

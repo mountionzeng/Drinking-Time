@@ -482,7 +482,9 @@ export function useSceneVisualHook(input: {
     storyId &&
       storyId > 0 &&
       ((state?.videoTakeId && renderVideoStatus === "in_progress") ||
-        (state?.selectedImageId && !state.videoUrl && renderVideoStatus !== "done"))
+        (state?.selectedImageId && !state.videoUrl && renderVideoStatus !== "done") ||
+        (renderVideoStatus === "error" &&
+          Boolean(state?.v2StableShotId || state?.stableShotId || state?.selectedImageId)))
   );
   const videoTakeSyncQuery = trpc.storyAgent.storyMaterialState.useQuery(
     { storyId: storyId ?? 0 },
@@ -495,6 +497,10 @@ export function useSceneVisualHook(input: {
   useEffect(() => {
     if (!shouldPollVideoTake || !state || !videoTakeSyncQuery.data) return;
     const mat = videoTakeSyncQuery.data;
+    const targetShotId = state.v2StableShotId ?? state.stableShotId ?? null;
+    const targetShot = targetShotId
+      ? (mat.shots ?? []).find(s => s.stableShotId === targetShotId)
+      : undefined;
     const allTakes = (mat.shots ?? []).flatMap(s => s.videoTakes ?? []);
     const byId = state.videoTakeId
       ? allTakes.find(t => t.id === state.videoTakeId)
@@ -507,7 +513,54 @@ export function useSceneVisualHook(input: {
           t.sourceImageId === state.selectedImageId
       )
       .sort((a, b) => b.id - a.id)[0];
-    const take = state.videoTakeId ? byId : latestAvailableForImage;
+    const latestAvailableForShot =
+      (targetShot?.currentVideo?.status === "available" && targetShot.currentVideo.videoUrl
+        ? targetShot.currentVideo
+        : null) ??
+      (targetShot?.videoTakes ?? [])
+        .filter(t => t.status === "available" && Boolean(t.videoUrl))
+        .sort((a, b) => b.id - a.id)[0] ??
+      latestAvailableForImage;
+    const take = state.videoTakeId ? byId : latestAvailableForShot;
+    if (!take && !latestAvailableForShot) return;
+    if (
+      take &&
+      (take.status === "failed" ||
+        take.status === "timeout" ||
+        take.status === "unfollowable") &&
+      latestAvailableForShot &&
+      latestAvailableForShot.videoUrl &&
+      (latestAvailableForShot.id > (state.videoTakeId ?? 0) ||
+        targetShot?.currentVideo?.id === latestAvailableForShot.id)
+    ) {
+      const adopted = targetShot?.currentVideo?.id === latestAvailableForShot.id;
+      setState(prev =>
+        prev
+          ? {
+              ...updateSceneStep(
+                updateSceneStep(prev, "plan_video", {
+                  status: "done",
+                  detail: adopted ? "已生成并确认视频" : "已生成视频，等待预览确认",
+                }),
+                "render_video",
+                {
+                  status: adopted ? "done" : "awaiting_confirm",
+                  detail: adopted
+                    ? `已上 V2 轨（Take #${latestAvailableForShot.id}）`
+                    : `视频已渲染完成（Take #${latestAvailableForShot.id}），请预览确认`,
+                }
+              ),
+              videoTakeId: latestAvailableForShot.id,
+              videoUrl: latestAvailableForShot.videoUrl,
+              videoAdopted: adopted,
+              v2StableShotId:
+                latestAvailableForShot.stableShotId || prev.v2StableShotId || null,
+              error: undefined,
+            }
+          : prev
+      );
+      return;
+    }
     if (!take) return;
     if (take.status === "available" && take.videoUrl) {
       if (renderVideoStatus === "in_progress") {
@@ -565,7 +618,7 @@ export function useSceneVisualHook(input: {
           : prev
       );
     }
-  }, [shouldPollVideoTake, renderVideoStatus, state?.videoTakeId, state?.selectedImageId, videoTakeSyncQuery.data]);
+  }, [shouldPollVideoTake, renderVideoStatus, state?.videoTakeId, state?.selectedImageId, state?.v2StableShotId, state?.stableShotId, videoTakeSyncQuery.data]);
   const shouldSyncNewShotImages = Boolean(
     storyId && storyId > 0 && state?.stableShotId && state.candidates.length > 0
   );

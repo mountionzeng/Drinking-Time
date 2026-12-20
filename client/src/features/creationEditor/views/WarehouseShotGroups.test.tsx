@@ -238,3 +238,51 @@ it("surfaces sourceImageId and overlapping V1 base shot images in V2 groups with
   // Non-overlapping V1 shot keeps only its own assets
   expect(v1OtherGroup.items.map(i => i.key)).toEqual(["image:2750"]);
 });
+
+it("marks video cards draggable when canDragVideo returns true", () => {
+  const html = renderToStaticMarkup(
+    <WarehouseShotGroups
+      groups={[
+        {
+          id: "sh-09",
+          shotCode: "09",
+          label: "第 09 镜",
+          items: [
+            {
+              key: "video:1782",
+              kind: "video",
+              id: 1782,
+              role: "视频",
+              version: "V13",
+              url: "/api/videos/take-1782.mp4",
+              ready: true,
+              renderState: "ready",
+              durationSec: 5.1,
+              aspectRatio: "1:1",
+            } as any,
+            {
+              key: "video:1780",
+              kind: "video",
+              id: 1780,
+              role: "视频",
+              version: "V11",
+              url: null,
+              ready: false,
+              renderState: "failed",
+              durationSec: 5,
+              aspectRatio: "1:1",
+            } as any,
+          ],
+        } as any,
+      ]}
+      groupId="sh-09"
+      loading={false}
+      error={null}
+      onSelectVideo={vi.fn()}
+      renderImage={() => null}
+      canDragVideo={id => id === 1782}
+    />
+  );
+  expect(html).toContain('data-warehouse-media-key="video:1782" draggable="true"');
+  expect(html).toContain('data-warehouse-media-key="video:1780" draggable="false"');
+});
