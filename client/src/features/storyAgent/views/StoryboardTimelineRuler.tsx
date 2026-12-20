@@ -206,7 +206,7 @@ export function rulerMsFromClientX(
  * 标尺行：左边一格 sticky 标签，右边跨全部镜头列的刻度带。
  * 无边框轻量设计：支持高密刻度、悬浮时间预览，以及点击任意时间点后让红线落位并播放。
  */
-/** 刻度条高度。有情绪曲线行时，刻度叠在曲线行顶部，两者共用网格第一行（见 TimelineEmotionArcRow）。 */
+/** 刻度条高度。有情绪曲线行时，刻度条贴在曲线行底部，两者共用网格第一行（见 TimelineEmotionArcRow）。 */
 export const STORYBOARD_RULER_HEIGHT = 14;
 
 export function StoryboardTimelineRulerRow({
@@ -306,8 +306,8 @@ export function StoryboardTimelineRulerRow({
     <>
       <div
         role="rowheader"
-        className="pointer-events-none sticky left-0 z-30 flex items-center bg-transparent px-2 text-[10px] font-medium text-muted-foreground/80 select-none"
-        style={{ gridRow: 1, gridColumn: 1, height: STORYBOARD_RULER_HEIGHT }}
+        className="sticky left-0 z-40 flex items-center bg-background px-2 text-[10px] font-medium text-muted-foreground/80 select-none"
+        style={{ gridRow: 1, gridColumn: 1, height: STORYBOARD_RULER_HEIGHT, alignSelf: "end" }}
       >
         {_ui("时间")}
       </div>
@@ -326,6 +326,7 @@ export function StoryboardTimelineRulerRow({
           gridRow: 1,
           gridColumn: `2 / span ${Math.max(1, columnSpan)}`,
           height: STORYBOARD_RULER_HEIGHT,
+          alignSelf: "end",
         }}
       >
         {ticks.map(tick => (

@@ -19,13 +19,17 @@ import {
   type StoryArcBeat,
   type StoryArcPoint,
 } from "@shared/storyArcTimeline";
+import { STORYBOARD_RULER_HEIGHT } from "@/features/storyAgent/views/StoryboardTimelineRuler";
 import { useTrackHeaderRail } from "./StoryboardHeaderRailContext";
 import type { StoryboardEditShot } from "./StoryboardVisualLayerRow";
 
-/** 时间刻度叠在曲线行顶部 14px（见 StoryboardTimelineRuler），所以顶部留白比原来大。 */
-export const EMOTION_ARC_HEIGHT = 44;
-const ARC_PAD_TOP = 19;
-const ARC_PAD_BOTTOM = 7;
+/**
+ * 一条带子从上到下：阶段文字 → 节点与竖线 → 时间刻度数字（见 StoryboardTimelineRuler，贴在底部）。
+ * 竖线从刻度线向上长到该镜头的张力高度。
+ */
+export const EMOTION_ARC_HEIGHT = 52;
+const ARC_PAD_TOP = 16;
+const ARC_PAD_BOTTOM = STORYBOARD_RULER_HEIGHT + 2;
 const DRAG_THRESHOLD_PX = 3;
 
 export function emotionArcY(intensity: number): number {
@@ -110,7 +114,8 @@ function TimelineEmotionArcHeader({ rhythmSummary }: { rhythmSummary: string }) 
       style={{
         gridRow: 1,
         gridColumn: 1,
-        height: EMOTION_ARC_HEIGHT,
+        alignSelf: "start",
+        height: EMOTION_ARC_HEIGHT - STORYBOARD_RULER_HEIGHT,
         borderColor: "color-mix(in srgb, var(--panel-border) 56%, transparent)",
         background: "var(--background)",
       }}
@@ -438,6 +443,7 @@ export function TimelineEmotionArcRow({
         style={{
           gridRow: 1,
           gridColumn: `2 / span ${Math.max(1, columnSpan)}`,
+          alignSelf: "start",
           height: EMOTION_ARC_HEIGHT,
           width: Math.max(1, viewport.contentWidth),
           borderColor: "color-mix(in srgb, var(--panel-border) 50%, transparent)",
@@ -459,7 +465,7 @@ export function TimelineEmotionArcRow({
               data-testid={`emotion-arc-stem-${point.stableShotId}`}
               x1={x}
               x2={x}
-              y1={EMOTION_ARC_HEIGHT}
+              y1={EMOTION_ARC_HEIGHT - STORYBOARD_RULER_HEIGHT}
               y2={y}
               stroke="rgba(155, 91, 52, 0.55)"
               strokeWidth={1.25}
@@ -486,9 +492,9 @@ export function TimelineEmotionArcRow({
             aria-hidden="true"
             className="pointer-events-none absolute select-none whitespace-nowrap text-[8.5px] font-medium leading-none"
             style={{
-              // 标签放在节点正下方（曲线低处则放正上方），避免被曲线从字中划过。
-              left: Math.max(4, Math.min(viewport.contentWidth - 26, lbl.x - 8)),
-              top: lbl.y <= 28 ? lbl.y + 7 : Math.max(14, lbl.y - 16),
+              // 阶段文字统一放在带子最上面，节点在它下方。
+              left: Math.max(4, Math.min(viewport.contentWidth - 26, lbl.x - 10)),
+              top: 2,
               color: "rgba(128, 72, 38, 0.72)",
             }}
           >
