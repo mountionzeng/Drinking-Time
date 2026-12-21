@@ -416,7 +416,8 @@ describe("creation editor spine boundary", () => {
       'data-testid="editing-multitrack-timeline"'
     );
     // 声音不跟着界面走：它由持有播放时钟的这一层渲染。
-    expect(editingWorkspace).toContain("<TimelineAudioPlayback");
+    expect(editingWorkspace).toContain("<TimelineAudioEngine");
+    expect(editingWorkspace).not.toContain("TimelineAudioPlayback");
     expect(editingWorkspace).not.toContain("StoryboardRail");
   });
 });

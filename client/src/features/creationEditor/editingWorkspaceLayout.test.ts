@@ -1,7 +1,7 @@
 import {
   timelineAudioTargetSeconds,
   timelineAudioVolume,
-} from "./TimelineAudioPlayback";
+} from "./timelineMedia/TimelineAudioEngine";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -1019,7 +1019,7 @@ describe("storyboard track order", () => {
     expect(audioTrackIndex).toBeGreaterThan(audioHeaderIndex);
   });
 
-  it("uses the formal shared audio engine while keeping legacy playback as fallback only", async () => {
+  it("uses a single unified TimelineAudioEngine for both formal and legacy manifests", async () => {
     const fs = await import("node:fs/promises");
     const path = await import("node:path");
     const source = await fs.readFile(
@@ -1028,10 +1028,9 @@ describe("storyboard track order", () => {
     );
 
     expect(source).toContain("buildAudioMixPlan");
+    expect(source).toContain("buildLegacyAudioMixPlan");
     expect(source).toContain("<TimelineAudioEngine");
     expect(source).toContain("muteVisualSourceAudio={formalAudioEnabled}");
-    expect(source).toMatch(
-      /formalAudioEnabled[\s\S]*?<TimelineAudioEngine[\s\S]*?:[\s\S]*?<TimelineAudioPlayback/
-    );
+    expect(source).not.toContain("TimelineAudioPlayback");
   });
 });

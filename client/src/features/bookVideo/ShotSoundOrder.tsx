@@ -7,6 +7,7 @@ import {
 } from "@shared/computeMoney";
 import { trpc, type RouterOutputs } from "@/lib/trpc";
 import { awaitMediaTask } from "@/lib/mediaTaskPolling";
+import { executeNarrationCandidateGeneration } from "@/lib/narrationCandidateClient";
 import { storySpineStore } from "../storyAgent/spine/storySpine";
 import { recordBookProductionTurn } from "../publishingAlbum/bookProductionChat";
 import { prepareMountedBook, refreshMountedBook } from "./bookPreparation";
@@ -221,15 +222,20 @@ export function ShotSoundOrder({
                 if (result.status !== "ready") throw new Error(result.message);
                 job.assetId = result.assetId;
               } else {
-                const result = await awaitMediaTask(
-                  await utils.client.timelineMedia.generateNarrationCandidate.mutate(
-                    { ...input, subtitleCueId: job.quote.subtitleCueId }
-                  ),
-                  fetchTask
-                );
-                if (result.status !== "candidate-ready")
-                  throw new Error(result.message);
-                job.assetId = result.candidate.assetId;
+                const outcome = await executeNarrationCandidateGeneration({
+                  generateInput: {
+                    ...input,
+                    subtitleCueId: job.quote.subtitleCueId,
+                  },
+                  generateCandidate: args =>
+                    utils.client.timelineMedia.generateNarrationCandidate.mutate(
+                      args
+                    ),
+                  fetchTask,
+                  label,
+                });
+                if (!outcome.ok) throw new Error(outcome.message);
+                job.assetId = outcome.assetId;
               }
               save(receipt);
             }

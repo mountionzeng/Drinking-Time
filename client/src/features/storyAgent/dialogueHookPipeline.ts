@@ -1,3 +1,5 @@
+import { parseNarrationCandidateResult } from "@/lib/narrationCandidateClient";
+
 export type HookStepId =
   | "draft"
   | "apply_dialogue"
@@ -75,44 +77,12 @@ export function resolveNarrationGenerateResult(
   result: unknown,
   shotNo: number
 ): NarrationGenerateOutcome {
-  const r =
-    result && typeof result === "object"
-      ? (result as {
-          status?: unknown;
-          message?: unknown;
-          candidate?: { assetId?: unknown };
-        })
-      : null;
-  const msg = typeof r?.message === "string" ? r.message.trim() : "";
-  if (r?.status === "candidate-ready") {
-    const assetId = r.candidate?.assetId;
-    if (typeof assetId === "number" && Number.isFinite(assetId) && assetId > 0) {
-      return { ok: true, assetId };
-    }
-    return {
-      ok: false,
-      submissionUnknown: false,
-      message: `第 ${shotNo} 镜未返回音频素材编号`,
-    };
-  }
-  if (r?.status === "submission-unknown" || r?.status === "pending") {
-    return {
-      ok: false,
-      submissionUnknown: true,
-      message: `第 ${shotNo} 镜：${msg || "旁白请求结果未确认，请勿重复提交"}`,
-    };
-  }
-  if (r?.status === "error") {
-    return {
-      ok: false,
-      submissionUnknown: false,
-      message: `第 ${shotNo} 镜：${msg || "旁白生成失败"}`,
-    };
-  }
+  const outcome = parseNarrationCandidateResult(result, `第 ${shotNo} 镜`);
+  if (outcome.ok) return { ok: true, assetId: outcome.assetId };
   return {
     ok: false,
-    submissionUnknown: false,
-    message: `第 ${shotNo} 镜未返回音频素材编号`,
+    submissionUnknown: outcome.submissionUnknown,
+    message: outcome.message,
   };
 }
 

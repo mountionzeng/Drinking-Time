@@ -1,4 +1,9 @@
 import { timelinePlaybackFrame, type TimelinePosition } from "../useTimelinePlaybackClock";
+import {
+  chatCutPlaybackAudioTracks,
+  type ChatCutTimelineClip,
+  type ChatCutTimelineManifest,
+} from "../chatCutTimeline";
 import { isVideoOnlyMp4 } from "./embeddedAudio";
 import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
 import { useEffect, useRef, useState } from "react";
@@ -71,6 +76,98 @@ type ActiveNode = {
 };
 
 const DRIFT_RESTART_FRAMES = Math.round(STORY_TIMELINE_FPS * 0.35);
+
+/** 这一刻这条音频该播到第几秒；播放头不在片段区间内时返回 null。 */
+export function timelineAudioTargetSeconds(
+  clip: Pick<
+    ChatCutTimelineClip,
+    "startMs" | "endMs" | "sourceInMs" | "sourceOutMs"
+  >,
+  playheadMs: number
+): number | null {
+  if (playheadMs < clip.startMs || playheadMs >= clip.endMs) return null;
+  const timelineOffsetMs = Math.max(0, playheadMs - clip.startMs);
+  const sourceDurationMs = Math.max(0, clip.sourceOutMs - clip.sourceInMs);
+  return (
+    (clip.sourceInMs +
+      (sourceDurationMs > 0
+        ? Math.min(timelineOffsetMs, sourceDurationMs)
+        : timelineOffsetMs)) /
+    1000
+  );
+}
+
+/** 配乐压到 18%，人声保持原音量。 */
+export function timelineAudioVolume(name: string): number {
+  return /bgm|music|配乐|音乐/i.test(name) ? 0.18 : 1;
+}
+
+/** Adapt legacy ChatCutTimelineManifest audio tracks into the unified Web Audio plan. */
+export function buildLegacyAudioMixPlan(
+  manifest: ChatCutTimelineManifest | null | undefined,
+  storyId?: number | null
+): { plan: AudioMixPlan; sourceUrls: Map<number, string> } {
+  const sourceUrls = new Map<number, string>();
+  const inputs: AudioMixPlanInput[] = [];
+  let endFrame = 0;
+  const clips = manifest
+    ? chatCutPlaybackAudioTracks(manifest).flatMap(track => track.clips)
+    : [];
+  for (const clip of clips) {
+    const url =
+      clip.audioUrl ??
+      (storyId != null
+        ? `/api/story-audio/${storyId}/${encodeURIComponent(clip.id)}`
+        : null);
+    if (!url || clip.endMs <= clip.startMs) continue;
+    const assetId = -(inputs.length + 1);
+    const startFrame = Math.max(
+      0,
+      Math.round((clip.startMs / 1000) * STORY_TIMELINE_FPS)
+    );
+    const clipEndFrame = Math.max(
+      startFrame + 1,
+      Math.round((clip.endMs / 1000) * STORY_TIMELINE_FPS)
+    );
+    const durationFrames = clipEndFrame - startFrame;
+    const sourceInFrame = Math.max(
+      0,
+      Math.round((clip.sourceInMs / 1000) * STORY_TIMELINE_FPS)
+    );
+    const sourceOutFrame =
+      clip.sourceOutMs > clip.sourceInMs
+        ? Math.max(
+            sourceInFrame + 1,
+            Math.round((clip.sourceOutMs / 1000) * STORY_TIMELINE_FPS)
+          )
+        : sourceInFrame + durationFrames;
+    sourceUrls.set(assetId, url);
+    endFrame = Math.max(endFrame, clipEndFrame);
+    inputs.push({
+      id: `legacy:${clip.id}`,
+      kind: /bgm|music|配乐|音乐/i.test(clip.name) ? "music" : "narration",
+      source: { kind: "asset", assetId },
+      timelineStartFrame: startFrame,
+      sourceInFrame,
+      sourceOutFrame,
+      durationFrames,
+      baseGain: timelineAudioVolume(clip.name),
+      muted: false,
+      fadeInFrames: 0,
+      fadeOutFrames: 0,
+      playbackRate: 1,
+      reverse: false,
+    });
+  }
+  return {
+    plan: {
+      inputs,
+      suppressedVisualSourceIds: [],
+      endFrame,
+    },
+    sourceUrls,
+  };
+}
 
 function inputPlaybackSignature(input: AudioMixPlanInput): string {
   const sourceIdentity =

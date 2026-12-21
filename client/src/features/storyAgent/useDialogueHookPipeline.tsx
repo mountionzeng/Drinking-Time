@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { trpc } from "@/lib/trpc";
-import { awaitMediaTask } from "@/lib/mediaTaskPolling";
+import { executeNarrationCandidateGeneration } from "@/lib/narrationCandidateClient";
 import {
   createDialogueHookPipeline,
   distributeDialogueAcrossCues,
   editProposalText,
   evaluateTimelineAlignment,
   extractBookShotTarget,
-  resolveNarrationGenerateResult,
   selectProposalOption,
   updateHookStep,
   withDraftProposals,
@@ -561,16 +560,19 @@ export function useDialogueHookPipeline(input: {
           });
           setState(working);
 
-          const rawResult = await genNarrationMut.mutateAsync({
-            storyId,
-            operation: {
-              editorSessionEpoch: epoch,
-              operationId: `${epoch}_tts_${item.shotNo}_${i}`,
+          const outcome = await executeNarrationCandidateGeneration({
+            generateInput: {
+              storyId,
+              operation: {
+                editorSessionEpoch: epoch,
+                operationId: `${epoch}_tts_${item.shotNo}_${i}`,
+              },
+              subtitleCueId: item.subtitleCueId,
+              quoteToken: item.quoteToken,
             },
-            subtitleCueId: item.subtitleCueId,
-            quoteToken: item.quoteToken,
-          });
-          const resolved = await awaitMediaTask(rawResult, fetchTask, {
+            generateCandidate: args => genNarrationMut.mutateAsync(args),
+            fetchTask,
+            label: `第 ${item.shotNo} 镜`,
             onPending: message => {
               setState(prev =>
                 prev
@@ -582,7 +584,6 @@ export function useDialogueHookPipeline(input: {
               );
             },
           });
-          const outcome = resolveNarrationGenerateResult(resolved, item.shotNo);
           if (!outcome.ok) {
             working = {
               ...updateHookStep(working, "narration", {

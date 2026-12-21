@@ -6,7 +6,10 @@ import {
   type AudioMixPlan,
 } from "@shared/timelineAudioModel";
 import {
+  buildLegacyAudioMixPlan,
   createTimelineAudioRuntime,
+  timelineAudioTargetSeconds,
+  timelineAudioVolume,
   type TimelineAudioContextLike,
 } from "./TimelineAudioEngine";
 import { isVideoOnlyMp4 } from "./embeddedAudio";
@@ -471,5 +474,72 @@ describe("TimelineAudioEngine runtime", () => {
 
     expect(context.resume).not.toHaveBeenCalled();
     expect(context.sources).toHaveLength(1);
+  });
+
+  it("adapts legacy timeline manifests into the unified AudioMixPlan", () => {
+    expect(
+      timelineAudioTargetSeconds(
+        { startMs: 1_000, endMs: 4_000, sourceInMs: 500, sourceOutMs: 3_500 },
+        2_250
+      )
+    ).toBe(1.75);
+    expect(timelineAudioVolume("BGM-theme.mp3")).toBe(0.18);
+    expect(timelineAudioVolume("VO-01.mp3")).toBe(1);
+
+    const legacy = buildLegacyAudioMixPlan(
+      {
+        playbackAudioTrackIndexes: [1],
+        audioTracks: [
+          {
+            index: 1,
+            name: "Audio 1",
+            clips: [
+              {
+                id: "bgm-1",
+                name: "BGM-钢琴.mp3",
+                startMs: 1000,
+                endMs: 4000,
+                sourceInMs: 0,
+                sourceOutMs: 3000,
+                audioUrl: "/api/story-audio/12/bgm-1",
+              },
+              {
+                id: "vo-1",
+                name: "VO-01.mp3",
+                startMs: 500,
+                endMs: 2500,
+                sourceInMs: 200,
+                sourceOutMs: 2200,
+              },
+            ],
+          },
+        ],
+      } as any,
+      12
+    );
+
+    expect(legacy.plan.inputs).toHaveLength(2);
+    expect(legacy.plan.endFrame).toBe(120);
+    expect(legacy.plan.inputs[0]).toMatchObject({
+      id: "legacy:bgm-1",
+      kind: "music",
+      timelineStartFrame: 30,
+      durationFrames: 90,
+      baseGain: 0.18,
+    });
+    expect(legacy.sourceUrls.get(legacy.plan.inputs[0].source.kind === "asset" ? legacy.plan.inputs[0].source.assetId : 0)).toBe(
+      "/api/story-audio/12/bgm-1"
+    );
+    expect(legacy.plan.inputs[1]).toMatchObject({
+      id: "legacy:vo-1",
+      kind: "narration",
+      timelineStartFrame: 15,
+      sourceInFrame: 6,
+      sourceOutFrame: 66,
+      baseGain: 1,
+    });
+    expect(legacy.sourceUrls.get(legacy.plan.inputs[1].source.kind === "asset" ? legacy.plan.inputs[1].source.assetId : 0)).toBe(
+      "/api/story-audio/12/vo-1"
+    );
   });
 });

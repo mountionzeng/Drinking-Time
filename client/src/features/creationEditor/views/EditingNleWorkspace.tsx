@@ -62,7 +62,6 @@ import { audioClipEndFrame } from "@shared/timelineAudioModel";
 import { createStoryboardSelectionFollow } from "../storyboardSelectionFollow";
 import { useCurrentFrameEditingSession } from "../currentFrameEditingSession";
 import { useVisualObjectEditingSession } from "../useVisualObjectEditingSession";
-import { TimelineAudioPlayback } from "../TimelineAudioPlayback";
 import EditingStoryboardPanel from "./EditingStoryboardPanel";
 import { EditionStoryboardPanel, editionBoardTimeline } from "../../bookVideo/EditionStoryboardPanel";
 import type { EditionTimeline } from "../../bookVideo/editionTimeline";
@@ -124,7 +123,7 @@ import ShotPreview from "./ShotPreview";
 import { nextPreviewVideo, previewVideoBoundaries, previewVideoKey } from "../previewVideoHandoff";
 import { useTimelineMediaController } from "../timelineMedia/useTimelineMediaController";
 import { buildSubtitleCandidates } from "../timelineMedia/subtitleCandidates";
-import { TimelineAudioEngine } from "../timelineMedia/TimelineAudioEngine";
+import { buildLegacyAudioMixPlan, TimelineAudioEngine } from "../timelineMedia/TimelineAudioEngine";
 import { buildBrowserVisualAudioSources } from "../timelineMedia/visualAudioSources";
 import type { SubtitleTrackBinding } from "../timelineMedia/SubtitleTrackRow";
 import type { AddTimelineMediaAction } from "../timelineMedia/AddTimelineMediaMenu";
@@ -1187,6 +1186,13 @@ export default function EditingNleWorkspace({
     [browserVisualAudioSources, timelineMedia.audioState]
   );
   const formalAudioEnabled = timelineMedia.audioSlicePresent;
+  const legacyAudioMix = useMemo(
+    () =>
+      formalAudioEnabled && mediaStoryId != null
+        ? null
+        : buildLegacyAudioMixPlan(chatCutTimeline, mediaStoryId),
+    [chatCutTimeline, formalAudioEnabled, mediaStoryId]
+  );
   const visualAudioUrlById = useMemo(
     () =>
       new Map(
@@ -1200,10 +1206,11 @@ export default function EditingNleWorkspace({
         return visualAudioUrlById.get(planned.source.visualSourceId) ?? null;
       }
       const assetId = planned.source.assetId;
+      if (legacyAudioMix) return legacyAudioMix.sourceUrls.get(assetId) ?? null;
       return edition?.legacyAudioSources?.find(s => s.assetId === assetId)?.url ??
         (mediaStoryId == null ? null : `/api/story-audio-asset/${mediaStoryId}/${assetId}`);
     },
-    [edition, mediaStoryId, visualAudioUrlById]
+    [edition, legacyAudioMix, mediaStoryId, visualAudioUrlById]
   );
   const reportTimelineAudioInputError = useCallback(
     (planned: AudioMixPlanInput) => {
@@ -2940,24 +2947,15 @@ export default function EditingNleWorkspace({
         }}
         onImport={openLocalAudioImport}
       />
-      {formalAudioEnabled && mediaStoryId != null ? (
-        <TimelineAudioEngine
-          storySessionKey={editingStorySessionKey}
-          position={playbackClock.position}
-          plan={audioMixPlan}
-          playheadFrame={playbackClock.playheadFrame}
-          isPlaying={playbackClock.isPlaying}
-          resolveSourceUrl={resolveTimelineAudioSourceUrl}
-          onInputError={reportTimelineAudioInputError}
-        />
-      ) : (
-        <TimelineAudioPlayback
-          position={playbackClock.position}
-          manifest={chatCutTimeline}
-          playheadMs={playbackClock.playheadMs}
-          isPlaying={playbackClock.isPlaying}
-        />
-      )}
+      <TimelineAudioEngine
+        storySessionKey={editingStorySessionKey}
+        position={playbackClock.position}
+        plan={legacyAudioMix ? legacyAudioMix.plan : audioMixPlan}
+        playheadFrame={playbackClock.playheadFrame}
+        isPlaying={playbackClock.isPlaying}
+        resolveSourceUrl={resolveTimelineAudioSourceUrl}
+        onInputError={reportTimelineAudioInputError}
+      />
       {videoEditorTarget ? (
         <VideoClipEditorPanel
           target={videoEditorTarget}
