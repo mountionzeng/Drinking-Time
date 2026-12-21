@@ -331,8 +331,26 @@ describe("generateStoryVoice302", () => {
       fetcher: fetcherOk,
     });
     expect(fetcherOk).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(fetcherOk.mock.calls[0]?.[1]?.body)).req_params.speaker).toBe("zh_male_wennuanahu_moon_bigtts");
     expect((fetcherOk.mock.calls[1]?.[1]?.headers as Record<string, string>)["X-Api-Resource-Id"]).toBe("seed-tts-2.0");
+    expect(JSON.parse(String(fetcherOk.mock.calls[1]?.[1]?.body)).req_params.speaker).toBe("zh_male_m191_uranus_bigtts");
     expect(res.audioBytes?.toString("utf8")).toBe("mp3-v2");
+
+    const fetcherFemale = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ code: 20000000, data: part.toString("base64") }),
+        { status: 200 }
+      )
+    );
+    await generateStoryVoice302({
+      text: "温柔测试。",
+      provider: "doubao",
+      voice: "zh_female_wenrouxiaoya_moon_bigtts",
+      doubaoSpeechApiKey: "volc-test-key",
+      doubaoTtsResourceId: "seed-tts-2.0",
+      fetcher: fetcherFemale,
+    });
+    expect(JSON.parse(String(fetcherFemale.mock.calls[0]?.[1]?.body)).req_params.speaker).toBe("zh_female_vv_uranus_bigtts");
 
     const fetcherFail = vi.fn(async () =>
       new Response(JSON.stringify({ message: "resource not granted", api_key: "secret" }), { status: 403 })

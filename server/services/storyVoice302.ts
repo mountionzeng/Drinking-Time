@@ -6,6 +6,21 @@ import { ENV } from "../_core/env";
 export const DOUBAO_DIRECT_TTS_ENDPOINT =
   "https://openspeech.bytedance.com/api/v3/tts/unidirectional";
 
+export const DOUBAO_V2_SPEAKER_MAP: Readonly<Record<string, string>> = {
+  zh_male_wennuanahu_moon_bigtts: "zh_male_m191_uranus_bigtts",
+  zh_female_wenrouxiaoya_moon_bigtts: "zh_female_vv_uranus_bigtts",
+};
+
+export function resolveDoubaoDirectSpeaker(
+  voice: string,
+  resourceId: string
+): string {
+  if (resourceId === "seed-tts-2.0") {
+    return DOUBAO_V2_SPEAKER_MAP[voice] ?? voice;
+  }
+  return voice;
+}
+
 type StoryVoiceFetch = (
   input: string | URL | Request,
   init?: RequestInit
@@ -97,6 +112,7 @@ function extractUpstreamErrorDetail(bodySnippet: string): string {
       message?: unknown;
       msg?: unknown;
       error?: unknown;
+      header?: { message?: unknown };
     };
     const errorField =
       parsed.error && typeof parsed.error === "object"
@@ -105,6 +121,7 @@ function extractUpstreamErrorDetail(bodySnippet: string): string {
     for (const candidate of [
       parsed.detail,
       errorField,
+      parsed.header?.message,
       parsed.message,
       parsed.msg,
     ]) {
@@ -156,6 +173,7 @@ export async function generateDoubaoDirectVoice(input: {
   try {
     for (let i = 0; i < resourceIds.length; i += 1) {
       const resourceId = resourceIds[i];
+      const speaker = resolveDoubaoDirectSpeaker(voice, resourceId);
       const hasNext = i < resourceIds.length - 1;
       const response = await guardedFetch(DOUBAO_DIRECT_TTS_ENDPOINT, {
         method: "POST",
@@ -169,7 +187,7 @@ export async function generateDoubaoDirectVoice(input: {
           user: { uid: "drinking-time-tts" },
           req_params: {
             text: narration,
-            speaker: voice,
+            speaker,
             audio_params: {
               format: "mp3",
               sample_rate: 24000,
