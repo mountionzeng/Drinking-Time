@@ -11,7 +11,7 @@ import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage"
 import { trpc } from "@/lib/trpc";
 import type { StoryShotEditableField } from "@shared/shotDirector";
 import type { SubtitleCue } from "@shared/timelineSubtitleModel";
-import { msToPx, type TimelineViewport } from "@shared/timelineViewport";
+import { formatTimelineTimecode, msToPx, type TimelineViewport } from "@shared/timelineViewport";
 import {
   STORY_ARC_BEATS,
   buildStoryArcTimeline,
@@ -19,13 +19,19 @@ import {
   type StoryArcBeat,
   type StoryArcPoint,
 } from "@shared/storyArcTimeline";
+import { STORYBOARD_RULER_HEIGHT } from "@/features/storyAgent/views/StoryboardTimelineRuler";
 import { useTrackHeaderRail } from "./StoryboardHeaderRailContext";
 import type { StoryboardEditShot } from "./StoryboardVisualLayerRow";
 
-export const EMOTION_ARC_HEIGHT = 40;
-const ARC_PAD_TOP = 11;
-const ARC_PAD_BOTTOM = 7;
+/**
+ * 一条带子从上到下：阶段文字 → 节点与竖线 → 时间刻度数字（见 StoryboardTimelineRuler，贴在底部）。
+ * 竖线从刻度线向上长到该镜头的张力高度。
+ */
+export const EMOTION_ARC_HEIGHT = 52;
+const ARC_PAD_TOP = 16;
+const ARC_PAD_BOTTOM = STORYBOARD_RULER_HEIGHT + 2;
 const DRAG_THRESHOLD_PX = 3;
+const TIME_LABEL_MIN_GAP_PX = 32;
 
 export function emotionArcY(intensity: number): number {
   const clamped = Math.max(10, Math.min(95, intensity));
@@ -107,7 +113,10 @@ function TimelineEmotionArcHeader({ rhythmSummary }: { rhythmSummary: string }) 
         expanded ? "z-50" : "z-20"
       }`}
       style={{
-        height: EMOTION_ARC_HEIGHT,
+        gridRow: 1,
+        gridColumn: 1,
+        alignSelf: "start",
+        height: EMOTION_ARC_HEIGHT - STORYBOARD_RULER_HEIGHT,
         borderColor: "color-mix(in srgb, var(--panel-border) 56%, transparent)",
         background: "var(--background)",
       }}
@@ -137,14 +146,8 @@ function TimelineEmotionArcHeader({ rhythmSummary }: { rhythmSummary: string }) 
           {rhythmSummary || _ui("拖调张力 · 点改阶段")}
         </span>
         {!expanded ? (
-          <span
-            className="rounded-sm px-1.5 py-0.5 text-[10px] font-semibold"
-            style={{
-              background: "rgba(180, 106, 62, 0.14)",
-              color: "rgb(142, 78, 41)",
-            }}
-          >
-            {_ui("弧")}
+          <span className="text-[10px] font-medium text-muted-foreground">
+            {_ui("剧情")}
           </span>
         ) : null}
       </div>
@@ -259,7 +262,7 @@ export function TimelineEmotionArcRow({
             activeIntensity === point.intensity
               ? point
               : { ...point, intensity: activeIntensity },
-          x: msToPx(viewport, point.centerMs),
+          x: Math.max(6, msToPx(viewport, point.startMs)),
           y: emotionArcY(activeIntensity),
         };
       }),
@@ -267,7 +270,6 @@ export function TimelineEmotionArcRow({
   );
 
   const strokePath = useMemo(() => buildEmotionArcPath(plotted), [plotted]);
-  const areaPath = useMemo(() => buildEmotionArcAreaPath(plotted), [plotted]);
 
   const stageLabels = useMemo(() => {
     const out: Array<{ key: string; label: string; x: number; y: number }> = [];
@@ -284,6 +286,22 @@ export function TimelineEmotionArcRow({
         lastBeat = item.point.beat;
         lastX = item.x;
       }
+    }
+    return out;
+  }, [plotted]);
+
+  // 每根竖线底部标该镜头的开始时间；相邻两个标签不足 TIME_LABEL_MIN_GAP_PX 时跳过后一个，缩放放大后会逐步显示全。
+  const timeLabels = useMemo(() => {
+    const out: Array<{ key: string; text: string; x: number }> = [];
+    let lastX = -999;
+    for (const item of plotted) {
+      if (item.x - lastX < TIME_LABEL_MIN_GAP_PX) continue;
+      out.push({
+        key: item.point.stableShotId,
+        text: formatTimelineTimecode(item.point.startMs),
+        x: item.x,
+      });
+      lastX = item.x;
     }
     return out;
   }, [plotted]);
@@ -430,8 +448,6 @@ export function TimelineEmotionArcRow({
 
   if (plotted.length === 0) return null;
 
-  const gradId = `emotion-arc-fill-${storyId ?? "default"}`;
-
   return (
     <>
       <TimelineEmotionArcHeader rhythmSummary={arc.rhythmSummary} />
@@ -442,57 +458,80 @@ export function TimelineEmotionArcRow({
         aria-label={_ui("剧情与情绪起伏曲线")}
         className="relative overflow-hidden border-b"
         style={{
-          gridColumn: `span ${Math.max(1, columnSpan)}`,
+          gridRow: 1,
+          gridColumn: `2 / span ${Math.max(1, columnSpan)}`,
+          alignSelf: "start",
           height: EMOTION_ARC_HEIGHT,
           width: Math.max(1, viewport.contentWidth),
           borderColor: "color-mix(in srgb, var(--panel-border) 50%, transparent)",
-          background:
-            "linear-gradient(180deg, rgba(180,106,62,0.03) 0%, rgba(180,106,62,0.01) 50%, transparent 100%)",
+          // 颜色跟随当前界面风格（五行五色 + 默认），见 index.css 的 --nayin-accent 系列。
+          // 背景与下方轨道区一致，不再单独渐变。
+          background: "var(--background)",
         }}
       >
-        {/* Midline guide */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-1/2 border-t border-dashed"
-          style={{ borderColor: "color-mix(in srgb, var(--panel-border) 42%, transparent)" }}
-        />
-
-        {/* Smooth SVG curve */}
+        {/* 每个镜头一根竖线：从底部长到该镜头的张力高度，平时不画连续曲线。
+            拖动某个节点时才画出连起各节点的线，方便和相邻镜头比高低。 */}
         <svg
           width={Math.max(1, viewport.contentWidth)}
           height={EMOTION_ARC_HEIGHT}
           className="pointer-events-none block"
           aria-hidden="true"
         >
-          <defs>
-            <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="rgba(180, 106, 62, 0.22)" />
-              <stop offset="100%" stopColor="rgba(180, 106, 62, 0.02)" />
-            </linearGradient>
-          </defs>
-          {areaPath ? <path d={areaPath} fill={`url(#${gradId})`} /> : null}
-          {strokePath ? (
+          {plotted.map(({ point, x, y }) => (
+            <line
+              key={`stem-${point.stableShotId}`}
+              data-testid={`emotion-arc-stem-${point.stableShotId}`}
+              x1={x}
+              x2={x}
+              y1={EMOTION_ARC_HEIGHT - STORYBOARD_RULER_HEIGHT}
+              y2={y}
+              style={{ stroke: "var(--nayin-accent)", strokeOpacity: 0.6 }}
+              strokeWidth={1.25}
+              strokeLinecap="round"
+            />
+          ))}
+          {dragOverride && strokePath ? (
             <path
+              data-testid="emotion-arc-drag-line"
               d={strokePath}
               fill="none"
-              stroke="rgba(155, 91, 52, 0.8)"
-              strokeWidth={1.75}
+              style={{ stroke: "var(--nayin-accent-bright)" }}
+              strokeWidth={1.5}
               strokeLinecap="round"
+              strokeLinejoin="round"
             />
           ) : null}
         </svg>
+
+        {/* 竖线底部的开始时间：几分几秒一眼可读。 */}
+        {timeLabels.map(lbl => (
+          <span
+            key={lbl.key}
+            data-testid={`emotion-arc-time-${lbl.key}`}
+            aria-hidden="true"
+            className={`pointer-events-none absolute select-none whitespace-nowrap font-mono text-[9px] leading-none tabular-nums text-muted-foreground ${
+              lbl.x < 14 ? "" : "-translate-x-1/2"
+            }`}
+            style={{
+              left: Math.min(lbl.x, Math.max(0, viewport.contentWidth - 14)),
+              top: EMOTION_ARC_HEIGHT - STORYBOARD_RULER_HEIGHT + 2,
+            }}
+          >
+            {lbl.text}
+          </span>
+        ))}
 
         {/* Subtle inline beat transition labels */}
         {stageLabels.map(lbl => (
           <span
             key={lbl.key}
             aria-hidden="true"
-            className={`pointer-events-none absolute select-none whitespace-nowrap text-[8.5px] font-medium leading-none ${
-              lbl.y <= 17 ? "bottom-0.5" : "top-0.5"
-            }`}
+            className="pointer-events-none absolute select-none whitespace-nowrap text-[8.5px] font-medium leading-none"
             style={{
-              left: Math.max(4, Math.min(viewport.contentWidth - 26, lbl.x - 10)),
-              color: "rgba(128, 72, 38, 0.72)",
+              // 阶段文字统一放在带子最上面，节点在它下方。
+              left: Math.max(4, Math.min(viewport.contentWidth - 26, lbl.x)),
+              top: 2,
+              color: "var(--nayin-accent)",
             }}
           >
             {lbl.label}
@@ -516,7 +555,7 @@ export function TimelineEmotionArcRow({
                 point.intensity,
               ])}
               disabled={disabled}
-              className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700/50 ${
+              className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--nayin-accent)] ${
                 disabled ? "cursor-default opacity-60" : "cursor-ns-resize hover:scale-125"
               }`}
               style={{
@@ -524,9 +563,9 @@ export function TimelineEmotionArcRow({
                 top: y,
                 width: isSelected ? 11 : 9,
                 height: isSelected ? 11 : 9,
-                background: isAuthored ? "rgb(155, 91, 52)" : "var(--background)",
-                border: `1.75px solid ${isSelected ? "rgb(122, 62, 26)" : "rgb(168, 100, 58)"}`,
-                boxShadow: isSelected ? "0 0 0 3px rgba(180,106,62,0.22)" : "none",
+                background: isAuthored ? "var(--nayin-accent)" : "var(--background)",
+                border: `1.75px solid ${isSelected ? "var(--nayin-accent-dim)" : "var(--nayin-accent-bright)"}`,
+                boxShadow: isSelected ? "0 0 0 3px var(--nayin-glow)" : "none",
               }}
               onPointerDown={e => handleNodePointerDown(e, point)}
               onPointerMove={handleNodePointerMove}

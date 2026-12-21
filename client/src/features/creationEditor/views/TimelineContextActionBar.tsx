@@ -15,6 +15,7 @@ import { imageClipId, shotClipId } from "@shared/visualClipModel";
 import type { VisualObjectCommand } from "@shared/visualObjectCapabilities";
 import type { VisualObjectRef } from "@shared/visualObject";
 import { timelineMediaKindProfile } from "../timelineMedia/timelineMediaCapabilities";
+import { sendPlayheadFrameToChat } from "../frameNavigation";
 import {
   storyboardOwnedClipNudgeBase,
   type StoryboardEditAction,
@@ -150,6 +151,11 @@ export function resolveTimelineContextBarDomain(input: {
   if (!input.selectedVisualObject && input.hasGapAtPlayhead) {
     return "gap";
   }
+  // 空白区域优先于「激活镜头」：镜头常是默认激活的，而播放头落在没有画面的
+  // 空白处时，用户真正需要的是补齐空白，而不是对镜头做切割。
+  if (input.hasGapAtPlayhead && !input.selectedVisualObject) {
+    return "gap";
+  }
   if (input.selectedVisualObject?.type === "story-shot" || input.hasActiveShot) {
     return "shot";
   }
@@ -248,10 +254,12 @@ export type TimelineContextActionBarProps = {
   onAddMusicTrack?: () => void;
 };
 
+// 样式抄「基于当前内容生成」那类按钮（见 StudioCreateMenu）：圆角 pill、
+// 边框 --panel-border、文字 --nayin-accent，随五行风格切换。
 const BTN_CLASS =
-  "shrink-0 whitespace-nowrap rounded border border-border/80 bg-background px-1.5 py-0.5 text-[11px] text-foreground transition hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40";
+  "shrink-0 whitespace-nowrap rounded-full border border-[var(--panel-border)] bg-background px-2 py-0.5 text-[11px] font-medium text-[var(--nayin-accent)] transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--nayin-accent)] disabled:cursor-not-allowed disabled:opacity-40";
 const BTN_DANGER_CLASS =
-  "shrink-0 whitespace-nowrap rounded border border-destructive/40 bg-background px-1.5 py-0.5 text-[11px] text-destructive transition hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-40";
+  "shrink-0 whitespace-nowrap rounded-full border border-[var(--panel-border)] bg-background px-2 py-0.5 text-[11px] font-medium text-destructive transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive disabled:cursor-not-allowed disabled:opacity-40";
 
 function snippetText(value: string, maxChars = 10): string {
   const trimmed = value.trim();
@@ -305,6 +313,8 @@ export function renderTimelineContextActionBar(
     return null;
   }
 
+  const visualLayerCount = Math.max(1, props.visualLayerCount);
+
   const busy =
     props.batchPending ||
     props.writePending ||
@@ -318,7 +328,7 @@ export function renderTimelineContextActionBar(
   const badge = (text: string) => (
     <span
       data-testid="context-bar-target-badge"
-      className="shrink-0 whitespace-nowrap rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground/85"
+      className="shrink-0 whitespace-nowrap text-[11px] font-medium text-foreground/70"
     >
       {text}
     </span>
@@ -400,17 +410,19 @@ export function renderTimelineContextActionBar(
             type="button"
             data-testid="context-bar-shot-chat"
             className={BTN_CLASS}
-            onClick={() =>
+            title={ui("把播放头这一帧放进对话框，接着说想怎么改")}
+            onClick={() => {
+              if (sendPlayheadFrameToChat()) return;
               props.onRunShotAction?.(
                 "selectShot",
                 targetedShot,
                 Math.round(
                   (targetedShot.timing.startMs + targetedShot.timing.endMs) / 2
                 )
-              )
-            }
+              );
+            }}
           >
-            {ui("交给聊聊")}
+            {ui("引用到对话")}
           </button>
         ) : null}
       </>
@@ -677,9 +689,15 @@ export function renderTimelineContextActionBar(
               data-testid="context-bar-visual-chat"
               className={BTN_CLASS}
               disabled={busy || !can("chat")}
-              onClick={() => props.onRunVisualCommand?.(obj, "chat", ctx)}
+              title={ui("把播放头这一帧放进对话框，接着说想怎么改")}
+              onClick={() => {
+                // 和输入框里的「播放头」按钮是同一件事：把这一帧引进对话框。
+                // 对话框没接住（比如没暂停、没打开对话）时，退回原来的选中逻辑。
+                if (sendPlayheadFrameToChat()) return;
+                props.onRunVisualCommand?.(obj, "chat", ctx);
+              }}
             >
-              {ui("交给聊聊")}
+              {ui("引用到对话")}
             </button>
             {can("copy") ? (
               <button
@@ -694,31 +712,21 @@ export function renderTimelineContextActionBar(
             ) : null}
           </>
         ) : null}
-        {props.onNudgeSelectedLayer ? (
-          <>
-            <button
-              type="button"
-              data-testid="context-bar-visual-layer-up"
-              title={ui("上移一层")}
-              className={BTN_CLASS}
-              disabled={busy}
-              onClick={() => props.onNudgeSelectedLayer?.(obj, 1)}
-            >
-              {ui("上移")}
-            </button>
-            {layer > 0 ? (
-              <button
-                type="button"
-                data-testid="context-bar-visual-layer-down"
-                title={ui("下移一层")}
-                className={BTN_CLASS}
-                disabled={busy}
-                onClick={() => props.onNudgeSelectedLayer?.(obj, -1)}
-              >
-                {ui("下移")}
-              </button>
-            ) : null}
-          </>
+        {props.onNudgeSelectedLayer && visualLayerCount > 1 ? (
+          <button
+            type="button"
+            data-testid={
+              layer > 0
+                ? "context-bar-visual-layer-down"
+                : "context-bar-visual-layer-up"
+            }
+            title={layer > 0 ? ui("移到下一层") : ui("移到上一层")}
+            className={BTN_CLASS}
+            disabled={busy}
+            onClick={() => props.onNudgeSelectedLayer?.(obj, layer > 0 ? -1 : 1)}
+          >
+            {layer > 0 ? ui("下移") : ui("上移")}
+          </button>
         ) : null}
         {props.onRunVisualCommand && can("set-anchor") ? (
           <button
@@ -816,47 +824,44 @@ export function renderTimelineContextActionBar(
         {badge(ui("第 {0} 镜 · V{1}", [shot.shotLabel, shotLayer + 1]))}
         {props.onRunShotAction ? (
           <>
-            <button
-              type="button"
-              data-testid="context-bar-shot-split"
-              className={BTN_CLASS}
-              disabled={busy || !splitReady}
-              title={
-                splitReady
-                  ? ui("在播放头处切开这一镜")
-                  : props.playheadMs <= shot.timing.startMs ||
-                      props.playheadMs >= shot.timing.endMs
-                    ? ui("请将播放头移到这一镜内部再切割")
-                    : ui("这一处还没有可切割的视频")
-              }
-              onClick={() =>
-                props.onRunShotAction?.("split", shot, props.playheadMs)
-              }
-            >
-              {ui("切一刀")}
-            </button>
-            <button
-              type="button"
-              data-testid="context-bar-shot-extract"
-              className={BTN_CLASS}
-              disabled={busy || !extractReady}
-              title={
-                extractReady ? ui("抽取当前帧画面") : ui("这一处还没有可提取的画面")
-              }
-              onClick={() => props.onRunShotAction?.("extract", shot, actionMs)}
-            >
-              {ui("抽帧")}
-            </button>
+            {splitReady ? (
+              <button
+                type="button"
+                data-testid="context-bar-shot-split"
+                className={BTN_CLASS}
+                disabled={busy}
+                title={ui("在播放头处切开这一镜")}
+                onClick={() =>
+                  props.onRunShotAction?.("split", shot, props.playheadMs)
+                }
+              >
+                {ui("切一刀")}
+              </button>
+            ) : null}
+            {extractReady ? (
+              <button
+                type="button"
+                data-testid="context-bar-shot-extract"
+                className={BTN_CLASS}
+                disabled={busy}
+                title={ui("抽取当前帧画面")}
+                onClick={() => props.onRunShotAction?.("extract", shot, actionMs)}
+              >
+                {ui("抽帧")}
+              </button>
+            ) : null}
             <button
               type="button"
               data-testid="context-bar-shot-chat"
               className={BTN_CLASS}
               disabled={busy}
-              onClick={() =>
-                props.onRunShotAction?.("selectShot", shot, actionMs)
-              }
+              title={ui("把播放头这一帧放进对话框，接着说想怎么改")}
+              onClick={() => {
+                if (sendPlayheadFrameToChat()) return;
+                props.onRunShotAction?.("selectShot", shot, actionMs);
+              }}
             >
-              {ui("交给聊聊")}
+              {ui("引用到对话")}
             </button>
           </>
         ) : null}
@@ -871,31 +876,25 @@ export function renderTimelineContextActionBar(
             {ui("复制")}
           </button>
         ) : null}
-        {props.onNudgeSelectedLayer ? (
-          <>
-            <button
-              type="button"
-              data-testid="context-bar-shot-layer-up"
-              title={ui("上移一层")}
-              className={BTN_CLASS}
-              disabled={busy}
-              onClick={() => props.onNudgeSelectedLayer?.(shotObj, 1)}
-            >
-              {ui("上移")}
-            </button>
-            {shotLayer > 0 ? (
-              <button
-                type="button"
-                data-testid="context-bar-shot-layer-down"
-                title={ui("下移一层")}
-                className={BTN_CLASS}
-                disabled={busy}
-                onClick={() => props.onNudgeSelectedLayer?.(shotObj, -1)}
-              >
-                {ui("下移")}
-              </button>
-            ) : null}
-          </>
+        {props.onNudgeSelectedLayer && visualLayerCount > 1 ? (
+          // 这一镜只可能在上移和下移之间二选一（V1 只能上移，顶层只能下移），
+          // 所以合并为一个按钮。
+          <button
+            type="button"
+            data-testid={
+              shotLayer > 0
+                ? "context-bar-shot-layer-down"
+                : "context-bar-shot-layer-up"
+            }
+            title={shotLayer > 0 ? ui("移到下一层") : ui("移到上一层")}
+            className={BTN_CLASS}
+            disabled={busy}
+            onClick={() =>
+              props.onNudgeSelectedLayer?.(shotObj, shotLayer > 0 ? -1 : 1)
+            }
+          >
+            {shotLayer > 0 ? ui("下移") : ui("上移")}
+          </button>
         ) : null}
         {props.onRunShotAction && props.anchorAtPlayhead ? (
           <button
@@ -967,7 +966,14 @@ export function renderTimelineContextActionBar(
       className="min-h-7 bg-transparent text-xs"
       aria-label="画面多选操作"
     >
-      <div className="sticky left-0 inline-flex min-h-7 w-max max-w-full flex-nowrap items-center gap-1 overflow-x-auto px-2 py-0.5">
+      {/* 这一行占满整张时间轴的宽度，直接 overflow 不会生效，按钮多了只会跟着整片横向滚走。
+          钉在可视区左边，宽度取滚动视口（100cqw，见 StoryboardReviewBoard 的 container-type），
+          超出的按钮在栏内单独横向滚动，且不再把滚动传给整条时间轴。 */}
+      <div
+        data-testid="timeline-context-action-bar-scroller"
+        data-own-horizontal-scroll=""
+        className="sticky left-0 flex min-h-7 w-[100cqw] flex-nowrap items-center gap-1 overflow-x-auto overscroll-x-contain px-2 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
         {domainControls}
         {showTrailingActions && props.canPasteVisualObject && props.onPasteAtPlayhead ? (
           <button

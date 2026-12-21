@@ -206,6 +206,9 @@ export function rulerMsFromClientX(
  * 标尺行：左边一格 sticky 标签，右边跨全部镜头列的刻度带。
  * 无边框轻量设计：支持高密刻度、悬浮时间预览，以及点击任意时间点后让红线落位并播放。
  */
+/** 刻度条高度。有情绪曲线行时，刻度条贴在曲线行底部，两者共用网格第一行（见 TimelineEmotionArcRow）。 */
+export const STORYBOARD_RULER_HEIGHT = 14;
+
 export function StoryboardTimelineRulerRow({
   viewport,
   columnSpan,
@@ -213,7 +216,10 @@ export function StoryboardTimelineRulerRow({
   position,
   onSeek,
   onTogglePlay,
+  compact = false,
 }: {
+  /** 编辑视图里每镜竖线底部已标开始时间，标尺只留细刻度，不再画数字。 */
+  compact?: boolean;
   viewport: TimelineViewport;
   columnSpan: number;
   playheadMs?: number;
@@ -303,7 +309,8 @@ export function StoryboardTimelineRulerRow({
     <>
       <div
         role="rowheader"
-        className="sticky left-0 z-30 flex h-6 items-center bg-background px-2 text-[10px] font-medium text-muted-foreground/80 select-none"
+        className="sticky left-0 z-40 flex items-center bg-background px-2 text-[10px] font-medium text-muted-foreground/80 select-none"
+        style={{ gridRow: 1, gridColumn: 1, height: STORYBOARD_RULER_HEIGHT, alignSelf: "end" }}
       >
         {_ui("时间")}
       </div>
@@ -317,9 +324,12 @@ export function StoryboardTimelineRulerRow({
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
         onPointerLeave={() => setHoverState(null)}
-        className={`relative h-6 select-none overflow-hidden bg-transparent outline-none ${onSeek ? "cursor-pointer" : ""}`}
+        className={`relative z-30 select-none overflow-hidden bg-transparent outline-none ${onSeek ? "cursor-pointer" : ""}`}
         style={{
-          gridColumn: `span ${Math.max(1, columnSpan)}`,
+          gridRow: 1,
+          gridColumn: `2 / span ${Math.max(1, columnSpan)}`,
+          height: STORYBOARD_RULER_HEIGHT,
+          alignSelf: "end",
         }}
       >
         {ticks.map(tick => (
@@ -328,7 +338,7 @@ export function StoryboardTimelineRulerRow({
             className="pointer-events-none absolute top-0 bottom-0"
             style={{ left: tick.left }}
           >
-            {tick.label ? (
+            {tick.label && !compact ? (
               <span className="block pl-1 pt-0.5 font-mono text-[10px] leading-none tabular-nums text-muted-foreground">
                 {tick.label}
               </span>
@@ -336,10 +346,10 @@ export function StoryboardTimelineRulerRow({
             <span
               className={`absolute bottom-0 left-0 w-px ${
                 tick.kind === "major"
-                  ? "h-2.5 bg-foreground/30"
+                  ? compact ? "h-1 bg-foreground/35" : "h-2.5 bg-foreground/30"
                   : tick.kind === "mid"
-                    ? "h-1.5 bg-foreground/20"
-                    : "h-1 bg-foreground/12"
+                    ? compact ? "h-[3px] bg-foreground/25" : "h-1.5 bg-foreground/20"
+                    : compact ? "h-[2px] bg-foreground/15" : "h-1 bg-foreground/12"
               }`}
             />
           </div>

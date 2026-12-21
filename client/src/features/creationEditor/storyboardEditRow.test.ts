@@ -658,18 +658,22 @@ describe("storyboard edit shortcuts", () => {
     expect(press("s", { isComposing: true })).toBeNull();
   });
 
-  it("steps one frame with the arrows and one second with shift", () => {
+  it("steps one second with the arrows and one frame with shift", () => {
     expect(press("ArrowRight")).toEqual({
       kind: "seekBy",
-      deltaMs: STORYBOARD_EDIT_FRAME_MS,
+      deltaMs: 1000,
     });
     expect(press("ArrowLeft")).toEqual({
       kind: "seekBy",
-      deltaMs: -STORYBOARD_EDIT_FRAME_MS,
+      deltaMs: -1000,
     });
     expect(press("ArrowRight", { shiftKey: true })).toEqual({
       kind: "seekBy",
-      deltaMs: 1000,
+      deltaMs: STORYBOARD_EDIT_FRAME_MS,
+    });
+    expect(press("ArrowLeft", { shiftKey: true })).toEqual({
+      kind: "seekBy",
+      deltaMs: -STORYBOARD_EDIT_FRAME_MS,
     });
   });
 

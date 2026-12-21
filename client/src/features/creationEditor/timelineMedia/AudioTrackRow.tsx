@@ -625,11 +625,11 @@ function AudioTrackHeader({
         >
           <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
             {trackNumber != null ? (
-              <span className="rounded-sm bg-emerald-600/15 px-1 font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+              <span className="font-mono text-[10px] font-medium text-muted-foreground">
                 A{trackNumber}
               </span>
             ) : !expanded ? (
-              <span className="rounded-sm bg-emerald-600/15 px-1 font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+              <span className="font-mono text-[10px] font-medium text-muted-foreground">
                 A
               </span>
             ) : null}
@@ -697,6 +697,31 @@ function AudioTrackHeader({
   );
 }
 
+/**
+ * 「删除空音轨」只是把这条空轨藏起来。空轨之所以会显示，是因为它有版本历史；
+ * 记录只放在组件内存里时，刷新或换会话就丢了，用户删过的空轨会原样回来。
+ * 所以按故事存进本机，和协作画面轨的隐藏偏好一致。轨里一旦有片段，仍然会显示。
+ */
+const dismissedEmptyAudioKey = (storyId: number) => `dt:audio-dismissed-empty:${storyId}`;
+
+export function readDismissedEmptyAudioKinds(storyId: number): ReadonlySet<AudioTrack["kind"]> {
+  try {
+    const raw = window.localStorage.getItem(dismissedEmptyAudioKey(storyId));
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? (parsed.filter(item => typeof item === "string") as AudioTrack["kind"][]) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function writeDismissedEmptyAudioKinds(storyId: number, kinds: ReadonlySet<AudioTrack["kind"]>) {
+  try {
+    window.localStorage.setItem(dismissedEmptyAudioKey(storyId), JSON.stringify(Array.from(kinds)));
+  } catch {
+    // 存储被禁用时只在本次会话内生效。
+  }
+}
+
 /** Render content tracks by default; all five empty tracks collapse to one row. */
 export function AudioTrackSection({
   versions,
@@ -761,7 +786,9 @@ export function AudioTrackSection({
   const _ui = useDesktopUiText();
   const [showEmpty, setShowEmpty] = useState(false);
   const [showLibrary, setShowLibrary] = useState(false);
-  const [dismissedKinds, setDismissedKinds] = useState<ReadonlySet<AudioTrack["kind"]>>(() => new Set());
+  const [dismissedKinds, setDismissedKinds] = useState<ReadonlySet<AudioTrack["kind"]>>(() =>
+    readDismissedEmptyAudioKinds(storyId)
+  );
   const orderedTracks = AUDIO_KIND_ORDER.flatMap(kind =>
     audioState.tracks.filter(track => track.kind === kind)
   );
@@ -985,6 +1012,7 @@ export function AudioTrackSection({
                   setDismissedKinds(prev => {
                     const next = new Set(prev);
                     next.add(track.kind);
+                    writeDismissedEmptyAudioKinds(storyId, next);
                     return next;
                   });
                 if (onRequestDeleteTrack) {

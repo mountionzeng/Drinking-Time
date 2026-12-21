@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   buildShotFrameDescriptionsBlock,
   buildStoryArcTimeline,
+  storyArcCoreBeat,
+  STORY_ARC_BEATS,
+  STORY_ARC_CORE_BEATS,
   defaultFrameRoleLabel,
   extractImageFrameDescription,
   formatIntensityAsEmotionCharge,
@@ -136,7 +139,9 @@ describe("storyArcTimeline", () => {
     expect(Math.max(...intensities) - Math.min(...intensities)).toBeGreaterThanOrEqual(35);
 
     const shot7 = arc.points.find(p => p.stableShotId === "book-shot-21-7");
-    expect(shot7?.beat).toBe("转折");
+    // 「强攻受挫、一人牺牲」是受挫，不再笼统记成转折；节奏上仍归在转折一类。
+    expect(shot7?.beat).toBe("受挫");
+    expect(storyArcCoreBeat(shot7!.beat)).toBe("转折");
     expect(shot7?.emotion).toBe("沉重受挫");
     expect(shot7?.intensity).toBeGreaterThanOrEqual(75);
 
@@ -309,5 +314,70 @@ describe("storyArcTimeline", () => {
     expect(block).toContain("- 中间参考帧 #2750（推进）：战士抬手朝城头喊话");
     expect(block).toContain("- 尾帧 #2751（落点）：城头守军探出头神情动摇");
     expect(block).not.toContain("应该去重");
+  });
+
+  describe("plot beats beyond the original five", () => {
+    const beatFor = (dialogue: string, total = 6, index = 2) => {
+      const shots = Array.from({ length: total }, (_, i) => ({
+        stableShotId: `s${i + 1}`,
+        shotNo: i + 1,
+        subject: "",
+        dialogue: i === index ? dialogue : "",
+      }));
+      const timeline = {
+        items: shots.map((shot, i) => ({
+          stableShotId: shot.stableShotId, included: true, position: i, plannedDurationMs: 4000,
+          timelineStartFrame: i * 120, durationFrames: 120, visualLayer: 0,
+        })),
+      };
+      const arc = buildStoryArcTimeline({ body: { shots }, timeline });
+      return arc.points[index]!.beat;
+    };
+
+    it("keeps every original beat and maps each new beat back to one of them", () => {
+      for (const core of STORY_ARC_CORE_BEATS) expect(STORY_ARC_BEATS).toContain(core);
+      for (const beat of STORY_ARC_BEATS) expect(STORY_ARC_CORE_BEATS).toContain(storyArcCoreBeat(beat));
+      expect(storyArcCoreBeat("悬念")).toBe("起势");
+      expect(storyArcCoreBeat("反转")).toBe("转折");
+      expect(storyArcCoreBeat("释然")).toBe("收束");
+    });
+
+    it.each([
+      ["原来他一直在骗我们，真相是这样的。", "反转"],
+      ["队伍溃败，被迫撤退。", "受挫"],
+      ["双方在门口激烈争执，互不让步。", "冲突"],
+      ["指挥部决定明天凌晨行动，开始部署。", "铺垫"],
+      ["门后到底是谁，没有人知道，大家只能等着。", "悬念"],
+      ["两人终于和解，紧紧拥抱。", "释然"],
+    ])("reads %s as %s", (dialogue, expected) => {
+      expect(beatFor(dialogue)).toBe(expected);
+    });
+
+    it("reads a closing reflection on the last shot as an afterglow", () => {
+      expect(beatFor("多年以后，这里成了纪念馆。", 6, 5)).toBe("余韵");
+    });
+
+    it("never overrides a beat the user wrote by hand, including new beat names", () => {
+      const shots = [
+        { stableShotId: "a", shotNo: 1, dialogue: "队伍溃败，被迫撤退。", beat: "悬念", emotion: "紧张", emotionCharge: "70/100" },
+        { stableShotId: "b", shotNo: 2, dialogue: "", beat: "高潮", emotion: "紧张", emotionCharge: "90/100" },
+      ];
+      const timeline = {
+        items: shots.map((shot, i) => ({
+          stableShotId: shot.stableShotId, included: true, position: i, plannedDurationMs: 4000,
+          timelineStartFrame: i * 120, durationFrames: 120, visualLayer: 0,
+        })),
+      };
+      const arc = buildStoryArcTimeline({ body: { shots }, timeline });
+      expect(arc.points.map(p => p.beat)).toEqual(["悬念", "高潮"]);
+      expect(arc.points.every(p => p.source === "manual")).toBe(true);
+    });
+
+    it("gives the new beats their own pacing guidance", () => {
+      const shots = [{ stableShotId: "a", shotNo: 1, dialogue: "", beat: "悬念", emotion: "紧张", emotionCharge: "56/100" }];
+      const timeline = { items: [{ stableShotId: "a", included: true, position: 0, plannedDurationMs: 4000, timelineStartFrame: 0, durationFrames: 120, visualLayer: 0 }] };
+      const arc = buildStoryArcTimeline({ body: { shots }, timeline });
+      expect(arc.points[0]!.pacingHint).toContain("悬念");
+    });
   });
 });

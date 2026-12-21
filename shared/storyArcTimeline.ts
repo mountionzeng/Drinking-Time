@@ -23,8 +23,50 @@ import { storyIntentProfileFromLegacy } from "./storyIntentProfile";
 import { SPATIAL_RELATIONS_MARKER } from "./shotSceneDirection";
 
 export const STORY_ARC_FPS = 30;
-export const STORY_ARC_BEATS = ["开场", "起势", "转折", "高潮", "收束"] as const;
+/**
+ * 叙事阶段。前五个是最初的「核心阶段」；其余是更细的情节位置。
+ * 库里 beat 是自由文本，新增阶段不需要迁移；旧数据里的核心阶段原样可用。
+ */
+export const STORY_ARC_CORE_BEATS = ["开场", "起势", "转折", "高潮", "收束"] as const;
+export type StoryArcCoreBeat = (typeof STORY_ARC_CORE_BEATS)[number];
+export const STORY_ARC_BEATS = [
+  "开场",
+  "铺垫",
+  "起势",
+  "冲突",
+  "受挫",
+  "悬念",
+  "转折",
+  "反转",
+  "高潮",
+  "释然",
+  "收束",
+  "余韵",
+] as const;
 export type StoryArcBeat = (typeof STORY_ARC_BEATS)[number];
+
+/**
+ * 细阶段归到哪个核心阶段。节奏提示、走势判断这些按「开场/起势/转折/高潮/收束」
+ * 写的逻辑只认核心阶段，所以新增阶段只扩展显示和提示词，不改变节奏计算。
+ */
+const STORY_ARC_BEAT_CORE: Record<StoryArcBeat, StoryArcCoreBeat> = {
+  开场: "开场",
+  铺垫: "起势",
+  起势: "起势",
+  冲突: "起势",
+  受挫: "转折",
+  悬念: "起势",
+  转折: "转折",
+  反转: "转折",
+  高潮: "高潮",
+  释然: "收束",
+  收束: "收束",
+  余韵: "收束",
+};
+
+export function storyArcCoreBeat(beat: StoryArcBeat): StoryArcCoreBeat {
+  return STORY_ARC_BEAT_CORE[beat];
+}
 export type StoryArcTrend = "蓄势" | "拉升" | "顶点" | "转折" | "缓落" | "平缓";
 export type StoryArcSource = "manual" | "creation-emotion" | "inferred";
 
@@ -269,11 +311,19 @@ function normalizeBeat(value: string): StoryArcBeat | null {
   const t = value.trim();
   if (!t || isPlaceholderBeat(t)) return null;
   if ((STORY_ARC_BEATS as readonly string[]).includes(t)) return t as StoryArcBeat;
+  // 更具体的说法先判，免得被下面宽泛的词吞掉。
+  if (/反转|逆转|反杀|真相大白|意外/.test(t)) return "反转";
+  if (/受挫|挫败|失利|失败|牺牲/.test(t)) return "受挫";
+  if (/悬念|伏笔|疑云|未知|悬而/.test(t)) return "悬念";
+  if (/释然|释怀|和解|宽慰|温暖/.test(t)) return "释然";
+  if (/余韵|余味|回味|回望/.test(t)) return "余韵";
+  if (/冲突|对峙|交锋|对抗|争执/.test(t)) return "冲突";
+  if (/铺垫|交代背景|背景/.test(t)) return "铺垫";
   if (/开场|序幕|引入|交代/.test(t)) return "开场";
-  if (/起势|铺垫|发展|推进|逼近|蓄势/.test(t)) return "起势";
-  if (/转折|受挫|突变|冲突|对峙|反击/.test(t)) return "转折";
+  if (/起势|发展|推进|逼近|蓄势/.test(t)) return "起势";
+  if (/转折|突变|反击/.test(t)) return "转折";
   if (/高潮|爆发|突破|决战|投降|释放|胜利/.test(t)) return "高潮";
-  if (/收束|结尾|余韵|落定|尾声|反思|升华/.test(t)) return "收束";
+  if (/收束|结尾|落定|尾声|反思|升华/.test(t)) return "收束";
   return null;
 }
 
@@ -569,47 +619,68 @@ function inferBeatAndEmotion(input: {
       ? "开场"
       : isLast || input.progress > 0.86
         ? "收束"
-        : input.progress < 0.44
-          ? "起势"
-          : input.progress < 0.7
-            ? "转折"
-            : "高潮";
+        : input.progress < 0.26
+          ? "铺垫"
+          : input.progress < 0.44
+            ? "起势"
+            : input.progress < 0.7
+              ? "转折"
+              : "高潮";
   let emotion = "平静推进";
   let rawIntensity =
     beat === "开场"
       ? 36
-      : beat === "起势"
-        ? 48 + Math.round(input.progress * 18)
-        : beat === "转折"
-          ? 68
-          : beat === "高潮"
-            ? 78
-            : 40;
+      : beat === "铺垫"
+        ? 42
+        : beat === "起势"
+          ? 48 + Math.round(input.progress * 18)
+          : beat === "转折"
+            ? 68
+            : beat === "高潮"
+              ? 78
+              : 40;
 
   if (text) {
-    // Keyword-driven dramatic beats (works cleanly for Chinese story/history scripts)
-    if (/牺牲|阵亡|负伤|受挫|倒下|流血|哭|悲|失落|失去/.test(text)) {
-      beat = "转折";
+    // 按台词里的情节线索判断阶段。顺序即优先级：先判反转、受挫这类强信号，
+    // 再判冲突、悬念，最后才落到按位置推算的默认阶段。
+    if (/原来|其实是|没想到|竟然|居然|真相|反过来|逆转|反杀|出人意料/.test(text)) {
+      beat = "反转";
+      emotion = "出乎意料";
+      rawIntensity = 80;
+    } else if (/牺牲|阵亡|负伤|受挫|倒下|流血|哭|悲|失落|失去|失败|溃败|撤退|被击退/.test(text)) {
+      beat = "受挫";
       emotion = "沉重受挫";
       rawIntensity = 86;
+    } else if (/释怀|和解|原谅|团聚|拥抱|相拥|笑了|松了口气|平安|活了下来/.test(text)) {
+      beat = isLast ? "收束" : "释然";
+      emotion = "释然宽慰";
+      rawIntensity = 44;
     } else if (/喊话|冲锋|突破|攻进|打开牢门|放了出来|举起.*白旗|白旗|缴械|解放|胜利|欢呼|终于/.test(text)) {
-      beat = /白旗|解放|打开牢门|放了出来|终于|胜利/.test(text) ? "高潮" : "高潮";
+      beat = "高潮";
       emotion = /白旗|解放|打开牢门|放了出来|终于/.test(text) ? "转机释放" : "激烈喊话";
       rawIntensity = /喊话|冲锋|突破|攻进/.test(text) ? 88 : 74;
-    } else if (/强攻|攻城|炮火|激战|围攻|开火|部署|决定攻/.test(text)) {
-      beat = input.progress >= 0.45 ? "高潮" : "转折";
-      emotion = /部署|决定攻/.test(text) ? "决断蓄势" : "紧张激战";
-      rawIntensity = /部署|决定攻/.test(text) ? 66 : 82;
-    } else if (/通牒|挡了回来|拒降|僵持|冷眼|对峙/.test(text)) {
-      beat = isFirst ? "开场" : "起势";
+    } else if (/强攻|攻城|炮火|激战|围攻|开火|交火|厮杀/.test(text)) {
+      beat = input.progress >= 0.45 ? "高潮" : "冲突";
+      emotion = "紧张激战";
+      rawIntensity = 82;
+    } else if (/部署|决定|商议|计划|命令|准备/.test(text)) {
+      beat = "铺垫";
+      emotion = "决断蓄势";
+      rawIntensity = 60;
+    } else if (/通牒|挡了回来|拒降|僵持|冷眼|对峙|争执|质问|谈判|交锋/.test(text)) {
+      beat = isFirst ? "开场" : "冲突";
       emotion = isFirst ? "冷峻对峙" : "僵持紧绷";
-      rawIntensity = isFirst ? 44 : 58;
+      rawIntensity = isFirst ? 44 : 60;
+    } else if (/不知道|不知是|谁|为什么|是否|会不会|等待|等着|悬|未知|迟迟|神秘|隐约/.test(text) && !isLast) {
+      beat = "悬念";
+      emotion = "不安悬着";
+      rawIntensity = 56;
     } else if (/趁着暮色|悄悄|潜行|靠近|夜色|黄昏/.test(text)) {
       beat = "起势";
       emotion = "压低蓄势";
       rawIntensity = 62;
-    } else if (/合影|安稳|和平|如今|我们这一代|枪声停下|纪念|回忆|温暖|释怀/.test(text)) {
-      beat = "收束";
+    } else if (/合影|安稳|和平|如今|我们这一代|枪声停下|纪念|回忆|温暖|多年以后|后来|至今/.test(text)) {
+      beat = isLast && /多年以后|后来|至今|如今/.test(text) ? "余韵" : "收束";
       emotion = /枪声停下|安稳|和平/.test(text) ? "沉静致敬" : "温暖回望";
       rawIntensity = isLast ? 34 : 46;
     } else if (/衔接|过渡/.test(text)) {
@@ -657,7 +728,7 @@ function resolveTrend(
   const deltaNext = next ? next.intensity - cur.intensity : 0;
 
   if (cur.intensity >= maxIntensity - 2 && cur.intensity >= 72) return "顶点";
-  if (cur.beat === "转折" && Math.abs(deltaPrev) >= 6) return "转折";
+  if (storyArcCoreBeat(cur.beat) === "转折" && Math.abs(deltaPrev) >= 6) return "转折";
   if (deltaPrev >= 8) return "拉升";
   if (deltaPrev <= -8) return "缓落";
   if (deltaNext >= 10) return "蓄势";
@@ -665,11 +736,15 @@ function resolveTrend(
 }
 
 function buildPacingHint(
-  beat: StoryArcBeat,
+  detailedBeat: StoryArcBeat,
   intensity: number,
   trend: StoryArcTrend,
   rhythmProfile: RhythmProfile
 ): string {
+  const beat = storyArcCoreBeat(detailedBeat);
+  if (detailedBeat === "悬念") return "悬念：节奏放缓收紧，留出未解的停顿，不急着给答案";
+  if (detailedBeat === "反转") return "反转：前一镜铺好预期，这一镜干脆揭开，给观众半拍反应的时间";
+  if (detailedBeat === "余韵") return "余韵：画面慢慢淡出，声音比画面多停留一会儿";
   if (beat === "开场") {
     return rhythmProfile.entryPace <= 0.4
       ? "开场慢入稳推，给观众建立空间与气氛的停顿"

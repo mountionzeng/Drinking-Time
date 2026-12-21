@@ -31,8 +31,14 @@ export function bindStoryboardViewportGestures(element: HTMLElement, options: {
     const time = fixedTime ?? (view.scrollLeft + x) / view.scale;
     options.change({ scale, scrollLeft: Math.max(0, time * scale - x) });
   };
+  /** 自带横向滚动的独立区域（如选中镜头的操作栏）：滑动归它自己，不平移也不缩放整条时间轴。 */
+  const ownsHorizontalScroll = (event: Event) => {
+    const scroller = (event.target as Element | null)?.closest?.('[data-own-horizontal-scroll]');
+    return Boolean(scroller && scroller.scrollWidth > scroller.clientWidth);
+  };
   const wheel = (event: WheelEvent) => {
     if (editing(event)) return;
+    if (!(event.ctrlKey || event.metaKey) && ownsHorizontalScroll(event)) return;
     const pinch = event.ctrlKey || event.metaKey;
     const horizontal = event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY);
     if (!pinch && !horizontal) return; // Ordinary vertical scrolling stays native.

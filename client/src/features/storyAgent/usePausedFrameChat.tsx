@@ -1,6 +1,8 @@
 import React from "react";
 import {
   PAUSED_FRAME_SHORTCUT_EVENT,
+  PLAYHEAD_FRAME_TO_CHAT_EVENT,
+  type PlayheadFrameToChatDetail,
   frameReferenceSeekDetail,
   pausedSnapshotSeekDetail,
   rememberFrameSeekDetail,
@@ -465,6 +467,27 @@ export function usePausedFrameChat(input: {
     return () =>
       window.removeEventListener(PAUSED_FRAME_SHORTCUT_EVENT, shortcut);
   }, [input.enabled, input.allowWarehouseFrame, input.storyId, input.text, input.selectedImageId, input.focusComposer, en]);
+  // 回车引用只对「还没引用过的这一帧」生效；同一帧已经引用过，回车就正常发送。
+  const lastEnterPinnedKey = useRef<string | null>(null);
+  const liveKey = live ? `${live.storyId}:${live.timelineVersion}:${live.timelineFrame}` : null;
+  const pinLiveOnEnter = () => {
+    if (!liveKey || lastEnterPinnedKey.current === liveKey) return false;
+    const pinnedNow = pinLive() === true;
+    if (pinnedNow) lastEnterPinnedKey.current = liveKey;
+    return pinnedNow;
+  };
+  // 时间轴操作栏「引用到对话」：和输入框里的播放头按钮做同一件事。
+  const pinLiveRef = useRef(pinLive);
+  pinLiveRef.current = pinLive;
+  useEffect(() => {
+    const onRequest = (event: Event) => {
+      const detail = (event as CustomEvent<PlayheadFrameToChatDetail>).detail;
+      if (!detail || detail.handled) return;
+      if (pinLiveRef.current() === true) detail.handled = true;
+    };
+    window.addEventListener(PLAYHEAD_FRAME_TO_CHAT_EVENT, onRequest);
+    return () => window.removeEventListener(PLAYHEAD_FRAME_TO_CHAT_EVENT, onRequest);
+  }, []);
   const contextFrame = pinned?.warehouseFrame ? null : pinned?.snapshot ?? live;
   const contextTime = contextFrame
     ? (contextFrame.displaySeconds ?? contextFrame.timelineFrame / TIMELINE_FPS).toFixed(2)
@@ -500,8 +523,8 @@ export function usePausedFrameChat(input: {
           <ImageIcon className="h-3.5 w-3.5 shrink-0" />
           <span className="truncate">
             {en
-              ? `Playhead · ${(live.displaySeconds ?? live.timelineFrame / TIMELINE_FPS).toFixed(2)}s · click to reference`
-              : `播放头 · 全片 ${(live.displaySeconds ?? live.timelineFrame / TIMELINE_FPS).toFixed(2)}s · 点击引用`}
+              ? `Reference ${(live.displaySeconds ?? live.timelineFrame / TIMELINE_FPS).toFixed(2)}s`
+              : `引用 ${(live.displaySeconds ?? live.timelineFrame / TIMELINE_FPS).toFixed(2)}s 画面`}
           </span>
         </button>
       </div>
@@ -570,5 +593,5 @@ export function usePausedFrameChat(input: {
       {notice && <p>{notice}</p>}
     </div>
   ) : null;
-  return { begin, change, handle, pinLive, livePanel, panel, placeholder, contextLabel, hasManualFrame: Boolean(pinned?.manual && !pinned.suppressed) };
+  return { begin, change, handle, pinLive, pinLiveOnEnter, livePanel, panel, placeholder, contextLabel, hasManualFrame: Boolean(pinned?.manual && !pinned.suppressed) };
 }

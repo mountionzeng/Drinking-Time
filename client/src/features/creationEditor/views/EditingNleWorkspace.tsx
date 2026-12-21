@@ -2770,7 +2770,8 @@ export default function EditingNleWorkspace({
         event.preventDefault(); event.stopPropagation();
         const frozen = playbackClock.pauseAtCurrentFrame();
         if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-          playbackClock.seek(Math.max(0, frozen.timelineFrame + (event.key === "ArrowLeft" ? -1 : 1)) * 1000 / 30);
+          // 与时间轴快捷键一致：左右一次一秒（30 帧）。逐帧微调在时间轴上用 Shift+←/→。
+          playbackClock.seek(Math.max(0, frozen.timelineFrame + (event.key === "ArrowLeft" ? -30 : 30)) * 1000 / 30);
           return;
         }
         if (event.repeat) return;

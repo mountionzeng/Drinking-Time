@@ -947,7 +947,7 @@ export function StoryboardVisualLayerHeader({
             <GripVertical
               className={`h-3 w-3 shrink-0 ${expanded ? "" : "hidden"}`}
             />
-            <span className="rounded-sm bg-sky-600/15 px-1.5 py-1 font-mono font-semibold text-sky-700 dark:text-sky-300">
+            <span className="font-mono text-[10px] font-medium text-muted-foreground">
               V{visualLayer + 1}
             </span>
           </span>

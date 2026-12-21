@@ -91,7 +91,7 @@ describe("TimelineEmotionArcRow", () => {
     expect(buildEmotionArcAreaPath([pts[0]!])).toBe("");
   });
 
-  it("renders emotion arc curve and interactive nodes without auto-saving on mount", () => {
+  it("renders one vertical stem per shot and interactive nodes, with no resting curve, without auto-saving on mount", () => {
     vi.stubGlobal("React", React);
     const onUpdateShotFields = vi.fn().mockResolvedValue(undefined);
     const shots = [
@@ -115,7 +115,12 @@ describe("TimelineEmotionArcRow", () => {
     expect(html).toContain('data-testid="emotion-arc-node-s1"');
     expect(html).toContain('data-testid="emotion-arc-node-s2"');
     expect(html).toContain('data-testid="emotion-arc-node-s3"');
-    expect(html).toContain("<path");
+    // 平时只有竖线；连起各节点的线只在拖动张力时出现。
+    expect(html).toContain('data-testid="emotion-arc-stem-s1"');
+    expect(html).toContain('data-testid="emotion-arc-stem-s2"');
+    expect(html).toContain('data-testid="emotion-arc-stem-s3"');
+    expect(html).not.toContain("<path");
+    expect(html).not.toContain('data-testid="emotion-arc-drag-line"');
     expect(html).toContain('data-source="inferred"');
     expect(onUpdateShotFields).not.toHaveBeenCalled();
   });

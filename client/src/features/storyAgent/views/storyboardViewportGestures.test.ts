@@ -19,7 +19,7 @@ function setup() {
     const event = Object.assign(new Event(type,{cancelable:true}), {deltaX:0,deltaY:0,deltaMode:0,clientX:460}, values);
     element.dispatchEvent(event);return event;
   };
-  return {send,change,interaction,dispose,view:()=>view,editor:()=>{editor=true;},block:()=>{blocked=true;}};
+  return {element,send,change,interaction,dispose,view:()=>view,editor:()=>{editor=true;},block:()=>{blocked=true;}};
 }
 describe("Storyboard trackpad navigation",()=>{
   it("pinches around the pointer time beyond the fixed label column and composes rapid input",()=>{
@@ -41,6 +41,26 @@ describe("Storyboard trackpad navigation",()=>{
     s.send("wheel",{deltaX:-500}); expect(s.view().scrollLeft).toBe(0);
     s.send("wheel",{shiftKey:true,deltaY:5,deltaMode:1});expect(s.view().scrollLeft).toBe(80);
     expect(s.interaction).toHaveBeenCalledTimes(3);
+  });
+  it("leaves horizontal swipes to an overflowing own-scroll region such as the context action bar", () => {
+    const s = setup();
+    const region = (scrollWidth: number) => ({ scrollWidth, clientWidth: 400 });
+    const send = (target: unknown, values: Record<string, unknown>) => {
+      const event = Object.assign(new Event("wheel", { cancelable: true }), { deltaX: 90, deltaY: 0, deltaMode: 0, clientX: 460 }, values);
+      Object.defineProperty(event, "target", {
+        value: { closest: (selector: string) => (selector.includes("data-own-horizontal-scroll") ? target : null) },
+      });
+      s.element.dispatchEvent(event);
+      return event;
+    };
+    expect(send(region(700), {}).defaultPrevented).toBe(false);
+    expect(s.change).not.toHaveBeenCalled();
+    // 没有溢出时不拦截，仍然平移整条时间轴。
+    expect(send(region(400), {}).defaultPrevented).toBe(true);
+    expect(s.view().scrollLeft).toBe(190);
+    // 双指捏合缩放始终属于时间轴。
+    send(region(700), { ctrlKey: true, deltaX: 0, deltaY: -40 });
+    expect(s.view().scale).toBeGreaterThan(20);
   });
   it("normalizes page/line wheels and clamps zoom to the existing slider limits",()=>{
     const s=setup();

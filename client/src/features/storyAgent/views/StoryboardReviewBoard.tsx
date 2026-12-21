@@ -8,6 +8,7 @@ import { useVideoSubmitNotices } from "./useVideoSubmitNotices";
 import { CollaborationUpdateNotice } from "@/features/storyMailbox/CollaborationUpdateNotice";
 import { VideoSubmitNotices } from "./VideoSubmitNotices";
 import { useStoryboardViewportGestures } from "./useStoryboardViewportGestures";
+import { bindStoryboardClickToSeek } from "./storyboardClickToSeek";
 import { prepareVideoFrame } from "./prepareVideoFrame";
 import { estimateStoryboardMaskedEditCost } from "@shared/imageRenderCost";
 import { StoryboardPreflightTimeout, withStoryboardPreflightTimeout } from "./storyboardPreflightTimeout";
@@ -1661,6 +1662,20 @@ export function StoryboardReviewBoard({
     onZoom: next => { setTimelineScale(next); setCompactShots(false); setSimplifiedDisplay(false); },
     onInteraction: () => { manualBoardScrollUntilRef.current = Date.now() + MANUAL_BOARD_SCROLL_GRACE_MS; },
   });
+  // 编辑视图里点到时间轴任何位置（空轨道、片段、字幕、音频、剧情带），播放头都落到这一点。
+  const clickSeekLive = useRef({ viewport: storyboardViewport, onSeek: boardTimeline?.onSeek, blocked: Boolean(shotTimingPreview) });
+  clickSeekLive.current = { viewport: storyboardViewport, onSeek: boardTimeline?.onSeek, blocked: Boolean(shotTimingPreview) };
+  const clickSeekEnabled = Boolean(shouldShow && shots.length && viewMode === "full" && presentation === "editing" && boardTimeline?.onSeek);
+  useLayoutEffect(() => {
+    const element = boardScrollRef.current;
+    if (!clickSeekEnabled || !element) return;
+    return bindStoryboardClickToSeek(element, {
+      contentLeft: () => element.getBoundingClientRect().left + STORYBOARD_TRACK_HEADER_WIDTH - element.scrollLeft,
+      viewport: () => clickSeekLive.current.viewport,
+      blocked: () => clickSeekLive.current.blocked,
+      onSeek: ms => clickSeekLive.current.onSeek?.(ms),
+    });
+  }, [clickSeekEnabled, storyId]);
   useLayoutEffect(() => {
     if (!simplifiedDisplay || expandedShotNo == null) return;
     const scroller = boardScrollRef.current;
@@ -3339,7 +3354,7 @@ export function StoryboardReviewBoard({
                   event.currentTarget.focus({ preventScroll: true });
                 }
               }}
-              className="min-h-0 flex-1 overflow-auto outline-none custom-scrollbar"
+              className="min-h-0 flex-1 overflow-auto outline-none custom-scrollbar [container-type:inline-size]"
               style={{ scrollPaddingLeft: STORYBOARD_TRACK_HEADER_WIDTH, overscrollBehaviorX: "contain" }}
               data-storyboard-edit-surface data-testid="storyboard-scroll-viewport"
             >
@@ -3356,6 +3371,7 @@ export function StoryboardReviewBoard({
                   columnSpan={matrixColumnSpan}
                   playheadMs={boardTimeline?.playheadMs} position={boardTimeline?.position}
                   onSeek={boardTimeline?.onSeek} onTogglePlay={boardTimeline?.onTogglePlay}
+                  compact={presentation === "editing" && Boolean(boardTimeline)}
                 />
                 {!(presentation === "editing" && boardTimeline) ? (
                   <>

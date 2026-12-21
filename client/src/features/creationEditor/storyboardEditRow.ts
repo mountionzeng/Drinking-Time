@@ -1083,7 +1083,7 @@ export function storyboardVisualObjectShortcutRoute(input: {
 }
 
 /**
- * 快捷键照搬主流剪辑软件：空格走带、JKL、左右一帧、上下跳切点、
+ * 快捷键照搬主流剪辑软件：空格走带、JKL、左右一秒（Shift 一帧）、上下跳切点、
  * I/O 打入出点、S 切割、⌫ 删除。按键路由层负责避让聊天框等文字输入。
  */
 export function storyboardEditShortcut(event: {
@@ -1125,15 +1125,16 @@ export function storyboardEditShortcut(event: {
   switch (event.key) {
     case " ":
       return { kind: "togglePlay" };
+    // 左右一次走一秒，逐帧太窄；需要微调时按住 Shift 逐帧。
     case "ArrowLeft":
       return {
         kind: "seekBy",
-        deltaMs: event.shiftKey ? -1000 : -STORYBOARD_EDIT_FRAME_MS,
+        deltaMs: event.shiftKey ? -STORYBOARD_EDIT_FRAME_MS : -1000,
       };
     case "ArrowRight":
       return {
         kind: "seekBy",
-        deltaMs: event.shiftKey ? 1000 : STORYBOARD_EDIT_FRAME_MS,
+        deltaMs: event.shiftKey ? STORYBOARD_EDIT_FRAME_MS : 1000,
       };
     case "ArrowUp":
       return { kind: "seekEdge", direction: "prev" };
