@@ -1,3 +1,4 @@
+import { normalize302BaseUrl } from "./api302Base";
 import { guardComputeFetch, ComputeAccessError } from "./computeRequestAccess";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -447,7 +448,7 @@ async function ensureLocalVideoPath(
 }
 
 function api302Endpoint(pathname: string): string {
-  return `${(ENV.api302BaseUrl || "https://api.302.ai").replace(/\/+$/, "")}/${pathname.replace(/^\/+/, "")}`;
+  return `${normalize302BaseUrl(ENV.api302BaseUrl)}/${pathname.replace(/^\/+/, "")}`;
 }
 
 function runwayTask(value: unknown): Record<string, unknown> | null {

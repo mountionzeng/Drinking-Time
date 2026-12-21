@@ -1,6 +1,7 @@
 import sharp from "sharp";
 import { TRPCError } from "@trpc/server";
 import { ENV } from "../_core/env";
+import { normalize302BaseUrl } from "./api302Base";
 import { runInference } from "../_core/inferenceOrchestrator";
 import type { Message, MessageContent } from "../_core/llm";
 import { parseJsonLoose } from "../_core/llmJson";
@@ -341,7 +342,7 @@ ${sequenceClues && sequenceClues.descriptions.length > 1 ? `系统初步拆段�
 ${target.contextText ? `\n${target.contextText}` : ""}`,
       },
     ];
-    const vision302Base = (ENV.api302BaseUrl || "https://api.302.ai").replace(/\/+$/, "");
+    const vision302Base = normalize302BaseUrl(ENV.api302BaseUrl);
     const outcome = await runInference({
       useCase: "vision",
       messages,
@@ -816,7 +817,7 @@ export async function proposeSceneVideoPlan(input: {
         content: userContentParts,
       },
     ];
-    const vision302Base = (ENV.api302BaseUrl || "https://api.302.ai").replace(/\/+$/, "");
+    const vision302Base = normalize302BaseUrl(ENV.api302BaseUrl);
     const outcome = await runInference({
       useCase: "vision",
       messages,

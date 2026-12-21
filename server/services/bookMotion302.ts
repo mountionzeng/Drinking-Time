@@ -1,4 +1,5 @@
 import { ENV } from "../_core/env";
+import { normalize302BaseUrl } from "./api302Base";
 import { bookMotionCost, bookMotionModels, type BookMotionProfile } from "../../shared/bookMotionModels";
 import { guardComputeFetch, ComputeAccessError } from "./computeRequestAccess";
 import { providerErrorFromBody } from "./providerError";
@@ -36,7 +37,7 @@ function taskNumber(json: Record<string, any>) {
 export async function submitBookMotion302(profile: BookMotionProfile, input: ShotVideoInput, fetcher = fetch): Promise<ShotVideoSubmitResult> {
   if (!ENV.api302Key) return {status:"error",submissionState:"not_submitted",message:"302 视频服务尚未配置"};
   const config = bookMotionModels[profile];
-  const url = new URL(config.endpoint, ENV.api302BaseUrl || "https://api.302.ai").href;
+  const url = new URL(config.endpoint, normalize302BaseUrl(ENV.api302BaseUrl)).href;
   const body = bookMotionPayload(profile,input);
   try {
     const response = await guardComputeFetch(fetcher)(url,{method:"POST",redirect:"error",signal:AbortSignal.timeout(240000),

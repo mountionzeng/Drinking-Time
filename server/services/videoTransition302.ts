@@ -1,3 +1,5 @@
+import { DEFAULT_302_BASE_URL, normalize302BaseUrl } from "./api302Base";
+export { DEFAULT_302_BASE_URL };
 import { q2TurboCredits } from "../../shared/videoRenderCost";
 export {
   estimateViduQ2TransitionCny,
@@ -41,8 +43,6 @@ export const WAVESPEED_VIDU_START_END_PATH =
 export const WAVESPEED_VIDU_I2V_PATH =
   "/ws/api/v3/vidu/image-to-video-q2-turbo";
 export const WAVESPEED_POLL_PATH = "/ws/api/v3/predictions/{taskId}/result";
-/** Known 302 origin for historical Vidu polls with no stored host. Not the current API302_BASE_URL. */
-export const DEFAULT_302_BASE_URL = "https://api.302.ai";
 
 export type ViduQ2Resolution = "540p" | "720p" | "1080p";
 
@@ -93,7 +93,7 @@ export class ViduSubmissionError extends Error {
 }
 
 function normalizedBaseUrl() {
-  return (ENV.api302BaseUrl || "https://api.302.ai").replace(/\/+$/, "");
+  return normalize302BaseUrl(ENV.api302BaseUrl);
 }
 
 function endpoint(pathname: string) {
@@ -689,7 +689,7 @@ export async function refreshViduTransition(
   options: { fetcher?: Fetcher; timeoutMs?: number; baseUrl?: string; pollPath?: string } = {}
 ): Promise<ViduTransitionRefreshResult> {
   requireApiKey();
-  const baseUrl = (options.baseUrl?.trim() || DEFAULT_302_BASE_URL).replace(/\/+$/, "");
+  const baseUrl = normalize302BaseUrl(options.baseUrl);
   const pollPath = (options.pollPath?.trim() || VIDU_FETCH_PATH).replace(/\/+$/, "") || VIDU_FETCH_PATH;
   return fetchViduCreationsRefresh({
     taskId,

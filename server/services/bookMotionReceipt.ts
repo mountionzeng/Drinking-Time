@@ -4,6 +4,7 @@ import { withVideoElementRule } from "../../shared/videoMotionPolicy";
 import type { VideoTake } from "../../drizzle/schema";
 import { isAuthDisabled } from "../_core/authMode";
 import { ENV } from "../_core/env";
+import { normalize302BaseUrl } from "./api302Base";
 import { bookMotionPayload } from "./bookMotion302";
 
 // The dashboard is account-wide. Only the private loopback editor may consult it.
@@ -36,7 +37,7 @@ export function matchWanReceipt(page: RecordPage, expected: ReturnType<typeof bo
 /** Only an exact match of the original PNG, outgoing prompt and all render parameters can restore a handle. */
 export async function findWanReceipt(take: VideoTake, png: Buffer) {
   const createdAt = new Date(take.createdAt).getTime();
-  const url = new URL("/dashboard/api-record", ENV.api302BaseUrl || "https://api.302.ai");
+  const url = new URL("/dashboard/api-record", normalize302BaseUrl(ENV.api302BaseUrl));
   url.search = new URLSearchParams({ page: "1", limit: "2", start_time: String(Math.floor(createdAt / 1000) - 5),
     end_time: String(Math.min(Math.ceil(createdAt / 1000) + 300, Math.floor(Date.now() / 1000))) }).toString();
   const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(15000),

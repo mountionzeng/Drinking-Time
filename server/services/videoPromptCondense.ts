@@ -1,4 +1,5 @@
 import { ENV } from "../_core/env";
+import { normalize302BaseUrl } from "./api302Base";
 import { runInference } from "../_core/inferenceOrchestrator";
 import type { Message } from "../_core/llm";
 import type { ShotVideoRenderMode } from "../../shared/shotDirector";
@@ -91,7 +92,7 @@ async function condenseWithLlm(
   maxChars: number,
   modelLabel: string
 ): Promise<string | null> {
-  const baseUrl = (ENV.api302BaseUrl || "https://api.302.ai").replace(/\/+$/, "");
+  const baseUrl = normalize302BaseUrl(ENV.api302BaseUrl);
   const messages: Message[] = [
     {
       role: "system",

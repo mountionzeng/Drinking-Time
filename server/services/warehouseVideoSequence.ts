@@ -1,3 +1,4 @@
+import { normalize302BaseUrl } from "./api302Base";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -733,7 +734,7 @@ export async function submitWarehouseVideoSequence(
           estimatedCny: quote.segmentCosts[index],
           computeOperationId: operationId,
           renderProfile: buildRenderSnapshot(input.motionProfile ?? (singleFrame[index] ? "video.vidu-q2-pro-fast" : "video.vidu-q2-turbo-start-end"), {
-            baseUrl: ENV.api302BaseUrl || "https://api.302.ai",
+            baseUrl: normalize302BaseUrl(ENV.api302BaseUrl),
             quoteInput: {
               durationSec: quote.durations[index],
               ...(input.motionProfile ? {} : {resolution:"720p" as const}),

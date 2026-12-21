@@ -1,3 +1,5 @@
+import { DEFAULT_302_BASE_URL, normalize302BaseUrl } from "./api302Base";
+export { DEFAULT_302_BASE_URL };
 import { guardComputeFetch, ComputeAccessError } from "./computeRequestAccess";
 import { bookMotionModels, bookMotionProfiles, isBookMotionProfile, type BookMotionProfile } from "../../shared/bookMotionModels";
 import { refreshBookSegment, submitBookMotion302 } from "./bookMotion302";
@@ -27,7 +29,6 @@ const MJ_VIDEO_MODEL = "mj-video";
 const MJ_VIDEO_SUBMIT_PATH = "/mj-turbo/submit/video";
 const MJ_VIDEO_POLL_PATH = "/mj-turbo/task/{taskId}/fetch";
 /** Known 302 origin used only when a Vidu/MJ route can be derived but no submit host was stored. Never read from the current env. */
-export const DEFAULT_302_BASE_URL = "https://api.302.ai";
 const VIDU_START_END_PATH = "/vidu/ent/v2/start-end2video";
 
 export type ShotVideoInput = {
@@ -214,7 +215,7 @@ export function resolveShotVideoPollTarget(
 };
 
 function normalizeBaseUrl(value: string): string {
-  return (value || "https://api.302.ai").replace(/\/+$/, "");
+  return normalize302BaseUrl(value);
 }
 
 function parseNumber(value: string, fallback: number): number {
