@@ -4,14 +4,16 @@
 
 ## 要做什么
 
-在 `drinking-time-render-20261219` 里快进合并 UI 分支：
+在 `drinking-time-render-20261219` 里合并 UI 分支：
 
 ```bash
 cd /Users/yuandai/Documents/Codex/2026-11-30/drinking-time-github-origin-main-users/work/drinking-time-render-20261219
-git merge --ff-only feat/ui-design-20261220
+git merge feat/ui-design-20261220
 ```
 
-UI 分支已经在合并提交 `2241e629` 里把你的 `4263a36a` 合并进来，冲突也解决好了，所以应该是快进，不会产生新的合并提交。如果你在 `4263a36a` 之后又有新提交，快进会失败，改用普通的 `git merge feat/ui-design-20261220`。
+UI 分支已经在合并提交 `2241e629` 里把你的 `4263a36a` 合并进来，冲突也解决好了。你之后又提交了 `0c35c5f2`（只改 `server/services/storyNarration.ts`、`storyVoice302.ts` 和它的测试），所以没法快进，会生成一个合并提交。我用 `git merge-tree` 预演过，没有冲突。
+
+工作区里有一个未提交的删除：`docs/prototypes/liaohuier-miniapp/assets/brand/liaohuier-avatar-abstract-v3.png`。UI 分支没有碰这个文件，合并不受影响。
 
 合并后 3000 端口的 Vite 会热更新，不用重启。
 
