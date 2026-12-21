@@ -114,7 +114,8 @@ export function DialogueHookTodoCard({
         ))}
       </ol>
 
-      {state.error && (
+      {state.error &&
+        !state.steps.some(s => s.status === "error" && s.detail === state.error) && (
         <p role="alert" className="rounded-md bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive">
           {state.error}
         </p>
@@ -224,36 +225,64 @@ export function DialogueHookTodoCard({
         </div>
       )}
 
-      {/* Step 4: Paid TTS quote confirmation */}
-      {narrationStep?.status === "awaiting_confirm" && state.narrationQuote && (
-        <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2.5">
-          <div className="flex items-center justify-between text-xs font-medium text-foreground">
-            <span>重配旁白报价（{state.narrationQuote.items.length} 镜 · 男声）</span>
-            <span>¥{state.narrationQuote.totalCny.toFixed(2)}</span>
-          </div>
-          <p className="text-[11px] text-muted-foreground">
-            字幕已同步完成。确认后将逐镜重配新旁白并自动挂轨，随后核对配乐与画面时长。
-          </p>
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onSkipNarration}
-              className="rounded-md border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted disabled:opacity-40"
+      {/* Step 4: Paid TTS quote confirmation & error recovery */}
+      {(narrationStep?.status === "awaiting_confirm" ||
+        narrationStep?.status === "error") &&
+        state.narrationQuote && (() => {
+          const isError = narrationStep.status === "error";
+          const remainingItems = state.narrationQuote.items.filter(it => !it.placed);
+          const pendingCount = remainingItems.length || state.narrationQuote.items.length;
+          const remainingCny = (
+            remainingItems.length > 0 ? remainingItems : state.narrationQuote.items
+          ).reduce((sum, it) => sum + (it.assetId ? 0 : it.estimatedCny), 0);
+          return (
+            <div
+              className={`space-y-2 rounded-lg border p-2.5 ${
+                isError
+                  ? "border-destructive/40 bg-destructive/5"
+                  : "border-amber-500/40 bg-amber-500/5"
+              }`}
             >
-              暂不重配
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onConfirmNarration}
-              className="rounded-md bg-[var(--nayin-accent)] px-3 py-1 text-xs font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
-            >
-              确认重配旁白 (¥{state.narrationQuote.totalCny.toFixed(2)})
-            </button>
-          </div>
-        </div>
-      )}
+              <div className="flex items-center justify-between text-xs font-medium text-foreground">
+                <span>
+                  {isError
+                    ? `重配旁白未完成（${pendingCount} 镜待处理）`
+                    : `重配旁白报价（${state.narrationQuote.items.length} 镜 · 男声）`}
+                </span>
+                {!isError && <span>¥{state.narrationQuote.totalCny.toFixed(2)}</span>}
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                {isError
+                  ? state.narrationSubmissionUnknown
+                    ? "上一次请求结果未确认，系统不会自动重试以避免重复扣费；可稍后在素材库核对，或先跳过进入音画核对。"
+                    : "本次未扣费。你可以重新尝试重配，或先跳过旁白直接核对配乐与画面。"
+                  : "字幕已同步完成。确认后将逐镜重配新旁白并自动挂轨，随后核对配乐与画面时长。"}
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onSkipNarration}
+                  className="rounded-md border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted disabled:opacity-40"
+                >
+                  暂不重配
+                </button>
+                {(!isError || !state.narrationSubmissionUnknown) && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={onConfirmNarration}
+                    className="rounded-md bg-[var(--nayin-accent)] px-3 py-1 text-xs font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
+                  >
+                    {isError
+                      ? `重试重配旁白 (¥${remainingCny.toFixed(2)})`
+                      : `确认重配旁白 (¥${state.narrationQuote.totalCny.toFixed(2)})`}
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
       {/* Step 5: Alignment summary & optional blank-slot prompt */}
       {(mediaStep?.status === "done" || mediaStep?.status === "awaiting_confirm") &&

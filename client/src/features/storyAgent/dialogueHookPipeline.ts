@@ -62,7 +62,59 @@ export type NarrationQuoteItem = {
   subtitleCueId: string;
   mode: "book-shot" | "subtitle-cue";
   expectedTextRevision?: number;
+  expiresAt?: number;
+  assetId?: number;
+  placed?: boolean;
 };
+
+export type NarrationGenerateOutcome =
+  | { ok: true; assetId: number }
+  | { ok: false; submissionUnknown: boolean; message: string };
+
+export function resolveNarrationGenerateResult(
+  result: unknown,
+  shotNo: number
+): NarrationGenerateOutcome {
+  const r =
+    result && typeof result === "object"
+      ? (result as {
+          status?: unknown;
+          message?: unknown;
+          candidate?: { assetId?: unknown };
+        })
+      : null;
+  const msg = typeof r?.message === "string" ? r.message.trim() : "";
+  if (r?.status === "candidate-ready") {
+    const assetId = r.candidate?.assetId;
+    if (typeof assetId === "number" && Number.isFinite(assetId) && assetId > 0) {
+      return { ok: true, assetId };
+    }
+    return {
+      ok: false,
+      submissionUnknown: false,
+      message: `第 ${shotNo} 镜未返回音频素材编号`,
+    };
+  }
+  if (r?.status === "submission-unknown" || r?.status === "pending") {
+    return {
+      ok: false,
+      submissionUnknown: true,
+      message: `第 ${shotNo} 镜：${msg || "旁白请求结果未确认，请勿重复提交"}`,
+    };
+  }
+  if (r?.status === "error") {
+    return {
+      ok: false,
+      submissionUnknown: false,
+      message: `第 ${shotNo} 镜：${msg || "旁白生成失败"}`,
+    };
+  }
+  return {
+    ok: false,
+    submissionUnknown: false,
+    message: `第 ${shotNo} 镜未返回音频素材编号`,
+  };
+}
 
 export type MediaAlignmentRow = {
   shotNo: number;
@@ -205,6 +257,7 @@ export type DialogueHookPipelineState = {
     totalCny: number;
     items: NarrationQuoteItem[];
   };
+  narrationSubmissionUnknown?: boolean;
   mediaAlignment?: MediaAlignmentRow[];
   error?: string;
 };

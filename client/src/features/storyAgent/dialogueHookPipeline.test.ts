@@ -7,6 +7,7 @@ import {
   extractBookShotTarget,
   isDialogueHookFollowUp,
   isWholeFilmDialogueRewriteRequest,
+  resolveNarrationGenerateResult,
   selectProposalOption,
   withDraftProposals,
 } from "./dialogueHookPipeline";
@@ -155,4 +156,71 @@ it("detects blank visual slots, blank gaps, and V1-vs-subtitle misalignment by r
   expect(rows[1].note).toContain("空白");
   expect(rows[2].note).toContain("空白");
   expect(rows[3].note).toContain("错位");
+});
+
+it("resolves narration generation results cleanly across ready, error, unknown, pending, and malformed payloads", () => {
+  expect(
+    resolveNarrationGenerateResult(
+      { status: "candidate-ready", candidate: { assetId: 88 } },
+      11
+    )
+  ).toEqual({ ok: true, assetId: 88 });
+
+  expect(
+    resolveNarrationGenerateResult(
+      { status: "error", message: "302 语音生成失败（HTTP 400）" },
+      11
+    )
+  ).toEqual({
+    ok: false,
+    submissionUnknown: false,
+    message: "第 11 镜：302 语音生成失败（HTTP 400）",
+  });
+
+  expect(
+    resolveNarrationGenerateResult({ status: "error" }, 11)
+  ).toEqual({
+    ok: false,
+    submissionUnknown: false,
+    message: "第 11 镜：旁白生成失败",
+  });
+
+  expect(
+    resolveNarrationGenerateResult(
+      { status: "submission-unknown", message: "请求超时，结果未确认" },
+      11
+    )
+  ).toEqual({
+    ok: false,
+    submissionUnknown: true,
+    message: "第 11 镜：请求超时，结果未确认",
+  });
+
+  expect(
+    resolveNarrationGenerateResult(
+      { status: "pending", message: "仍在后台生成" },
+      11
+    )
+  ).toEqual({
+    ok: false,
+    submissionUnknown: true,
+    message: "第 11 镜：仍在后台生成",
+  });
+
+  expect(
+    resolveNarrationGenerateResult(
+      { status: "candidate-ready", candidate: {} },
+      11
+    )
+  ).toEqual({
+    ok: false,
+    submissionUnknown: false,
+    message: "第 11 镜未返回音频素材编号",
+  });
+
+  expect(resolveNarrationGenerateResult(null, 11)).toEqual({
+    ok: false,
+    submissionUnknown: false,
+    message: "第 11 镜未返回音频素材编号",
+  });
 });

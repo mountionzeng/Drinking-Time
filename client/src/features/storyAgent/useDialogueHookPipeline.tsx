@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { trpc } from "@/lib/trpc";
+import { awaitMediaTask } from "@/lib/mediaTaskPolling";
 import {
   createDialogueHookPipeline,
   distributeDialogueAcrossCues,
   editProposalText,
   evaluateTimelineAlignment,
   extractBookShotTarget,
+  resolveNarrationGenerateResult,
   selectProposalOption,
   updateHookStep,
   withDraftProposals,
@@ -246,6 +248,49 @@ export function useDialogueHookPipeline(input: {
     [storyId, state, runPropose]
   );
 
+  const quoteSingleNarrationItem = useCallback(
+    async (
+      targetStoryId: number,
+      draft: Omit<NarrationQuoteItem, "estimatedCny" | "quoteToken" | "expiresAt">
+    ): Promise<NarrationQuoteItem> => {
+      if (draft.mode === "book-shot" && draft.chapterId != null && draft.moduleId) {
+        const q = await quoteSoundMut.mutateAsync({
+          storyId: targetStoryId,
+          chapterId: draft.chapterId,
+          moduleId: draft.moduleId,
+          kind: "narration",
+          edits: {
+            spokenText: draft.spokenText,
+            startFrame: draft.startFrame,
+            endFrame: draft.endFrame,
+            voice: "male",
+            speed: 1,
+          },
+        });
+        return {
+          ...draft,
+          estimatedCny: Number(q.estimatedCny ?? 0),
+          quoteToken: q.quoteToken,
+          subtitleCueId: q.subtitleCueId,
+          expiresAt: q.expiresAt,
+        };
+      }
+      const q = await quoteNarrationMut.mutateAsync({
+        storyId: targetStoryId,
+        subtitleCueId: draft.subtitleCueId,
+      });
+      return {
+        ...draft,
+        estimatedCny: Number(q.estimatedCny ?? 0),
+        quoteToken: q.quoteToken,
+        subtitleCueId: draft.subtitleCueId,
+        expectedTextRevision: q.textRevision,
+        expiresAt: q.expiresAt,
+      };
+    },
+    [quoteSoundMut, quoteNarrationMut]
+  );
+
   const confirmDialogue = useCallback(async () => {
     if (!storyId || !state) return;
     setBusy(true);
@@ -393,22 +438,7 @@ export function useDialogueHookPipeline(input: {
         const endFrame = Math.max(60, Math.round((row.durationMs / 1000) * 30));
         const startFrame = Math.min(30, Math.floor(endFrame / 4));
         if (target) {
-          const q = await quoteSoundMut.mutateAsync({
-            storyId,
-            chapterId: target.chapterId,
-            moduleId: target.moduleId,
-            kind: "narration",
-            edits: {
-              spokenText: row.newDialogue.trim(),
-              startFrame,
-              endFrame,
-              voice: "male",
-              speed: 1,
-            },
-          });
-          const cny = Number(q.estimatedCny ?? 0);
-          totalCny += cny;
-          quoteItems.push({
+          const quoted = await quoteSingleNarrationItem(storyId, {
             shotNo: row.shotNo,
             stableShotId: row.stableShotId,
             title: row.title,
@@ -417,33 +447,27 @@ export function useDialogueHookPipeline(input: {
             spokenText: row.newDialogue.trim(),
             startFrame,
             endFrame,
-            estimatedCny: cny,
-            quoteToken: q.quoteToken,
-            subtitleCueId: q.subtitleCueId,
+            subtitleCueId: "",
             mode: "book-shot",
           });
+          totalCny += quoted.estimatedCny;
+          quoteItems.push(quoted);
         } else {
           const cueRef = primaryCueByShotId.get(row.stableShotId);
           if (!cueRef) continue;
-          const q = await quoteNarrationMut.mutateAsync({
-            storyId,
-            subtitleCueId: cueRef.id,
-          });
-          const cny = Number(q.estimatedCny ?? 0);
-          totalCny += cny;
-          quoteItems.push({
+          const quoted = await quoteSingleNarrationItem(storyId, {
             shotNo: row.shotNo,
             stableShotId: row.stableShotId,
             title: row.title,
             spokenText: row.newDialogue.trim(),
             startFrame,
             endFrame,
-            estimatedCny: cny,
-            quoteToken: q.quoteToken,
             subtitleCueId: cueRef.id,
             mode: "subtitle-cue",
-            expectedTextRevision: q.textRevision,
+            expectedTextRevision: cueRef.textRevision,
           });
+          totalCny += quoted.estimatedCny;
+          quoteItems.push(quoted);
         }
       }
 
@@ -454,6 +478,7 @@ export function useDialogueHookPipeline(input: {
             detail: `共 ${quoteItems.length} 镜待重配，预计 ¥${totalCny.toFixed(2)}，等待你确认`,
           }),
           narrationQuote: { totalCny, items: quoteItems },
+          narrationSubmissionUnknown: undefined,
         };
         setState(working);
       } else {
@@ -477,90 +502,170 @@ export function useDialogueHookPipeline(input: {
     editSubtitleMut,
     deleteSubtitleMut,
     syncSubtitlesMut,
-    quoteSoundMut,
-    quoteNarrationMut,
+    quoteSingleNarrationItem,
     utils,
     onSynced,
     runMediaCheck,
   ]);
 
   const confirmNarration = useCallback(async () => {
-    if (!storyId || !state?.narrationQuote) return;
+    if (!storyId || !state?.narrationQuote || state.narrationSubmissionUnknown) return;
     setBusy(true);
-    const items = state.narrationQuote.items;
-    const epoch = `hook_tts_${Date.now()}`;
-    let working = updateHookStep(state, "narration", {
-      status: "in_progress",
-      detail: `正在重配旁白 0 / ${items.length}…`,
-    });
-    setState({ ...working, error: undefined });
+    const retryingFromError =
+      state.steps.find(s => s.id === "narration")?.status === "error";
+    const items = state.narrationQuote.items.map(it => ({ ...it }));
+    const calcTotal = () => items.reduce((sum, it) => sum + it.estimatedCny, 0);
+    const epoch = `hook_tts_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    let working: DialogueHookPipelineState = {
+      ...updateHookStep(state, "narration", {
+        status: "in_progress",
+        detail: `正在重配旁白 0 / ${items.length}…`,
+      }),
+      narrationQuote: { totalCny: calcTotal(), items },
+      narrationSubmissionUnknown: undefined,
+      error: undefined,
+    };
+    setState(working);
+
+    const fetchTask = (mediaTaskId: string) =>
+      utils.timelineMedia.mediaTaskStatus.fetch({ mediaTaskId }, { staleTime: 0 });
 
     try {
       for (let i = 0; i < items.length; i++) {
-        const item = items[i];
-        setState(prev =>
-          prev
-            ? updateHookStep(prev, "narration", {
-                status: "in_progress",
-                detail: `正在重配第 ${String(item.shotNo).padStart(2, "0")} 镜（${i + 1} / ${items.length}）…`,
-              })
-            : null
-        );
-        const gen = await genNarrationMut.mutateAsync({
-          storyId,
-          operation: {
-            editorSessionEpoch: epoch,
-            operationId: `tts_${item.shotNo}_${i}`,
-          },
-          subtitleCueId: item.subtitleCueId,
-          quoteToken: item.quoteToken,
-        });
-        const assetId =
-          (gen as { candidate?: { assetId?: number } })?.candidate?.assetId;
-        if (!assetId) throw new Error(`第 ${item.shotNo} 镜未返回音频素材编号`);
-        if (item.mode === "subtitle-cue") {
-          await adoptNarrationMut.mutateAsync({
+        let item = items[i];
+        if (item.placed) continue;
+
+        if (!item.assetId) {
+          const needsRequote =
+            retryingFromError ||
+            item.expiresAt == null ||
+            item.expiresAt <= Date.now() + 10_000;
+          if (needsRequote) {
+            working = updateHookStep(working, "narration", {
+              status: "in_progress",
+              detail: `正在刷新第 ${String(item.shotNo).padStart(2, "0")} 镜报价（${i + 1} / ${items.length}）…`,
+            });
+            setState(working);
+            item = await quoteSingleNarrationItem(storyId, item);
+            items[i] = item;
+            working = {
+              ...working,
+              narrationQuote: { totalCny: calcTotal(), items: items.map(it => ({ ...it })) },
+            };
+            setState(working);
+          }
+
+          working = updateHookStep(working, "narration", {
+            status: "in_progress",
+            detail: `正在重配第 ${String(item.shotNo).padStart(2, "0")} 镜（${i + 1} / ${items.length}）…`,
+          });
+          setState(working);
+
+          const rawResult = await genNarrationMut.mutateAsync({
             storyId,
             operation: {
               editorSessionEpoch: epoch,
-              operationId: `adopt_${item.shotNo}_${i}`,
+              operationId: `${epoch}_tts_${item.shotNo}_${i}`,
+            },
+            subtitleCueId: item.subtitleCueId,
+            quoteToken: item.quoteToken,
+          });
+          const resolved = await awaitMediaTask(rawResult, fetchTask, {
+            onPending: message => {
+              setState(prev =>
+                prev
+                  ? updateHookStep(prev, "narration", {
+                      status: "in_progress",
+                      detail: `第 ${String(item.shotNo).padStart(2, "0")} 镜：${message}`,
+                    })
+                  : null
+              );
+            },
+          });
+          const outcome = resolveNarrationGenerateResult(resolved, item.shotNo);
+          if (!outcome.ok) {
+            working = {
+              ...updateHookStep(working, "narration", {
+                status: "error",
+                detail: outcome.message,
+              }),
+              narrationQuote: { totalCny: calcTotal(), items: items.map(it => ({ ...it })) },
+              narrationSubmissionUnknown: outcome.submissionUnknown || undefined,
+              error: outcome.message,
+            };
+            setState(working);
+            return;
+          }
+          item = { ...item, assetId: outcome.assetId };
+          items[i] = item;
+          working = {
+            ...working,
+            narrationQuote: { totalCny: calcTotal(), items: items.map(it => ({ ...it })) },
+          };
+          setState(working);
+        }
+
+        const assetId = item.assetId!;
+        if (item.mode === "subtitle-cue") {
+          const res = await adoptNarrationMut.mutateAsync({
+            storyId,
+            operation: {
+              editorSessionEpoch: epoch,
+              operationId: `${epoch}_adopt_${item.shotNo}_${i}`,
             },
             subtitleCueId: item.subtitleCueId,
             candidateAssetId: assetId,
             expectedTextRevision: item.expectedTextRevision ?? 0,
           });
+          if (res.status === "error") {
+            throw new Error(res.error || `第 ${item.shotNo} 镜旁白挂轨失败`);
+          }
         } else {
           await placeSoundMut.mutateAsync({ storyId, assetId });
         }
+        items[i] = { ...item, placed: true };
+        working = {
+          ...working,
+          narrationQuote: { totalCny: calcTotal(), items: items.map(it => ({ ...it })) },
+        };
+        setState(working);
       }
-      await utils.storyAgent.storyMaterialState.invalidate({ storyId });
+
+      await Promise.all([
+        utils.storyAgent.storyMaterialState.invalidate({ storyId }),
+        utils.timelineMedia.audioAssetLibrary.invalidate({ storyId }),
+      ]);
       await onSynced?.();
 
-      working = updateHookStep(working, "narration", {
-        status: "done",
-        detail: `已完成 ${items.length} 镜旁白重配并挂轨（¥${state.narrationQuote.totalCny.toFixed(2)}）`,
-      });
+      const totalCny = calcTotal();
+      working = {
+        ...updateHookStep(working, "narration", {
+          status: "done",
+          detail: `已完成 ${items.length} 镜旁白重配并挂轨（¥${totalCny.toFixed(2)}）`,
+        }),
+        narrationQuote: { totalCny, items: items.map(it => ({ ...it })) },
+        narrationSubmissionUnknown: undefined,
+        error: undefined,
+      };
       setState(working);
       await runMediaCheck(working, storyId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "重配旁白失败";
-      setState(prev =>
-        prev
-          ? {
-              ...updateHookStep(prev, "narration", {
-                status: "error",
-                detail: msg,
-              }),
-              error: msg,
-            }
-          : null
-      );
+      setState({
+        ...updateHookStep(working, "narration", {
+          status: "error",
+          detail: msg,
+        }),
+        narrationQuote: { totalCny: calcTotal(), items: items.map(it => ({ ...it })) },
+        error: msg,
+      });
     } finally {
       setBusy(false);
     }
   }, [
     storyId,
     state,
+    quoteSingleNarrationItem,
     genNarrationMut,
     placeSoundMut,
     adoptNarrationMut,
@@ -572,10 +677,14 @@ export function useDialogueHookPipeline(input: {
   const skipNarration = useCallback(async () => {
     if (!storyId || !state) return;
     setBusy(true);
-    const working = updateHookStep(state, "narration", {
-      status: "skipped",
-      detail: "已跳过重配，仅保留新台词与字幕",
-    });
+    const working: DialogueHookPipelineState = {
+      ...updateHookStep(state, "narration", {
+        status: "skipped",
+        detail: "已跳过重配，仅保留新台词与字幕",
+      }),
+      narrationSubmissionUnknown: undefined,
+      error: undefined,
+    };
     setState(working);
     try {
       await runMediaCheck(working, storyId);
