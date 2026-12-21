@@ -691,13 +691,20 @@ export async function generateStoryNarrationCandidate(input: {
               "submission_unknown",
               error instanceof Error ? error.message : "旁白请求结果未知"
             );
+      const upstreamErrorBody =
+        providerError instanceof StoryVoice302Error && providerError.upstreamBody
+          ? providerError.upstreamBody
+          : undefined;
       await dependencies.recordAttempt({
         operationId: input.operationId,
         attemptIndex: 1,
         provider: claims.provider,
         model: providerModel,
         status: providerError.outcome,
-        usage: provenance,
+        usage: {
+          ...provenance,
+          ...(upstreamErrorBody ? { upstreamErrorBody } : {}),
+        },
         ...(providerError.outcome === "charged_failure"
           ? { costMinor: claims.maxCostMinor }
           : {}),

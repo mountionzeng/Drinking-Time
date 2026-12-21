@@ -17,6 +17,99 @@ describe("generateStoryVoice302", () => {
     await expect(generateStoryVoice302({ text: "你好", provider: "doubao", voice: "zh_female_wenrouxiaoya_moon_bigtts", apiKey: "test-key", fetcher })).rejects.toMatchObject({ outcome: "submission_unknown" });
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
+
+  it("falls back to /302/audio/speech when Doubao legacy /302/tts/generate returns HTTP 404", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ audio_url: "https://file.302ai.cn/gpt/tts/fallback.mp3", format: "mp3" }))
+      );
+    const result = await generateStoryVoice302({
+      text: "守住了人性。",
+      provider: "doubao",
+      voice: "zh_male_wennuanahu_moon_bigtts",
+      apiKey: "test-key",
+      baseUrl: "https://api.302ai.cn",
+      fetcher,
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[0]?.[0]).toBe("https://api.302ai.cn/302/tts/generate");
+    expect(fetcher.mock.calls[1]?.[0]).toBe("https://api.302ai.cn/302/audio/speech");
+    expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toEqual({
+      input: "守住了人性。",
+      model: "doubao",
+      voice: "zh_male_wennuanahu_moon_bigtts",
+      response_format: "mp3",
+      stream_format: "url",
+    });
+    expect(result.audioUrl).toBe("https://file.302ai.cn/gpt/tts/fallback.mp3");
+  });
+
+  it("falls back to /302/v2/audio/tts and reads data.audio_url when both earlier Doubao routes return 404", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("Not Found", { status: 404 }))
+      .mockResolvedValueOnce(new Response("Not Found", { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ data: { audio_url: "https://file.302ai.cn/gpt/tts/v2.mp3" } }))
+      );
+    const result = await generateStoryVoice302({
+      text: "把枪声一点点送远了。",
+      provider: "doubao",
+      voice: "zh_male_wennuanahu_moon_bigtts",
+      apiKey: "test-key",
+      baseUrl: "https://api.302ai.cn",
+      fetcher,
+    });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher.mock.calls[2]?.[0]).toBe("https://api.302ai.cn/302/v2/audio/tts");
+    expect(JSON.parse(String(fetcher.mock.calls[2]?.[1]?.body))).toEqual({
+      text: "把枪声一点点送远了。",
+      provider: "doubao",
+      voice: "zh_male_wennuanahu_moon_bigtts",
+      output_format: "mp3",
+    });
+    expect(result.audioUrl).toBe("https://file.302ai.cn/gpt/tts/v2.mp3");
+  });
+
+  it("throws not_charged_failure with redacted upstreamBody and detail when all Doubao routes return 404", async () => {
+    const fetcher = vi.fn(async () =>
+      new Response(JSON.stringify({ detail: "route retired", api_key: "secret-key" }), { status: 404 })
+    );
+    await expect(
+      generateStoryVoice302({
+        text: "你好",
+        provider: "doubao",
+        voice: "zh_male_wennuanahu_moon_bigtts",
+        apiKey: "test-key",
+        baseUrl: "https://api.302ai.cn",
+        fetcher,
+      })
+    ).rejects.toMatchObject({
+      outcome: "not_charged_failure",
+      message: "302 语音生成失败（HTTP 404：route retired）",
+      upstreamBody: expect.stringContaining("***"),
+    });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([402, 408, 429])("does not fall back for Doubao HTTP %s", async status => {
+    const fetcher = vi.fn(async () => new Response("err", { status }));
+    await expect(
+      generateStoryVoice302({
+        text: "你好",
+        provider: "doubao",
+        voice: "zh_male_wennuanahu_moon_bigtts",
+        apiKey: "test-key",
+        baseUrl: "https://api.302ai.cn",
+        fetcher,
+      })
+    ).rejects.toMatchObject({
+      outcome: status === 402 ? "not_charged_failure" : "submission_unknown",
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
   it("uses the native ElevenLabs model, voice ID and URL contract without altering the script", async () => {
     const fetcher = vi.fn(async () => new Response(JSON.stringify({ url: "https://file.302ai.cn/gpt/narration.mp3" })));
     const result = await generateStoryVoice302({ text: "你好。\n\n生生不息。", provider: "elevenlabs", voice: "EXAVITQu4vr4xnSDxMaL", apiKey: "test-key", baseUrl: "https://api.302.ai", fetcher });

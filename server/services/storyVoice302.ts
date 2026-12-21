@@ -35,14 +35,17 @@ export class StoryVoice302Error extends Error {
     | "not_charged_failure"
     | "charged_failure"
     | "submission_unknown";
+  readonly upstreamBody?: string;
 
   constructor(
     outcome: "not_charged_failure" | "charged_failure" | "submission_unknown",
-    message: string
+    message: string,
+    upstreamBody?: string
   ) {
     super(message);
     this.name = "StoryVoice302Error";
     this.outcome = outcome;
+    if (upstreamBody) this.upstreamBody = upstreamBody;
   }
 }
 
@@ -78,6 +81,36 @@ async function readErrorBodySnippet(response: Response): Promise<string> {
   } catch {
     return "";
   }
+}
+
+function extractUpstreamErrorDetail(bodySnippet: string): string {
+  const trimmed = bodySnippet.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      detail?: unknown;
+      message?: unknown;
+      msg?: unknown;
+      error?: unknown;
+    };
+    const errorField =
+      parsed.error && typeof parsed.error === "object"
+        ? (parsed.error as { message?: unknown }).message
+        : parsed.error;
+    for (const candidate of [
+      parsed.detail,
+      errorField,
+      parsed.message,
+      parsed.msg,
+    ]) {
+      if (typeof candidate === "string" && candidate.trim()) {
+        return candidate.trim().slice(0, 120);
+      }
+    }
+  } catch {
+    // Plain text error body: use redacted snippet below.
+  }
+  return trimmed.slice(0, 120);
 }
 
 export async function generateStoryVoice302(input: {
@@ -122,42 +155,108 @@ export async function generateStoryVoice302(input: {
   try {
     const isMiniMax = provider === "minimaxi";
     const isElevenLabs = provider === "elevenlabs";
-    const endpoint = isMiniMax ? "/minimaxi/v1/t2a_v2"
-      : isElevenLabs ? `/elevenlabs/text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_128&response_format=url`
-      : "/302/tts/generate";
-    const response = await trackMediaResponse(guardComputeFetch(input.fetcher ?? fetch), diag)(
-      `${baseUrl}${endpoint}`,
-      {
+    const isDoubao = provider === "doubao";
+    const routes: Array<{ endpoint: string; body: Record<string, unknown> }> =
+      isMiniMax
+        ? [
+            {
+              endpoint: "/minimaxi/v1/t2a_v2",
+              body: {
+                model: MINIMAX_NARRATION_MODEL,
+                text: narration,
+                stream: false,
+                output_format: "url",
+                voice_setting: { voice_id: voice, speed: 1, vol: 1, pitch: 0 },
+                audio_setting: {
+                  sample_rate: 32000,
+                  bitrate: 128000,
+                  format: "mp3",
+                  channel: 1,
+                },
+              },
+            },
+          ]
+        : isElevenLabs
+          ? [
+              {
+                endpoint: `/elevenlabs/text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_128&response_format=url`,
+                body: {
+                  text: narration,
+                  model_id: ELEVENLABS_NARRATION_MODEL,
+                  voice_settings: ELEVENLABS_NARRATION_SETTINGS,
+                },
+              },
+            ]
+          : isDoubao
+            ? [
+                {
+                  endpoint: "/302/tts/generate",
+                  body: { text: narration, provider, voice },
+                },
+                {
+                  endpoint: "/302/audio/speech",
+                  body: {
+                    input: narration,
+                    model: "doubao",
+                    voice,
+                    response_format: "mp3",
+                    stream_format: "url",
+                  },
+                },
+                {
+                  endpoint: "/302/v2/audio/tts",
+                  body: {
+                    text: narration,
+                    provider,
+                    voice,
+                    output_format: "mp3",
+                  },
+                },
+              ]
+            : [
+                {
+                  endpoint: "/302/tts/generate",
+                  body: { text: narration, provider, voice },
+                },
+              ];
+    const guardedFetch = trackMediaResponse(
+      guardComputeFetch(input.fetcher ?? fetch),
+      diag
+    );
+    let response!: Response;
+    for (let i = 0; i < routes.length; i += 1) {
+      const route = routes[i];
+      response = await guardedFetch(`${baseUrl}${route.endpoint}`, {
         method: "POST",
         headers: {
           Accept: "application/json",
           Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(isMiniMax ? {
-          model: MINIMAX_NARRATION_MODEL,
-          text: narration,
-          stream: false,
-          output_format: "url",
-          voice_setting: { voice_id: voice, speed: 1, vol: 1, pitch: 0 },
-          audio_setting: { sample_rate: 32000, bitrate: 128000, format: "mp3", channel: 1 },
-        } : isElevenLabs ? {
-          text: narration, model_id: ELEVENLABS_NARRATION_MODEL,
-          voice_settings: ELEVENLABS_NARRATION_SETTINGS,
-        } : { text: narration, provider, voice }),
+        body: JSON.stringify(route.body),
         signal: controller.signal,
-      }
-    );
-    if (!response.ok) {
+      });
+      if (response.ok) break;
       const bodySnippet = await readErrorBodySnippet(response);
       console.warn("[302 TTS] 上游返回非 2xx", {
+        endpoint: route.endpoint,
         httpStatus: response.status,
         body: bodySnippet,
       });
+      // 仅在 HTTP 404（路径下线或未挂载）且还有备选通道时回落，其余错误绝不自动重试。
+      if (response.status === 404 && i < routes.length - 1) {
+        continue;
+      }
       // 302 明确回 500 且没有给音频地址：供应商已确认失败、没有产出，可以释放预占。
       // 408/429/502/503/504 等可能已接单或网关中断，仍保持结果未知。
       const confirmedFailure =
-        !isMiniMax && !isElevenLabs && provider !== "doubao" && response.status === 500 && !/audio_url/i.test(bodySnippet);
+        !isMiniMax &&
+        !isElevenLabs &&
+        !isDoubao &&
+        response.status === 500 &&
+        !/audio_url/i.test(bodySnippet);
+      const detail =
+        response.status === 404 ? extractUpstreamErrorDetail(bodySnippet) : "";
       throw new StoryVoice302Error(
         confirmedFailure ||
           !(
@@ -167,19 +266,34 @@ export async function generateStoryVoice302(input: {
           )
           ? "not_charged_failure"
           : "submission_unknown",
-        `302 语音生成失败（HTTP ${response.status}）`
+        detail
+          ? `302 语音生成失败（HTTP 404：${detail}）`
+          : `302 语音生成失败（HTTP ${response.status}）`,
+        bodySnippet
       );
     }
     const payload = (await response.json()) as {
       audio_url?: unknown;
       url?: unknown;
       base_resp?: { status_code?: number };
-      data?: { audio?: unknown; status?: number };
+      data?: {
+        audio?: unknown;
+        audio_url?: unknown;
+        url?: unknown;
+        status?: number;
+      };
     };
     if (isMiniMax && (payload.base_resp?.status_code !== 0 || payload.data?.status !== 2)) {
       throw new StoryVoice302Error("submission_unknown", "302 MiniMax 未确认语音生成成功，不会自动重试");
     }
-    const rawUrl = isMiniMax ? payload.data?.audio : isElevenLabs ? payload.url : payload.audio_url;
+    const rawUrl = isMiniMax
+      ? payload.data?.audio
+      : isElevenLabs
+        ? payload.url
+        : payload.audio_url ??
+          payload.data?.audio_url ??
+          payload.data?.url ??
+          payload.url;
     const audioUrl = typeof rawUrl === "string" ? rawUrl.trim() : "";
     let parsedUrl: URL;
     try {
