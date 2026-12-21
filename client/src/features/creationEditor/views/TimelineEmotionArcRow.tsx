@@ -11,7 +11,7 @@ import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage"
 import { trpc } from "@/lib/trpc";
 import type { StoryShotEditableField } from "@shared/shotDirector";
 import type { SubtitleCue } from "@shared/timelineSubtitleModel";
-import { msToPx, type TimelineViewport } from "@shared/timelineViewport";
+import { formatTimelineTimecode, msToPx, type TimelineViewport } from "@shared/timelineViewport";
 import {
   STORY_ARC_BEATS,
   buildStoryArcTimeline,
@@ -31,6 +31,7 @@ export const EMOTION_ARC_HEIGHT = 52;
 const ARC_PAD_TOP = 16;
 const ARC_PAD_BOTTOM = STORYBOARD_RULER_HEIGHT + 2;
 const DRAG_THRESHOLD_PX = 3;
+const TIME_LABEL_MIN_GAP_PX = 32;
 
 export function emotionArcY(intensity: number): number {
   const clamped = Math.max(10, Math.min(95, intensity));
@@ -261,7 +262,7 @@ export function TimelineEmotionArcRow({
             activeIntensity === point.intensity
               ? point
               : { ...point, intensity: activeIntensity },
-          x: msToPx(viewport, point.centerMs),
+          x: Math.max(6, msToPx(viewport, point.startMs)),
           y: emotionArcY(activeIntensity),
         };
       }),
@@ -285,6 +286,22 @@ export function TimelineEmotionArcRow({
         lastBeat = item.point.beat;
         lastX = item.x;
       }
+    }
+    return out;
+  }, [plotted]);
+
+  // 每根竖线底部标该镜头的开始时间；相邻两个标签不足 TIME_LABEL_MIN_GAP_PX 时跳过后一个，缩放放大后会逐步显示全。
+  const timeLabels = useMemo(() => {
+    const out: Array<{ key: string; text: string; x: number }> = [];
+    let lastX = -999;
+    for (const item of plotted) {
+      if (item.x - lastX < TIME_LABEL_MIN_GAP_PX) continue;
+      out.push({
+        key: item.point.stableShotId,
+        text: formatTimelineTimecode(item.point.startMs),
+        x: item.x,
+      });
+      lastX = item.x;
     }
     return out;
   }, [plotted]);
@@ -447,8 +464,9 @@ export function TimelineEmotionArcRow({
           height: EMOTION_ARC_HEIGHT,
           width: Math.max(1, viewport.contentWidth),
           borderColor: "color-mix(in srgb, var(--panel-border) 50%, transparent)",
+          // 颜色跟随当前界面风格（五行五色 + 默认），见 index.css 的 --nayin-accent 系列。
           background:
-            "linear-gradient(180deg, rgba(180,106,62,0.03) 0%, rgba(180,106,62,0.01) 50%, transparent 100%)",
+            "linear-gradient(180deg, color-mix(in srgb, var(--nayin-accent) 7%, transparent) 0%, transparent 100%)",
         }}
       >
         {/* 每个镜头一根竖线：从底部长到该镜头的张力高度，平时不画连续曲线。
@@ -467,7 +485,7 @@ export function TimelineEmotionArcRow({
               x2={x}
               y1={EMOTION_ARC_HEIGHT - STORYBOARD_RULER_HEIGHT}
               y2={y}
-              stroke="rgba(155, 91, 52, 0.55)"
+              style={{ stroke: "var(--nayin-accent)", strokeOpacity: 0.6 }}
               strokeWidth={1.25}
               strokeLinecap="round"
             />
@@ -477,13 +495,31 @@ export function TimelineEmotionArcRow({
               data-testid="emotion-arc-drag-line"
               d={strokePath}
               fill="none"
-              stroke="rgba(155, 91, 52, 0.85)"
+              style={{ stroke: "var(--nayin-accent-bright)" }}
               strokeWidth={1.5}
               strokeLinecap="round"
               strokeLinejoin="round"
             />
           ) : null}
         </svg>
+
+        {/* 竖线底部的开始时间：几分几秒一眼可读。 */}
+        {timeLabels.map(lbl => (
+          <span
+            key={lbl.key}
+            data-testid={`emotion-arc-time-${lbl.key}`}
+            aria-hidden="true"
+            className={`pointer-events-none absolute select-none whitespace-nowrap font-mono text-[9px] leading-none tabular-nums text-muted-foreground ${
+              lbl.x < 14 ? "" : "-translate-x-1/2"
+            }`}
+            style={{
+              left: Math.min(lbl.x, Math.max(0, viewport.contentWidth - 14)),
+              top: EMOTION_ARC_HEIGHT - STORYBOARD_RULER_HEIGHT + 2,
+            }}
+          >
+            {lbl.text}
+          </span>
+        ))}
 
         {/* Subtle inline beat transition labels */}
         {stageLabels.map(lbl => (
@@ -495,7 +531,7 @@ export function TimelineEmotionArcRow({
               // 阶段文字统一放在带子最上面，节点在它下方。
               left: Math.max(4, Math.min(viewport.contentWidth - 26, lbl.x - 10)),
               top: 2,
-              color: "rgba(128, 72, 38, 0.72)",
+              color: "var(--nayin-accent-dim)",
             }}
           >
             {lbl.label}
@@ -519,7 +555,7 @@ export function TimelineEmotionArcRow({
                 point.intensity,
               ])}
               disabled={disabled}
-              className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700/50 ${
+              className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--nayin-accent)] ${
                 disabled ? "cursor-default opacity-60" : "cursor-ns-resize hover:scale-125"
               }`}
               style={{
@@ -527,9 +563,9 @@ export function TimelineEmotionArcRow({
                 top: y,
                 width: isSelected ? 11 : 9,
                 height: isSelected ? 11 : 9,
-                background: isAuthored ? "rgb(155, 91, 52)" : "var(--background)",
-                border: `1.75px solid ${isSelected ? "rgb(122, 62, 26)" : "rgb(168, 100, 58)"}`,
-                boxShadow: isSelected ? "0 0 0 3px rgba(180,106,62,0.22)" : "none",
+                background: isAuthored ? "var(--nayin-accent)" : "var(--background)",
+                border: `1.75px solid ${isSelected ? "var(--nayin-accent-dim)" : "var(--nayin-accent-bright)"}`,
+                boxShadow: isSelected ? "0 0 0 3px var(--nayin-glow)" : "none",
               }}
               onPointerDown={e => handleNodePointerDown(e, point)}
               onPointerMove={handleNodePointerMove}

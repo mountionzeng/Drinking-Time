@@ -216,7 +216,10 @@ export function StoryboardTimelineRulerRow({
   position,
   onSeek,
   onTogglePlay,
+  compact = false,
 }: {
+  /** 编辑视图里每镜竖线底部已标开始时间，标尺只留细刻度，不再画数字。 */
+  compact?: boolean;
   viewport: TimelineViewport;
   columnSpan: number;
   playheadMs?: number;
@@ -335,7 +338,7 @@ export function StoryboardTimelineRulerRow({
             className="pointer-events-none absolute top-0 bottom-0"
             style={{ left: tick.left }}
           >
-            {tick.label ? (
+            {tick.label && !compact ? (
               <span className="block pl-1 pt-0.5 font-mono text-[10px] leading-none tabular-nums text-muted-foreground">
                 {tick.label}
               </span>
@@ -343,10 +346,10 @@ export function StoryboardTimelineRulerRow({
             <span
               className={`absolute bottom-0 left-0 w-px ${
                 tick.kind === "major"
-                  ? "h-2.5 bg-foreground/30"
+                  ? compact ? "h-1 bg-foreground/35" : "h-2.5 bg-foreground/30"
                   : tick.kind === "mid"
-                    ? "h-1.5 bg-foreground/20"
-                    : "h-1 bg-foreground/12"
+                    ? compact ? "h-[3px] bg-foreground/25" : "h-1.5 bg-foreground/20"
+                    : compact ? "h-[2px] bg-foreground/15" : "h-1 bg-foreground/12"
               }`}
             />
           </div>

@@ -3356,6 +3356,7 @@ export function StoryboardReviewBoard({
                   columnSpan={matrixColumnSpan}
                   playheadMs={boardTimeline?.playheadMs} position={boardTimeline?.position}
                   onSeek={boardTimeline?.onSeek} onTogglePlay={boardTimeline?.onTogglePlay}
+                  compact={presentation === "editing" && Boolean(boardTimeline)}
                 />
                 {!(presentation === "editing" && boardTimeline) ? (
                   <>
