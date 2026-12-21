@@ -131,3 +131,8 @@
 - 输入框内按钮文字改为「引用 Ns 画面」。
 - 修正上一版回车逻辑：同一帧只在第一次回车时引用，再按回车正常发送（`pinLiveOnEnter`，按 storyId:timelineVersion:timelineFrame 记住）。上一版在可多次插入帧图标时，回车会一直引用、发不出去。
 - 删除未使用的 `PAUSED_FRAME_ENTER_EVENT`。
+
+## 「引用 Ns 画面」按钮位置（仅前端）
+
+- 按钮从输入框开头移到文字后面：InlineChatComposer 把 attachedFrame 渲染到 textbox 之后，并让 textbox 按内容宽度（fit-content、不再 flex-1）；文字到换行处按钮自然落到下一行。
+- 输入框不再撑满整行后，点击它右边的空白区域也能把光标放回文字末尾（wrapper 上的 onMouseDown）。

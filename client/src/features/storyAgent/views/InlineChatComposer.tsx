@@ -181,8 +181,20 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
     else closeSoon();
   };
   return <>
-    <div className="flex w-full flex-wrap items-center gap-x-1 rounded-lg border px-2 py-1 focus-within:ring-2 focus-within:ring-primary/30" data-testid="chat-input-with-references">
-    {attachedFrame}
+    <div className="flex w-full flex-wrap items-center gap-x-1 rounded-lg border px-2 py-1 focus-within:ring-2 focus-within:ring-primary/30" data-testid="chat-input-with-references"
+      onMouseDown={event => {
+        // 输入框不再撑满整行（见下方 textbox 的宽度），点到空白处也要把光标放回文字末尾。
+        if (event.target !== event.currentTarget || !root.current || disabled) return;
+        event.preventDefault();
+        root.current.focus();
+        const end = document.createRange();
+        end.selectNodeContents(root.current);
+        end.collapse(false);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(end);
+        remember();
+      }}>
     {warehouseImages?.filter(image => !value.includes(inlineImageToken(image.id))).map(image =>
       <span key={image.id} title={image.label}><ChatImageReferenceChip imageId={image.id} imageUrl={image.imageUrl}
         caption={images.find(i => i.imageId === image.id)?.label.match(/^\d+ · V\d+/)?.[0]}
@@ -190,7 +202,7 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
         removeLabel={(en ? 'Remove ' : '移除本条消息的') + (images.find(i => i.imageId === image.id)?.label ?? image.label)} /></span>)}
     <div ref={root} role="textbox" aria-label={label ?? "消息输入框"} aria-multiline="true" aria-disabled={disabled} data-book-inline-preview={sharedThumbnailPreview || undefined}
       contentEditable={!disabled} suppressContentEditableWarning data-placeholder={placeholder} data-testid={filmDraft ? "film-plan-composer" : "inline-chat-composer"}
-      className="inline-chat-composer min-w-[9em] flex-1 min-h-8 max-h-40 overflow-y-auto px-1 py-1 text-xs leading-6 whitespace-pre-wrap break-words outline-none empty:before:content-[attr(data-placeholder)] empty:before:text-muted-foreground"
+      className={`inline-chat-composer min-w-[9em] ${attachedFrame ? "max-w-full flex-initial [width:fit-content]" : "flex-1"} min-h-8 max-h-40 overflow-y-auto px-1 py-1 text-xs leading-6 whitespace-pre-wrap break-words outline-none empty:before:content-[attr(data-placeholder)] empty:before:text-muted-foreground`}
       onClick={event => {
         // Clicking an image/frame chip jumps the editor playhead to where that frame or image sits.
         const chip = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-ref-key]') : null;
@@ -218,6 +230,9 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
       onDrop={event => event.preventDefault()} onMouseOver={event => { if (!event.currentTarget.closest("[data-picture-regions]")) show(event.target); }} onMouseLeave={closeSoon}
       onFocusCapture={event => { if (!event.currentTarget.closest("[data-picture-regions]")) show(event.target); }} onBlurCapture={closeSoon}
     />
+    {/* 「引用 Ns 画面」跟在文字后面：输入框按内容宽度，按钮紧贴光标所在的文字末尾；
+        文字长到换行时，按钮自然落到下一行。 */}
+    {attachedFrame}
     </div>
     {preview && createPortal(<div role="tooltip" aria-label={`预览 ${preview.image.label}`}
       className="fixed z-[220] w-[360px] max-w-[calc(100vw-24px)] rounded-lg border bg-popover p-2 shadow-lg"
