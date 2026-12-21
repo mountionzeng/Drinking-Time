@@ -138,6 +138,45 @@ describe("story narration candidate workflow", () => {
     expect(await generateStoryNarrationCandidate({ ...request, operationId: "doubao-changed-voice" })).toMatchObject({ status: "error" });
     expect(generateVoice).toHaveBeenCalledTimes(1);
   });
+
+  it("imports direct audioBytes without calling materializeRemote when TTS returns inline bytes", async () => {
+    ENV.tts302Provider = "doubao";
+    ENV.tts302Voice = "zh_male_wennuanahu_moon_bigtts";
+    const { storyId, cue } = await seed(880, "直连火山引擎豆包测试。");
+    const quote = await quoteStoryNarration({ storyId, userId: 880, subtitleCueId: cue.id, now: () => NOW });
+    const inlineBytes = Buffer.from("ID3-direct-doubao-mp3");
+    const generateVoice = vi.fn(async () => ({
+      audioUrl: "",
+      audioBytes: inlineBytes,
+      provider: "doubao",
+      voice: ENV.tts302Voice,
+    }));
+    const materializeRemote = vi.fn(fakeProviderAsset(300));
+    const fakeImport = fakeProviderAsset(300);
+    const importBytes = vi.fn(
+      (input: Parameters<typeof import("./storyAudioImport").importAudioBytes>[0]) =>
+        fakeImport({
+          scope: input.scope,
+          operationId: input.operationId,
+          provenance: input.provenance,
+          sourceKey: input.sourceKey ?? undefined,
+        })
+    );
+    const result = await generateStoryNarrationCandidate({
+      storyId,
+      userId: 880,
+      subtitleCueId: cue.id,
+      operationId: "doubao-direct-bytes-op",
+      quoteToken: quote.quoteToken,
+      dependencies: { now: () => NOW + 1000, generateVoice, materializeRemote, importBytes },
+    });
+    expect(result).toMatchObject({ status: "candidate-ready" });
+    expect(materializeRemote).not.toHaveBeenCalled();
+    expect(importBytes).toHaveBeenCalledTimes(1);
+    expect(importBytes).toHaveBeenCalledWith(
+      expect.objectContaining({ bytes: inlineBytes, sourceKind: "tts", mediaKind: "narration" })
+    );
+  });
   it("records ElevenLabs actual model and voice once, and rejects a changed voice before charging", async () => {
     ENV.tts302Provider = "elevenlabs";
     ENV.tts302Voice = "EXAVITQu4vr4xnSDxMaL";

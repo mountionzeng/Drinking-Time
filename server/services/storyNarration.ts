@@ -42,7 +42,9 @@ import {
   loadReadyStoryAudioAsset,
 } from "./storyAudioAssets";
 import {
+  importAudioBytes,
   materializeRemoteAudio,
+  type ImportAudioBytesInput,
   type MaterializeRemoteAudioInput,
 } from "./storyAudioImport";
 import { isVisualEditSessionEpochAllowed } from "./visualEditSessionRegistry";
@@ -160,6 +162,9 @@ type StoryNarrationDependencies = {
   materializeRemote: (
     input: MaterializeRemoteAudioInput
   ) => ReturnType<typeof materializeRemoteAudio>;
+  importBytes: (
+    input: ImportAudioBytesInput
+  ) => ReturnType<typeof importAudioBytes>;
   reserve: typeof reserveForOperation;
   settle: typeof settleOperation;
   recordAttempt: typeof recordOperationProviderAttempt;
@@ -170,6 +175,7 @@ const defaultDependencies: StoryNarrationDependencies = {
   now: Date.now,
   generateVoice: generateStoryVoice302,
   materializeRemote: materializeRemoteAudio,
+  importBytes: importAudioBytes,
   reserve: reserveForOperation,
   settle: settleOperation,
   recordAttempt: recordOperationProviderAttempt,
@@ -732,20 +738,41 @@ export async function generateStoryNarrationCandidate(input: {
       provider: claims.provider,
       model: providerModel,
       status: "submitted",
-      usage: { ...provenance, providerAudioUrl: voice.audioUrl },
+      usage: {
+        ...provenance,
+        ...(voice.audioUrl
+          ? { providerAudioUrl: voice.audioUrl }
+          : { providerAudioMode: "direct-bytes" }),
+      },
     });
   }
 
-  const imported = await dependencies.materializeRemote({
-    scope: { storyId: input.storyId, userId: input.userId },
-    operationId: `tts-asset-${sha256(input.operationId).slice(0, 48)}`,
-    sourceKind: "tts",
-    url: voice.audioUrl,
-    displayName: claims.bookTarget ? `有声书-${cue.text.slice(0,16)}.mp3` : `旁白-${input.subtitleCueId}.mp3`,
-    sourceKey: input.operationId,
-    mediaKind: "narration",
-    provenance,
-  });
+  const displayName = claims.bookTarget
+    ? `有声书-${cue.text.slice(0, 16)}.mp3`
+    : `旁白-${input.subtitleCueId}.mp3`;
+  const assetOpId = `tts-asset-${sha256(input.operationId).slice(0, 48)}`;
+  const imported =
+    voice.audioBytes && voice.audioBytes.length > 0
+      ? await dependencies.importBytes({
+          scope: { storyId: input.storyId, userId: input.userId },
+          operationId: assetOpId,
+          sourceKind: "tts",
+          bytes: voice.audioBytes,
+          displayName,
+          sourceKey: input.operationId,
+          mediaKind: "narration",
+          provenance,
+        })
+      : await dependencies.materializeRemote({
+          scope: { storyId: input.storyId, userId: input.userId },
+          operationId: assetOpId,
+          sourceKind: "tts",
+          url: voice.audioUrl,
+          displayName,
+          sourceKey: input.operationId,
+          mediaKind: "narration",
+          provenance,
+        });
   if (imported.status !== "ready") {
     await dependencies.recordAttempt({
       operationId: input.operationId,

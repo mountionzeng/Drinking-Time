@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { generateStoryVoice302 } from "./storyVoice302";
+import { DOUBAO_DIRECT_TTS_ENDPOINT, generateStoryVoice302 } from "./storyVoice302";
 
 describe("generateStoryVoice302", () => {
   it("sends the original script and Chinese Doubao voice through the documented 302 wrapper", async () => {
@@ -274,5 +274,96 @@ describe("generateStoryVoice302", () => {
     const fetcher = (_: unknown, init?: RequestInit) => new Promise<Response>((_, reject) => { init?.signal?.addEventListener("abort", () => { const e = new Error("aborted"); e.name = "AbortError"; reject(e); }); });
     await expect(generateStoryVoice302({ text: "你好", apiKey: "test-key", provider: "openai", voice: "alloy", timeoutMs: 5, fetcher: fetcher as never }))
       .rejects.toMatchObject({ outcome: "submission_unknown" });
+  });
+
+  it("uses Volcengine direct unidirectional TTS when doubaoSpeechApiKey is configured and decodes streamed base64 chunks", async () => {
+    const part1 = Buffer.from("ID3-chunk-one");
+    const part2 = Buffer.from("-chunk-two");
+    const ndjson = [
+      JSON.stringify({ code: 0, message: "", data: part1.toString("base64") }),
+      `data: ${JSON.stringify({ code: 20000000, message: "OK", data: part2.toString("base64") })}`,
+    ].join("\n");
+    const fetcher = vi.fn(async () => new Response(ndjson, { status: 200 }));
+
+    const result = await generateStoryVoice302({
+      text: "守住了人性。",
+      provider: "doubao",
+      voice: "zh_male_wennuanahu_moon_bigtts",
+      doubaoSpeechApiKey: "volc-test-key",
+      fetcher,
+    });
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls[0]?.[0]).toBe(DOUBAO_DIRECT_TTS_ENDPOINT);
+    const init = fetcher.mock.calls[0]?.[1];
+    expect((init?.headers as Record<string, string>)["X-Api-Key"]).toBe("volc-test-key");
+    expect((init?.headers as Record<string, string>)["X-Api-Resource-Id"]).toBe("seed-tts-1.0");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      user: { uid: "drinking-time-tts" },
+      req_params: {
+        text: "守住了人性。",
+        speaker: "zh_male_wennuanahu_moon_bigtts",
+        audio_params: { format: "mp3", sample_rate: 24000 },
+      },
+    });
+    expect(result.audioUrl).toBe("");
+    expect(result.audioBytes?.toString("utf8")).toBe("ID3-chunk-one-chunk-two");
+  });
+
+  it("falls back from seed-tts-1.0 to seed-tts-2.0 on uncharged resource mismatch, and hints permissions if both fail", async () => {
+    const part = Buffer.from("mp3-v2");
+    const fetcherOk = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: "resource not granted" }), { status: 403 })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ code: 20000000, data: part.toString("base64") }),
+          { status: 200 }
+        )
+      );
+    const res = await generateStoryVoice302({
+      text: "和平很难得。",
+      provider: "doubao",
+      voice: "zh_male_wennuanahu_moon_bigtts",
+      doubaoSpeechApiKey: "volc-test-key",
+      fetcher: fetcherOk,
+    });
+    expect(fetcherOk).toHaveBeenCalledTimes(2);
+    expect((fetcherOk.mock.calls[1]?.[1]?.headers as Record<string, string>)["X-Api-Resource-Id"]).toBe("seed-tts-2.0");
+    expect(res.audioBytes?.toString("utf8")).toBe("mp3-v2");
+
+    const fetcherFail = vi.fn(async () =>
+      new Response(JSON.stringify({ message: "resource not granted", api_key: "secret" }), { status: 403 })
+    );
+    await expect(
+      generateStoryVoice302({
+        text: "和平很难得。",
+        provider: "doubao",
+        voice: "zh_male_wennuanahu_moon_bigtts",
+        doubaoSpeechApiKey: "volc-test-key",
+        fetcher: fetcherFail,
+      })
+    ).rejects.toMatchObject({
+      outcome: "not_charged_failure",
+      message: expect.stringContaining("DOUBAO_SPEECH_API_KEY"),
+      upstreamBody: expect.stringContaining("***"),
+    });
+    expect(fetcherFail).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([500, 429])("keeps direct Volcengine HTTP %s as submission_unknown without retrying", async status => {
+    const fetcher = vi.fn(async () => new Response("server err", { status }));
+    await expect(
+      generateStoryVoice302({
+        text: "你好",
+        provider: "doubao",
+        voice: "zh_male_wennuanahu_moon_bigtts",
+        doubaoSpeechApiKey: "volc-test-key",
+        fetcher,
+      })
+    ).rejects.toMatchObject({ outcome: "submission_unknown" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,6 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { logMediaUnknown, startMediaDiagnostics, trackMediaResponse } from "./mediaUnknownLog";
 import { guardComputeFetch, ComputeAccessError } from "./computeRequestAccess";
 import { ENV } from "../_core/env";
+
+export const DOUBAO_DIRECT_TTS_ENDPOINT =
+  "https://openspeech.bytedance.com/api/v3/tts/unidirectional";
 
 type StoryVoiceFetch = (
   input: string | URL | Request,
@@ -26,6 +30,7 @@ export function narrationModelForProvider(provider: string): string | undefined 
 
 export type StoryVoice302Result = {
   audioUrl: string;
+  audioBytes?: Buffer;
   provider: string;
   voice: string;
 };
@@ -113,12 +118,214 @@ function extractUpstreamErrorDetail(bodySnippet: string): string {
   return trimmed.slice(0, 120);
 }
 
+export async function generateDoubaoDirectVoice(input: {
+  text: string;
+  voice: string;
+  apiKey: string;
+  resourceId?: string;
+  timeoutMs?: number;
+  fetcher?: StoryVoiceFetch;
+}): Promise<StoryVoice302Result> {
+  const narration = input.text.trim();
+  if (!narration) {
+    throw new StoryVoice302Error("not_charged_failure", "旁白文字不能为空");
+  }
+  const apiKey = input.apiKey.trim();
+  if (!apiKey) {
+    throw new StoryVoice302Error("not_charged_failure", "尚未配置 DOUBAO_SPEECH_API_KEY");
+  }
+  const voice = safeOption(input.voice, "语音音色");
+  const resourceIds = input.resourceId?.trim()
+    ? [input.resourceId.trim()]
+    : ["seed-tts-1.0", "seed-tts-2.0"];
+
+  const diag = startMediaDiagnostics("tts");
+  const controller = new AbortController();
+  const timeout = setTimeout(
+    () => controller.abort(),
+    input.timeoutMs ?? positiveInteger(ENV.tts302TimeoutMs, 60_000)
+  );
+  const guardedFetch = trackMediaResponse(
+    guardComputeFetch(input.fetcher ?? fetch),
+    diag
+  );
+  const isResourceError = (status: number, text: string) =>
+    (status === 400 || status === 403 || status === 0) &&
+    /(resource|not\s*granted|55000000|45000000)/i.test(text);
+
+  try {
+    for (let i = 0; i < resourceIds.length; i += 1) {
+      const resourceId = resourceIds[i];
+      const hasNext = i < resourceIds.length - 1;
+      const response = await guardedFetch(DOUBAO_DIRECT_TTS_ENDPOINT, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Api-Key": apiKey,
+          "X-Api-Resource-Id": resourceId,
+          "X-Api-Request-Id": randomUUID(),
+        },
+        body: JSON.stringify({
+          user: { uid: "drinking-time-tts" },
+          req_params: {
+            text: narration,
+            speaker: voice,
+            audio_params: {
+              format: "mp3",
+              sample_rate: 24000,
+            },
+          },
+        }),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        const bodySnippet = await readErrorBodySnippet(response);
+        console.warn("[Doubao TTS] 火山引擎返回非 2xx", {
+          resourceId,
+          httpStatus: response.status,
+          body: bodySnippet,
+        });
+        if (hasNext && isResourceError(response.status, bodySnippet)) {
+          continue;
+        }
+        const detail = extractUpstreamErrorDetail(bodySnippet);
+        const outcome =
+          response.status === 408 ||
+          response.status === 429 ||
+          response.status >= 500
+            ? "submission_unknown"
+            : "not_charged_failure";
+        const suffix = isResourceError(response.status, bodySnippet)
+          ? "；请确认 DOUBAO_SPEECH_API_KEY 已在火山引擎控制台开通语音合成权限"
+          : "";
+        throw new StoryVoice302Error(
+          outcome,
+          `火山引擎豆包语音合成失败（HTTP ${response.status}${detail ? `：${detail}` : ""}${suffix}）`,
+          bodySnippet
+        );
+      }
+
+      const rawText = await response.text();
+      const chunks: Buffer[] = [];
+      let retryNextResource = false;
+      for (const rawLine of rawText.split(/\r?\n/)) {
+        const line = rawLine.trim().replace(/^data:\s*/, "");
+        if (!line || line === "[DONE]") continue;
+        let obj: { code?: number | string; message?: unknown; data?: unknown };
+        try {
+          obj = JSON.parse(line) as {
+            code?: number | string;
+            message?: unknown;
+            data?: unknown;
+          };
+        } catch {
+          throw new StoryVoice302Error(
+            "submission_unknown",
+            "火山引擎豆包语音响应无法解析，不会自动重试",
+            redactUpstreamErrorBody(line)
+          );
+        }
+        const codeStr = String(obj.code ?? "");
+        if (codeStr === "0" || codeStr === "20000000") {
+          if (typeof obj.data === "string" && obj.data.trim().length > 0) {
+            chunks.push(Buffer.from(obj.data.trim(), "base64"));
+          }
+          continue;
+        }
+        const errMsg = typeof obj.message === "string" ? obj.message.trim() : "";
+        if (
+          hasNext &&
+          chunks.length === 0 &&
+          (/(resource|not\s*granted)/i.test(errMsg) ||
+            codeStr === "55000000" ||
+            codeStr === "45000000")
+        ) {
+          retryNextResource = true;
+          break;
+        }
+        const outcome =
+          chunks.length === 0 &&
+          (/^4/.test(codeStr) ||
+            codeStr === "55000000" ||
+            codeStr === "55000001" ||
+            /(resource|not\s*granted|unauthorized|invalid|speaker|quota)/i.test(
+              errMsg
+            ))
+            ? "not_charged_failure"
+            : "submission_unknown";
+        const permHint = /(resource|not\s*granted|55000000|45000000)/i.test(
+          `${codeStr} ${errMsg}`
+        )
+          ? "；请确认 DOUBAO_SPEECH_API_KEY 已在火山引擎控制台开通语音合成权限"
+          : "";
+        throw new StoryVoice302Error(
+          outcome,
+          `火山引擎豆包语音合成失败（code ${codeStr || "unknown"}${errMsg ? `：${errMsg.slice(0, 120)}` : ""}${permHint}）`,
+          redactUpstreamErrorBody(line)
+        );
+      }
+      if (retryNextResource) continue;
+
+      const audioBytes = Buffer.concat(chunks);
+      if (audioBytes.length === 0) {
+        throw new StoryVoice302Error(
+          "not_charged_failure",
+          "火山引擎豆包语音未返回音频数据"
+        );
+      }
+      return {
+        audioUrl: "",
+        audioBytes,
+        provider: "doubao",
+        voice,
+      };
+    }
+    throw new StoryVoice302Error(
+      "not_charged_failure",
+      "火山引擎豆包语音合成失败；请确认 DOUBAO_SPEECH_API_KEY 已在火山引擎控制台开通语音合成权限"
+    );
+  } catch (error) {
+    if (
+      !(error instanceof ComputeAccessError) &&
+      (!(error instanceof StoryVoice302Error) ||
+        error.outcome === "submission_unknown")
+    ) {
+      logMediaUnknown(diag, error instanceof Error ? error.message : "unknown");
+    }
+    if (error instanceof ComputeAccessError) {
+      throw new StoryVoice302Error("not_charged_failure", error.message);
+    }
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new StoryVoice302Error(
+        "submission_unknown",
+        "火山引擎豆包语音生成超时；请求结果未知，不会自动重试"
+      );
+    }
+    if (error instanceof StoryVoice302Error) throw error;
+    if (error instanceof TypeError) {
+      throw new StoryVoice302Error(
+        "submission_unknown",
+        "火山引擎豆包语音请求连接中断；结果未知，不会自动重试"
+      );
+    }
+    throw new StoryVoice302Error(
+      "submission_unknown",
+      "火山引擎豆包语音响应无法确认，不会自动重试"
+    );
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function generateStoryVoice302(input: {
   text: string;
   provider?: string;
   voice?: string;
   apiKey?: string;
   baseUrl?: string;
+  doubaoSpeechApiKey?: string;
+  doubaoTtsResourceId?: string;
   timeoutMs?: number;
   fetcher?: StoryVoiceFetch;
 }): Promise<StoryVoice302Result> {
@@ -132,14 +339,28 @@ export async function generateStoryVoice302(input: {
     );
   }
 
-  const apiKey = input.apiKey ?? ENV.api302Key;
-  if (!apiKey.trim())
-    throw new StoryVoice302Error("not_charged_failure", "尚未配置 302 API Key");
   const provider = safeOption(
     input.provider ?? ENV.tts302Provider,
     "语音服务商"
   );
   const voice = safeOption(input.voice ?? ENV.tts302Voice, "语音音色");
+  const doubaoDirectKey = (
+    input.doubaoSpeechApiKey ?? (input.fetcher ? "" : ENV.doubaoSpeechApiKey)
+  ).trim();
+  if (provider === "doubao" && doubaoDirectKey) {
+    return generateDoubaoDirectVoice({
+      text: narration,
+      voice,
+      apiKey: doubaoDirectKey,
+      resourceId: input.doubaoTtsResourceId ?? ENV.doubaoTtsResourceId,
+      timeoutMs: input.timeoutMs,
+      fetcher: input.fetcher,
+    });
+  }
+
+  const apiKey = input.apiKey ?? ENV.api302Key;
+  if (!apiKey.trim())
+    throw new StoryVoice302Error("not_charged_failure", "尚未配置 302 API Key");
   const baseUrl = (input.baseUrl ?? ENV.api302BaseUrl)
     .trim()
     .replace(/\/+$/, "");
