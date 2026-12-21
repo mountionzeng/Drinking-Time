@@ -465,8 +465,8 @@ export function TimelineEmotionArcRow({
           width: Math.max(1, viewport.contentWidth),
           borderColor: "color-mix(in srgb, var(--panel-border) 50%, transparent)",
           // 颜色跟随当前界面风格（五行五色 + 默认），见 index.css 的 --nayin-accent 系列。
-          background:
-            "linear-gradient(180deg, color-mix(in srgb, var(--nayin-accent) 7%, transparent) 0%, transparent 100%)",
+          // 背景与下方轨道区一致，不再单独渐变。
+          background: "var(--background)",
         }}
       >
         {/* 每个镜头一根竖线：从底部长到该镜头的张力高度，平时不画连续曲线。
@@ -529,9 +529,9 @@ export function TimelineEmotionArcRow({
             className="pointer-events-none absolute select-none whitespace-nowrap text-[8.5px] font-medium leading-none"
             style={{
               // 阶段文字统一放在带子最上面，节点在它下方。
-              left: Math.max(4, Math.min(viewport.contentWidth - 26, lbl.x - 10)),
+              left: Math.max(4, Math.min(viewport.contentWidth - 26, lbl.x)),
               top: 2,
-              color: "var(--nayin-accent-dim)",
+              color: "var(--nayin-accent)",
             }}
           >
             {lbl.label}

@@ -102,3 +102,8 @@
 - 标尺行新增 `compact` 属性（仅编辑视图传入）：不再画刻度数字，只留细刻度；点击/拖动定位、悬停时间码、`storyboard-ruler-playhead` 不变。
 - 颜色全部改用 `--nayin-accent / -dim / -bright / --nayin-glow`，随五行（金木水火土）和默认「拾光」风格自动切换，不再有写死的棕色。
 - 不涉及 `shared/`、`server/`。
+
+## 背景与按钮观感（仅前端）
+
+- 弧线带背景改为 `var(--background)`，与下方轨道区一致，去掉渐变；阶段文字改用 `--nayin-accent`、向左挪了 10px，躲开圆点。
+- 操作栏背景从透明改为 `var(--background)`；按钮边框用 `--nayin-accent-dim`、字重 medium，更醒目，且随五行风格切换。

@@ -249,9 +249,9 @@ export type TimelineContextActionBarProps = {
 };
 
 const BTN_CLASS =
-  "shrink-0 whitespace-nowrap rounded border border-border/80 bg-background px-1.5 py-0.5 text-[11px] text-foreground transition hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40";
+  "shrink-0 whitespace-nowrap rounded border bg-background px-1.5 py-0.5 text-[11px] font-medium text-foreground transition hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40";
 const BTN_DANGER_CLASS =
-  "shrink-0 whitespace-nowrap rounded border border-destructive/40 bg-background px-1.5 py-0.5 text-[11px] text-destructive transition hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-40";
+  "shrink-0 whitespace-nowrap rounded border bg-background px-1.5 py-0.5 text-[11px] font-medium text-destructive transition hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-40";
 
 function snippetText(value: string, maxChars = 10): string {
   const trimmed = value.trim();
@@ -973,7 +973,7 @@ export function renderTimelineContextActionBar(
       <div
         data-testid="timeline-context-action-bar-scroller"
         data-own-horizontal-scroll=""
-        className="sticky left-0 flex min-h-7 w-[100cqw] flex-nowrap items-center gap-1 overflow-x-auto overscroll-x-contain px-2 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="sticky left-0 flex min-h-7 w-[100cqw] flex-nowrap items-center gap-1 overflow-x-auto overscroll-x-contain px-2 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&_button]:!border-[color:var(--nayin-accent-dim)]"
       >
         {domainControls}
         {showTrailingActions && props.canPasteVisualObject && props.onPasteAtPlayhead ? (
