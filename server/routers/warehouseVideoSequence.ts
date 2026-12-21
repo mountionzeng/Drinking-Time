@@ -4,7 +4,6 @@ import { shotFilmReceipt,renderPhotoColor } from "../services/bookShotFilm";
 import { z } from "zod";
 import { getStoryById } from "../repositories/stories";
 import { localFeedbackInput, localFeedbackProgress, submitLocalVideoFeedback } from "../services/localVideoFeedback";
-import { activityReport, reportVideoFeedbackActivity } from "../services/videoFeedbackActivity";
 import { storedFeedbackActivity } from "../../shared/videoFeedbackActivity";
 import { protectedProcedure, router } from "../_core/trpc";
 import { warehouseVideoSequenceInput, warehouseCueOpeningInput } from "../../shared/warehouseVideoSequence";
@@ -59,8 +58,6 @@ export const warehouseVideoSequenceRouter = router({
     const saved = await persistWordCutReply(input, ctx.user.id, result.reply).catch(() => false);
     return saved ? result : { ...result, reply: result.reply + " 聊天记录仍待保存。" };
   }),
-  reportFeedbackActivity: protectedProcedure.input(activityReport)
-    .mutation(({ctx,input}) => reportVideoFeedbackActivity(ctx.user.id, input)),
   feedbackActivity: protectedProcedure
     .input(z.object({storyId:z.number().int().positive(), id:z.string().startsWith("video-feedback-activity:").max(160)}))
     .query(async ({ctx,input}) => {

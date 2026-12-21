@@ -1388,16 +1388,10 @@ describe("storyAgent tRPC router", () => {
         },
       },
     });
-    const summary = await caller.storyAgent.summarize({
-      priorSummary: "此前在夜里",
-      turnsToAbsorb: [{ role: "assistant", content: "你提到路灯。" }],
-    });
-
     expect(classified).toMatchObject({
       logline: "一个人在夜里等到终于出发。",
       shots: [expect.objectContaining({ shotNo: 1, subject: "林" })],
     });
-    expect(summary).toBe("旧对话摘要");
     expect(storyAgentMocks.synthesizeShotList).toHaveBeenCalledWith(
       expect.objectContaining({
         characterHint: "林",
@@ -1415,9 +1409,6 @@ describe("storyAgent tRPC router", () => {
         }),
         cards: [expect.objectContaining({ title: "等待能力" })],
       })
-    );
-    expect(storyAgentMocks.summarizeHistory).toHaveBeenCalledWith(
-      expect.objectContaining({ priorSummary: "此前在夜里" })
     );
   });
 
@@ -1769,27 +1760,6 @@ describe("storyAgent tRPC router", () => {
       referencedImageId: 88,
     });
     expect(material?.timeline.version).toBe(2);
-  });
-
-  it("rejects all legacy body/snapshot shot mutation routes", async () => {
-    const caller = appRouter.createCaller(createAuthContext(107));
-    const created = await caller.storyAgent.storyUpsert({
-      title: "旧接口拒绝",
-      body: {
-        cards: [],
-        characters: [],
-        shots: [{ shotNo: 1, stableShotId: "shot-a", shotIdentity: "shot-a" }],
-      },
-    });
-    const storyId = created!.id;
-    await expect(caller.storyAgent.deleteStoryShot({ storyId })).resolves.toMatchObject({ status: "error", error: expect.stringContaining("旧镜头删除接口已停用") });
-    await expect(caller.storyAgent.splitStoryShot({ storyId })).resolves.toMatchObject({ status: "error", error: expect.stringContaining("旧镜头拆分接口已停用") });
-    await expect(caller.storyAgent.restoreDeletedStoryShot({ storyId })).resolves.toMatchObject({ status: "error", error: expect.stringContaining("旧快照恢复接口已停用") });
-    await expect(caller.storyAgent.undoSplitStoryShot({ storyId })).resolves.toMatchObject({ status: "error", error: expect.stringContaining("旧快照撤销接口已停用") });
-    await expect(caller.storyAgent.deleteStoryShot({ storyId, stableShotId: "shot-a" } as any)).rejects.toThrow();
-    await expect(caller.storyAgent.splitStoryShot({ storyId, beforeStoryBody: { shots: [] } } as any)).rejects.toThrow();
-    await expect(caller.storyAgent.restoreDeletedStoryShot({ storyId, deletedShot: { stableShotId: "forged" }, afterDeleteBody: { shots: [] } } as any)).rejects.toThrow();
-    await expect(caller.storyAgent.undoSplitStoryShot({ storyId, beforeStoryBody: { shots: [] }, beforeTimelineItems: [] } as any)).rejects.toThrow();
   });
 
   it("不带 baseRevision 的整包保存不能抹掉刚插入的手动镜头", async () => {
@@ -3971,49 +3941,6 @@ describe("storyAgent tRPC router", () => {
     expect(imageGenMocks.editImage.mock.calls[0][2]).not.toHaveProperty(
       "styleRef"
     );
-  });
-
-  it("手机端 mobileInpaint 成功后带 projectId 落库", async () => {
-    imageGenMocks.editImage.mockResolvedValueOnce({
-      status: "ok",
-      imageUrl: "https://storage.example/generated/mobile-inpaint.png",
-      imageKey: "generated/mobile-inpaint.png",
-    });
-    const caller = appRouter.createCaller(createAuthContext(303));
-    seedProjectForTesting({ id: 7303, userId: 303 });
-
-    const story = await caller.storyAgent.storyUpsert({
-      title: "手机修图故事",
-      projectId: 7303,
-      body: { cards: [], characters: [], shots: [] },
-    });
-
-    const result = await caller.storyAgent.mobileInpaint({
-      storyId: story!.id,
-      shotNo: 1,
-      prompt: "把路牌文字去掉",
-      originalImageUrl: await sourceImageFixture("mobile"),
-    });
-
-    // 经美术网关，prompt 被追加风格 DNA → 只断言含原 prompt（基底图不变）
-    expect(imageGenMocks.editImage).toHaveBeenCalledWith(
-      await sourceImageFixture("mobile"),
-      expect.stringContaining("把路牌文字去掉")
-    );
-    expect(result.status).toBe("ok");
-    const projectImages = await caller.creationAgent.getProjectAssets({
-      storyId: story!.id,
-    });
-    expect(projectImages[0]).toMatchObject({
-      projectId: 7303,
-      storyId: story!.id,
-      userId: 303,
-      rawShotNo: "SH01",
-      canonicalShotNo: "SH01",
-      imageUrl: "https://storage.example/generated/mobile-inpaint.png",
-      generationType: "inpaint",
-      isCurrent: false,
-    });
   });
 
   it("手机端出图失败时返回中文错误且不抛出", async () => {

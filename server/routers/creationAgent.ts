@@ -79,13 +79,11 @@ import {
   reorderShotToTargetForStory,
   setShotIncludedForStory,
   insertVisualImageClipForStory,
-  placeImageRevisionForStory,
   magnetDetachForStory,
   moveShotGroupForStory,
   moveShotSingleForStory,
   moveVisualClipForStory,
   removeTimelineAnchorForStory,
-  removeVisualClipForStory,
   rollingTrimForStory,
   trimShotForStory,
 } from "../services/visualClipEditing";
@@ -179,7 +177,7 @@ import {
 } from "../services/timelineEditAgent";
 import { confirmEditingTransition } from "../services/editingTransitionWorkflow";
 import { extractTimelineFrameForStory } from "../services/timelineFrameExtraction";
-import { exportStoryTimeline, getTimelineExportSettings } from "../services/videoExport";
+import { getTimelineExportSettings } from "../services/videoExport";
 import { getTimelineExportJob, startTimelineExportJob } from "../services/timelineExportJobs";
 import {
   adviseStoryImages,
@@ -1429,28 +1427,6 @@ export const creationAgentRouter = router({
       });
     }),
 
-  /**
-   * 成片导出：按时间轴顺序把各镜头当前视频归一化转码后拼成一条 mp4。
-   * 所见即所得——界面上每镜头显示什么就导什么。
-   */
-  exportTimeline: protectedProcedure
-    .input(
-      z.object({
-        storyId: z.number(),
-        targetAspectRatio: z.enum(VIDEO_TARGET_ASPECT_RATIOS).optional(),
-        // 素材兜底：镜头没有「当前视频」时退回已选择/最新可用素材再导。
-        fallbackToLatestTake: z.boolean().optional(),
-      })
-    )
-    .mutation(async ({ ctx, input }) => {
-      return exportStoryTimeline({
-        storyId: input.storyId,
-        userId: ctx.user.id,
-        targetAspectRatio: input.targetAspectRatio,
-        fallbackToLatestTake: input.fallbackToLatestTake,
-      });
-    }),
-
   timelineExportSettings: protectedProcedure
     .input(z.object({ storyId: z.number().int().positive(), accountId: z.number().int().positive() }))
     .query(({ ctx, input }) => ctx.user.id === input.accountId
@@ -2270,41 +2246,6 @@ export const creationAgentRouter = router({
             ? {}
             : { durationFrames: input.durationFrames }),
         },
-      });
-    }),
-
-  placeImageRevision: protectedProcedure
-    .input(z.object({ storyId: z.number().int().positive(), imageId: z.number().int().positive() }))
-    .mutation(async ({ ctx, input }) => {
-      const image = await getGeneratedImageById(input.imageId);
-      if (!image || image.storyId !== input.storyId || !image.parentImageId || !image.shotIdentity) {
-        return { status: "error" as const, error: "这张图片没有可定位的改图来源", errorKind: "invalid" as const };
-      }
-      return placeImageRevisionForStory({ ...input, userId: ctx.user.id,
-        sourceImageId: image.parentImageId, stableShotId: image.shotIdentity });
-    }),
-
-  /** 移除一个普通剪辑块（图片 clip、内部片段或遗留 overlay）。 */
-  removeVisualClip: protectedProcedure
-    .input(
-      z.object({
-        storyId: z.number(),
-        clipId: z.string().min(1).max(240),
-      })
-    )
-    .mutation(async ({ ctx, input }) => {
-      const story = await getStoryById(input.storyId, ctx.user.id);
-      if (!story) {
-        return {
-          status: "error" as const,
-          error: "故事不存在或无权操作",
-          errorKind: "invalid" as const,
-        };
-      }
-      return removeVisualClipForStory({
-        storyId: input.storyId,
-        userId: ctx.user.id,
-        clipId: input.clipId,
       });
     }),
 

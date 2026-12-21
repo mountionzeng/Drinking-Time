@@ -42,12 +42,10 @@ import { visualEditPrompt, preparedReferenceEditPrompt } from "../services/visua
 import { creationEmotionRouter } from "./creationEmotion";
 import { handleCreationEmotionChat, storyEmotion } from "../services/creationEmotion";
 import { jsonRecord } from "../repositories/storyValues";
-import { chatCutRelinkSchema, completeChatCutRelink } from "../services/chatCutRelink";
 import { recordShotConversationMedia } from "../services/shotConversationMedia";
 import { readChatImageRevisions, decideChatImageRevision } from "../services/chatImageRevision";
 import { attachLuminanceCandidates, gradeStoryImageLuminance, transferStoryImageColor } from "../services/chatColorTransfer";
 import { framePaletteInput, quoteFramePaletteEdit, renderFramePaletteEdit } from "../services/framePaletteEdit";
-import { inspectFrameColorMatch } from "../services/frameColorMatch";
 import { proposeShotContentEdit } from "../services/shotContentTargets";
 import { proposeWholeFilmDialogue } from "../services/wholeFilmDialogueRewrite";
 import {
@@ -117,7 +115,6 @@ import {
   deriveMobileImagePrompt,
   recognizeStoryIntent,
   synthesizeShotList,
-  summarizeHistory,
   handleSelectionEdit,
   type SimilarStoryCardPayload,
   type ShotDraft,
@@ -825,26 +822,6 @@ export const storyAgentRouter = router({
       return result;
     }),
 
-  /** Compress old chat turns into a summary note */
-  summarize: protectedProcedure
-    .input(
-      z.object({
-        priorSummary: z.string().optional(),
-        turnsToAbsorb: z.array(
-          z.object({
-            role: z.enum(["user", "assistant"]),
-            content: z.string(),
-          })
-        ),
-      })
-    )
-    .mutation(async ({ input }) => {
-      return summarizeHistory({
-        priorSummary: input.priorSummary,
-        turnsToAbsorb: input.turnsToAbsorb,
-      });
-    }),
-
   /** List all stories for the current user */
   storyTags: protectedProcedure.input(z.object({storyId:z.number().int().positive()})).query(({ctx,input}) => getStoryTags(ctx.user.id,input.storyId)),
   setStoryTags: protectedProcedure.input(z.object({storyId:z.number().int().positive(),tags:storyTagsSchema,expectedTags:storyTagsSchema})).mutation(({ctx,input}) => setStoryTags(ctx.user.id,input.storyId,input.tags,input.expectedTags)),
@@ -946,13 +923,6 @@ export const storyAgentRouter = router({
     .mutation(async ({ input }) => {
       return summarizeChatCutImport(parseChatCutXml(input.xml));
     }),
-
-  /**
-   * ChatCut XML → 独立聊聊故事。主剪辑轨转换为线性镜头时间轴，
-   * 多轨、音频、入出点、变换与变速保存在故事导入清单里，供后续重关联。
-   */
-  completeChatCutImport: protectedProcedure.input(chatCutRelinkSchema)
-    .mutation(({ ctx, input }) => completeChatCutRelink({ ...input, userId: ctx.user.id })),
 
   importChatCutXml: protectedProcedure
     .input(
@@ -1739,43 +1709,6 @@ export const storyAgentRouter = router({
         story: await composeStoryWorkspace(saved.story, ctx.user.id),
       };
     }),
-
-  /**
-   * 职责：按稳定镜头身份删除单镜，且强制故事至少保留一个镜头。
-   * 调用方：CreationEditorContext 的 `deletePersistedShot`。
-   * 下游：调用 `deleteStoryShotAtIndex` 重排镜头，再以 revision CAS 落库。
-   */
-  splitStoryShot: protectedProcedure
-    .input(z.object({ storyId: persistedStoryIdSchema }).strict())
-    .mutation(async () => ({
-      status: "error" as const,
-      error: "旧镜头拆分接口已停用，请使用带服务端回执的统一剪辑命令",
-    })),
-
-  undoSplitStoryShot: protectedProcedure
-    .input(z.object({ storyId: persistedStoryIdSchema }).strict())
-    .mutation(async () => ({
-      status: "error" as const,
-      error: "旧快照撤销接口已停用，请使用 undoVisualEditReceipt",
-    })),
-
-  deleteStoryShot: protectedProcedure
-    .input(z.object({ storyId: persistedStoryIdSchema }).strict())
-    .mutation(async () => ({
-      status: "error" as const,
-      error: "旧镜头删除接口已停用，请使用带服务端回执的统一剪辑命令",
-    })),
-
-  /**
-   * 职责：用删除命令返回的完整镜头快照撤销一次删除。
-   * 安全边界：仅允许故事仍停在删除后的 revision 时恢复，避免覆盖后续编辑。
-   */
-  restoreDeletedStoryShot: protectedProcedure
-    .input(z.object({ storyId: persistedStoryIdSchema }).strict())
-    .mutation(async () => ({
-      status: "error" as const,
-      error: "旧快照恢复接口已停用，请使用 undoVisualEditReceipt",
-    })),
 
   /** Cycle the art style for a story (advance styleIndex by 1) */
   cycleStyle: protectedProcedure
@@ -3614,91 +3547,6 @@ export const storyAgentRouter = router({
         provider: input.imageProvider === "gpt-image" ? "gpt-image" : "midjourney" }, execute);
     })),
 
-  // mobileInpaint: 局部修复（基于原图改画；MJ 模式内部自带「图生图失败→文生图」兜底）
-  mobileInpaint: protectedProcedure
-    .input(
-      z.object({
-        prompt: z.string().min(1),
-        originalImageUrl: z.string(),
-        storyId: z.number(),
-        shotNo: z.number().optional(),
-        parentImageId: z.number().optional(),
-      })
-    )
-    .mutation(async ({ ctx, input }) => {
-      try {
-        const story = await getStoryById(input.storyId, ctx.user.id);
-        if (!story) {
-          return {
-            status: "error" as const,
-            error: "找不到故事，无法保存图片",
-          };
-        }
-
-        // 局部修复同样经美术网关：带上故事的美术 DNA 和参考图
-        const storyReferences = storyArtReferenceImages(story);
-        const result = await renderViaGate(
-          {
-            prompt: input.prompt,
-            referenceImages: Array.from(
-              new Set([input.originalImageUrl, ...storyReferences])
-            ),
-            shotNo: input.shotNo != null ? String(input.shotNo) : undefined,
-            projectId: story.projectId ?? undefined,
-            outputPurpose: "image-edit",
-            referencePolicy: "preserve-composition",
-            artDirection: storyArtRecipe(story),
-            styleIndex:
-              typeof (story.body as Record<string, unknown>)?.styleIndex ===
-              "number"
-                ? ((story.body as Record<string, unknown>).styleIndex as number)
-                : undefined,
-          },
-          renderedPrompt =>
-            editMobileImage(input.originalImageUrl, renderedPrompt)
-        );
-        if (result.status === "error" || !result.imageUrl) {
-          return {
-            status: "error" as const,
-            error: result.message ?? "局部修复返回空结果",
-          };
-        }
-        // shotNo 转为字符串
-        const shotIdentity = shotIdentityForStoryShot(story, input.shotNo);
-        const promptCompilationId = await resolveStoryImageCompilationId({
-          story,
-          storyId: input.storyId,
-          userId: ctx.user.id,
-          shotIdentity,
-        });
-        const image = await createGeneratedImage({
-          projectId: story.projectId ?? null,
-          storyId: input.storyId,
-          userId: ctx.user.id,
-          shotNo: canonicalizeShotNo(input.shotNo),
-          shotIdentity,
-          imageKey: result.imageKey ?? null,
-          imageUrl: result.imageUrl,
-          prompt: input.prompt,
-          promptCompilationId,
-          generationType: "inpaint",
-          parentImageId: input.parentImageId ?? null,
-          isCurrent: false,
-        });
-        return {
-          status: "ok" as const,
-          imageUrl: result.imageUrl,
-          imageId: image.id,
-        };
-      } catch (err) {
-        console.error("[mobileInpaint] 局部修复失败:", err);
-        return {
-          status: "error" as const,
-          error: err instanceof Error ? err.message : "局部修复失败",
-        };
-      }
-    }),
-
   // recordSignal: 记录用户交互信号（左划/右划/编辑等）
   recordSignal: protectedProcedure
     .input(
@@ -3805,10 +3653,6 @@ export const storyAgentRouter = router({
   framePaletteRender: protectedProcedure.input(framePaletteInput.extend({
     requestId:z.string().uuid(),costConfirmation:z.object({accepted:z.literal(true),estimatedCny:z.number().nonnegative(),fingerprint:z.string().length(64)}),
   })).mutation(({ctx,input})=>renderFramePaletteEdit({...input,userId:ctx.user.id})),
-
-  inspectFrameColorMatch: protectedProcedure
-    .input(z.object({ storyId: z.number().int().positive(), targetImageId: z.number().int().positive(), referenceImageId: z.number().int().positive() }))
-    .query(({ ctx, input }) => inspectFrameColorMatch({ ...input, userId: ctx.user.id })),
 
   // 对话里「按图X的颜色改图Y」：本地套色（锁亮度），0 算力，不预占不扣费，结果存为新版本。
   bookPhotoOrigin: protectedProcedure.input(z.object({storyId:z.number().int().positive(),imageId:z.number().int().positive()})).query(async({ctx,input})=>{

@@ -92,7 +92,6 @@ import { computePaymentRouter } from "./computePayment";
 import { personalMemoryRouter } from "./personalMemory";
 import { publishingDraftRouter } from "./publishingDraft";
 import { textSourceLineageRouter } from "./textSourceLineage";
-import { downstreamRegenerationRouter } from "./downstreamRegeneration";
 import { creationFlowRouter } from "./creationFlow";
 import { textDraftsRouter } from "./textDrafts";
 import { memoryWarehouseRouter } from "./memoryWarehouse";
@@ -1243,7 +1242,6 @@ Return pure JSON only with { shots: [...], analysis: {...} }`;
   publishingDraft: publishingDraftRouter,
   textDrafts: textDraftsRouter,
   textSourceLineage: textSourceLineageRouter,
-  downstreamRegeneration: downstreamRegenerationRouter,
   creationFlow: creationFlowRouter,
   memorySpace: memorySpaceRouter,
   memoryWarehouse: memoryWarehouseRouter,

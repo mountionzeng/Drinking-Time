@@ -18,7 +18,6 @@ import {
   createVisualAssetVersion,
   getStoryVisualAssets,
   lockVisualAssetVersion,
-  recordVisualAssetViewReview,
   resolveVisualAssetVersionConflicts,
   VisualAssetImageOwnershipError,
   VisualAssetNotFoundError,
@@ -298,41 +297,6 @@ export const visualAssetsRouter = router({
         return publicMutationResult(
           await resolveVisualAssetVersionConflicts({
             ...input,
-            userId: ctx.user.id,
-          })
-        );
-      } catch (error) {
-        return routeError(error);
-      }
-    }),
-
-  reviewViews: protectedProcedure
-    .input(
-      mutationEnvelope.extend({
-        assetId: z.string().trim().min(1).max(160),
-        versionId: z.string().trim().min(1).max(160),
-        reviews: z
-          .array(
-            z
-              .object({
-                role: z.string().trim().min(1).max(64),
-                status: z.enum(["pending", "pass", "fail", "unknown"]),
-                failureReason: z.string().trim().min(1).max(600).optional(),
-              })
-              .strict()
-          )
-          .min(1)
-          .max(8),
-      })
-    )
-    .mutation(async ({ ctx, input }) => {
-      try {
-        return publicMutationResult(
-          await recordVisualAssetViewReview({
-            ...input,
-            reviews: input.reviews as Parameters<
-              typeof recordVisualAssetViewReview
-            >[0]["reviews"],
             userId: ctx.user.id,
           })
         );

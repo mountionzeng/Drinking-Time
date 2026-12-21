@@ -1,6 +1,5 @@
 import { liveManuscripts } from "../services/liveManuscript";
 import { reviewCreationGaps } from "../services/creationNextStepContext";
-import { trialImport } from "../services/storyboardTrial";
 import { getVideoBookSource, quoteVideoBook, generateVideoBook, videoBookInput } from "../services/videoBook";
 import { z } from "zod";
 import { bookCharacterEdit, bookCharacterInput } from "../../shared/bookCharacters";
@@ -13,14 +12,11 @@ import {
   getBookWorkflow,
   confirmBookCharacters,
   editBookCharacter,
-  saveManuscriptVersion,
-  restoreManuscriptVersion,
   proposeManuscriptConversion,
   editConversionDraft,
   adoptManuscriptConversion,
   generateFilmManuscript,
   quoteFilmManuscript,
-  importStoryboardReading,
   organizeStoryboardReading,
 } from "../services/bookWorkflow";
 const owner = z.object({ storyId: z.number().int().positive() });
@@ -43,8 +39,6 @@ export const bookWorkflowRouter = router({
   }).refine(v=>Boolean(v.versionId || v.picture))).mutation(({ctx,input}) => confirmBookCharacters({...input,userId:ctx.user.id})),
   organizeReading: protectedProcedure.input(record.extend({ expectedFingerprint: z.string().length(64) })).mutation(({ ctx, input }) =>
     organizeStoryboardReading({ ...input, userId: ctx.user.id, actor: { userId: ctx.user.id, name: ctx.user.name || "未设置称呼" } })),
-  importReading: protectedProcedure.input(record.extend({ reading:trialImport,expectedFingerprint:z.string().length(64) })).mutation(({ctx,input})=>
-    importStoryboardReading({...input,userId:ctx.user.id,actor:{userId:ctx.user.id,name:ctx.user.name || "未设置称呼"}})),
   liveWriting: protectedProcedure.input(owner).query(({ ctx, input }) => liveManuscripts({ storyId: input.storyId, userId: ctx.user.id })),
   videoSource: protectedProcedure.input(owner).query(({ctx,input})=>getVideoBookSource({...input,userId:ctx.user.id})),
   quoteVideoText: protectedProcedure.input(videoBookInput).mutation(({ctx,input})=>quoteVideoBook({...input,userId:ctx.user.id})),
@@ -57,36 +51,6 @@ export const bookWorkflowRouter = router({
     .input(owner)
     .query(({ ctx, input }) =>
       getBookWorkflow({ ...input, userId: ctx.user.id })
-    ),
-  save: protectedProcedure
-    .input(
-      record.extend({
-        kind: manuscriptKindSchema,
-        intent: creationIntentSchema,
-        summary: z.string().trim().min(1).max(1000),
-        expectedFingerprint: z.string().length(64),
-      })
-    )
-    .mutation(({ ctx, input }) =>
-      saveManuscriptVersion({
-        ...input,
-        userId: ctx.user.id,
-        actor: { userId: ctx.user.id, name: ctx.user.name || "未设置称呼" },
-      })
-    ),
-  restore: protectedProcedure
-    .input(
-      record.extend({
-        versionId: z.string().uuid(),
-        expectedFingerprint: z.string().length(64),
-      })
-    )
-    .mutation(({ ctx, input }) =>
-      restoreManuscriptVersion({
-        ...input,
-        userId: ctx.user.id,
-        actor: { userId: ctx.user.id, name: ctx.user.name || "未设置称呼" },
-      })
     ),
   convert: protectedProcedure
     .input(
