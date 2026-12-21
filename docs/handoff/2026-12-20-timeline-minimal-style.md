@@ -107,3 +107,7 @@
 
 - 弧线带背景改为 `var(--background)`，与下方轨道区一致，去掉渐变；阶段文字改用 `--nayin-accent`、向左挪了 10px，躲开圆点。
 - 操作栏背景从透明改为 `var(--background)`；按钮边框用 `--nayin-accent-dim`、字重 medium，更醒目，且随五行风格切换。
+
+## 操作栏按钮改用 pill 样式（仅前端）
+
+- 抄「基于当前内容生成」（StudioCreateMenu）：圆角 pill、边框 `--panel-border`、文字 `--nayin-accent`、hover 浅底；删除保持红色文字。颜色随五行与拾光风格切换。

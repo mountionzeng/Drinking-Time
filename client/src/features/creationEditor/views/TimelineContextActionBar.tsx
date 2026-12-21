@@ -248,10 +248,12 @@ export type TimelineContextActionBarProps = {
   onAddMusicTrack?: () => void;
 };
 
+// 样式抄「基于当前内容生成」那类按钮（见 StudioCreateMenu）：圆角 pill、
+// 边框 --panel-border、文字 --nayin-accent，随五行风格切换。
 const BTN_CLASS =
-  "shrink-0 whitespace-nowrap rounded border bg-background px-1.5 py-0.5 text-[11px] font-medium text-foreground transition hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40";
+  "shrink-0 whitespace-nowrap rounded-full border border-[var(--panel-border)] bg-background px-2 py-0.5 text-[11px] font-medium text-[var(--nayin-accent)] transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--nayin-accent)] disabled:cursor-not-allowed disabled:opacity-40";
 const BTN_DANGER_CLASS =
-  "shrink-0 whitespace-nowrap rounded border bg-background px-1.5 py-0.5 text-[11px] font-medium text-destructive transition hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-40";
+  "shrink-0 whitespace-nowrap rounded-full border border-[var(--panel-border)] bg-background px-2 py-0.5 text-[11px] font-medium text-destructive transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive disabled:cursor-not-allowed disabled:opacity-40";
 
 function snippetText(value: string, maxChars = 10): string {
   const trimmed = value.trim();
@@ -973,7 +975,7 @@ export function renderTimelineContextActionBar(
       <div
         data-testid="timeline-context-action-bar-scroller"
         data-own-horizontal-scroll=""
-        className="sticky left-0 flex min-h-7 w-[100cqw] flex-nowrap items-center gap-1 overflow-x-auto overscroll-x-contain px-2 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&_button]:!border-[color:var(--nayin-accent-dim)]"
+        className="sticky left-0 flex min-h-7 w-[100cqw] flex-nowrap items-center gap-1 overflow-x-auto overscroll-x-contain px-2 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {domainControls}
         {showTrailingActions && props.canPasteVisualObject && props.onPasteAtPlayhead ? (
