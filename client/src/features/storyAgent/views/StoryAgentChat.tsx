@@ -2077,19 +2077,19 @@ export default function StoryAgentChat({
           .filter(m => (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim())
           .map(m => ({ role: m.role as "user" | "assistant", content: m.content.slice(0, 600) }));
         const clock = readFeedbackClock(activeStoryId);
-        const focus = {
-          ...(activeSelection?.stableShotId ? { stableShotId: activeSelection.stableShotId } : {}),
-          ...(activeSelection?.shotNo != null
-            ? { shotNo: activeSelection.shotNo }
-            : selectedChatShot?.shotNo != null
-              ? { shotNo: Number(selectedChatShot.shotNo) }
-              : creationEditor?.selectedShotNo != null
-                ? { shotNo: creationEditor.selectedShotNo }
+        const selectedCue = clock?.selectedCueId
+          ? clock.cues.find(c => c.id === clock.selectedCueId)
+          : undefined;
+        const focus = selectedCue
+          ? {
+              selectedText: selectedCue.text.slice(0, 200),
+              timeSec: +(selectedCue.startFrame / 30).toFixed(2),
+              ...(selectedCue.provenance?.kind === "shot-dialogue" &&
+              selectedCue.provenance.stableShotId
+                ? { stableShotId: selectedCue.provenance.stableShotId }
                 : {}),
-          ...(clock?.positionMs != null && Number.isFinite(clock.positionMs)
-            ? { timeSec: +(clock.positionMs / 1000).toFixed(2) }
-            : {}),
-          ...(clock?.range
+            }
+          : clock?.range
             ? {
                 rangeStartSec: +(clock.range.startMs / 1000).toFixed(2),
                 rangeEndSec: +(clock.range.endMs / 1000).toFixed(2),
@@ -2099,19 +2099,32 @@ export default function StoryAgentChat({
                   rangeStartSec: activeSelection.selection.startSec,
                   rangeEndSec: activeSelection.selection.endSec,
                 }
-              : {}),
-          ...(activeSelection?.selectedText ? { selectedText: activeSelection.selectedText.slice(0, 200) } : {}),
-        };
-        const hasFocus = Object.keys(focus).length > 0;
+              : activeSelection?.stableShotId || activeSelection?.shotNo != null
+                ? {
+                    ...(activeSelection.stableShotId
+                      ? { stableShotId: activeSelection.stableShotId }
+                      : {}),
+                    ...(activeSelection.shotNo != null
+                      ? { shotNo: activeSelection.shotNo }
+                      : {}),
+                    ...(activeSelection.selectedText
+                      ? { selectedText: activeSelection.selectedText.slice(0, 200) }
+                      : {}),
+                  }
+                : clock?.positionMs != null &&
+                    Number.isFinite(clock.positionMs) &&
+                    clock.positionMs > 0
+                  ? { timeSec: +(clock.positionMs / 1000).toFixed(2) }
+                  : undefined;
         state.setMessages(rows => [...rows, user]);
         feedbackClock.change("");
         pausedFrameChat.change("");
         setInput("");
         resizeAndFocusInput();
         if (dialogueHook.canRefine && isDialogueHookFollowUp(submittedInput)) {
-          void dialogueHook.refine(submittedInput, hasFocus ? focus : undefined, recentMessages);
+          void dialogueHook.refine(submittedInput, focus, recentMessages);
         } else {
-          void dialogueHook.start(submittedInput, hasFocus ? focus : undefined, recentMessages);
+          void dialogueHook.start(submittedInput, focus, recentMessages);
         }
         return true;
       }

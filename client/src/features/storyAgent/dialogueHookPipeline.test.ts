@@ -24,6 +24,11 @@ it("detects subjective feeling, bridging, and whole-film dialogue requests witho
       "我觉得这段台词非常的僵硬，希望承前启后体现和平稀有、前辈守住人性"
     )
   ).toBe(true);
+  expect(
+    isWholeFilmDialogueRewriteRequest(
+      "我希望这个承前启后的关系是“在人类历史中长期的和平是非常稀有的”“我们的前辈在那个残酷的世界里守住了人性”但是该怎么组织文字应该是咱们系统的能力。"
+    )
+  ).toBe(true);
   expect(isWholeFilmDialogueRewriteRequest("第 10 镜台词太生硬了")).toBe(true);
   expect(isWholeFilmDialogueRewriteRequest("这几句话缺过渡，接不上")).toBe(true);
   expect(isWholeFilmDialogueRewriteRequest("第 3 镜的台词改成明天见")).toBe(false);

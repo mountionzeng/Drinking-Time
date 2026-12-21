@@ -123,10 +123,11 @@ export function DialogueHookTodoCard({
       {/* Step 1: Diagnosis, option switcher, and editable dialogue review */}
       {draftStep?.status === "awaiting_confirm" && state.proposals.length > 0 && (
         <div className="space-y-2 border-t border-border/70 pt-2">
-          {state.diagnosis && (
-            <p className="rounded-md bg-muted/40 px-2.5 py-1.5 text-[11px] leading-4 text-foreground/85">
-              {state.diagnosis}
-            </p>
+          {(state.locationReason || state.diagnosis) && (
+            <div className="space-y-1 rounded-md bg-muted/40 px-2.5 py-1.5 text-[11px] leading-4 text-foreground/85">
+              {state.locationReason && <p className="font-medium text-foreground">{state.locationReason}</p>}
+              {state.diagnosis && <p>{state.diagnosis}</p>}
+            </div>
           )}
           {state.options && state.options.length > 1 && onSelectOption && (
             <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="台词方案">

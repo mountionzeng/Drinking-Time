@@ -109,6 +109,17 @@ describe("resolveDialogueRewriteScope", () => {
     expect(res.focusShotIds).toEqual(["sh-1", "sh-2", "sh-3", "sh-4"]);
   });
 
+  it("uses semantic-locate mode when user gives feelings without selecting a shot", () => {
+    const res = resolveDialogueRewriteScope({
+      orderedShots: makeSnapshots(),
+      instruction: "我觉得这段台词非常的僵硬，希望承前启后体现和平稀有、前辈守住人性",
+    });
+    expect(res.scope).toBe("segment");
+    expect(res.anchorMode).toBe("semantic-locate");
+    expect(res.hardLocked).toBe(false);
+    expect(res.focusShotIds).toEqual(["sh-1", "sh-2", "sh-3", "sh-4"]);
+  });
+
   it("matches quoted subtitle text directly", () => {
     const res = resolveDialogueRewriteScope({
       orderedShots: makeSnapshots(),
@@ -225,6 +236,54 @@ describe("proposeWholeFilmDialogue", () => {
     expect(userMsg).toContain("[★焦点]");
   });
 
+  it("semantically locates target shots when no focus is provided and preserves non-target shots", async () => {
+    mocks.invokeLLM.mockResolvedValue({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              summary: "已定位至第 3–4 镜并给出两套自然收尾方案",
+              targetShotIds: ["sh-3", "sh-4"],
+              locationReason: "已定位至第 03–04 镜：合影介绍后直接切入“安稳/前辈”结论，最贴合僵硬感与承前启后诉求。",
+              diagnosis: "原句像提纲总结，缺少从往事到今天的停顿与情感落点。",
+              options: [
+                {
+                  id: "opt-1",
+                  label: "克制纪实",
+                  rationale: "收着说，更有余韵",
+                  shots: [
+                    { stableShotId: "sh-1", newDialogue: "误改的开头" },
+                    { stableShotId: "sh-4", newDialogue: "漫长的和平从来难得，他们守住的那点人心，才换来今天的安静。" },
+                  ],
+                },
+                {
+                  id: "opt-2",
+                  label: "温情口语",
+                  rationale: "娓娓道来",
+                  shots: [
+                    { stableShotId: "sh-4", newDialogue: "在最冷的年代里，他们依然没有丢掉善意，我们才能在安稳里长大。" },
+                  ],
+                },
+              ],
+            }),
+          },
+        },
+      ],
+    });
+    const result = await proposeWholeFilmDialogue({
+      storyId: 1226,
+      userId: 1,
+      instruction: "我觉得这段台词非常的僵硬",
+    });
+    expect(result.anchorMode).toBe("semantic-locate");
+    expect(result.focusShotIds).toEqual(["sh-3", "sh-4"]);
+    expect(result.locationReason).toContain("第 03–04 镜");
+    expect(result.proposals.find(p => p.stableShotId === "sh-1")?.newDialogue).toBe("城门紧闭。");
+    expect(result.proposals.find(p => p.stableShotId === "sh-4")?.changed).toBe(true);
+    const userMsg = String(mocks.invokeLLM.mock.calls[0][0].messages[1].content);
+    expect(userMsg).toContain("请先语义定位最匹配的目标镜头");
+  });
+
   it("wraps legacy single-shot array responses cleanly", async () => {
     mocks.invokeLLM.mockResolvedValue({
       choices: [
@@ -248,5 +307,53 @@ describe("proposeWholeFilmDialogue", () => {
     expect(result.proposals.find(p => p.stableShotId === "sh-4")?.newDialogue).toBe(
       "安静下来之后，日子才慢慢长出了温度。"
     );
+  });
+
+  it("uses actual C1 subtitle span when it exceeds the visual clip duration (e.g. ending tail hold)", async () => {
+    mocks.getStoryMaterialState.mockResolvedValue({
+      timeline: {
+        items: [
+          { stableShotId: "sh-4", position: 0, timelineStartFrame: 0, durationFrames: 161, plannedDurationMs: 5367, included: true },
+        ],
+        extensions: {
+          subtitleTracks: {
+            tracks: [
+              {
+                id: "subtitle-main",
+                cues: [
+                  {
+                    id: "cue-4a",
+                    startFrame: 0,
+                    durationFrames: 180,
+                    text: "第一句字幕",
+                    textRevision: 1,
+                    provenance: { kind: "shot-dialogue", stableShotId: "sh-4" },
+                  },
+                  {
+                    id: "cue-4b",
+                    startFrame: 180,
+                    durationFrames: 240,
+                    text: "第二句延续到片尾留白",
+                    textRevision: 1,
+                    provenance: { kind: "shot-dialogue", stableShotId: "sh-4" },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    });
+    mocks.invokeLLM.mockResolvedValue({
+      choices: [{ message: { content: JSON.stringify({ summary: "ok", shots: [] }) } }],
+    });
+    const result = await proposeWholeFilmDialogue({
+      storyId: 1226,
+      userId: 1,
+      instruction: "我觉得这段台词太僵硬",
+    });
+    const userMsg = String(mocks.invokeLLM.mock.calls[0][0].messages[1].content);
+    expect(userMsg).toContain("画面 5秒 / 字幕可说区间 14秒");
+    expect(result.proposals.find(p => p.stableShotId === "sh-4")?.durationMs).toBe(14000);
   });
 });

@@ -192,6 +192,7 @@ export type DialogueHookPipelineState = {
   instruction: string;
   summary?: string;
   diagnosis?: string;
+  locationReason?: string;
   scope?: DialogueRewriteScope;
   focusShotIds?: string[];
   options?: DialogueProposalOption[];
@@ -219,7 +220,9 @@ const FEELING_OR_REWRITE_RE =
 export function isWholeFilmDialogueRewriteRequest(raw: string): boolean {
   const text = raw.trim();
   if (!text) return false;
-  const mentionsDialogue = /台词|旁白|解说词|字幕|对白|文案|这(?:一段|几句|句)话/.test(text);
+  const mentionsDialogue =
+    /台词|旁白|解说词|字幕|对白|文案|这(?:一段|几句|句)话|文字/.test(text) ||
+    /承前启后/.test(text);
   if (!mentionsDialogue) return false;
   const hasFeelingOrRewrite = FEELING_OR_REWRITE_RE.test(text);
   const isLiteralSingleShotReplace =
@@ -365,6 +368,7 @@ export function withDraftProposals(
   proposals: DialogueProposalRow[],
   meta?: {
     diagnosis?: string;
+    locationReason?: string;
     scope?: DialogueRewriteScope;
     focusShotIds?: string[];
     options?: DialogueProposalOption[];
@@ -400,6 +404,7 @@ export function withDraftProposals(
     }),
     summary,
     diagnosis: meta?.diagnosis,
+    locationReason: meta?.locationReason,
     scope: meta?.scope,
     focusShotIds: meta?.focusShotIds,
     options,

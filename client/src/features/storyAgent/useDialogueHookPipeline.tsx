@@ -27,6 +27,7 @@ export function useDialogueHookPipeline(input: {
   const { storyId, onSynced } = input;
   const [state, setState] = useState<DialogueHookPipelineState | null>(null);
   const [busy, setBusy] = useState(false);
+  const storageKey = storyId && storyId > 0 ? `dt:dialogue-hook:${storyId}` : null;
 
   const utils = trpc.useUtils();
   const proposeMut = trpc.storyAgent.proposeWholeFilmDialogue.useMutation();
@@ -41,9 +42,45 @@ export function useDialogueHookPipeline(input: {
   const adoptNarrationMut = trpc.timelineMedia.adoptNarrationCandidate.useMutation();
 
   useEffect(() => {
-    setState(null);
     setBusy(false);
-  }, [storyId]);
+    if (!storageKey) {
+      setState(null);
+      return;
+    }
+    try {
+      const raw = window.sessionStorage.getItem(storageKey);
+      if (!raw) {
+        setState(null);
+        return;
+      }
+      const parsed = JSON.parse(raw) as DialogueHookPipelineState;
+      if (parsed && typeof parsed.id === "string" && Array.isArray(parsed.steps)) {
+        setState(parsed);
+        return;
+      }
+    } catch {
+      // ignore corrupted draft
+    }
+    setState(null);
+  }, [storageKey]);
+
+  useEffect(() => {
+    if (!storageKey) return;
+    if (!state) {
+      try {
+        window.sessionStorage.removeItem(storageKey);
+      } catch {
+        // ignore storage error
+      }
+      return;
+    }
+    if (state.steps.some(s => s.status === "in_progress")) return;
+    try {
+      window.sessionStorage.setItem(storageKey, JSON.stringify(state));
+    } catch {
+      // ignore quota error
+    }
+  }, [storageKey, state]);
 
   const runMediaCheck = useCallback(
     async (current: DialogueHookPipelineState, activeStoryId: number) => {
@@ -150,6 +187,7 @@ export function useDialogueHookPipeline(input: {
         setState(
           withDraftProposals(baseState, res.summary, res.proposals, {
             diagnosis: res.diagnosis,
+            locationReason: res.locationReason,
             scope: res.scope,
             focusShotIds: res.focusShotIds,
             options: res.options,

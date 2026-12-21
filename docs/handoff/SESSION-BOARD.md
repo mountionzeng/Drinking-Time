@@ -55,6 +55,8 @@
 
 ## 当前在场
 
+2026-12-21 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：补齐对话台词语义自动定位（`semantic-locate` + `targetShotIds` + `locationReason` + 读取实时选中 C1 字幕且区分显式焦点与默认首帧）、扩展触发词（含 `文字`/`承前启后`）、`sessionStorage` 草稿持久化防刷新/HMR 丢失，并按真实 C1 字幕跨度计算可说时长（第 11 镜从误估 5s 修正为 15s）；`tsc --noEmit` 0 错误，3 组定向单测（24 项）全过，3000 无干扰实测不选镜直接粘贴两句原话均准确命中第 11 镜并原地生成「克制纪实」「温情口语」2 套方案（未点采纳、未改库），零新增常驻控件。
+
 2026-12-21 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：将对话台词润色管线升级为通用的「感受/主题方向→自动锚定片段→诊断并生成2套自然台词方案→追问迭代→均衡同步C1字幕（含清理多余尾句与初始化缺省）→全镜头旁白报价确认挂轨」：`dialogueHookPipeline.ts` 扩展感受/过渡意图识别、追问判定、方案切换与 `distributeDialogueAcrossCues`；`wholeFilmDialogueRewrite.ts` 新增 `resolveDialogueRewriteScope` 并接入实际 C1 字幕、情绪弧线与画面描述生成 `diagnosis` + 2 套方案且守住非焦点镜头不被误改；`storyAgent.ts` 扩展可选 `focus` 与 `conversationContext`；`useDialogueHookPipeline.tsx` / `DialogueHookTodoCard.tsx` / `StoryAgentChat.tsx` 打通追问迭代、方案胶囊切换与非 `book-shot` 旁白回落报价挂轨；`tsc --noEmit` 0 错误，5 组定向单测（65 项）全过，热点行数基线通过，3000 零付费健康检查 200 正常无编译报错，零新增常驻按钮。（`architecture-boundaries.test.ts` 另有既有无关 `CollaborationReviewDialog.tsx` 3 条未缩窄 invalidate 报错，未动。）
 
 2026-12-20 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复 V2 独立子片段（如 `camera-seg:1/2`）下移到 V1 后因 V1 漏投影 `StoryboardOwnedVideoClipBlock` 而不可见的问题，并在 `shared/timelineLayout.ts` 新增 `effectiveItemVisualLayer`、`shared/visualClipModel.ts` 在全部独立片段收敛到同一图层时同步更新 `item.visualLayer`、`StoryboardEditRow.tsx` 对称投影 V1 `StoryboardOwnedVideoClipBlock`；`tsc --noEmit` 0 错误，4 组定向单测（57 项）全过，热点行数基线通过（`StoryboardEditRow.tsx` 3974 ≤ 3992），3000 零付费浏览器实测原第 09 镜（删旧 08 后现编号 `08`）两段已完整恢复显示在 V1 轨（无重复底座块，数据未丢失），零新增控件。（`architecture-boundaries.test.ts` 另有既有无关 `CollaborationReviewDialog.tsx` 3 条未缩窄 invalidate 报错，未动。）
