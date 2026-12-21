@@ -147,7 +147,7 @@ function TimelineEmotionArcHeader({ rhythmSummary }: { rhythmSummary: string }) 
         </span>
         {!expanded ? (
           <span className="text-[10px] font-medium text-muted-foreground">
-            {_ui("弧")}
+            {_ui("剧情")}
           </span>
         ) : null}
       </div>
