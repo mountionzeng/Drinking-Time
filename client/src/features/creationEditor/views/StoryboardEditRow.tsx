@@ -111,7 +111,7 @@ import {
   commitVisualClipDrag,
   createStoryboardAsyncSessionGuard,
   hasExternalVisualPayload,
-  storyboardVisualLayerAtDocumentPoint,
+  resolveVisualTrackWithVerticalSnap,
   storyboardVisualLayerTrackGeometry,
   storyboardVisualObjectMenuTimelineFrame,
   submitVisualClipMove,
@@ -697,9 +697,7 @@ function StoryboardEditTrack({
   const singleDragCommitPendingRef = useRef(false);
   const gripDragModeRef = useRef<"single" | "group" | null>(null);
   const [singleDrag, setSingleDrag] = useState<{
-    stableShotId: string;
-    deltaFrames: number;
-    blockedReason: string | null;
+    stableShotId: string; deltaFrames: number; deltaX: number; deltaY: number; moved: boolean; blockedReason: string | null;
   } | null>(null);
 
   const timings = shots.map(shot => shot.timing);
@@ -1065,8 +1063,7 @@ function StoryboardEditTrack({
       viewport,
     };
     setSingleDrag({
-      stableShotId: shot.stableShotId,
-      deltaFrames: 0,
+      stableShotId: shot.stableShotId, deltaFrames: 0, deltaX: 0, deltaY: 0, moved: false,
       // 锚定的这一镜不能移动；这里立刻给出理由，不用等松手才告诉用户。
       blockedReason,
     });
@@ -1086,10 +1083,16 @@ function StoryboardEditTrack({
       deltaPx: event.clientX - start.clientX,
       viewport: start.viewport,
     });
+    const deltaX = event.clientX - start.clientX;
+    const deltaY = event.clientY - start.clientY;
     setSingleDrag(current =>
-      current == null || current.deltaFrames === deltaFrames
+      current == null ||
+      (current.deltaFrames === deltaFrames &&
+        current.deltaX === deltaX &&
+        current.deltaY === deltaY &&
+        current.moved === Boolean(start.moved))
         ? current
-        : { ...current, deltaFrames }
+        : { ...current, deltaFrames, deltaX, deltaY, moved: Boolean(start.moved) }
     );
     onShotTimingPreviewChange?.(
       start.blockedReason || deltaFrames === 0
@@ -1126,11 +1129,11 @@ function StoryboardEditTrack({
       deltaPx: event.clientX - start.clientX,
       viewport: start.viewport,
     });
-    // pointerup 可能早于最后一个 pointermove；以真实释放点固定最终 ghost。
+    // pointerup 可能早于最后一个 pointermove；以真实释放点固定最终位置。
     setSingleDrag(current => ({
-      stableShotId: start.stableShotId,
-      deltaFrames: releaseDeltaFrames,
-      blockedReason: current?.blockedReason ?? null,
+      stableShotId: start.stableShotId, deltaFrames: releaseDeltaFrames,
+      deltaX: event.clientX - start.clientX, deltaY: event.clientY - start.clientY,
+      moved: true, blockedReason: current?.blockedReason ?? null,
     }));
     onShotTimingPreviewChange?.(
       start.blockedReason || releaseDeltaFrames === 0
@@ -1164,7 +1167,7 @@ function StoryboardEditTrack({
         isStorySessionCurrent: timeline.isStorySessionCurrent,
         // 松手落在所有轨道之外时保持在主轨，等同于以前的纯横移。
         resolveTrack: (clientX, clientY) =>
-          storyboardVisualLayerAtDocumentPoint(clientX, clientY) ??
+          resolveVisualTrackWithVerticalSnap(clientX, clientY) ??
           storyboardVisualLayerTrackGeometry(0),
       });
     } finally {
@@ -1640,6 +1643,8 @@ function StoryboardEditTrack({
               timeline={timeline}
               singleMoveEnabled={singleMoveEnabled}
               groupEnabled={groupEnabled}
+              pointerClipMove={singleMoveEnabled}
+              pointerTransform={singleDrag && singleDrag.stableShotId === shot.stableShotId && !singleDrag.blockedReason && singleDrag.moved ? `translate(${singleDrag.deltaX}px, ${singleDrag.deltaY}px)` : undefined}
               testId={`storyboard-edit-block-${shot.stableShotId}`}
               filmstripTestIdMode="v1"
               title={shotTitle}
@@ -1774,6 +1779,9 @@ function StoryboardEditTrack({
                   setDropTargetShotId(shot.stableShotId);
                   return;
                 }
+                if (event.dataTransfer.types.includes(STORYBOARD_VIDEO_CLIP_DRAG_MIME)) {
+                  event.preventDefault(); event.dataTransfer.dropEffect = "move"; setDropTargetShotId(shot.stableShotId); return;
+                }
                 if (
                   !event.dataTransfer.types.includes(STORYBOARD_SHOT_DRAG_MIME)
                 )
@@ -1818,6 +1826,13 @@ function StoryboardEditTrack({
                   });
                   return;
                 }
+                const videoPayload = event.dataTransfer.getData(STORYBOARD_VIDEO_CLIP_DRAG_MIME);
+                if (videoPayload && timeline.onMoveVisualClip) {
+                  event.preventDefault(); event.stopPropagation();
+                  const parsed = JSON.parse(videoPayload) as { clipId: string };
+                  submitVisualClipMove({ clipId: videoClipId(parsed.clipId), visualLayer: 0, toStartFrame: Math.round((Math.max(0, trackMsFromPointer(event.clientX)) * 30) / 1000), onMoveVisualClip: timeline.onMoveVisualClip, isStorySessionCurrent: timeline.isStorySessionCurrent });
+                  return;
+                }
                 const sourceStableShotId = event.dataTransfer.getData(
                   STORYBOARD_SHOT_DRAG_MIME
                 );
@@ -1841,20 +1856,10 @@ function StoryboardEditTrack({
               onEndTrim={endTrim}
               onCancelTrim={cancelTrim}
               gripProps={{
-                // 批量移动使用 Pointer Events；原生 drag 会触发 pointercancel，
-                // 导致松手前清空手势。只有旧的单镜排序模式才开启原生拖放。
-                draggable: !groupEnabled,
-                onDragStart: event => {
-                  event.dataTransfer.effectAllowed = "move";
-                  event.dataTransfer.setData(
-                    STORYBOARD_SHOT_DRAG_MIME,
-                    shot.stableShotId
-                  );
-                  event.dataTransfer.setData("text/plain", shot.shotLabel);
-                },
-                onDragEnd: groupEnabled
-                  ? undefined
-                  : () => setDropTargetShotId(null),
+                // Pointer Events 模式必须关闭原生 draggable，否则 dragstart 会触发 pointercancel。
+                draggable: !groupEnabled && !singleMoveEnabled,
+                onDragStart: !groupEnabled && !singleMoveEnabled ? event => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData(STORYBOARD_SHOT_DRAG_MIME, shot.stableShotId); event.dataTransfer.setData("text/plain", shot.shotLabel); } : undefined,
+                onDragEnd: !groupEnabled && !singleMoveEnabled ? () => setDropTargetShotId(null) : undefined,
                 onPointerDown: event => startGripDrag(event, shot),
                 onPointerMove:
                   groupEnabled || singleMoveEnabled ? moveGripDrag : undefined,
@@ -1887,6 +1892,7 @@ function StoryboardEditTrack({
                 shot={shot} clip={clip} visualLayer={0} viewport={viewport} timeline={timeline}
                 selectedVisualObject={selectedVisualObject} onSelectVisualObject={onSelectVisualObject}
                 onNudgeVisualClip={onNudgeVisualClip} onOpenObjectMenu={onOpenObjectMenu}
+                onVisualDragActiveChange={onVisualDragActiveChange}
               />
             ));
         })}
@@ -1929,29 +1935,6 @@ function StoryboardEditTrack({
                   data-testid={`storyboard-edit-group-ghost-${block.timing.stableShotId}`}
                 />
               ))
-          : null}
-        {singleDrag && singleDrag.deltaFrames !== 0 && !singleDrag.blockedReason
-          ? blocks
-              .filter(
-                block => block.timing.stableShotId === singleDrag.stableShotId
-              )
-              .map(block => {
-                const deltaPx = frameDeltaToPx(
-                  viewport,
-                  singleDrag.deltaFrames
-                );
-                return (
-                  <span
-                    key={`single-ghost-${block.timing.stableShotId}`}
-                    className="pointer-events-none absolute bottom-0 top-0 z-30 rounded-[2px] border-2 border-dashed border-primary bg-primary/20"
-                    style={{
-                      left: block.leftPx + deltaPx,
-                      width: block.widthPx,
-                    }}
-                    data-testid={`storyboard-edit-single-ghost-${block.timing.stableShotId}`}
-                  />
-                );
-              })
           : null}
         {anchors.map((anchor, index) => {
           const leftPx = frameToPx(viewport, anchor.timelineFrame);
@@ -3431,6 +3414,8 @@ export function StoryboardEditRow({
         lastSelectedDomain,
         selectedVisualObject,
         selectedSingleLayer,
+        shots,
+        onSetVideoPlaybackRate: timeline.onSetVideoPlaybackRate,
         activeShot,
         selectedVisualShot:
           selectedVisualObject?.type === "story-shot"
@@ -3651,7 +3636,7 @@ export function StoryboardEditRow({
       <div
         role="cell"
         ref={rowRef}
-        className="relative z-10 isolate"
+        className={`relative isolate ${selectedSingleLayer === 0 || pointerVisualDragActive ? "z-30" : "z-10"}`}
         style={{ gridColumn: `span ${Math.max(1, columnSpan)}` }}
       >
         <div className={mainLayerHidden ? "opacity-25" : undefined}>

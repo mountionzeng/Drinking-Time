@@ -371,14 +371,48 @@ export function moveVisualClip(
         item => item.stableShotId === ownerStableShotId
       );
       const ownerStart = owner?.timelineStartFrame ?? 0;
-      // 附加片段只能表示成「owner 起点之后的偏移」，没有绝对字段可写。
-      // 与其静默夹到 owner 起点（用户会看到素材跳到别处），不如明确失败。
       if (toStartFrame < ownerStart) {
-        return {
-          status: "error",
-          error: "before-owner-start",
-          message: "附加片段还不能移到所属镜头开始之前",
-        };
+        if (!owner?.visualClipsReplacePrimary) {
+          return {
+            status: "error",
+            error: "before-owner-start",
+            message: "附加片段还不能移到所属镜头开始之前",
+          };
+        }
+        const shiftFrames = ownerStart - toStartFrame;
+        const shiftMs = timelineFramesToMs(shiftFrames);
+        next = replaceItem(base, ownerStableShotId, item => {
+          const nextClips = (item.visualClips ?? []).map(videoClip =>
+            videoClip.id === clipId
+              ? { ...videoClip, offsetMs: 0, visualLayer: layer }
+              : {
+                  ...videoClip,
+                  offsetMs: Math.max(0, videoClip.offsetMs + shiftMs),
+                }
+          );
+          const standalone = nextClips.filter(c => !isBookPacingVisualClip(c));
+          const allSameLayer =
+            standalone.length > 0 &&
+            standalone.every(c => normalizeVisualLayer(c.visualLayer) === layer);
+          return {
+            ...item,
+            timelineStartFrame: toStartFrame,
+            visualClips: nextClips,
+            ...(item.imageClips?.length
+              ? {
+                  imageClips: item.imageClips.map(imageClip => ({
+                    ...imageClip,
+                    offsetFrames: Math.max(
+                      0,
+                      (imageClip.offsetFrames ?? 0) + shiftFrames
+                    ),
+                  })),
+                }
+              : {}),
+            ...(allSameLayer ? { visualLayer: layer } : {}),
+          };
+        });
+        break;
       }
       next = replaceItem(base, ownerStableShotId, item => {
         const nextClips = (item.visualClips ?? []).map(videoClip =>

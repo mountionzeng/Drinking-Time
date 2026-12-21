@@ -118,6 +118,7 @@ import {
 import ImageClipEditorPanel from "./ImageClipEditorPanel";
 import VideoClipEditorPanel from "./VideoClipEditorPanel";
 import type { StoryboardBoardTimeline } from "./StoryboardEditRow";
+import { applyVisualObjectPlaybackRate } from "../timelineVideoSpeed";
 import ExtractedFrameTransitionRequirementsDialog from "./ExtractedFrameTransitionRequirementsDialog";
 import ShotPreview from "./ShotPreview";
 import { nextPreviewVideo, previewVideoBoundaries, previewVideoKey } from "../previewVideoHandoff";
@@ -2308,6 +2309,7 @@ export default function EditingNleWorkspace({
       visualLayerState: timelineVisualLayerState,
       onManageVisualLayer: manageTimelineVisualLayer,
       onMoveVisualClip: moveVisualClip,
+      onSetVideoPlaybackRate: (target, nextRate) => applyVisualObjectPlaybackRate({ target, nextRate, shots, timelineItems, updateTimelineVideoEdit }),
       canPasteVisualObject: hasVisualClipboard && visualEditSessionReady,
       onPasteVisualObject: pasteVisualObject,
       isVisualObjectCommandAvailable,

@@ -1,4 +1,6 @@
+import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import type { StoryTimelineVisualClip } from "@shared/storyMaterial";
+import { videoClipId } from "@shared/visualClipModel";
 import { visualObjectRefKey, type VisualObjectRef } from "@shared/visualObject";
 import {
   frameToPx,
@@ -6,16 +8,22 @@ import {
   type TimelineViewport,
 } from "@shared/timelineViewport";
 import {
+  focusStoryboardClipForDrag,
+  isStoryboardClipPointerDrag,
+  isStoryboardPointerOwner,
   storyboardEditFilmstripFrameUrls,
   storyboardOwnedClipNudgeBase,
 } from "../storyboardEditRow";
 import { storyboardVisualClipArrowMove } from "../storyboardVisualObjectInteraction";
-import { STORYBOARD_VIDEO_CLIP_DRAG_MIME } from "../storyboardVisualDragProtocol";
 import { StoryboardEditFilmstrip } from "./StoryboardEditFilmstrip";
-import type {
-  StoryboardBoardTimeline,
-  StoryboardEditShot,
-  VisualObjectMenuState,
+import {
+  clipAnchorPx,
+  commitVisualClipDrag,
+  resolveVisualTrackWithVerticalSnap,
+  useWindowPointerContinuation,
+  type StoryboardBoardTimeline,
+  type StoryboardEditShot,
+  type VisualObjectMenuState,
 } from "./StoryboardVisualLayerRow";
 
 export function StoryboardOwnedVideoClipBlock({
@@ -28,6 +36,7 @@ export function StoryboardOwnedVideoClipBlock({
   onSelectVisualObject,
   onNudgeVisualClip,
   onOpenObjectMenu,
+  onVisualDragActiveChange,
 }: {
   shot: StoryboardEditShot;
   clip: StoryTimelineVisualClip;
@@ -44,6 +53,7 @@ export function StoryboardOwnedVideoClipBlock({
     deltaFrames: number;
   }) => void;
   onOpenObjectMenu: (menu: VisualObjectMenuState) => void;
+  onVisualDragActiveChange?: (active: boolean) => void;
 }) {
   const object = {
     type: "owned-video-clip",
@@ -69,16 +79,165 @@ export function StoryboardOwnedVideoClipBlock({
     onSelectVisualObject(object, target);
     onOpenObjectMenu({ object, clientX, clientY });
   };
+  const dragRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startRectLeft: number;
+    startLeftPx: number | null;
+    viewport: TimelineViewport;
+    moved: boolean;
+  } | null>(null);
+  const commitPendingRef = useRef(false);
+  const suppressClickRef = useRef(false);
+  const [dragPreview, setDragPreview] = useState<{
+    deltaX: number;
+    deltaY: number;
+  } | null>(null);
+  const [commitPreview, setCommitPreview] = useState<{
+    deltaX: number;
+    deltaY: number;
+  } | null>(null);
+  const activePreview = dragPreview ?? commitPreview;
+
+  const isCurrentStorySession = () =>
+    timeline.isStorySessionCurrent?.() !== false;
+
+  const canPointerMove = Boolean(timeline.onMoveVisualClip);
+
+  const startDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    if (event.button !== 0) return;
+    onSelectVisualObject(object, event.currentTarget);
+    if (!canPointerMove || timeline.writePending || commitPendingRef.current) {
+      return;
+    }
+    focusStoryboardClipForDrag(event.currentTarget);
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    suppressClickRef.current = false;
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startRectLeft: event.currentTarget.getBoundingClientRect().left,
+      startLeftPx: clipAnchorPx(event.currentTarget),
+      viewport,
+      moved: false,
+    };
+    setDragPreview({ deltaX: 0, deltaY: 0 });
+  };
+
+  const moveDrag = (
+    event: Pick<PointerEvent, "pointerId" | "clientX" | "clientY">
+  ) => {
+    const drag = dragRef.current;
+    if (!drag || !isStoryboardPointerOwner(drag.pointerId, event.pointerId)) {
+      return;
+    }
+    if (
+      !drag.moved &&
+      isStoryboardClipPointerDrag(
+        { clientX: drag.startClientX, clientY: drag.startClientY },
+        event
+      )
+    ) {
+      drag.moved = true;
+      suppressClickRef.current = true;
+      onVisualDragActiveChange?.(true);
+    }
+    if (!drag.moved) return;
+    setDragPreview({
+      deltaX: event.clientX - drag.startClientX,
+      deltaY: event.clientY - drag.startClientY,
+    });
+  };
+
+  const finishDragAt = async (
+    event: Pick<PointerEvent, "pointerId" | "clientX" | "clientY">
+  ) => {
+    const drag = dragRef.current;
+    if (!drag || !isStoryboardPointerOwner(drag.pointerId, event.pointerId)) {
+      return;
+    }
+    dragRef.current = null;
+    if (drag.moved) onVisualDragActiveChange?.(false);
+    setDragPreview(null);
+    if (!drag.moved) return;
+    const releasePreview = {
+      deltaX: event.clientX - drag.startClientX,
+      deltaY: event.clientY - drag.startClientY,
+    };
+    setCommitPreview(releasePreview);
+    commitPendingRef.current = true;
+    try {
+      await commitVisualClipDrag({
+        clipId: videoClipId(clip.id),
+        startRectLeft: drag.startRectLeft,
+        startLeftPx: drag.startLeftPx,
+        startClientX: drag.startClientX,
+        releaseClientX: event.clientX,
+        releaseClientY: event.clientY,
+        viewport: drag.viewport,
+        onMoveVisualClip: timeline.onMoveVisualClip,
+        isStorySessionCurrent: timeline.isStorySessionCurrent,
+        resolveTrack: resolveVisualTrackWithVerticalSnap,
+      });
+    } finally {
+      if (isCurrentStorySession()) {
+        commitPendingRef.current = false;
+        setCommitPreview(null);
+      }
+    }
+  };
+
+  const finishDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const pending = finishDragAt(event);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    void pending;
+  };
+
+  const cancelDrag = (event: Pick<PointerEvent, "pointerId">) => {
+    const drag = dragRef.current;
+    if (!drag || !isStoryboardPointerOwner(drag.pointerId, event.pointerId)) {
+      return;
+    }
+    dragRef.current = null;
+    if (drag.moved) onVisualDragActiveChange?.(false);
+    suppressClickRef.current = false;
+    setDragPreview(null);
+  };
+
+  useWindowPointerContinuation({
+    active: dragPreview != null,
+    onMove: moveDrag,
+    onFinish: event => void finishDragAt(event),
+    onCancel: cancelDrag,
+  });
+
   return (
     <button
       type="button"
       className={`absolute bottom-0 top-0 touch-none cursor-grab overflow-hidden rounded-[2px] border bg-sky-500/45 text-left text-[8px] outline-none active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-primary ${
-        selected
-          ? "z-20 border-primary ring-1 ring-primary"
-          : "z-[18] border-white/40"
+        activePreview
+          ? "z-30 border-primary ring-1 ring-primary"
+          : selected
+            ? "z-20 border-primary ring-1 ring-primary"
+            : "z-[18] border-white/40"
       }`}
-      style={{ left: leftPx, width: widthPx }}
+      style={{
+        left: leftPx,
+        width: widthPx,
+        transform: activePreview
+          ? `translate(${activePreview.deltaX}px, ${activePreview.deltaY}px)`
+          : undefined,
+      }}
       data-testid={`storyboard-owned-video-clip-${visualLayer + 1}-${clip.id}`}
+      data-pointer-clip-move={canPointerMove ? "true" : undefined}
       data-visual-object-type="owned-video-clip"
       data-visual-object-id={clip.id}
       data-visual-owner={shot.stableShotId}
@@ -91,22 +250,17 @@ export function StoryboardOwnedVideoClipBlock({
       title={clipTitle}
       aria-label={`${clipTitle}，视频片段，视觉层 ${visualLayer + 1}`}
       aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Shift+F10 ContextMenu"
-      draggable={Boolean(timeline.onMoveVisualClip)}
-      onPointerDown={event => {
-        // Keep native drag eligible; only stop the host shot gesture.
-        event.stopPropagation();
-        if (event.button !== 0) return;
-        onSelectVisualObject(object, event.currentTarget);
-      }}
-      onDragStart={event => {
-        event.stopPropagation();
-        event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData(
-          STORYBOARD_VIDEO_CLIP_DRAG_MIME,
-          JSON.stringify({ clipId: clip.id, sourceVisualLayer: visualLayer })
-        );
-      }}
+      draggable={false}
+      onPointerDown={startDrag}
+      onPointerMove={canPointerMove ? moveDrag : undefined}
+      onPointerUp={canPointerMove ? finishDrag : undefined}
+      onPointerCancel={canPointerMove ? cancelDrag : undefined}
+      onLostPointerCapture={canPointerMove ? cancelDrag : undefined}
       onClick={event => {
+        if (suppressClickRef.current) {
+          suppressClickRef.current = false;
+          return;
+        }
         event.stopPropagation();
         timeline.onTogglePlay(false);
         onSelectVisualObject(object, event.currentTarget);

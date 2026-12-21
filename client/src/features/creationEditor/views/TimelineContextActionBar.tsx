@@ -14,6 +14,9 @@ import { timelineImageClipStartFrame } from "@shared/storyMaterial";
 import { imageClipId, shotClipId } from "@shared/visualClipModel";
 import type { VisualObjectCommand } from "@shared/visualObjectCapabilities";
 import type { VisualObjectRef } from "@shared/visualObject";
+import { effectiveItemVisualLayer } from "@shared/timelineLayout";
+import { resolveSelectedVideoPlaybackRate } from "../timelineVideoSpeed";
+import { TimelineVideoSpeedControl } from "./TimelineVideoSpeedControl";
 import { timelineMediaKindProfile } from "../timelineMedia/timelineMediaCapabilities";
 import { sendPlayheadFrameToChat } from "../frameNavigation";
 import {
@@ -188,6 +191,7 @@ export type TimelineContextActionBarProps = {
   lastSelectedDomain: TimelineContextBarSelectionDomain;
   selectedVisualObject: VisualObjectRef | null;
   selectedSingleLayer: number | null;
+  shots?: readonly StoryboardEditShot[];
   activeShot: StoryboardEditShot | null;
   selectedVisualShot: StoryboardEditShot | null;
   playheadMs: number;
@@ -199,6 +203,10 @@ export type TimelineContextActionBarProps = {
 
   canEditVisuals: boolean;
   onOpenInCurrentCut?: () => void;
+  onSetVideoPlaybackRate?: (
+    target: VisualObjectRef,
+    playbackRate: number
+  ) => Promise<void> | void;
   onRunVisualCommand?: (
     object: VisualObjectRef,
     command: VisualObjectCommand,
@@ -654,6 +662,14 @@ export function renderTimelineContextActionBar(
     const can = (cmd: VisualObjectCommand) =>
       !props.isVisualCommandAvailable ||
       props.isVisualCommandAvailable(obj, cmd, ctx);
+    const clipSpeed =
+      obj.type === "owned-video-clip" && props.onSetVideoPlaybackRate
+        ? resolveSelectedVideoPlaybackRate({
+            shots: props.shots ?? [],
+            selectedVisualObject: obj,
+            targetedShot: null,
+          })
+        : null;
 
     domainControls = (
       <>
@@ -711,6 +727,15 @@ export function renderTimelineContextActionBar(
               </button>
             ) : null}
           </>
+        ) : null}
+        {clipSpeed && props.onSetVideoPlaybackRate ? (
+          <TimelineVideoSpeedControl
+            target={clipSpeed.target}
+            playbackRate={clipSpeed.playbackRate}
+            disabled={busy}
+            buttonClassName={BTN_CLASS}
+            onChangeRate={props.onSetVideoPlaybackRate}
+          />
         ) : null}
         {props.onNudgeSelectedLayer && visualLayerCount > 1 ? (
           <button
@@ -787,8 +812,17 @@ export function renderTimelineContextActionBar(
     const shot = targetedShot;
     const shotLayer = Math.max(
       0,
-      shot.timelineItem?.visualLayer ?? shot.timing.visualLayer ?? 0
+      shot.timelineItem
+        ? effectiveItemVisualLayer(shot.timelineItem)
+        : (shot.timing.visualLayer ?? 0)
     );
+    const shotSpeed = props.onSetVideoPlaybackRate
+      ? resolveSelectedVideoPlaybackRate({
+          shots: props.shots ?? [shot],
+          selectedVisualObject: props.selectedVisualObject,
+          targetedShot: shot,
+        })
+      : null;
     const playheadInsideShot =
       props.playheadMs >= shot.timing.startMs &&
       props.playheadMs <= shot.timing.endMs;
@@ -875,6 +909,15 @@ export function renderTimelineContextActionBar(
           >
             {ui("复制")}
           </button>
+        ) : null}
+        {shotSpeed && props.onSetVideoPlaybackRate ? (
+          <TimelineVideoSpeedControl
+            target={shotSpeed.target}
+            playbackRate={shotSpeed.playbackRate}
+            disabled={busy}
+            buttonClassName={BTN_CLASS}
+            onChangeRate={props.onSetVideoPlaybackRate}
+          />
         ) : null}
         {props.onNudgeSelectedLayer && visualLayerCount > 1 ? (
           // 这一镜只可能在上移和下移之间二选一（V1 只能上移，顶层只能下移），

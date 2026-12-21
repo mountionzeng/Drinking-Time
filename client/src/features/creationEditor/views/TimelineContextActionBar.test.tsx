@@ -1,4 +1,7 @@
-import { DEFAULT_TIMELINE_TRANSFORM } from "@shared/storyMaterial";
+import {
+  DEFAULT_TIMELINE_TRANSFORM,
+  DEFAULT_TIMELINE_VIDEO_EFFECTS,
+} from "@shared/storyMaterial";
 import type { TimelineSubtitleState } from "@shared/timelineSubtitleModel";
 import type { AudioClip, AudioTrack } from "@shared/timelineAudioModel";
 import React from "react";
@@ -516,5 +519,80 @@ describe("renderTimelineContextActionBar", () => {
     expect(onCancelMultiSelect).toHaveBeenCalledTimes(1);
     buttons.find(b => String(collectNodes(b).map(x => x.props?.children)).includes("批量删除"))?.props.onClick();
     expect(onDeleteBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the contextual speed pill only for video-backed shots and owned video clips", () => {
+    const onSetVideoPlaybackRate = vi.fn();
+    const videoShot: StoryboardEditShot = {
+      ...shot1,
+      timelineItem: {
+        stableShotId: "shot-1",
+        position: 0,
+        timelineStartFrame: 0,
+        durationFrames: 120,
+        included: true,
+        plannedDurationMs: 4000,
+        transform: DEFAULT_TIMELINE_TRANSFORM,
+        primaryVideoEdit: {
+          takeId: 77,
+          sourceStartSec: 0,
+          sourceEndSec: 4,
+          effects: { ...DEFAULT_TIMELINE_VIDEO_EFFECTS, playbackRate: 1.5 },
+        },
+      },
+    };
+    const shotTree = renderTimelineContextActionBar(
+      baseProps({
+        shots: [videoShot],
+        activeShot: videoShot,
+        selectedVisualShot: videoShot,
+        onSetVideoPlaybackRate,
+      })
+    );
+    const speedNode = collectNodes(shotTree).find(
+      node => node.props?.testId === undefined && node.props?.playbackRate === 1.5
+    );
+    expect(speedNode).toBeDefined();
+
+    const staticShot: StoryboardEditShot = {
+      ...shot1,
+      primaryFrameSource: null,
+      timelineItem: {
+        stableShotId: "shot-1",
+        position: 0,
+        timelineStartFrame: 0,
+        durationFrames: 120,
+        included: true,
+        plannedDurationMs: 4000,
+        transform: DEFAULT_TIMELINE_TRANSFORM,
+      },
+    };
+    const staticTree = renderTimelineContextActionBar(
+      baseProps({
+        shots: [staticShot],
+        activeShot: staticShot,
+        selectedVisualShot: staticShot,
+        onSetVideoPlaybackRate,
+      })
+    );
+    expect(
+      collectNodes(staticTree).find(node => node.props?.playbackRate != null)
+    ).toBeUndefined();
+
+    const imageClipTree = renderTimelineContextActionBar(
+      baseProps({
+        shots: [videoShot],
+        selectedVisualObject: {
+          type: "image-clip",
+          clipId: "img-1",
+          ownerStableShotId: "shot-1",
+        },
+        selectedSingleLayer: 1,
+        onSetVideoPlaybackRate,
+      })
+    );
+    expect(
+      collectNodes(imageClipTree).find(node => node.props?.playbackRate != null)
+    ).toBeUndefined();
   });
 });

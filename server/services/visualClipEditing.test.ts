@@ -463,6 +463,79 @@ describe("moveVisualClipForStory", () => {
     expect(result.status).toBe("error");
     expect(await persistedPlacements(storyId)).toEqual(before);
   });
+
+  it("把 visualClipsReplacePrimary 镜头的段1向左拖过 ownerStart 时只移动段1，保持段2绝对帧不变", async () => {
+    const story = await createStory({
+      userId: USER_ID,
+      title: "多段前移",
+      body: {
+        shots: [{ shotNo: 1, stableShotId: "seg-shot", durationSec: 10 }],
+      },
+    });
+    await updateStoryTimeline({
+      storyId: story.id,
+      userId: USER_ID,
+      expectedVersion: 0,
+      items: [
+        {
+          stableShotId: "seg-shot",
+          position: 0,
+          timelineStartFrame: 300,
+          durationFrames: 300,
+          included: true,
+          plannedDurationMs: 10_000,
+          visualLayer: 1,
+          visualClipsReplacePrimary: true,
+          transform: TRANSFORM,
+          visualClips: [
+            {
+              id: "camera-seg:1",
+              takeId: 11,
+              rangeId: 1,
+              sourceStableShotId: "seg-shot",
+              videoUrl: "/api/videos/11.mp4",
+              visualLayer: 1,
+              label: "段1",
+              sourceStartSec: 0,
+              sourceEndSec: 5,
+              offsetMs: 0,
+              durationMs: 5_000,
+              effects: { playbackRate: 1, reverse: false, volume: 1, muted: false },
+              transform: TRANSFORM,
+            },
+            {
+              id: "camera-seg:2",
+              takeId: 12,
+              rangeId: 2,
+              sourceStableShotId: "seg-shot",
+              videoUrl: "/api/videos/12.mp4",
+              visualLayer: 1,
+              label: "段2",
+              sourceStartSec: 0,
+              sourceEndSec: 5,
+              offsetMs: 5_000,
+              durationMs: 5_000,
+              effects: { playbackRate: 1, reverse: false, volume: 1, muted: false },
+              transform: TRANSFORM,
+            },
+          ],
+        },
+      ],
+    });
+
+    const result = await moveVisualClipForStory({
+      storyId: story.id,
+      userId: USER_ID,
+      clipId: "video:camera-seg:1",
+      toTrackId: "track-1",
+      toStartFrame: 210,
+    });
+    expect(result).toMatchObject({ status: "ok", changed: true });
+
+    const after = await persistedPlacements(story.id);
+    expect(after["video:camera-seg:1"]).toBe("track-1@210+150");
+    expect(after["video:camera-seg:2"]).toBe("track-1@450+150");
+  });
 });
 
 describe("insertVisualImageClipForStory", () => {
