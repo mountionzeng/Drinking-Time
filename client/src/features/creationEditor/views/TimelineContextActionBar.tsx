@@ -15,6 +15,7 @@ import { imageClipId, shotClipId } from "@shared/visualClipModel";
 import type { VisualObjectCommand } from "@shared/visualObjectCapabilities";
 import type { VisualObjectRef } from "@shared/visualObject";
 import { timelineMediaKindProfile } from "../timelineMedia/timelineMediaCapabilities";
+import { sendPlayheadFrameToChat } from "../frameNavigation";
 import {
   storyboardOwnedClipNudgeBase,
   type StoryboardEditAction,
@@ -409,17 +410,19 @@ export function renderTimelineContextActionBar(
             type="button"
             data-testid="context-bar-shot-chat"
             className={BTN_CLASS}
-            onClick={() =>
+            title={ui("把播放头这一帧放进对话框，接着说想怎么改")}
+            onClick={() => {
+              if (sendPlayheadFrameToChat()) return;
               props.onRunShotAction?.(
                 "selectShot",
                 targetedShot,
                 Math.round(
                   (targetedShot.timing.startMs + targetedShot.timing.endMs) / 2
                 )
-              )
-            }
+              );
+            }}
           >
-            {ui("交给聊聊")}
+            {ui("引用到对话")}
           </button>
         ) : null}
       </>
@@ -686,9 +689,15 @@ export function renderTimelineContextActionBar(
               data-testid="context-bar-visual-chat"
               className={BTN_CLASS}
               disabled={busy || !can("chat")}
-              onClick={() => props.onRunVisualCommand?.(obj, "chat", ctx)}
+              title={ui("把播放头这一帧放进对话框，接着说想怎么改")}
+              onClick={() => {
+                // 和输入框里的「播放头」按钮是同一件事：把这一帧引进对话框。
+                // 对话框没接住（比如没暂停、没打开对话）时，退回原来的选中逻辑。
+                if (sendPlayheadFrameToChat()) return;
+                props.onRunVisualCommand?.(obj, "chat", ctx);
+              }}
             >
-              {ui("交给聊聊")}
+              {ui("引用到对话")}
             </button>
             {can("copy") ? (
               <button
@@ -846,11 +855,13 @@ export function renderTimelineContextActionBar(
               data-testid="context-bar-shot-chat"
               className={BTN_CLASS}
               disabled={busy}
-              onClick={() =>
-                props.onRunShotAction?.("selectShot", shot, actionMs)
-              }
+              title={ui("把播放头这一帧放进对话框，接着说想怎么改")}
+              onClick={() => {
+                if (sendPlayheadFrameToChat()) return;
+                props.onRunShotAction?.("selectShot", shot, actionMs);
+              }}
             >
-              {ui("交给聊聊")}
+              {ui("引用到对话")}
             </button>
           </>
         ) : null}

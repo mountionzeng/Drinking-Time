@@ -124,3 +124,10 @@
 - 「播放头 · 全片 Ns」按钮从输入框上方移进输入框内部（attachedFrame），打字时一抬眼就能看到。
 - 文字简化：去掉「点击引用」，只留时间。
 - 回车拦截：输入框里有文字时，回车优先引用播放头这一帧，再按一次才发送（InlineChatComposer 新增 onEnterBeforeSubmit）。
+
+## 「交给聊聊」改为「引用到对话」，与输入框播放头按钮合一（仅前端）
+
+- 操作栏三处（镜头、片段、只读）按钮改名「引用到对话」，点击先派发 `dt:playhead-frame-to-chat`（`sendPlayheadFrameToChat`，frameNavigation.ts），由 usePausedFrameChat 调 `pinLive()` 把播放头这一帧放进对话框；对话框没接住时退回原来的选中镜头 / chat 命令。
+- 输入框内按钮文字改为「引用 Ns 画面」。
+- 修正上一版回车逻辑：同一帧只在第一次回车时引用，再按回车正常发送（`pinLiveOnEnter`，按 storyId:timelineVersion:timelineFrame 记住）。上一版在可多次插入帧图标时，回车会一直引用、发不出去。
+- 删除未使用的 `PAUSED_FRAME_ENTER_EVENT`。

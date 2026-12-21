@@ -6115,7 +6115,7 @@ export default function StoryAgentChat({
               }
               feedbackClock.change(text); pausedFrameChat.change(text); setInput(text);
             }}
-            onEnterBeforeSubmit={() => { if (!input.trim()) return false; return pausedFrameChat.pinLive() === true; }}
+            onEnterBeforeSubmit={() => input.trim() ? pausedFrameChat.pinLiveOnEnter() : false}
             onSubmit={() => { if (!input.trim() && !pendingMedia.length && pausedFrameChat.pinLive()) return; void handleSubmit(); }} onError={message => toast.info(message)}
           /> : <textarea
             ref={inputRef}

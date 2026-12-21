@@ -216,6 +216,44 @@ describe("renderTimelineContextActionBar", () => {
     expect(upperHtml).not.toContain("context-bar-shot-layer-up");
   });
 
+  it("sends the playhead frame to chat first and falls back to selecting the shot", () => {
+    const onRunShotAction = vi.fn();
+    const tree = renderTimelineContextActionBar(baseProps({ onRunShotAction }));
+    const chat = collectNodes(tree).find(
+      n => n.type === "button" && n.props["data-testid"] === "context-bar-shot-chat"
+    )!;
+
+    // 测试环境没有 DOM，用 EventTarget 搭一个最小的 window。
+    const target = new EventTarget();
+    vi.stubGlobal("window", target);
+    vi.stubGlobal(
+      "CustomEvent",
+      class<T> extends Event {
+        detail: T;
+        constructor(type: string, init?: { detail: T }) {
+          super(type);
+          this.detail = init!.detail;
+        }
+      }
+    );
+    try {
+      // 对话框接住了：只引用这一帧，不再走选中镜头。
+      const accept = (event: Event) => {
+        (event as CustomEvent<{ handled: boolean }>).detail.handled = true;
+      };
+      target.addEventListener("dt:playhead-frame-to-chat", accept);
+      chat.props.onClick();
+      target.removeEventListener("dt:playhead-frame-to-chat", accept);
+      expect(onRunShotAction).not.toHaveBeenCalled();
+
+      // 没人接住：退回原来的选中镜头。
+      chat.props.onClick();
+      expect(onRunShotAction).toHaveBeenCalledWith("selectShot", shot1, 1500);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("renders shot actions and dispatches split/extract/layer/add-music buttons", () => {
     const onRunShotAction = vi.fn();
     const onNudgeSelectedLayer = vi.fn();
@@ -239,7 +277,7 @@ describe("renderTimelineContextActionBar", () => {
     expect(html).toContain("第 01 镜 · V1");
     expect(html).toContain("切一刀");
     expect(html).toContain("抽帧");
-    expect(html).toContain("交给聊聊");
+    expect(html).toContain("引用到对话");
     expect(html).toContain("上移");
     expect(html).toContain("加镜");
     expect(html).toContain("删除");

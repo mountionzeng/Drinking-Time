@@ -31,8 +31,17 @@ export function isFrameNavigationTarget(target: Element | null) {
   );
 }
 export const PAUSED_FRAME_SHORTCUT_EVENT = "dt:paused-frame-reference";
-/** 对话输入框里按下回车：引用播放头这一帧，不发送消息。 */
-export const PAUSED_FRAME_ENTER_EVENT = "dt:paused-frame-enter";
+/** 时间轴操作栏「引用到对话」：把播放头这一帧放进对话框，和输入框里的播放头按钮是同一件事。 */
+export const PLAYHEAD_FRAME_TO_CHAT_EVENT = "dt:playhead-frame-to-chat";
+export type PlayheadFrameToChatDetail = { handled: boolean };
+
+/** 同步派发；对话框接住并引用成功时返回 true，否则调用方走原来的选中逻辑。 */
+export function sendPlayheadFrameToChat(): boolean {
+  if (typeof window === "undefined") return false;
+  const detail: PlayheadFrameToChatDetail = { handled: false };
+  window.dispatchEvent(new CustomEvent<PlayheadFrameToChatDetail>(PLAYHEAD_FRAME_TO_CHAT_EVENT, { detail }));
+  return detail.handled;
+}
 export const CHAT_CHIP_SEEK_EVENT = "dt:chat-chip-seek";
 
 export type ChatChipSeekDetail = {
