@@ -39,8 +39,10 @@ function atom(imageId: number, image?: ComposerImage, note?: string, en = false,
 export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
   attachedFrame?: ReactNode; label?: string; sharedThumbnailPreview?: boolean;
   filmDraft?:boolean; value: string; images: ComposerImage[]; warehouseImages?: WarehouseSelectedImage[]; onRemoveWarehouseImage?: (id: number) => void; placeholder: string; disabled?: boolean;
+  /** 返回 true 时回车被拦下（比如引用播放头帧），不再提交。 */
+  onEnterBeforeSubmit?: () => boolean;
   onChange: (value: string) => void; onSubmit?: () => void; onError: (message: string) => void;
-}>(function InlineChatComposer({ filmDraft,value, images, warehouseImages, onRemoveWarehouseImage, attachedFrame, label, sharedThumbnailPreview, placeholder, disabled, onChange, onSubmit, onError }, ref) {
+}>(function InlineChatComposer({ filmDraft,value, images, warehouseImages, onRemoveWarehouseImage, attachedFrame, label, sharedThumbnailPreview, placeholder, disabled, onEnterBeforeSubmit, onChange, onSubmit, onError }, ref) {
   const { language } = useUiLanguage();
   const en = language === "en";
   const root = useRef<HTMLDivElement>(null);
@@ -206,7 +208,11 @@ export const InlineChatComposer = forwardRef<InlineChatComposerHandle, {
         if (chip && ['Backspace', 'Delete'].includes(event.key)) {
           event.preventDefault(); const r = document.createRange(); r.selectNode(chip);
           const s = window.getSelection(); s?.removeAllRanges(); s?.addRange(r); document.execCommand('delete'); changed(); setPreview(null);
-        } else if (event.key === 'Enter' && !event.shiftKey && onSubmit) { event.preventDefault(); onSubmit(); }
+        } else if (event.key === 'Enter' && !event.shiftKey) {
+          // 输入框里有文字时，回车优先引用播放头这一帧（见 usePausedFrameChat），再按一次才发送。
+          if (onEnterBeforeSubmit?.()) { event.preventDefault(); return; }
+          if (onSubmit) { event.preventDefault(); onSubmit(); }
+        }
       }}
       onPaste={event => { event.preventDefault(); document.execCommand('insertText', false, event.clipboardData.getData('text/plain')); changed(); }}
       onDrop={event => event.preventDefault()} onMouseOver={event => { if (!event.currentTarget.closest("[data-picture-regions]")) show(event.target); }} onMouseLeave={closeSoon}

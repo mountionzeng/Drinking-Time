@@ -31,6 +31,8 @@ export function isFrameNavigationTarget(target: Element | null) {
   );
 }
 export const PAUSED_FRAME_SHORTCUT_EVENT = "dt:paused-frame-reference";
+/** 对话输入框里按下回车：引用播放头这一帧，不发送消息。 */
+export const PAUSED_FRAME_ENTER_EVENT = "dt:paused-frame-enter";
 export const CHAT_CHIP_SEEK_EVENT = "dt:chat-chip-seek";
 
 export type ChatChipSeekDetail = {

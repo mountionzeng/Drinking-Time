@@ -1,6 +1,7 @@
 import React from "react";
 import {
   PAUSED_FRAME_SHORTCUT_EVENT,
+  PAUSED_FRAME_ENTER_EVENT,
   frameReferenceSeekDetail,
   pausedSnapshotSeekDetail,
   rememberFrameSeekDetail,
@@ -465,6 +466,15 @@ export function usePausedFrameChat(input: {
     return () =>
       window.removeEventListener(PAUSED_FRAME_SHORTCUT_EVENT, shortcut);
   }, [input.enabled, input.allowWarehouseFrame, input.storyId, input.text, input.selectedImageId, input.focusComposer, en]);
+  // 输入框里有文字且已显示播放头按钮时，回车 = 引用这一帧，不发送消息。
+  useEffect(() => {
+    const onEnter = () => {
+      if (!input.text.trim()) return;
+      pinLive();
+    };
+    window.addEventListener(PAUSED_FRAME_ENTER_EVENT, onEnter);
+    return () => window.removeEventListener(PAUSED_FRAME_ENTER_EVENT, onEnter);
+  }, [input.text, input.enabled, input.storyId, input.focusComposer, en]);
   const contextFrame = pinned?.warehouseFrame ? null : pinned?.snapshot ?? live;
   const contextTime = contextFrame
     ? (contextFrame.displaySeconds ?? contextFrame.timelineFrame / TIMELINE_FPS).toFixed(2)
@@ -500,8 +510,8 @@ export function usePausedFrameChat(input: {
           <ImageIcon className="h-3.5 w-3.5 shrink-0" />
           <span className="truncate">
             {en
-              ? `Playhead · ${(live.displaySeconds ?? live.timelineFrame / TIMELINE_FPS).toFixed(2)}s · click to reference`
-              : `播放头 · 全片 ${(live.displaySeconds ?? live.timelineFrame / TIMELINE_FPS).toFixed(2)}s · 点击引用`}
+              ? `Playhead · ${(live.displaySeconds ?? live.timelineFrame / TIMELINE_FPS).toFixed(2)}s`
+              : `播放头 · 全片 ${(live.displaySeconds ?? live.timelineFrame / TIMELINE_FPS).toFixed(2)}s`}
           </span>
         </button>
       </div>

@@ -4442,7 +4442,6 @@ export default function StoryAgentChat({
             onClick={() => { setInput(contentEdits.resumeInstruction!); resizeAndFocusInput(); }}>{language === "en" ? "Restore request" : "重填要求"}</button>}
         </p>) : null;
   const shotComposerContext = selectedChatShot ? (<div className="flex min-w-0 items-center gap-1" data-testid="chat-shot-context-row">
-            {pausedFrameChat.livePanel}
             {pausedFrameChat.panel}
             <button type="button" aria-expanded={showingShotHistory}
               title={videoContext}
@@ -6083,7 +6082,6 @@ export default function StoryAgentChat({
         {!selectedChatShot && <div className="desktop-companion-composer flex min-w-0 items-end gap-1.5 pl-3" data-testid="chat-composer-companion" data-theme={visualTheme}>
           {companionAvatar}
           <section aria-label={_ui(bookEditImage ? "当前图片上下文" : layoutContext ? "当前模块上下文" : "当前文字上下文")} className="min-w-0 flex-1 space-y-1">
-            {pausedFrameChat.livePanel}
             {!pausedFrameChat.livePanel && staticVideoContext && <p className="text-[11px] leading-relaxed text-muted-foreground" aria-live="polite">{staticVideoContext}</p>}
             {(isReplying || companionMessages.some(Boolean)) && <ChatCompanionStatus key={videoProgressScope} messages={companionMessages}
               priority={cutProgress || (isReplying ? _ui("已收到，正在处理 · 可以继续输入") : undefined)} />}
@@ -6106,6 +6104,7 @@ export default function StoryAgentChat({
             {feedbackPreview.error ?? feedbackPreview.label}
           </p>}
           {workspaceContext === "video" || workspaceContext === "book" || videoWorkspace?.view === "editing" ? <InlineChatComposer
+            attachedFrame={pausedFrameChat.livePanel}
             key={`${workspaceContext}:${accountId}:${activeStoryId}`} ref={inlineInputRef} value={[input, voicePreview].filter(Boolean).join(" ")}
             images={inlineImages} sharedThumbnailPreview={workspaceContext==="book"} placeholder={_ui(inputPlaceholder)}
             disabled={isImportingMedia || Boolean(voicePreview) || (soundDirector.active && !soundDirector.session?.question && !parseSoundChat(input))}
@@ -6116,6 +6115,7 @@ export default function StoryAgentChat({
               }
               feedbackClock.change(text); pausedFrameChat.change(text); setInput(text);
             }}
+            onEnterBeforeSubmit={() => { if (!input.trim()) return false; return pausedFrameChat.pinLive() === true; }}
             onSubmit={() => { if (!input.trim() && !pendingMedia.length && pausedFrameChat.pinLive()) return; void handleSubmit(); }} onError={message => toast.info(message)}
           /> : <textarea
             ref={inputRef}
