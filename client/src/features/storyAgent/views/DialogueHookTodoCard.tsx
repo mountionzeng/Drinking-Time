@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { CheckCircle2, Circle, Clock, Loader2, AlertCircle, X } from "lucide-react";
 import type {
   DialogueHookPipelineState,
@@ -24,6 +25,7 @@ function StepIcon({ status }: { status: DialogueHookStep["status"] }) {
 export function DialogueHookTodoCard({
   state,
   busy,
+  onSelectOption,
   onEditProposal,
   onConfirmDialogue,
   onConfirmNarration,
@@ -33,6 +35,7 @@ export function DialogueHookTodoCard({
 }: {
   state: DialogueHookPipelineState;
   busy: boolean;
+  onSelectOption?: (optionId: string) => void;
   onEditProposal: (stableShotId: string, text: string) => void;
   onConfirmDialogue: () => void;
   onConfirmNarration: () => void;
@@ -40,12 +43,25 @@ export function DialogueHookTodoCard({
   onKeepBlanks?: () => void;
   onDismiss: () => void;
 }) {
+  const [showAllShots, setShowAllShots] = useState(false);
+
   const doneCount = state.steps.filter(
     s => s.status === "done" || s.status === "skipped"
   ).length;
   const draftStep = state.steps.find(s => s.id === "draft");
   const narrationStep = state.steps.find(s => s.id === "narration");
   const mediaStep = state.steps.find(s => s.id === "media_check");
+
+  const activeOption = state.options?.find(opt => opt.id === state.activeOptionId);
+  const focusSet = new Set(state.focusShotIds ?? []);
+  const primaryRows =
+    state.scope === "segment" && focusSet.size > 0
+      ? state.proposals.filter(row => row.changed || focusSet.has(row.stableShotId))
+      : state.proposals.some(row => row.changed)
+        ? state.proposals.filter(row => row.changed)
+        : state.proposals;
+  const hiddenCount = state.proposals.length - primaryRows.length;
+  const visibleRows = showAllShots || hiddenCount <= 0 ? state.proposals : primaryRows;
 
   return (
     <section
@@ -104,14 +120,45 @@ export function DialogueHookTodoCard({
         </p>
       )}
 
-      {/* Step 1: Editable dialogue review before writing to timeline */}
+      {/* Step 1: Diagnosis, option switcher, and editable dialogue review */}
       {draftStep?.status === "awaiting_confirm" && state.proposals.length > 0 && (
         <div className="space-y-2 border-t border-border/70 pt-2">
-          {state.summary && (
-            <p className="text-[11px] text-muted-foreground">{state.summary}</p>
+          {state.diagnosis && (
+            <p className="rounded-md bg-muted/40 px-2.5 py-1.5 text-[11px] leading-4 text-foreground/85">
+              {state.diagnosis}
+            </p>
+          )}
+          {state.options && state.options.length > 1 && onSelectOption && (
+            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="台词方案">
+              {state.options.map(opt => {
+                const selected = opt.id === state.activeOptionId;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    disabled={busy}
+                    onClick={() => onSelectOption(opt.id)}
+                    className={`rounded-full border px-2.5 py-0.5 text-[11px] transition disabled:opacity-40 ${
+                      selected
+                        ? "border-[var(--nayin-accent)] bg-[var(--nayin-accent)]/10 font-medium text-foreground"
+                        : "border-border text-muted-foreground hover:bg-muted/60"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {(activeOption?.rationale || state.summary) && (
+            <p className="text-[11px] text-muted-foreground">
+              {activeOption?.rationale || state.summary}
+            </p>
           )}
           <div className="max-h-64 space-y-2 overflow-auto pr-1">
-            {state.proposals.map(row => (
+            {visibleRows.map(row => (
               <div
                 key={row.stableShotId}
                 className="space-y-1 rounded-lg border border-border/70 bg-muted/20 p-2"
@@ -141,23 +188,37 @@ export function DialogueHookTodoCard({
               </div>
             ))}
           </div>
-          <div className="flex items-center justify-end gap-2 pt-1">
+          {hiddenCount > 0 && (
             <button
               type="button"
-              disabled={busy}
-              onClick={onDismiss}
-              className="rounded-md border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted disabled:opacity-40"
+              onClick={() => setShowAllShots(prev => !prev)}
+              className="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
             >
-              取消
+              {showAllShots ? "收起未改镜头" : `展开其余 ${hiddenCount} 镜`}
             </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onConfirmDialogue}
-              className="rounded-md bg-[var(--nayin-accent)] px-3 py-1 text-xs font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
-            >
-              确认采纳到剪辑栏
-            </button>
+          )}
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <span className="text-[10px] text-muted-foreground">
+              不满意可直接继续发消息补充感受
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onDismiss}
+                className="rounded-md border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted disabled:opacity-40"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onConfirmDialogue}
+                className="rounded-md bg-[var(--nayin-accent)] px-3 py-1 text-xs font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
+              >
+                确认采纳到剪辑栏
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -220,22 +281,16 @@ export function DialogueHookTodoCard({
               </li>
             ))}
           </ul>
-          {mediaStep?.status === "awaiting_confirm" && (
-            <div className="space-y-1.5 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2">
-              <p className="text-[11px] text-foreground">
-                画面可以留白；如果需要把空白的地方补上画面或渲染视频，告诉我具体镜号，我先为你出报价。
-              </p>
-              {onKeepBlanks && (
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={onKeepBlanks}
-                    className="rounded-md border px-2.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
-                  >
-                    先保留空白，完成本次 Todo
-                  </button>
-                </div>
-              )}
+          {mediaStep.status === "awaiting_confirm" && onKeepBlanks && (
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onKeepBlanks}
+                className="rounded-md border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted disabled:opacity-40"
+              >
+                保留空白
+              </button>
             </div>
           )}
         </div>

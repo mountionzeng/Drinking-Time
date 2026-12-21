@@ -30,18 +30,38 @@ export type DialogueProposalRow = {
   changed: boolean;
 };
 
+export type DialogueRewriteScope = "segment" | "whole-film";
+
+export type DialogueRewriteFocus = {
+  stableShotId?: string;
+  shotNo?: number;
+  timeSec?: number;
+  rangeStartSec?: number;
+  rangeEndSec?: number;
+  selectedText?: string;
+};
+
+export type DialogueProposalOption = {
+  id: string;
+  label: string;
+  rationale: string;
+  proposals: DialogueProposalRow[];
+};
+
 export type NarrationQuoteItem = {
   shotNo: number;
   stableShotId: string;
   title: string;
-  chapterId: number;
-  moduleId: string;
+  chapterId?: number;
+  moduleId?: string;
   spokenText: string;
   startFrame: number;
   endFrame: number;
   estimatedCny: number;
   quoteToken: string;
   subtitleCueId: string;
+  mode: "book-shot" | "subtitle-cue";
+  expectedTextRevision?: number;
 };
 
 export type MediaAlignmentRow = {
@@ -171,6 +191,13 @@ export type DialogueHookPipelineState = {
   id: string;
   instruction: string;
   summary?: string;
+  diagnosis?: string;
+  scope?: DialogueRewriteScope;
+  focusShotIds?: string[];
+  options?: DialogueProposalOption[];
+  activeOptionId?: string;
+  focus?: DialogueRewriteFocus;
+  history?: string[];
   steps: DialogueHookStep[];
   proposals: DialogueProposalRow[];
   narrationQuote?: {
@@ -181,33 +208,135 @@ export type DialogueHookPipelineState = {
   error?: string;
 };
 
+const FEELING_OR_REWRITE_RE =
+  /不流畅|重新改|重写|梳理|改顺|润色|重做|重配|优化|精简|太啰嗦|只(?:需要)?出现一次|顺一顺|僵硬|生硬|干巴|突兀|断层|接不上|不自然|太硬|太书面|像背书|说教|官腔|平淡|没感情|不走心|不够走心|怪怪的|别扭|感觉不对|缺过渡|过渡|承前启后|衔接|补充|补一句|补一段|组织文字|组织一下|换种说法|更自然|更顺耳|更有感染力|更克制|更深沉|太跳|太仓促|太直白|不够顺/;
+
 /**
- * Matches natural user requests asking to rework / polish whole-film dialogue or narration
- * (while leaving single-shot edits like "第 3 镜台词改成..." to the single-shot field editor).
+ * Matches natural user requests asking to rework / polish / bridge dialogue or narration
+ * (including subjective feeling expressions like "这段台词太僵硬"), while leaving
+ * literal single-shot replacements like "第 3 镜台词改成明天见" to `parseShotFieldEdits`.
  */
 export function isWholeFilmDialogueRewriteRequest(raw: string): boolean {
   const text = raw.trim();
   if (!text) return false;
-  // Single-shot explicit edits belong to parseShotFieldEdits
-  if (/第\s*\d+\s*镜/.test(text) && !/全片|整片|整个台词|所有镜头|这版|本的台词/.test(text)) {
+  const mentionsDialogue = /台词|旁白|解说词|字幕|对白|文案|这(?:一段|几句|句)话/.test(text);
+  if (!mentionsDialogue) return false;
+  const hasFeelingOrRewrite = FEELING_OR_REWRITE_RE.test(text);
+  const isLiteralSingleShotReplace =
+    /第\s*\d+\s*镜/.test(text) &&
+    /(?:改成|改为|换成|设为)/.test(text) &&
+    !hasFeelingOrRewrite &&
+    !/全片|整片|整个台词|所有镜头|这版|本的台词/.test(text);
+  if (isLiteralSingleShotReplace) return false;
+  return hasFeelingOrRewrite;
+}
+
+/**
+ * Recognizes follow-up guidance while a dialogue proposal card is open for review
+ * (e.g., "我希望这个承前启后的关系是……", "再克制一点", "不要太像口号").
+ */
+export function isDialogueHookFollowUp(raw: string): boolean {
+  const text = raw.trim();
+  if (text.length < 2) return false;
+  if (
+    /改图|重画|画成|重新画|(?:换|加).{0,6}(?:配乐|音乐|bgm)|音乐轨|变快|变慢|放慢|加速|倍速|删(?:掉|除)?(?:这|第).*镜|撤销|回滚/i.test(
+      text
+    )
+  ) {
     return false;
   }
-  const mentionsDialogue = /台词|旁白|解说词/.test(text);
-  if (!mentionsDialogue) return false;
-  return /不流畅|重新改|重写|梳理|改顺|润色|重做|重配|优化|精简|太啰嗦|只(?:需要)?出现一次|顺一顺/.test(
-    text
-  );
+  return true;
+}
+
+/**
+ * Distributes rewritten dialogue evenly across existing C1 subtitle cues.
+ * Trailing empty slots return `""` so callers can remove stale leftover cues.
+ */
+export function distributeDialogueAcrossCues(
+  dialogue: string,
+  cueCount: number
+): string[] {
+  const trimmed = dialogue.trim();
+  if (cueCount <= 0) return [];
+  if (cueCount === 1) return [trimmed];
+  if (!trimmed) return Array.from({ length: cueCount }, () => "");
+
+  const clauses = trimmed
+    .split(/(?<=[。！？；，——、])/)
+    .map(part => part.trim())
+    .filter(Boolean);
+
+  if (clauses.length >= cueCount) {
+    const totalLen = clauses.reduce((sum, part) => sum + part.length, 0);
+    const result: string[] = [];
+    let cursor = 0;
+    let consumed = 0;
+    for (let slot = 0; slot < cueCount; slot += 1) {
+      const remainingSlots = cueCount - slot;
+      if (remainingSlots === 1) {
+        result.push(clauses.slice(cursor).join(""));
+        break;
+      }
+      const targetLen = (totalLen - consumed) / remainingSlots;
+      let bucket = "";
+      while (cursor < clauses.length - (remainingSlots - 1)) {
+        const next = clauses[cursor];
+        if (
+          bucket.length > 0 &&
+          Math.abs(bucket.length + next.length - targetLen) >
+            Math.abs(bucket.length - targetLen)
+        ) {
+          break;
+        }
+        bucket += next;
+        cursor += 1;
+        consumed += next.length;
+      }
+      result.push(bucket);
+    }
+    return result;
+  }
+
+  if (trimmed.length >= cueCount * 4) {
+    const result: string[] = [];
+    let start = 0;
+    for (let slot = 0; slot < cueCount; slot += 1) {
+      if (slot === cueCount - 1) {
+        result.push(trimmed.slice(start).trim());
+        break;
+      }
+      const remaining = trimmed.length - start;
+      const remainingSlots = cueCount - slot;
+      const idealEnd = start + Math.round(remaining / remainingSlots);
+      let splitAt = idealEnd;
+      const windowStart = Math.max(start + 2, idealEnd - 6);
+      const windowEnd = Math.min(trimmed.length - (remainingSlots - 1) * 2, idealEnd + 6);
+      const slice = trimmed.slice(windowStart, windowEnd);
+      const puncMatch = /[。！？；，、——\s]/.exec(slice);
+      if (puncMatch) {
+        splitAt = windowStart + puncMatch.index + 1;
+      }
+      result.push(trimmed.slice(start, splitAt).trim());
+      start = splitAt;
+    }
+    return result;
+  }
+
+  return Array.from({ length: cueCount }, (_, idx) => clauses[idx] ?? "");
 }
 
 export function createDialogueHookPipeline(
   instruction: string,
-  id = `hook-${Date.now()}`
+  id = `hook-${Date.now()}`,
+  focus?: DialogueRewriteFocus
 ): DialogueHookPipelineState {
   return {
     id,
     instruction,
+    focus,
+    history: [instruction],
     steps: [
-      { id: "draft", title: "梳理全片台词", status: "in_progress", detail: "正在读取全片镜头并整理修订稿…" },
+      { id: "draft", title: "梳理台词方案", status: "in_progress", detail: "正在读取上下文与节奏，分析并整理修订方案…" },
       { id: "apply_dialogue", title: "写入剪辑栏台词", status: "pending" },
       { id: "sync_subtitles", title: "同步更新 C1 字幕", status: "pending" },
       { id: "narration", title: "联动重配旁白（A1）", status: "pending" },
@@ -233,19 +362,69 @@ export function updateHookStep(
 export function withDraftProposals(
   state: DialogueHookPipelineState,
   summary: string,
-  proposals: DialogueProposalRow[]
+  proposals: DialogueProposalRow[],
+  meta?: {
+    diagnosis?: string;
+    scope?: DialogueRewriteScope;
+    focusShotIds?: string[];
+    options?: DialogueProposalOption[];
+    activeOptionId?: string;
+  }
 ): DialogueHookPipelineState {
-  const changedCount = proposals.filter(p => p.changed).length;
+  const options =
+    meta?.options && meta.options.length > 0
+      ? meta.options
+      : [
+          {
+            id: "opt-1",
+            label: "推荐方案",
+            rationale: summary,
+            proposals,
+          },
+        ];
+  const activeOptionId =
+    meta?.activeOptionId && options.some(opt => opt.id === meta.activeOptionId)
+      ? meta.activeOptionId
+      : options[0].id;
+  const activeProposals =
+    options.find(opt => opt.id === activeOptionId)?.proposals ?? proposals;
+  const changedCount = activeProposals.filter(p => p.changed).length;
+  const scopeLabel = meta?.scope === "segment" ? "本段" : "全片";
+  const optionHint = options.length > 1 ? ` · 共 ${options.length} 套方案` : "";
   return {
     ...updateHookStep(state, "draft", {
       status: "awaiting_confirm",
       detail: changedCount
-        ? `已整理 ${proposals.length} 镜（${changedCount} 镜有改动），请确认后写入剪辑栏`
-        : `已核对 ${proposals.length} 镜，可直接编辑任意一句后确认`,
+        ? `已整理${scopeLabel}方案（${changedCount} 镜有改动${optionHint}），请确认后写入剪辑栏`
+        : `已核对${scopeLabel} ${activeProposals.length} 镜，可直接编辑或补充你的感受`,
     }),
     summary,
-    proposals,
+    diagnosis: meta?.diagnosis,
+    scope: meta?.scope,
+    focusShotIds: meta?.focusShotIds,
+    options,
+    activeOptionId,
+    proposals: activeProposals,
     error: undefined,
+  };
+}
+
+export function selectProposalOption(
+  state: DialogueHookPipelineState,
+  optionId: string
+): DialogueHookPipelineState {
+  const target = state.options?.find(opt => opt.id === optionId);
+  if (!target) return state;
+  const changedCount = target.proposals.filter(p => p.changed).length;
+  return {
+    ...updateHookStep(state, "draft", {
+      status: "awaiting_confirm",
+      detail: changedCount
+        ? `已切换「${target.label}」（${changedCount} 镜有改动），请确认后写入剪辑栏`
+        : `已切换「${target.label}」，可直接编辑或补充你的感受`,
+    }),
+    activeOptionId: optionId,
+    proposals: target.proposals,
   };
 }
 
@@ -254,12 +433,17 @@ export function editProposalText(
   stableShotId: string,
   newDialogue: string
 ): DialogueHookPipelineState {
+  const updateRow = (row: DialogueProposalRow): DialogueProposalRow =>
+    row.stableShotId === stableShotId
+      ? { ...row, newDialogue, changed: newDialogue.trim() !== row.oldDialogue.trim() }
+      : row;
   return {
     ...state,
-    proposals: state.proposals.map(row =>
-      row.stableShotId === stableShotId
-        ? { ...row, newDialogue, changed: newDialogue.trim() !== row.oldDialogue.trim() }
-        : row
+    proposals: state.proposals.map(updateRow),
+    options: state.options?.map(opt =>
+      opt.id === state.activeOptionId
+        ? { ...opt, proposals: opt.proposals.map(updateRow) }
+        : opt
     ),
   };
 }

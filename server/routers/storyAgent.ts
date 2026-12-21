@@ -3884,7 +3884,31 @@ export const storyAgentRouter = router({
     .mutation(({ ctx, input }) => proposeShotContentEdit({ ...input, userId: ctx.user.id })),
 
   proposeWholeFilmDialogue: protectedProcedure
-    .input(z.object({ storyId: z.number().int().positive(), instruction: z.string().trim().min(1).max(1000) }))
+    .input(
+      z.object({
+        storyId: z.number().int().positive(),
+        instruction: z.string().trim().min(1).max(1000),
+        focus: z
+          .object({
+            stableShotId: z.string().min(1).max(240).optional(),
+            shotNo: z.number().int().positive().optional(),
+            timeSec: z.number().min(0).optional(),
+            rangeStartSec: z.number().min(0).optional(),
+            rangeEndSec: z.number().min(0).optional(),
+            selectedText: z.string().max(400).optional(),
+          })
+          .optional(),
+        conversationContext: z
+          .array(
+            z.object({
+              role: z.enum(["user", "assistant"]),
+              content: z.string().max(1000),
+            })
+          )
+          .max(6)
+          .optional(),
+      })
+    )
     .mutation(({ ctx, input }) => proposeWholeFilmDialogue({ ...input, userId: ctx.user.id })),
 
   proposeSceneVisualPlan: protectedProcedure
