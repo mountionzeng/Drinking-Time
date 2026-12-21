@@ -266,10 +266,21 @@ export async function placeShotSound(scope: Scope, assetId: number) {
         mediaVersionIntent: edits.intent ?? sound.title,
       },
       ({ items, audio }) => {
-        const row = buildTimelineLayout(
+        const layout = buildTimelineLayout(
           Array.isArray(items) ? items.filter(item => item?.included) : []
-        ).find(entry => entry.item.stableShotId === stableId);
-        if (!row || row.durationFrames < sound.startFrame + durationFrames)
+        );
+        const row = layout.find(entry => entry.item.stableShotId === stableId);
+        const nextRow = row
+          ? layout
+              .filter(entry => entry.startFrame >= row.endFrame)
+              .sort((a, b) => a.startFrame - b.startFrame)[0]
+          : undefined;
+        const availableSpanFrames = row
+          ? nextRow
+            ? Math.max(row.durationFrames, nextRow.startFrame - row.startFrame)
+            : Infinity
+          : 0;
+        if (!row || availableSpanFrames < sound.startFrame + durationFrames)
           return {
             status: "error",
             message:

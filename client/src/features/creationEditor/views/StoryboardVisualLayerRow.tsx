@@ -30,6 +30,7 @@ import {
 import { toast } from "sonner";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
+import { isBookPacingVisualClip } from "@shared/bookVideoPacing";
 import type {
   StoryTimelineItem,
   StoryTimelineOverlay,
@@ -1334,6 +1335,7 @@ export function StoryboardShotBlock({
   drawnWidthPx,
   durationMs,
   selected,
+  selectedVisualObject,
   batchSelected,
   dropTarget,
   anchors,
@@ -1371,6 +1373,7 @@ export function StoryboardShotBlock({
   drawnWidthPx: number;
   durationMs: number;
   selected: boolean;
+  selectedVisualObject?: VisualObjectRef | null;
   batchSelected: boolean;
   dropTarget: boolean;
   anchors: readonly StoryboardTimelineAnchor[];
@@ -1429,12 +1432,11 @@ export function StoryboardShotBlock({
   const segments = storyboardEditSegments({
     durationMs,
     label: shot.shotLabel,
-    visualClips:
-      visualLayer === 0
-        ? (shot.timelineItem?.visualClips ?? []).filter(
-            clip => storyboardOwnedClipVisualLayer(clip) === 0
-          )
-        : [],
+    visualClips: (shot.timelineItem?.visualClips ?? []).filter(clip =>
+      isBookPacingVisualClip(clip)
+        ? true
+        : visualLayer === 0 && storyboardOwnedClipVisualLayer(clip) === 0
+    ),
     visualClipsReplacePrimary: shot.timelineItem?.visualClipsReplacePrimary,
   });
 
@@ -1493,11 +1495,26 @@ export function StoryboardShotBlock({
           filmstripTestIdMode === "upper" && segment.kind === "primary"
             ? `storyboard-upper-shot-filmstrip-${shot.stableShotId}`
             : `storyboard-edit-filmstrip-${shot.stableShotId}-${segment.id}`;
+        const isStandaloneClip = Boolean(
+          segment.clip && !isBookPacingVisualClip(segment.clip)
+        );
+        const clipKey = isStandaloneClip
+          ? `owned-video-clip:${shot.stableShotId}:${segment.clip!.id}`
+          : null;
+        const clipBatchSelected = Boolean(
+          clipKey && timeline.multipleSelectedKeys?.has(clipKey)
+        );
+        const clipSelected = Boolean(
+          isStandaloneClip &&
+            selectedVisualObject?.type === "owned-video-clip" &&
+            selectedVisualObject.ownerStableShotId === shot.stableShotId &&
+            selectedVisualObject.clipId === segment.clip!.id
+        );
         return (
           <span
             key={segment.id}
             className={`absolute bottom-0 top-0 overflow-hidden ${
-              segment.kind === "primary"
+              !isStandaloneClip
                 ? "bg-emerald-500/25"
                 : "border-l border-white/40 bg-sky-500/45"
             }`}
@@ -1511,23 +1528,19 @@ export function StoryboardShotBlock({
               posterUrl={segment.kind === "primary" ? shot.posterUrl : null}
               testId={filmstripTestId}
             />
-            {segment.clip ? (
+            {isStandaloneClip && segment.clip ? (
               <button
                 type="button"
-                className="absolute inset-0 z-10 min-w-6 rounded-[2px] outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                className={`absolute inset-0 min-w-6 rounded-[2px] outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                  clipSelected || clipBatchSelected
+                    ? "z-20 border border-primary ring-1 ring-primary"
+                    : "z-10"
+                }`}
                 data-visual-object-type="owned-video-clip"
                 data-visual-object-id={segment.clip.id}
                 data-visual-owner={shot.stableShotId}
-                data-batch-selected={
-                  timeline.multipleSelectedKeys?.has(
-                    `owned-video-clip:${shot.stableShotId}:${segment.clip.id}`
-                  ) || undefined
-                }
-                aria-selected={
-                  timeline.multipleSelectedKeys?.has(
-                    `owned-video-clip:${shot.stableShotId}:${segment.clip.id}`
-                  ) || false
-                }
+                data-batch-selected={clipBatchSelected || undefined}
+                aria-selected={clipBatchSelected || clipSelected}
                 aria-label={_ui("{0}，视频片段", [segment.clip.label])}
                 aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Shift+F10 ContextMenu"
                 data-visual-clip-move-target="true"
@@ -2495,7 +2508,9 @@ export function StoryboardVisualLayerRow({
                 (shot.timelineItem?.visualLayer ?? 0) === visualLayer &&
                 !(
                   shot.timelineItem?.visualClipsReplacePrimary &&
-                  (shot.timelineItem?.visualClips?.length ?? 0) > 0
+                  (shot.timelineItem?.visualClips ?? []).some(
+                    clip => !isBookPacingVisualClip(clip)
+                  )
                 )
             )
             .map(shot => {
@@ -2542,6 +2557,7 @@ export function StoryboardVisualLayerRow({
                   drawnWidthPx={drawnWidthPx}
                   durationMs={durationMs}
                   selected={selected}
+                  selectedVisualObject={selectedVisualObject}
                   batchSelected={batchSelected}
                   dropTarget={dropTargetShotId === shot.stableShotId}
                   anchors={anchors}
@@ -2790,7 +2806,9 @@ export function StoryboardVisualLayerRow({
           {shots.flatMap(shot =>
             (shot.timelineItem?.visualClips ?? [])
               .filter(
-                clip => storyboardOwnedClipVisualLayer(clip) === visualLayer
+                clip =>
+                  !isBookPacingVisualClip(clip) &&
+                  storyboardOwnedClipVisualLayer(clip) === visualLayer
               )
               .map(clip => (
                 <StoryboardOwnedVideoClipBlock

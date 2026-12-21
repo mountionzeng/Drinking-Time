@@ -27,6 +27,7 @@ import {
   durationFramesForItem,
   overlayVisualLayer,
 } from "./timelineLayout";
+import { isBookPacingVisualClip } from "./bookVideoPacing";
 import { normalizeVisualLayer } from "./timelineVisualPriority";
 
 export type VisualEditDocument = {
@@ -180,6 +181,7 @@ export function projectVisualClips(doc: VisualEditDocument): VisualClip[] {
       });
     }
     for (const clip of item.visualClips ?? []) {
+      if (isBookPacingVisualClip(clip)) continue;
       clips.push({
         id: videoClipId(clip.id),
         kind: "video",
@@ -332,6 +334,13 @@ export function moveVisualClip(
             ),
           }));
         }
+        if (item.visualClips?.some(isBookPacingVisualClip)) {
+          moved.visualClips = item.visualClips.map(visualClip =>
+            isBookPacingVisualClip(visualClip)
+              ? { ...visualClip, visualLayer: layer }
+              : visualClip
+          );
+        }
         return moved;
       });
       break;
@@ -371,9 +380,8 @@ export function moveVisualClip(
           message: "附加片段还不能移到所属镜头开始之前",
         };
       }
-      next = replaceItem(base, ownerStableShotId, item => ({
-        ...item,
-        visualClips: (item.visualClips ?? []).map(videoClip =>
+      next = replaceItem(base, ownerStableShotId, item => {
+        const nextClips = (item.visualClips ?? []).map(videoClip =>
           videoClip.id === clipId
             ? {
                 ...videoClip,
@@ -381,8 +389,18 @@ export function moveVisualClip(
                 visualLayer: layer,
               }
             : videoClip
-        ),
-      }));
+        );
+        const standalone = nextClips.filter(c => !isBookPacingVisualClip(c));
+        const allSameLayer =
+          item.visualClipsReplacePrimary &&
+          standalone.length > 0 &&
+          standalone.every(c => normalizeVisualLayer(c.visualLayer) === layer);
+        return {
+          ...item,
+          visualClips: nextClips,
+          ...(allSameLayer ? { visualLayer: layer } : {}),
+        };
+      });
       break;
     }
     case "overlay": {

@@ -23,7 +23,8 @@ export type FeedbackClock = {
   range: Span | null;
   rows: readonly StoryboardTimingRow[];
   hidden: readonly number[];
-  cues: readonly Pick<SubtitleCue, "text" | "startFrame" | "durationFrames">[];
+  cues: readonly (Pick<SubtitleCue, "text" | "startFrame" | "durationFrames"> & Partial<Pick<SubtitleCue, "id" | "provenance">>)[];
+  selectedCueId?: string | null;
 };
 type Editor = {
   read: () => FeedbackClock;

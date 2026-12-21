@@ -24,6 +24,7 @@ import {
   type ChangeEvent,
 } from "react";
 import { toast } from "sonner";
+import { isBookPacingVisualClip } from "@shared/bookVideoPacing";
 import { displayShotCode } from "@shared/shotIdentity";
 import type {
   StoryTimelineVisualClip,
@@ -673,8 +674,7 @@ export function buildTimelineLanes(
             })
           : undefined,
     };
-    const derivedVideoClips = (shot?.timelineItem?.visualClips ?? []).map(
-      clip => {
+    const derivedVideoClips = (shot?.timelineItem?.visualClips ?? []).filter(clip => !isBookPacingVisualClip(clip)).map(clip => {
         const take = shot?.videoTakes?.find(item => item.id === clip.takeId);
         const posterUrl = clipPosterUrl(clip) ?? shot?.imageUrl;
         return {
@@ -733,7 +733,7 @@ export function buildTimelineLanes(
         };
       }
     );
-    return shot?.timelineItem?.visualClipsReplacePrimary
+    return shot?.timelineItem?.visualClipsReplacePrimary && derivedVideoClips.length > 0
       ? [...derivedVideoClips, ...derivedImageClips]
       : [baseClip, ...derivedVideoClips, ...derivedImageClips];
   });
@@ -1238,7 +1238,7 @@ export default function EditingNleWorkspace({
         storyId: activeStoryId, version: pausedTimelineVersion, totalMs: boardTimelineTotalMs,
         positionMs: Math.round(playbackClock.position.getPlaybackTimeMs()), playing: playbackClock.isPlaying,
         range: activeSelection?.storyId === activeStoryId && activeSelection.sourceType === "timeline-range" ? boardSelectedRange : null,
-        rows: timings, hidden: timelineVisualLayerState.hidden, cues: timelineMedia.cues,
+        rows: timings, hidden: timelineVisualLayerState.hidden, cues: timelineMedia.cues, selectedCueId: timelineMedia.selectedCueId,
       }),
       focus: (span, tracks) => {
         playbackClock.setPlaying(false);
@@ -1260,7 +1260,7 @@ export default function EditingNleWorkspace({
     });
   }, [activeStoryId, suspended, pausedTimelineVersion, boardTimelineTotalMs, playbackClock.position,
     playbackClock.seek, playbackClock.setPlaying, playbackClock.isPlaying, activeSelection, boardSelectedRange, timings, timelineVisualLayerState.hidden,
-    timelineMedia.cues, timelineMedia.audioState, timelineMedia.selectAudioClip]);
+    timelineMedia.cues, timelineMedia.selectedCueId, timelineMedia.audioState, timelineMedia.selectAudioClip]);
   usePausedPreviewFrameReport({
     edition,
     liveStoryId: liveEditor.activeStoryId,

@@ -220,3 +220,157 @@ it("quotes without generating, revises both tracks, places returned audio at the
   });
   expect(generateStoryAudio302).toHaveBeenCalledTimes(1);
 });
+
+it("allows trailing-shot narration to extend into open tail space while still rejecting overflow into the next shot", async () => {
+  vi.stubEnv("CHAPTER_PACKAGE_ENABLED", "true");
+  vi.stubEnv(
+    "LOCAL_AUDIO_DIR",
+    path.join(path.dirname(process.env.LOCAL_PERSIST_PATH!), "audio")
+  );
+  vi.stubEnv("MEDIA_TASK_ASYNC_SUBMIT", "0");
+  ENV.databaseUrl = "";
+  ENV.api302Key = "test-only";
+  const userId = 10577;
+  await upsertUser({
+    id: userId,
+    openId: "shot-sound-tail-test",
+    loginMethod: "email",
+  });
+  await grantCredit({
+    userId,
+    amountMinor: fromYuan(10),
+    idempotencyKey: "shot-sound-tail-credit",
+  });
+  const story = await createStory({
+    userId,
+    title: "尾镜空间测试",
+    body: { shots: [] },
+  });
+  const api = appRouter.createCaller({
+    user: { id: userId, role: "user" },
+    req: {},
+    res: {},
+  } as TrpcContext);
+  const rows = [
+    ["s1", "shot", "前镜", null],
+    ["s1t", "text", "视频｜4秒：短镜头", "s1"],
+    ["s1v", "text", "旁白：短。", "s1"],
+    ["s2", "shot", "尾镜", null],
+    ["s2t", "text", "视频｜4秒：结尾镜头", "s2"],
+    ["s2v", "text", "旁白：长一点。", "s2"],
+  ] as const;
+  const chapter = await insertChapter({
+    userId,
+    storyId: story.id,
+    content: {
+      title: "分镜",
+      layout: null,
+      blocks: {
+        manuscriptKind: "storyboard",
+        body: rows.map(r => r[2]).join("\n"),
+        writingStyle: rows.map(([id, format, , parentId]) => ({
+          id,
+          format,
+          parentId,
+          collapsed: false,
+        })),
+        blockIds: [],
+        containsAiText: false,
+        settings: null,
+        coverKey: null,
+        bodyTextureKey: null,
+        images: {},
+        illustrations: [],
+      },
+    },
+  });
+
+  vi.mocked(generateStoryVoice302).mockImplementation(async input => ({
+    provider: input.provider!,
+    voice: input.voice!,
+    audioUrl: "https://file.302.ai/voice-tail.mp3",
+  }));
+
+  // Link both shots (each 4s = 120 frames in manuscript), then trim both V1 items down to 1s (30 frames)
+  // to mirror Shot 11 in 《满城》 where V1 is trimmed shorter than the narration window.
+  await api.bookVideo.ensureShotLink({
+    storyId: story.id,
+    chapterId: chapter.id,
+    moduleId: "s1",
+    expectedChapterVersion: chapter.version,
+  });
+  const afterFirstLink = (await getChapter(chapter.id, userId))!;
+  await api.bookVideo.ensureShotLink({
+    storyId: story.id,
+    chapterId: chapter.id,
+    moduleId: "s2",
+    expectedChapterVersion: afterFirstLink.version,
+  });
+  const s1Id = `book-shot-${chapter.id}-s1`;
+  const s2Id = `book-shot-${chapter.id}-s2`;
+  const s1Trim = await api.creationAgent.trimShot({
+    storyId: story.id,
+    stableShotId: s1Id,
+    edge: "end",
+    requestedBoundaryFrame: 30,
+  });
+  if (s1Trim.status !== "ok") throw new Error(JSON.stringify(s1Trim));
+  const afterS1Trim = await api.storyAgent.storyMaterialState({ storyId: story.id });
+  const s2Item = (afterS1Trim?.timeline.items as Array<{ stableShotId: string; timelineStartFrame?: number }> | undefined)
+    ?.find(it => it.stableShotId === s2Id);
+  const s2Start = s2Item?.timelineStartFrame ?? 120;
+  if (s2Start > 30) {
+    const s2Move = await api.creationAgent.moveShotSingle({
+      storyId: story.id,
+      stableShotId: s2Id,
+      deltaFrames: 30 - s2Start,
+    });
+    if (s2Move.status !== "ok") throw new Error(JSON.stringify(s2Move));
+  }
+  const s2Trim = await api.creationAgent.trimShot({
+    storyId: story.id,
+    stableShotId: s2Id,
+    edge: "end",
+    requestedBoundaryFrame: 60,
+  });
+  if (s2Trim.status !== "ok") throw new Error(JSON.stringify(s2Trim));
+
+  // 1) Last shot (s2): startFrame=30 + durationFrames=30 = 60 > V1 shot duration (30),
+  //    but it's the last shot with open tail space -> must succeed.
+  const tailQuote = await api.bookMedia.quoteShotSound({
+    storyId: story.id,
+    chapterId: chapter.id,
+    moduleId: "s2",
+    kind: "narration",
+    edits: { startFrame: 30, endFrame: 120, spokenText: "长一点。", voice: "male", speed: 1 },
+  });
+  const tailVoice = await api.timelineMedia.generateNarrationCandidate({
+    storyId: story.id,
+    operation: { editorSessionEpoch: "tail-test", operationId: "tail-voice-s2" },
+    quoteToken: tailQuote.quoteToken,
+    subtitleCueId: tailQuote.subtitleCueId,
+  });
+  if (tailVoice.status !== "candidate-ready") throw new Error(JSON.stringify(tailVoice));
+  expect(
+    await api.bookMedia.placeShotSound({ storyId: story.id, assetId: tailVoice.candidate.assetId })
+  ).toMatchObject({ linkedToLiveCut: true });
+
+  // 2) First shot (s1): startFrame=30 + durationFrames=30 = 60 > gap to s2 (30) -> must reject.
+  const headQuote = await api.bookMedia.quoteShotSound({
+    storyId: story.id,
+    chapterId: chapter.id,
+    moduleId: "s1",
+    kind: "narration",
+    edits: { startFrame: 30, endFrame: 120, spokenText: "短。", voice: "male", speed: 1 },
+  });
+  const headVoice = await api.timelineMedia.generateNarrationCandidate({
+    storyId: story.id,
+    operation: { editorSessionEpoch: "tail-test", operationId: "tail-voice-s1" },
+    quoteToken: headQuote.quoteToken,
+    subtitleCueId: headQuote.subtitleCueId,
+  });
+  if (headVoice.status !== "candidate-ready") throw new Error(JSON.stringify(headVoice));
+  await expect(
+    api.bookMedia.placeShotSound({ storyId: story.id, assetId: headVoice.candidate.assetId })
+  ).rejects.toThrow("当前剪辑的镜头已移除或时长不足");
+});

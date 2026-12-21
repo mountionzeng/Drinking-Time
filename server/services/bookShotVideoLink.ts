@@ -2,7 +2,10 @@ import { TRPCError } from "@trpc/server";
 import { readBookShotChapter, shotDirections, shotMediaDirections } from "../../shared/bookShotDocument";
 import { readProductionSeconds } from "../../shared/bookShotProduction";
 import { shotCaptionSpans } from "../../shared/bookShotActions";
-import { matchBookVideoToCues } from "../../shared/bookVideoPacing";
+import {
+  BOOK_PACING_CLIP_ID_PREFIX,
+  matchBookVideoToCues,
+} from "../../shared/bookVideoPacing";
 import { DEFAULT_TIMELINE_TRANSFORM, DEFAULT_TIMELINE_VIDEO_EFFECTS, timelineMsToFrames, type StoryTimelineItem } from "../../shared/storyMaterial";
 import { normalizeSubtitleState } from "../../shared/timelineSubtitleModel";
 import { bookVideoShotId } from "../../shared/warehouseVideoSequence";
@@ -213,7 +216,7 @@ export async function ensureBookShotVideoLink(input: LinkRequest, render?: Revie
       const canReplacePacing =
         item.visualClipsReplacePrimary &&
         (item.visualClips ?? []).every(clip =>
-          clip.id.startsWith(`book-pacing:${item.primaryVideoEdit?.takeId}:`)
+          clip.id.startsWith(`${BOOK_PACING_CLIP_ID_PREFIX}${item.primaryVideoEdit?.takeId}:`)
         );
       if (render.timelineVersion !== timeline.version || !item.included ||
         item.visualClipsReplacePrimary && !canReplacePacing)
@@ -254,7 +257,7 @@ export async function ensureBookShotVideoLink(input: LinkRequest, render?: Revie
     } else if (render && item.primaryVideoEdit?.takeId === render.takeId &&
       item.visualClipsReplacePrimary &&
       item.visualClips?.some(clip =>
-        clip.id.startsWith(`book-pacing:${render.takeId}:`) &&
+        clip.id.startsWith(`${BOOK_PACING_CLIP_ID_PREFIX}${render.takeId}:`) &&
         clip.rangeId <= 0
       )) {
       if (render.timelineVersion !== timeline.version || !item.included)

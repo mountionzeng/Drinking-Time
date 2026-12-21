@@ -88,7 +88,10 @@ import { ChatImageRevisionGallery, ChatImageRevisionCards } from "./ChatImageRev
 import { chatRevisionSlots } from "../chatRevisionOrder";
 import { parseArtSystemChat } from "@shared/artSystemChat";
 import { parseArtPreviewChat } from "@shared/artPreview";
-import { isWholeFilmDialogueRewriteRequest } from "../dialogueHookPipeline";
+import {
+  isDialogueHookFollowUp,
+  isWholeFilmDialogueRewriteRequest,
+} from "../dialogueHookPipeline";
 import { useDialogueHookPipeline } from "../useDialogueHookPipeline";
 import { computeNextPlaybackRate, parseShotSpeedIntent } from "../shotSpeedChat";
 import {
@@ -2062,15 +2065,67 @@ export default function StoryAgentChat({
         }).catch(() => toast.info("字段已修改，聊天记录暂未同步。"));
         setInput(""); resizeAndFocusInput(); return true;
       }
-      if ((workspaceContext === "video" || Boolean(videoWorkspace)) && isWholeFilmDialogueRewriteRequest(submittedInput)) {
+      const isDialogueRewriteTrigger =
+        (workspaceContext === "video" || Boolean(videoWorkspace)) &&
+        ((dialogueHook.canRefine && isDialogueHookFollowUp(submittedInput)) ||
+          isWholeFilmDialogueRewriteRequest(submittedInput));
+      if (isDialogueRewriteTrigger) {
         const state = storySpineStore.getState();
         const user: ChatMessage = { id: crypto.randomUUID(), role: "user", content: submittedInput, timestamp: Date.now() };
+        const recentMessages = state.messages
+          .slice(-4)
+          .filter(m => (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim())
+          .map(m => ({ role: m.role as "user" | "assistant", content: m.content.slice(0, 600) }));
+        const clock = readFeedbackClock(activeStoryId);
+        const selectedCue = clock?.selectedCueId
+          ? clock.cues.find(c => c.id === clock.selectedCueId)
+          : undefined;
+        const focus = selectedCue
+          ? {
+              selectedText: selectedCue.text.slice(0, 200),
+              timeSec: +(selectedCue.startFrame / 30).toFixed(2),
+              ...(selectedCue.provenance?.kind === "shot-dialogue" &&
+              selectedCue.provenance.stableShotId
+                ? { stableShotId: selectedCue.provenance.stableShotId }
+                : {}),
+            }
+          : clock?.range
+            ? {
+                rangeStartSec: +(clock.range.startMs / 1000).toFixed(2),
+                rangeEndSec: +(clock.range.endMs / 1000).toFixed(2),
+              }
+            : activeSelection?.selection?.kind === "time"
+              ? {
+                  rangeStartSec: activeSelection.selection.startSec,
+                  rangeEndSec: activeSelection.selection.endSec,
+                }
+              : activeSelection?.stableShotId || activeSelection?.shotNo != null
+                ? {
+                    ...(activeSelection.stableShotId
+                      ? { stableShotId: activeSelection.stableShotId }
+                      : {}),
+                    ...(activeSelection.shotNo != null
+                      ? { shotNo: activeSelection.shotNo }
+                      : {}),
+                    ...(activeSelection.selectedText
+                      ? { selectedText: activeSelection.selectedText.slice(0, 200) }
+                      : {}),
+                  }
+                : clock?.positionMs != null &&
+                    Number.isFinite(clock.positionMs) &&
+                    clock.positionMs > 0
+                  ? { timeSec: +(clock.positionMs / 1000).toFixed(2) }
+                  : undefined;
         state.setMessages(rows => [...rows, user]);
         feedbackClock.change("");
         pausedFrameChat.change("");
         setInput("");
         resizeAndFocusInput();
-        void dialogueHook.start(submittedInput);
+        if (dialogueHook.canRefine && isDialogueHookFollowUp(submittedInput)) {
+          void dialogueHook.refine(submittedInput, focus, recentMessages);
+        } else {
+          void dialogueHook.start(submittedInput, focus, recentMessages);
+        }
         return true;
       }
       const speedIntent =

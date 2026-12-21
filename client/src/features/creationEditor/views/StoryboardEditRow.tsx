@@ -35,6 +35,7 @@ import {
   SUBTITLE_TRACK_ID,
   visibleSubtitleTracks,
 } from "@shared/timelineSubtitleModel";
+import { isBookPacingVisualClip } from "@shared/bookVideoPacing";
 import { timelineImageClipStartFrame } from "@shared/storyMaterial";
 import { imageClipId, shotClipId, videoClipId, projectVisualClips, parseVisualTrackId } from "@shared/visualClipModel";
 import { visualObjectRefKey, visualObjectRefFromClip, type VisualObjectRef } from "@shared/visualObject";
@@ -87,9 +88,9 @@ import {
   storyboardEditTrackMs,
   storyboardGroupDragDeltaFrames,
   storyboardGripDragMode,
-  storyboardOwnedClipVisualLayer,
   storyboardGroupDragStep,
   storyboardGroupDragSummary,
+  storyboardOwnedClipVisualLayer,
   storyboardTrimmedBoundaryFrame,
   storyboardVisualClipShotTimingPreview,
   storyboardVisualObjectMenuFocusIndex,
@@ -1592,6 +1593,10 @@ function StoryboardEditTrack({
             item => item.stableShotId === timing.stableShotId
           );
           if (!shot) return null;
+          if (
+            shot.timelineItem?.visualClipsReplacePrimary &&
+            (shot.timelineItem?.visualClips ?? []).some(clip => !isBookPacingVisualClip(clip))
+          ) return null;
           const selected =
             selectedVisualObject?.type === "story-shot" &&
             selectedVisualObject.stableShotId === shot.stableShotId;
@@ -1628,6 +1633,7 @@ function StoryboardEditTrack({
               drawnWidthPx={drawnWidthPx}
               durationMs={durationMs}
               selected={selected}
+              selectedVisualObject={selectedVisualObject}
               batchSelected={batchSelected}
               dropTarget={dropTargetShotId === shot.stableShotId}
               anchors={anchors}
@@ -1868,29 +1874,22 @@ function StoryboardEditTrack({
             />
           );
         })}
-        {/* 镜头本身放在上层（excludedShotIds），但它自己的视频片段记在 V1：
-            V1 主轨跳过了这个镜头，上层行又只画层号相等的片段，片段两边都没人画，
-            数据在、时间线上却看不见。这里把它们补画在 V1。 */}
-        {shots
-          .filter(shot => excludedShotIds?.has(shot.stableShotId))
-          .flatMap(shot =>
-            (shot.timelineItem?.visualClips ?? [])
-              .filter(clip => storyboardOwnedClipVisualLayer(clip) === 0)
-              .map(clip => (
-                <StoryboardOwnedVideoClipBlock
-                  key={`owned-video-main-${shot.stableShotId}-${clip.id}`}
-                  shot={shot}
-                  clip={clip}
-                  visualLayer={0}
-                  viewport={viewport}
-                  timeline={timeline}
-                  selectedVisualObject={selectedVisualObject}
-                  onSelectVisualObject={onSelectVisualObject}
-                  onNudgeVisualClip={onNudgeVisualClip}
-                  onOpenObjectMenu={onOpenObjectMenu}
-                />
-              ))
-          )}
+        {shots.flatMap(shot => {
+          const drawsStandaloneInline =
+            !excludedShotIds?.has(shot.stableShotId) &&
+            !shot.timelineItem?.visualClipsReplacePrimary;
+          if (drawsStandaloneInline) return [];
+          return (shot.timelineItem?.visualClips ?? [])
+            .filter(clip => !isBookPacingVisualClip(clip) && storyboardOwnedClipVisualLayer(clip) === 0)
+            .map(clip => (
+              <StoryboardOwnedVideoClipBlock
+                key={`owned-video-${shot.stableShotId}-${clip.id}`}
+                shot={shot} clip={clip} visualLayer={0} viewport={viewport} timeline={timeline}
+                selectedVisualObject={selectedVisualObject} onSelectVisualObject={onSelectVisualObject}
+                onNudgeVisualClip={onNudgeVisualClip} onOpenObjectMenu={onOpenObjectMenu}
+              />
+            ));
+        })}
         {(timeline.magneticJoins ?? []).map(join => {
           const leftPx = frameToPx(viewport, join.boundaryFrame);
           if (leftPx < 0 || leftPx > viewport.contentWidth) return null;
@@ -2367,6 +2366,7 @@ export function StoryboardEditRow({
         })
       );
       for (const clip of shot.timelineItem?.visualClips ?? []) {
+        if (isBookPacingVisualClip(clip)) continue;
         availableKeys.add(
           visualObjectRefKey({
             type: "owned-video-clip",

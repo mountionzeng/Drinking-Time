@@ -21,6 +21,14 @@ export function bookPlaybackRateAtSourceTime(
   )?.playbackRate ?? fallbackRate;
 }
 
+export const BOOK_PACING_CLIP_ID_PREFIX = "book-pacing:";
+
+export function isBookPacingVisualClip(
+  clip: Pick<StoryTimelineVisualClip, "id">
+): boolean {
+  return clip.id.startsWith(BOOK_PACING_CLIP_ID_PREFIX);
+}
+
 /**
  * Translate authored subtitle boundaries onto source-video cuts. The subtitles
  * remain fixed on the timeline while each source segment receives its own rate.
@@ -86,7 +94,7 @@ export function matchBookVideoToCues(input: {
     )
       return null;
     clips.push({
-      id: `book-pacing:${input.takeId}:${index}`,
+      id: `${BOOK_PACING_CLIP_ID_PREFIX}${input.takeId}:${index}`,
       takeId: input.takeId,
       rangeId: 0,
       sourceStableShotId: input.stableShotId,

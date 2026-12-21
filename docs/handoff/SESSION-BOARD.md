@@ -55,6 +55,16 @@
 
 ## 当前在场
 
+2026-12-21 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：补齐对话台词语义自动定位（`semantic-locate` + `targetShotIds` + `locationReason` + 读取实时选中 C1 字幕且区分显式焦点与默认首帧）、扩展触发词（含 `文字`/`承前启后`）、`sessionStorage` 草稿持久化防刷新/HMR 丢失，并按真实 C1 字幕跨度计算可说时长（第 11 镜从误估 5s 修正为 15s）；`tsc --noEmit` 0 错误，3 组定向单测（24 项）全过，3000 无干扰实测不选镜直接粘贴两句原话均准确命中第 11 镜并原地生成「克制纪实」「温情口语」2 套方案（未点采纳、未改库），零新增常驻控件。
+
+2026-12-21 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：将对话台词润色管线升级为通用的「感受/主题方向→自动锚定片段→诊断并生成2套自然台词方案→追问迭代→均衡同步C1字幕（含清理多余尾句与初始化缺省）→全镜头旁白报价确认挂轨」：`dialogueHookPipeline.ts` 扩展感受/过渡意图识别、追问判定、方案切换与 `distributeDialogueAcrossCues`；`wholeFilmDialogueRewrite.ts` 新增 `resolveDialogueRewriteScope` 并接入实际 C1 字幕、情绪弧线与画面描述生成 `diagnosis` + 2 套方案且守住非焦点镜头不被误改；`storyAgent.ts` 扩展可选 `focus` 与 `conversationContext`；`useDialogueHookPipeline.tsx` / `DialogueHookTodoCard.tsx` / `StoryAgentChat.tsx` 打通追问迭代、方案胶囊切换与非 `book-shot` 旁白回落报价挂轨；`tsc --noEmit` 0 错误，5 组定向单测（65 项）全过，热点行数基线通过，3000 零付费健康检查 200 正常无编译报错，零新增常驻按钮。（`architecture-boundaries.test.ts` 另有既有无关 `CollaborationReviewDialog.tsx` 3 条未缩窄 invalidate 报错，未动。）
+
+2026-12-20 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：修复 V2 独立子片段（如 `camera-seg:1/2`）下移到 V1 后因 V1 漏投影 `StoryboardOwnedVideoClipBlock` 而不可见的问题，并在 `shared/timelineLayout.ts` 新增 `effectiveItemVisualLayer`、`shared/visualClipModel.ts` 在全部独立片段收敛到同一图层时同步更新 `item.visualLayer`、`StoryboardEditRow.tsx` 对称投影 V1 `StoryboardOwnedVideoClipBlock`；`tsc --noEmit` 0 错误，4 组定向单测（57 项）全过，热点行数基线通过（`StoryboardEditRow.tsx` 3974 ≤ 3992），3000 零付费浏览器实测原第 09 镜（删旧 08 后现编号 `08`）两段已完整恢复显示在 V1 轨（无重复底座块，数据未丢失），零新增控件。（`architecture-boundaries.test.ts` 另有既有无关 `CollaborationReviewDialog.tsx` 3 条未缩窄 invalidate 报错，未动。）
+
+2026-12-20 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：将 `book-pacing:*` 统一定义为「主视频内部节奏表，非独立可编辑视觉对象」（单一权威入口 `shared/bookVideoPacing.ts` 的 `BOOK_PACING_CLIP_ID_PREFIX` / `isBookPacingVisualClip`），在 `visualClipModel.ts` 投影与移动、`StoryboardVisualLayerRow.tsx`、`StoryboardEditRow.tsx`、`EditingNleWorkspace.tsx` 统一按 `story-shot` 处理（解除对点击/选中/拖移/右键与整镜删除的拦截），并补齐真正独立 V1 `owned-video-clip` 单选 `aria-selected` 与边框高亮；`tsc --noEmit` 0 错误，5 组定向单测（68 项）全过，热点行数基线通过（`EditingNleWorkspace.tsx` 3011 ≤ 3014、`StoryboardEditRow.tsx` 3952 ≤ 3992），3000 零付费浏览器实测第 08 镜可直接选中与显示 `删除`、右键含 `删掉 08`、V2 第 09 镜两段 `09` 不受影响，零新增控件。（`architecture-boundaries.test.ts` 另有既有无关 `CollaborationReviewDialog.tsx` 3 条未缩窄 invalidate 报错，未动。）
+
+2026-12-20 完成（`feat/render-continue-20261219` / `drinking-time-render-20261219`）：统一 V2+ 多段视频子片段底部角标为所属镜头号（如第 09 镜两段均显示 `09`，悬停 `title` 与 `aria-label` 保留 `09 · 段1` / `09 · 段2` 且不重复 `09 · 09`）；触达 `StoryboardOwnedVideoClipBlock.tsx` 与新增 `StoryboardOwnedVideoClipBlock.test.tsx`，`tsc --noEmit` 0 错误，2 组单测 10 项全过，3000 零付费浏览器实测通过，零新增控件。
+
 2026-12-20 进行中（`feat/ui-design-20261220` / `drinking-time-ui-20261220`，基线 `80e30507`）：只改剪辑时间轴的视觉样式，使其更简洁——轨道标签 V/C/A/弧 与选中镜头徽标去掉彩色底块，改为统一的灰绿色小字。触及 `creationEditor/timelineMedia/{SubtitleTrackRow,AudioTrackRow}.tsx`、`creationEditor/views/{StoryboardEditRow,StoryboardVisualLayerRow,TimelineContextActionBar,TimelineEmotionArcRow}.tsx`，每处仅改 className；另把时间刻度行与情绪曲线行合成一行（`StoryboardTimelineRuler.tsx`、`TimelineEmotionArcRow.tsx` 的网格定位、高度与阶段标签位置）。未改 `server/`、`shared/`、状态逻辑与 `data-testid`；零付费调用；未 push、未合并、未部署。交接文档 `docs/handoff/2026-12-20-timeline-minimal-style.md`。
 
 

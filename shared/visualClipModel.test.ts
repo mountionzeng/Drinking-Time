@@ -417,3 +417,122 @@ describe("removeVisualClip", () => {
     });
   });
 });
+
+describe("book-pacing internal visual clips", () => {
+  it("skips book-pacing clips in projectVisualClips while keeping standalone clips", () => {
+    const doc = fixture();
+    doc.items[0].visualClips = [
+      {
+        id: "book-pacing:1735:0",
+        takeId: 1735,
+        rangeId: 1272,
+        sourceStableShotId: "sh-01",
+        videoUrl: "/api/videos/1735.mp4",
+        visualLayer: 0,
+        label: "有人喊话",
+        sourceStartSec: 0,
+        sourceEndSec: 5,
+        offsetMs: 0,
+        durationMs: 5_000,
+      },
+      {
+        id: "camera-seg:1",
+        takeId: 1782,
+        rangeId: 101,
+        sourceStableShotId: "sh-01",
+        videoUrl: "/api/videos/1782.mp4",
+        visualLayer: 1,
+        label: "段1",
+        sourceStartSec: 0,
+        sourceEndSec: 5,
+        offsetMs: 0,
+        durationMs: 5_000,
+      },
+    ];
+    const projected = projectVisualClips(doc);
+    expect(projected.some(clip => clip.id === "shot:sh-01")).toBe(true);
+    expect(projected.some(clip => clip.id === "video:book-pacing:1735:0")).toBe(false);
+    expect(projected.some(clip => clip.id === "video:camera-seg:1")).toBe(true);
+  });
+
+  it("moves book-pacing clip visualLayer together with its owning story-shot", () => {
+    const doc = fixture();
+    doc.items[0].visualLayer = 0;
+    doc.items[0].visualClips = [
+      {
+        id: "book-pacing:1735:0",
+        takeId: 1735,
+        rangeId: 1272,
+        sourceStableShotId: "sh-01",
+        videoUrl: "/api/videos/1735.mp4",
+        visualLayer: 0,
+        label: "有人喊话",
+        sourceStartSec: 0,
+        sourceEndSec: 5,
+        offsetMs: 0,
+        durationMs: 5_000,
+      },
+      {
+        id: "camera-seg:1",
+        takeId: 1782,
+        rangeId: 101,
+        sourceStableShotId: "sh-01",
+        videoUrl: "/api/videos/1782.mp4",
+        visualLayer: 1,
+        label: "段1",
+        sourceStartSec: 0,
+        sourceEndSec: 5,
+        offsetMs: 0,
+        durationMs: 5_000,
+      },
+    ];
+    const moved = moveOk(doc, "shot:sh-01", visualTrackId(2), 0);
+    const updatedItem = moved.document.items.find(item => item.stableShotId === "sh-01");
+    expect(updatedItem?.visualLayer).toBe(2);
+    expect(updatedItem?.visualClips?.find(clip => clip.id === "book-pacing:1735:0")?.visualLayer).toBe(2);
+    expect(updatedItem?.visualClips?.find(clip => clip.id === "camera-seg:1")?.visualLayer).toBe(1);
+  });
+
+  it("syncs item visualLayer only after all standalone visualClips replace-primary clips move to the same layer", () => {
+    const doc = fixture();
+    doc.items[0].visualLayer = 1;
+    doc.items[0].visualClipsReplacePrimary = true;
+    doc.items[0].visualClips = [
+      {
+        id: "camera-seg:1",
+        takeId: 1782,
+        rangeId: 101,
+        sourceStableShotId: "sh-01",
+        videoUrl: "/api/videos/1782.mp4",
+        visualLayer: 1,
+        label: "段1",
+        sourceStartSec: 0,
+        sourceEndSec: 5,
+        offsetMs: 0,
+        durationMs: 5_000,
+      },
+      {
+        id: "camera-seg:2",
+        takeId: 1783,
+        rangeId: 102,
+        sourceStableShotId: "sh-01",
+        videoUrl: "/api/videos/1783.mp4",
+        visualLayer: 1,
+        label: "段2",
+        sourceStartSec: 0,
+        sourceEndSec: 5,
+        offsetMs: 5_000,
+        durationMs: 5_000,
+      },
+    ];
+    const afterFirst = moveOk(doc, "video:camera-seg:1", visualTrackId(0), 0);
+    expect(placements(afterFirst.document)["video:camera-seg:1"]).toBe("track-0@0+150");
+    expect(placements(afterFirst.document)["video:camera-seg:2"]).toBe("track-1@150+150");
+    expect(afterFirst.document.items.find(i => i.stableShotId === "sh-01")?.visualLayer).toBe(1);
+
+    const afterSecond = moveOk(afterFirst.document, "video:camera-seg:2", visualTrackId(0), 150);
+    expect(placements(afterSecond.document)["video:camera-seg:1"]).toBe("track-0@0+150");
+    expect(placements(afterSecond.document)["video:camera-seg:2"]).toBe("track-0@150+150");
+    expect(afterSecond.document.items.find(i => i.stableShotId === "sh-01")?.visualLayer).toBe(0);
+  });
+});
