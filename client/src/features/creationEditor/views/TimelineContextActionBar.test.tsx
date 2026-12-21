@@ -165,6 +165,57 @@ describe("resolveTimelineContextBarDomain", () => {
 });
 
 describe("renderTimelineContextActionBar", () => {
+  it("prefers gap over the active shot when the playhead sits in a blank area", () => {
+    expect(
+      resolveTimelineContextBarDomain({
+        multiSelect: false,
+        isReadOnlyEdition: false,
+        lastSelectedDomain: "visual",
+        selectedVisualObject: null,
+        hasActiveShot: true,
+        hasSelectedSubtitle: false,
+        hasSelectedAudio: false,
+        hasGapAtPlayhead: true,
+      })
+    ).toBe("gap");
+  });
+
+  it("hides unusable shot buttons and merges layer up/down into one", () => {
+    const tree = renderTimelineContextActionBar(
+      baseProps({
+        canSplitAt: () => false,
+        canExtractAt: () => false,
+        onNudgeSelectedLayer: vi.fn(),
+      })
+    );
+    const html = renderToStaticMarkup(tree as React.ReactElement);
+    // 这一镜在 V1（层号 0），只能上移；切一刀和抽帧在这一处不可用，直接不显示。
+    expect(html).not.toContain("切一刀");
+    expect(html).not.toContain("抽帧");
+    expect(html).toContain("context-bar-shot-layer-up");
+    expect(html).not.toContain("context-bar-shot-layer-down");
+
+    const shotLayer1 = {
+      ...shot1,
+      timing: { ...shot1.timing, visualLayer: 1 },
+      timelineItem: { ...shot1.timelineItem!, visualLayer: 1 },
+    };
+    const upper = renderTimelineContextActionBar(
+      baseProps({
+        activeShot: shotLayer1,
+        onRunShotAction: vi.fn(),
+        canSplitAt: () => true,
+        canExtractAt: () => true,
+        onNudgeSelectedLayer: vi.fn(),
+      })
+    );
+    const upperHtml = renderToStaticMarkup(upper as React.ReactElement);
+    expect(upperHtml).toContain("切一刀");
+    expect(upperHtml).toContain("抽帧");
+    expect(upperHtml).toContain("context-bar-shot-layer-down");
+    expect(upperHtml).not.toContain("context-bar-shot-layer-up");
+  });
+
   it("renders shot actions and dispatches split/extract/layer/add-music buttons", () => {
     const onRunShotAction = vi.fn();
     const onNudgeSelectedLayer = vi.fn();

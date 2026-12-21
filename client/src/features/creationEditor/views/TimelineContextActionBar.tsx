@@ -150,6 +150,11 @@ export function resolveTimelineContextBarDomain(input: {
   if (!input.selectedVisualObject && input.hasGapAtPlayhead) {
     return "gap";
   }
+  // 空白区域优先于「激活镜头」：镜头常是默认激活的，而播放头落在没有画面的
+  // 空白处时，用户真正需要的是补齐空白，而不是对镜头做切割。
+  if (input.hasGapAtPlayhead && !input.selectedVisualObject) {
+    return "gap";
+  }
   if (input.selectedVisualObject?.type === "story-shot" || input.hasActiveShot) {
     return "shot";
   }
@@ -306,6 +311,8 @@ export function renderTimelineContextActionBar(
   ) {
     return null;
   }
+
+  const visualLayerCount = Math.max(1, props.visualLayerCount);
 
   const busy =
     props.batchPending ||
@@ -696,31 +703,21 @@ export function renderTimelineContextActionBar(
             ) : null}
           </>
         ) : null}
-        {props.onNudgeSelectedLayer ? (
-          <>
-            <button
-              type="button"
-              data-testid="context-bar-visual-layer-up"
-              title={ui("上移一层")}
-              className={BTN_CLASS}
-              disabled={busy}
-              onClick={() => props.onNudgeSelectedLayer?.(obj, 1)}
-            >
-              {ui("上移")}
-            </button>
-            {layer > 0 ? (
-              <button
-                type="button"
-                data-testid="context-bar-visual-layer-down"
-                title={ui("下移一层")}
-                className={BTN_CLASS}
-                disabled={busy}
-                onClick={() => props.onNudgeSelectedLayer?.(obj, -1)}
-              >
-                {ui("下移")}
-              </button>
-            ) : null}
-          </>
+        {props.onNudgeSelectedLayer && visualLayerCount > 1 ? (
+          <button
+            type="button"
+            data-testid={
+              layer > 0
+                ? "context-bar-visual-layer-down"
+                : "context-bar-visual-layer-up"
+            }
+            title={layer > 0 ? ui("移到下一层") : ui("移到上一层")}
+            className={BTN_CLASS}
+            disabled={busy}
+            onClick={() => props.onNudgeSelectedLayer?.(obj, layer > 0 ? -1 : 1)}
+          >
+            {layer > 0 ? ui("下移") : ui("上移")}
+          </button>
         ) : null}
         {props.onRunVisualCommand && can("set-anchor") ? (
           <button
@@ -818,37 +815,32 @@ export function renderTimelineContextActionBar(
         {badge(ui("第 {0} 镜 · V{1}", [shot.shotLabel, shotLayer + 1]))}
         {props.onRunShotAction ? (
           <>
-            <button
-              type="button"
-              data-testid="context-bar-shot-split"
-              className={BTN_CLASS}
-              disabled={busy || !splitReady}
-              title={
-                splitReady
-                  ? ui("在播放头处切开这一镜")
-                  : props.playheadMs <= shot.timing.startMs ||
-                      props.playheadMs >= shot.timing.endMs
-                    ? ui("请将播放头移到这一镜内部再切割")
-                    : ui("这一处还没有可切割的视频")
-              }
-              onClick={() =>
-                props.onRunShotAction?.("split", shot, props.playheadMs)
-              }
-            >
-              {ui("切一刀")}
-            </button>
-            <button
-              type="button"
-              data-testid="context-bar-shot-extract"
-              className={BTN_CLASS}
-              disabled={busy || !extractReady}
-              title={
-                extractReady ? ui("抽取当前帧画面") : ui("这一处还没有可提取的画面")
-              }
-              onClick={() => props.onRunShotAction?.("extract", shot, actionMs)}
-            >
-              {ui("抽帧")}
-            </button>
+            {splitReady ? (
+              <button
+                type="button"
+                data-testid="context-bar-shot-split"
+                className={BTN_CLASS}
+                disabled={busy}
+                title={ui("在播放头处切开这一镜")}
+                onClick={() =>
+                  props.onRunShotAction?.("split", shot, props.playheadMs)
+                }
+              >
+                {ui("切一刀")}
+              </button>
+            ) : null}
+            {extractReady ? (
+              <button
+                type="button"
+                data-testid="context-bar-shot-extract"
+                className={BTN_CLASS}
+                disabled={busy}
+                title={ui("抽取当前帧画面")}
+                onClick={() => props.onRunShotAction?.("extract", shot, actionMs)}
+              >
+                {ui("抽帧")}
+              </button>
+            ) : null}
             <button
               type="button"
               data-testid="context-bar-shot-chat"
@@ -873,31 +865,25 @@ export function renderTimelineContextActionBar(
             {ui("复制")}
           </button>
         ) : null}
-        {props.onNudgeSelectedLayer ? (
-          <>
-            <button
-              type="button"
-              data-testid="context-bar-shot-layer-up"
-              title={ui("上移一层")}
-              className={BTN_CLASS}
-              disabled={busy}
-              onClick={() => props.onNudgeSelectedLayer?.(shotObj, 1)}
-            >
-              {ui("上移")}
-            </button>
-            {shotLayer > 0 ? (
-              <button
-                type="button"
-                data-testid="context-bar-shot-layer-down"
-                title={ui("下移一层")}
-                className={BTN_CLASS}
-                disabled={busy}
-                onClick={() => props.onNudgeSelectedLayer?.(shotObj, -1)}
-              >
-                {ui("下移")}
-              </button>
-            ) : null}
-          </>
+        {props.onNudgeSelectedLayer && visualLayerCount > 1 ? (
+          // 这一镜只可能在上移和下移之间二选一（V1 只能上移，顶层只能下移），
+          // 所以合并为一个按钮。
+          <button
+            type="button"
+            data-testid={
+              shotLayer > 0
+                ? "context-bar-shot-layer-down"
+                : "context-bar-shot-layer-up"
+            }
+            title={shotLayer > 0 ? ui("移到下一层") : ui("移到上一层")}
+            className={BTN_CLASS}
+            disabled={busy}
+            onClick={() =>
+              props.onNudgeSelectedLayer?.(shotObj, shotLayer > 0 ? -1 : 1)
+            }
+          >
+            {shotLayer > 0 ? ui("下移") : ui("上移")}
+          </button>
         ) : null}
         {props.onRunShotAction && props.anchorAtPlayhead ? (
           <button
