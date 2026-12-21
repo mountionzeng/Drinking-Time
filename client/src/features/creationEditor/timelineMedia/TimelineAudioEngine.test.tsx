@@ -418,4 +418,58 @@ describe("TimelineAudioEngine runtime", () => {
     expect(context.resume).toHaveBeenCalledTimes(2);
     expect(context.sources).toHaveLength(1);
   });
+
+  it("flags autoplay blocked when resume hangs, then unlocks synchronously on user gesture", async () => {
+    const context = new FakeAudioContext();
+    context.state = "suspended";
+    let releaseResume!: () => void;
+    context.resume
+      .mockImplementationOnce(() => new Promise<void>(() => {}))
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            releaseResume = () => {
+              context.state = "running";
+              resolve();
+            };
+          })
+      );
+    const blocked: boolean[] = [];
+    const runtime = createTimelineAudioRuntime({
+      audioContext: context,
+      loadArrayBuffer: async () => new ArrayBuffer(8),
+      onAutoplayBlocked: value => blocked.push(value),
+      resumeTimeoutMs: 20,
+    });
+    const input = syncInput(planWithClip());
+
+    await runtime.sync(input);
+    expect(blocked).toEqual([true]);
+    expect(context.sources).toHaveLength(0);
+
+    runtime.unlockFromUserGesture();
+    expect(context.resume).toHaveBeenCalledTimes(2);
+    releaseResume();
+    await vi.waitFor(() => {
+      expect(blocked).toEqual([true, false]);
+      expect(context.sources).toHaveLength(1);
+    });
+  });
+
+  it("does not cancel back-to-back running sync ticks before starting audio", async () => {
+    const context = new FakeAudioContext();
+    context.state = "running";
+    const runtime = createTimelineAudioRuntime({
+      audioContext: context,
+      loadArrayBuffer: async () => new ArrayBuffer(8),
+    });
+    const plan = planWithClip();
+
+    const first = runtime.sync(syncInput(plan, { playheadFrame: 0 }));
+    const second = runtime.sync(syncInput(plan, { playheadFrame: 1 }));
+    await Promise.all([first, second]);
+
+    expect(context.resume).not.toHaveBeenCalled();
+    expect(context.sources).toHaveLength(1);
+  });
 });

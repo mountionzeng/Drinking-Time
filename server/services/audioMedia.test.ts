@@ -114,3 +114,17 @@ describe("probeStagedAudio", () => {
     ).rejects.toThrow();
   });
 });
+
+describe("audioAssetContentType", () => {
+  it("maps probed format and codec names to browser-safe audio MIME types", async () => {
+    const { audioAssetContentType } = await importModule();
+    expect(audioAssetContentType("mp3", "mp3")).toBe("audio/mpeg");
+    expect(audioAssetContentType("wav", "pcm_s16le")).toBe("audio/wav");
+    expect(audioAssetContentType(null, "pcm_f32le")).toBe("audio/wav");
+    expect(audioAssetContentType("ogg", "opus")).toBe("audio/ogg");
+    expect(audioAssetContentType("flac", "flac")).toBe("audio/flac");
+    expect(audioAssetContentType("webm", "opus")).toBe("audio/webm");
+    expect(audioAssetContentType("mov,mp4,m4a,3gp,3g2,mj2", "aac")).toBe("audio/mp4");
+    expect(audioAssetContentType(undefined, undefined)).toBe("audio/mpeg");
+  });
+});

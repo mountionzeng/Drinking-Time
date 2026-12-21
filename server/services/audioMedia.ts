@@ -197,3 +197,28 @@ export async function probeStagedAudio(
     formatName,
   };
 }
+
+/** Map probed ffprobe format/codec names to a browser-safe audio MIME type. */
+export function audioAssetContentType(
+  formatName?: string | null,
+  codecName?: string | null
+): string {
+  const fmt = (formatName ?? "").toLowerCase();
+  const codec = (codecName ?? "").toLowerCase();
+  if (fmt.includes("wav") || codec.startsWith("pcm_")) return "audio/wav";
+  if (fmt.includes("mp3") || codec === "mp3") return "audio/mpeg";
+  if (fmt.includes("webm")) return "audio/webm";
+  if (fmt.includes("ogg") || codec === "opus" || codec === "vorbis") {
+    return "audio/ogg";
+  }
+  if (fmt.includes("flac") || codec === "flac") return "audio/flac";
+  if (
+    fmt.includes("mp4") ||
+    fmt.includes("m4a") ||
+    fmt.includes("mov") ||
+    codec === "aac"
+  ) {
+    return "audio/mp4";
+  }
+  return "audio/mpeg";
+}

@@ -118,8 +118,10 @@ export function createTimelineAudioRuntime(input: {
   loadArrayBuffer: (url: string) => Promise<ArrayBuffer>;
   onAutoplayBlocked?: (blocked: boolean) => void;
   onInputError?: (input: AudioMixPlanInput, error: unknown) => void;
+  resumeTimeoutMs?: number;
 }) {
   const context = input.audioContext;
+  const resumeTimeoutMs = input.resumeTimeoutMs ?? 400;
   const decoded = new Map<string, Promise<TimelineAudioBufferLike | null>>();
   const reversed = new Map<string, TimelineAudioBufferLike>();
   const failedUrls = new Set<string>();
@@ -130,6 +132,7 @@ export function createTimelineAudioRuntime(input: {
   let epoch = 0;
   let disposed = false;
   let autoplayBlocked = false;
+  let pendingResume: Promise<void> | null = null;
 
   const stopNode = (id: string) => {
     const active = nodes.get(id);
@@ -148,27 +151,69 @@ export function createTimelineAudioRuntime(input: {
     for (const id of [...nodes.keys()]) stopNode(id);
   };
 
+  const markAutoplayBlocked = (blocked: boolean) => {
+    if (autoplayBlocked === blocked) return;
+    autoplayBlocked = blocked;
+    input.onAutoplayBlocked?.(blocked);
+  };
+
   const ensureRunning = async (force = false): Promise<boolean> => {
-    if (context.state === "running") return true;
+    if (context.state === "running") {
+      markAutoplayBlocked(false);
+      return true;
+    }
     if (context.state === "closed") return false;
     if (autoplayBlocked && !force) return false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await context.resume();
+      if (force || !pendingResume) {
+        const attempt = Promise.resolve(context.resume()).finally(() => {
+          if (pendingResume === attempt) pendingResume = null;
+        });
+        pendingResume = attempt;
+      }
+      await Promise.race([
+        pendingResume,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("AudioContext resume timed out")),
+            resumeTimeoutMs
+          );
+        }),
+      ]);
       if ((context.state as AudioContextState) !== "running") {
         throw new Error("AudioContext suspended");
       }
-      if (autoplayBlocked) {
-        autoplayBlocked = false;
-        input.onAutoplayBlocked?.(false);
-      }
+      markAutoplayBlocked(false);
       return true;
     } catch {
-      if (!autoplayBlocked) {
-        autoplayBlocked = true;
-        input.onAutoplayBlocked?.(true);
-      }
+      markAutoplayBlocked(true);
       return false;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
+  };
+
+  const unlockFromUserGesture = () => {
+    if (disposed || context.state === "closed") return;
+    if (context.state === "running") {
+      markAutoplayBlocked(false);
+      if (latest?.isPlaying) void sync(latest);
+      return;
+    }
+    const attempt = Promise.resolve(context.resume())
+      .then(() => {
+        if (disposed || (context.state as AudioContextState) !== "running") {
+          return;
+        }
+        markAutoplayBlocked(false);
+        if (latest?.isPlaying) void sync(latest);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (pendingResume === attempt) pendingResume = null;
+      });
+    pendingResume = attempt;
   };
 
   const bufferFor = (url: string, visualSource: boolean) => {
@@ -318,8 +363,10 @@ export function createTimelineAudioRuntime(input: {
       return;
     }
     const expectedEpoch = epoch;
-    if (!(await ensureRunning())) return;
-    if (disposed || epoch !== expectedEpoch || latest !== next) return;
+    if (context.state !== "running") {
+      if (!(await ensureRunning())) return;
+      if (disposed || epoch !== expectedEpoch || latest !== next) return;
+    }
 
     const currentFrame = next.readCurrentFrame?.() ?? next.playheadFrame;
     const activeInputs = resolveAudioMixPlanAtFrame(
@@ -371,6 +418,7 @@ export function createTimelineAudioRuntime(input: {
 
   return {
     sync,
+    unlockFromUserGesture,
     retryFromUserGesture: async () => {
       if (disposed || !latest) return;
       if (!(await ensureRunning(true))) return;
@@ -407,7 +455,7 @@ export function TimelineAudioEngine(props: {
     const AudioContextConstructor = window.AudioContext;
     if (!AudioContextConstructor) return;
     const context = new AudioContextConstructor();
-    runtimeRef.current = createTimelineAudioRuntime({
+    const runtime = createTimelineAudioRuntime({
       audioContext: context as unknown as TimelineAudioContextLike,
       loadArrayBuffer: async url => {
         const controller = new AbortController();
@@ -428,8 +476,27 @@ export function TimelineAudioEngine(props: {
       onAutoplayBlocked: setAutoplayBlocked,
       onInputError: props.onInputError,
     });
+    runtimeRef.current = runtime;
+    const onUserGesture = () => {
+      if (context.state === "running") {
+        window.removeEventListener("pointerdown", onUserGesture, true);
+        window.removeEventListener("keydown", onUserGesture, true);
+        return;
+      }
+      runtime.unlockFromUserGesture();
+    };
+    window.addEventListener("pointerdown", onUserGesture, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener("keydown", onUserGesture, {
+      capture: true,
+      passive: true,
+    });
     return () => {
-      runtimeRef.current?.dispose();
+      window.removeEventListener("pointerdown", onUserGesture, true);
+      window.removeEventListener("keydown", onUserGesture, true);
+      runtime.dispose();
       runtimeRef.current = null;
     };
   }, [props.onInputError]);

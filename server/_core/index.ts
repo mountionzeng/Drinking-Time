@@ -36,7 +36,10 @@ import {
   getStoryById,
   getVideoTakeById,
 } from "../db";
-import { resolveManagedAudioPath } from "../services/audioMedia";
+import {
+  audioAssetContentType,
+  resolveManagedAudioPath,
+} from "../services/audioMedia";
 import { recoverStaleAudioImports } from "../services/storyAudioImport";
 import { localVideoDir } from "../services/videoMedia";
 import { renderTransitionVideoFrame } from "../services/videoEndpointFrames";
@@ -412,6 +415,10 @@ async function startServer() {
       res.status(404).end();
       return;
     }
+    res.setHeader(
+      "Content-Type",
+      audioAssetContentType(asset.formatName, asset.codecName)
+    );
     res.setHeader("Cache-Control", "private, max-age=86400");
     res.setHeader("Accept-Ranges", "bytes");
     // express handles the Range header itself for sendFile.
