@@ -1,0 +1,156 @@
+import { describe, expect, it } from "vitest";
+import type { StoryTimelineItem } from "./storyMaterial";
+import {
+  parseInsertBlankShotBetweenIntent,
+  parseVideoImageShotPlacementIntent,
+  resolveVideoImageShotPlacement,
+} from "./timelineImagePlacement";
+import { detectTimelineVisualGaps } from "./timelineVisualGaps";
+
+const T = {
+  cropX: 0,
+  cropY: 0,
+  cropWidth: 1,
+  cropHeight: 1,
+  zoom: 1,
+  panX: 0,
+  panY: 0,
+  rotationDeg: 0,
+  flipX: false,
+  flipY: false,
+};
+
+function makeItem(
+  id: string,
+  pos: number,
+  startFrame: number,
+  durationFrames: number
+): StoryTimelineItem {
+  return {
+    stableShotId: id,
+    included: true,
+    position: pos,
+    plannedDurationMs: Math.round((durationFrames / 30) * 1000),
+    durationFrames,
+    timelineStartFrame: startFrame,
+    transform: T,
+  };
+}
+
+describe("timelineImagePlacement", () => {
+  it("parses single-image placement between two shots and ignores edit/video intents", () => {
+    expect(
+      parseVideoImageShotPlacementIntent(
+        "[[ref:image:2712]] 这张图放在02和03之间",
+        [2712]
+      )
+    ).toMatchObject({
+      imageId: 2712,
+      placement: { kind: "between", leftShotNo: 2, rightShotNo: 3 },
+    });
+
+    expect(
+      parseVideoImageShotPlacementIntent(
+        "把这张图放到第8镜后面",
+        [2712]
+      )
+    ).toMatchObject({
+      imageId: 2712,
+      placement: { kind: "after", shotNo: 8 },
+    });
+
+    expect(
+      parseVideoImageShotPlacementIntent(
+        "[[ref:image:2712]] 放进后面的空白",
+        [2712]
+      )
+    ).toMatchObject({
+      imageId: 2712,
+      placement: { kind: "into_gap" },
+    });
+
+    // Must not hijack image edits, book placements, or immediate video generation
+    expect(
+      parseVideoImageShotPlacementIntent(
+        "[[ref:image:2712]] 把这张图放进书稿",
+        [2712]
+      )
+    ).toBeNull();
+    expect(
+      parseVideoImageShotPlacementIntent(
+        "[[ref:image:2712]] 我希望就这个角度开始制作后面的镜头",
+        [2712]
+      )
+    ).toBeNull();
+    expect(
+      parseVideoImageShotPlacementIntent(
+        "[[ref:image:2712]] 放到02后面并改成夜景",
+        [2712]
+      )
+    ).toBeNull();
+  });
+
+  it("fills existing blank gap without rippling, and ripples when adjacent shots touch", () => {
+    const shots = [
+      { shotNo: 1, stableShotId: "s1" },
+      { shotNo: 2, stableShotId: "s2" },
+      { shotNo: 3, stableShotId: "s3" },
+    ];
+
+    const itemsWithGap = [
+      makeItem("s1", 0, 0, 200),
+      makeItem("s2", 1, 200, 150), // ends 350
+      makeItem("s3", 2, 440, 150), // starts 440 -> 90f gap
+    ];
+    const gaps = detectTimelineVisualGaps({ items: itemsWithGap, minGapFrames: 15 });
+    const intent = parseVideoImageShotPlacementIntent("这张图放在02和03之间", [2712])!;
+    const filled = resolveVideoImageShotPlacement({
+      intent,
+      items: itemsWithGap,
+      shots,
+      gaps,
+    });
+    expect(filled).toMatchObject({
+      anchorStableShotId: "s2",
+      timelineFrame: 350,
+      durationFrames: 90,
+      rippleFollowingItems: false,
+      filledExistingGap: true,
+    });
+
+    const itemsTouching = [
+      makeItem("s1", 0, 0, 200),
+      makeItem("s2", 1, 200, 150), // ends 350
+      makeItem("s3", 2, 350, 150), // starts 350 -> touching
+    ];
+    const rippled = resolveVideoImageShotPlacement({
+      intent,
+      items: itemsTouching,
+      shots,
+      gaps: [],
+    });
+    expect(rippled).toMatchObject({
+      anchorStableShotId: "s2",
+      timelineFrame: 350,
+      durationFrames: 90,
+      rippleFollowingItems: true,
+      filledExistingGap: false,
+    });
+  });
+
+  it("parses no-image between-shot insertion commands cleanly", () => {
+    expect(
+      parseInsertBlankShotBetweenIntent("咱们实际上是要在08和09之间再加一个镜头", [])
+    ).toMatchObject({
+      placement: { kind: "between", leftShotNo: 8, rightShotNo: 9 },
+    });
+    expect(
+      parseInsertBlankShotBetweenIntent("在02和03之间再加一个镜头", [])
+    ).toMatchObject({
+      placement: { kind: "between", leftShotNo: 2, rightShotNo: 3 },
+    });
+    expect(
+      parseInsertBlankShotBetweenIntent("把这张图放在02和03之间", [2712])
+    ).toBeNull();
+  });
+});

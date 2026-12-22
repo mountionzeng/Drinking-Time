@@ -9,6 +9,7 @@ import { getStoryById } from "../repositories/stories";
 import { getGeneratedImageById } from "../repositories/images";
 import { mutateBookWorkflow } from "../repositories/bookWorkflow";
 import { getStoryMaterialState } from "./storyMaterials";
+import { updateStoryTimeline } from "../repositories/timelines";
 import { readOwnedImageBytes } from "./ownedImageBytes";
 import { activeArtSystemRecipe } from "../../shared/artSystem";
 import {
@@ -195,7 +196,17 @@ async function resolveTargetShot(input: {
   let shotStartFrame = 0;
   let matchedByFrame = false;
 
-  if (typeof input.timelineFrame === "number" && orderedItems.length) {
+  if (targetShotId && orderedItems.length) {
+    const idx = orderedItems.findIndex(it => it.stableShotId === targetShotId);
+    if (idx >= 0) {
+      shotNo = idx + 1;
+      durationMs = orderedItems[idx].plannedDurationMs ?? durationMs;
+      shotStartFrame = orderedItems[idx].timelineStartFrame ?? shotStartFrame;
+      matchedByFrame = true;
+    }
+  }
+
+  if (!matchedByFrame && typeof input.timelineFrame === "number" && orderedItems.length) {
     const pickIndex = (preferPrimary: boolean) =>
       orderedItems.findIndex(it => {
         if (preferPrimary && (it.visualLayer ?? 0) !== 0) return false;
@@ -217,15 +228,6 @@ async function resolveTargetShot(input: {
     }
   }
 
-  if (!matchedByFrame && targetShotId && orderedItems.length) {
-    const idx = orderedItems.findIndex(it => it.stableShotId === targetShotId);
-    if (idx >= 0) {
-      shotNo = idx + 1;
-      durationMs = orderedItems[idx].plannedDurationMs ?? durationMs;
-      shotStartFrame = orderedItems[idx].timelineStartFrame ?? shotStartFrame;
-    }
-  }
-
   if (!targetShotId && orderedItems.length) {
     targetShotId = orderedItems[0].stableShotId;
     shotNo = 1;
@@ -240,6 +242,9 @@ async function resolveTargetShot(input: {
     ) ?? rawShots[shotNo - 1];
   if (!shotObj) {
     throw new TRPCError({ code: "NOT_FOUND", message: "未找到对应镜头" });
+  }
+  if (typeof shotObj.shotNo === "number" && shotObj.shotNo > 0) {
+    shotNo = Math.round(shotObj.shotNo);
   }
   const finalShotId = String(
     shotObj.stableShotId ?? shotObj.shotIdentity ?? targetShotId ?? ""
@@ -309,11 +314,25 @@ export async function proposeSceneVisualPlan(input: {
   userId: number;
   stableShotId?: string;
   timelineFrame?: number;
+  referenceImageIds?: number[];
   instruction: string;
 }): Promise<SceneVisualPlanResult> {
   const target = await resolveTargetShot({ ...input, medium: "image" });
   const quote = estimateStoryboardImageCost();
   const sequenceClues = suggestBookPictureSequence(input.instruction);
+  const refIds = Array.from(
+    new Set((input.referenceImageIds ?? []).filter(id => id > 0))
+  ).slice(0, 2);
+  const refLoaded = (
+    await Promise.all(
+      refIds.map(async id => {
+        const rec = await getGeneratedImageById(id).catch(() => null);
+        if (!rec?.imageUrl || rec.storyId !== input.storyId) return null;
+        const dataUrl = await loadSmallVisionDataUrl(rec.imageUrl, input.userId);
+        return dataUrl ? { imageId: rec.id, dataUrl } : null;
+      })
+    )
+  ).filter((item): item is { imageId: number; dataUrl: string } => Boolean(item));
 
   let userSummary = "";
   let rawPrompt = "";
@@ -321,6 +340,20 @@ export async function proposeSceneVisualPlan(input: {
   let rawFrames: Array<{ label?: string; summary: string; imagePrompt: string }> = [];
 
   try {
+    const userText = `目标镜头：第 ${String(target.shotNo).padStart(2, "0")} 镜 · ${target.title}（时长约 ${target.durationSec} 秒）
+用户需求：${input.instruction}
+${refLoaded.length ? `参考画面：用户附上了 ${refLoaded.map(r => `#${r.imageId}`).join("、")} 作为视觉与机位连续性参考，请严格承接参考图的机位角度、空间朝向、人物造型与画风基准，并演绎本镜当前时间段的台词与情节。` : ""}
+${sequenceClues && sequenceClues.descriptions.length > 1 ? `系统初步拆段线索（共 ${sequenceClues.descriptions.length} 段，${sequenceClues.reason}）：\n${sequenceClues.descriptions.map((d, i) => `${i + 1}. ${d}`).join("\n")}` : ""}
+${target.contextText ? `\n${target.contextText}` : ""}`;
+    const userContent: MessageContent | MessageContent[] = refLoaded.length
+      ? [
+          { type: "text", text: userText },
+          ...refLoaded.map(r => ({
+            type: "image_url" as const,
+            image_url: { url: r.dataUrl, detail: "low" as const },
+          })),
+        ]
+      : userText;
     const messages: Message[] = [
       {
         role: "system",
@@ -336,10 +369,7 @@ ${UNIVERSAL_SPATIAL_ANALYSIS_CONTRACT}
       },
       {
         role: "user",
-        content: `目标镜头：第 ${String(target.shotNo).padStart(2, "0")} 镜 · ${target.title}（时长约 ${target.durationSec} 秒）
-用户需求：${input.instruction}
-${sequenceClues && sequenceClues.descriptions.length > 1 ? `系统初步拆段线索（共 ${sequenceClues.descriptions.length} 段，${sequenceClues.reason}）：\n${sequenceClues.descriptions.map((d, i) => `${i + 1}. ${d}`).join("\n")}` : ""}
-${target.contextText ? `\n${target.contextText}` : ""}`,
+        content: userContent,
       },
     ];
     const vision302Base = normalize302BaseUrl(ENV.api302BaseUrl);
@@ -530,7 +560,7 @@ export async function proposeSceneVideoPlan(input: {
   renderMode?: "wan-2.7" | "economy";
 }): Promise<SceneVideoPlanResult> {
   const target = await resolveTargetShot({ ...input, medium: "video" });
-  const activeRenderMode = input.renderMode ?? "wan-2.7";
+  const activeRenderMode = input.renderMode ?? "economy";
   const modelCap = getVideoModelCapability(activeRenderMode);
   const provider = getShotVideoProviderStatus(activeRenderMode);
   const durationSec = Math.max(
@@ -954,13 +984,28 @@ export async function renumberShotsByTimeline(input: {
 }): Promise<{ count: number; order: Array<{ shotNo: number; stableShotId: string }> }> {
   const mat = await getStoryMaterialState(input.storyId, input.userId);
   if (!mat) throw new TRPCError({ code: "NOT_FOUND", message: "时间线不存在" });
-  const orderedItems = [...(mat.timeline?.items ?? [])].sort((a, b) => {
+  const rawTimelineItems = mat.timeline?.items ?? [];
+  const orderedItems = [...rawTimelineItems].sort((a, b) => {
     const sfDiff = (a.timelineStartFrame ?? 0) - (b.timelineStartFrame ?? 0);
     if (sfDiff !== 0) return sfDiff;
     return (b.visualLayer ?? 0) - (a.visualLayer ?? 0);
   });
   const rank = new Map<string, number>();
   orderedItems.forEach((it, idx) => rank.set(it.stableShotId, idx));
+
+  const needsTimelineReorder = orderedItems.some(
+    (it, idx) =>
+      rawTimelineItems[idx]?.stableShotId !== it.stableShotId ||
+      it.position !== idx
+  );
+  if (needsTimelineReorder && orderedItems.length > 0) {
+    await updateStoryTimeline({
+      storyId: input.storyId,
+      userId: input.userId,
+      expectedVersion: mat.timeline.version,
+      items: orderedItems.map((it, position) => ({ ...it, position })),
+    }).catch(() => undefined);
+  }
 
   return mutateBookWorkflow(input, ({ body }) => {
     const rawShots = Array.isArray(body.shots)

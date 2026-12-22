@@ -15,6 +15,8 @@ function actionVerb(kind: ShortFilmNextAction["kind"]): string {
       return "立即播放 →";
     case "focus_gap":
       return "跳到留白 →";
+    case "continue_gap":
+      return "接着做 →";
     case "send_prompt":
       return "免费诊断 →";
   }
@@ -111,6 +113,11 @@ export function ShortFilmProgressionCard({
         {plan.metrics.tailGapSec > 0 && (
           <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-amber-700 dark:text-amber-400">
             片尾留白 {plan.metrics.tailGapSec.toFixed(1)}s
+          </span>
+        )}
+        {(plan.metrics.midGapCount ?? 0) > 0 && (
+          <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-amber-700 dark:text-amber-400">
+            画面空白 {plan.metrics.midGapCount} 处（{(plan.metrics.midGapTotalSec ?? 0).toFixed(1)}s）
           </span>
         )}
       </div>

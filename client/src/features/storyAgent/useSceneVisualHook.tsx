@@ -13,11 +13,18 @@ import type { ShotRenderReferences } from "@shared/shotImageRender";
 import type { ImageAsset } from "@shared/imageAsset";
 import type { StoryTimelineItem } from "@shared/storyMaterial";
 import { visualTrackId } from "@shared/visualClipModel";
+import { isBookPacingVisualClip } from "@shared/bookVideoPacing";
+import {
+  detectTimelineVisualGaps,
+  findTrailingVisualGapForShot,
+} from "@shared/timelineVisualGaps";
+import { getRememberedFrameSeekDetail } from "@/features/creationEditor/frameNavigation";
 import { syncWarehouseShot } from "@/features/creationEditor/warehouseShotMedia";
 import {
   buildKeyframeGaps,
   createSceneVisualHook,
   isSingleImageNewShotRequest,
+  isTrailingContinuationOrGapShotRequest,
   planGapDurationAdjustment,
   reconcileKeyframesWithTimeline,
   resolveShotAtTimelineFrame,
@@ -807,6 +814,7 @@ export function useSceneVisualHook(input: {
       middleReferenceFrames?: Array<{ imageId: number; imageUrl: string }>;
       durationSec?: number;
       anchorTimelineFrame?: number | null;
+      autoOpenComposer?: boolean;
     }) => Promise<boolean>) | null
   >(null);
   const prevFocusedShotRef = useRef<string | null>(focusedStableShotId ?? null);
@@ -874,25 +882,266 @@ export function useSceneVisualHook(input: {
     []
   );
 
+  const continueIntoTrailingGap = useCallback(
+    async (params: {
+      anchorStableShotId?: string;
+      timelineFrame?: number;
+      referenceImageIds?: number[];
+      instruction?: string;
+      onShotFocused?: (info: { stableShotId: string; shotNo: number; timelineFrame: number }) => void;
+    }): Promise<boolean> => {
+      if (!storyId || storyId <= 0) return false;
+      const mat = await utils.storyAgent.storyMaterialState
+        .fetch({ storyId })
+        .catch(() => null);
+      const matItems = mat?.timeline?.items ?? timelineItems ?? [];
+      if (!matItems.length) return false;
+
+      const refIds = Array.from(
+        new Set((params.referenceImageIds ?? []).filter(id => id > 0))
+      ).slice(0, 4);
+      const remembered = refIds.length ? getRememberedFrameSeekDetail(refIds[0]) : null;
+      const matchedClip = refIds.length
+        ? liveTimelineClips.find(c => c.imageId === refIds[0])
+        : undefined;
+      const anchorFrame =
+        remembered?.timelineFrame ??
+        matchedClip?.timelineFrame ??
+        (typeof params.timelineFrame === "number" ? params.timelineFrame : undefined);
+      const anchorFromFrame =
+        typeof anchorFrame === "number"
+          ? resolveShotAtTimelineFrame(matItems, anchorFrame)
+          : null;
+      const anchorShotId =
+        params.anchorStableShotId ??
+        remembered?.stableShotId ??
+        anchorFromFrame?.stableShotId ??
+        matItems[0]?.stableShotId;
+      if (!anchorShotId) return false;
+
+      const anchorItem = matItems.find(it => it.stableShotId === anchorShotId);
+      const anchorStartFrame = Math.max(0, anchorItem?.timelineStartFrame ?? 0);
+      const anchorDurationFrames = Math.max(
+        1,
+        anchorItem?.durationFrames ??
+          Math.round(((anchorItem?.plannedDurationMs ?? 8000) / 1000) * 30)
+      );
+      const anchorEndFrame = anchorStartFrame + anchorDurationFrames;
+
+      const gaps = detectTimelineVisualGaps({
+        items: matItems,
+        subtitleTracks: mat?.timeline?.extensions?.subtitleTracks,
+        audioTracks: mat?.timeline?.extensions?.audioTracks,
+        minGapFrames: 30,
+      });
+      const trailingGap = findTrailingVisualGapForShot(
+        gaps,
+        anchorShotId,
+        anchorEndFrame,
+        15
+      );
+
+      // Pick continuity reference images: explicit refs first, else anchor shot's tail/current image
+      const effectiveRefIds = [...refIds];
+      if (!effectiveRefIds.length && mat) {
+        const anchorMat = mat.shots.find(s => s.stableShotId === anchorShotId);
+        const tailClip = (anchorItem?.visualClips ?? [])
+          .filter(c => !isBookPacingVisualClip(c) && (c.takeId > 0 || Boolean(c.videoUrl)))
+          .slice(-1)[0];
+        const tailTake = tailClip?.takeId
+          ? anchorMat?.videoTakes?.find(t => t.id === tailClip.takeId)
+          : anchorMat?.currentVideo;
+        const fallbackImgId =
+          tailTake?.sourceImageId ??
+          anchorMat?.currentImage?.id ??
+          anchorItem?.referencedImageId ??
+          null;
+        if (typeof fallbackImgId === "number" && fallbackImgId > 0) {
+          effectiveRefIds.push(fallbackImgId);
+        }
+      }
+
+      const gapStartFrame = trailingGap?.startFrame ?? anchorEndFrame;
+      const gapDurationFrames = trailingGap
+        ? Math.max(30, Math.min(3600, trailingGap.durationFrames))
+        : 150;
+      const gapDialogue = trailingGap?.dialogueSummary?.trim() || "";
+      const userHint = params.instruction?.trim() || "";
+      const subjectLabel = gapDialogue
+        ? gapDialogue.slice(0, 24)
+        : userHint
+          ? userHint.slice(0, 24)
+          : "承接空白镜头";
+
+      setBusy(true);
+      try {
+        // Insert a real shot spanning the trailing blank gap (do NOT set referencedImageId
+        // to the previous shot's frame; pass it as continuity reference to the planner instead).
+        const inserted = await insertShotMut.mutateAsync({
+          storyId,
+          stableShotId: anchorShotId,
+          timelineFrame: gapStartFrame,
+          durationFrames: gapDurationFrames,
+          visualLayer: 0,
+          subject: subjectLabel,
+          ...(gapDialogue ? { dialogue: gapDialogue, scriptText: gapDialogue } : {}),
+        });
+        if (inserted.status !== "ok" || !inserted.insertedStableShotId) {
+          throw new Error(
+            inserted.status === "error" ? inserted.error : "创建后方空白镜头失败"
+          );
+        }
+        const newShotId = inserted.insertedStableShotId;
+        const renumbered = await renumberShotsMut.mutateAsync({ storyId });
+        const newShotNo =
+          renumbered.order.find(o => o.stableShotId === newShotId)?.shotNo ??
+          inserted.insertedShotNo;
+        await Promise.all([
+          utils.storyAgent.storyGet.invalidate({ id: storyId }),
+          utils.storyAgent.storyMaterialState.invalidate({ storyId }),
+        ]);
+        await onSynced?.();
+
+        if (params.onShotFocused) {
+          params.onShotFocused({
+            stableShotId: newShotId,
+            shotNo: newShotNo,
+            timelineFrame: gapStartFrame,
+          });
+        } else {
+          syncWarehouseShot(storyId, newShotId, newShotNo);
+        }
+
+        const planInstruction = [
+          userHint || "沿用上一镜参考画面的机位角度与画风，自然承接后方空白段",
+          gapDialogue
+            ? `本段空白对应的台词与剧情：「${gapDialogue}」`
+            : "",
+          effectiveRefIds.length
+            ? `请严格延续参考画面 ${effectiveRefIds.map(id => `#${id}`).join("、")} 的机位视角、空间朝向与美术风格。`
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+
+        const initial: SceneVisualHookState = {
+          ...createSceneVisualHook(planInstruction, newShotId),
+          shotNo: newShotNo,
+          stableShotId: newShotId,
+          title: subjectLabel,
+          shotStartFrame: gapStartFrame,
+          shotDurationFrames: gapDurationFrames,
+          durationSec: Math.max(2, Math.min(10, Math.round(gapDurationFrames / 30))),
+          timelineSec: +(gapStartFrame / 30).toFixed(2),
+          anchorTimelineFrame: gapStartFrame,
+          ...(effectiveRefIds.length ? { pinnedReferenceImageIds: effectiveRefIds } : {}),
+        };
+        setState(initial);
+
+        const plan = await proposeVisualMut.mutateAsync({
+          storyId,
+          stableShotId: newShotId,
+          timelineFrame: gapStartFrame,
+          ...(effectiveRefIds.length ? { referenceImageIds: effectiveRefIds } : {}),
+          instruction: planInstruction.slice(0, 1000),
+        });
+        const plannedFrames: PlannedKeyframeSlot[] = (plan.plannedFrames ?? []).map(
+          frame => ({
+            index: frame.index,
+            clipId: frame.clipId,
+            label: frame.label,
+            summary: frame.summary,
+            imagePrompt: frame.imagePrompt,
+            timelineFrame: frame.timelineFrame,
+            atSec: frame.atSec,
+          })
+        );
+        const frameCount = plannedFrames.length || 1;
+        setState({
+          ...updateSceneStep(initial, "plan_image", {
+            status: "awaiting_confirm",
+            detail: trailingGap
+              ? `已在 ${trailingGap.startSec}s–${trailingGap.endSec}s 空白段建好第 ${String(newShotNo).padStart(2, "0")} 镜并规划 ${frameCount} 张承接关键帧（免费规划，确认报价后再出图）`
+              : `已新建第 ${String(newShotNo).padStart(2, "0")} 镜并规划 ${frameCount} 张承接关键帧`,
+          }),
+          shotNo: plan.shotNo || newShotNo,
+          stableShotId: plan.stableShotId || newShotId,
+          title: plan.title || subjectLabel,
+          durationSec: plan.durationSec,
+          timelineSec: plan.timelineSec,
+          shotStartFrame: plan.shotStartFrame,
+          shotDurationFrames: plan.shotDurationFrames,
+          targetImageUrl: plan.targetImageUrl,
+          styleReferenceImageUrl: plan.styleReferenceImageUrl,
+          filmStyleImageId: plan.filmStyleImageId,
+          pinnedReferenceImageIds: effectiveRefIds.length ? effectiveRefIds : undefined,
+          styleLabel: plan.styleLabel,
+          imageUserSummary: plan.userSummary,
+          picturePlanReason: plan.picturePlanReason,
+          plannedFrames,
+          activeKeyframeClipId: plannedFrames[0]?.clipId ?? null,
+          imagePrompt: plan.imagePrompt,
+          imageQuote: plan.imageQuote,
+        });
+        toast.success(
+          trailingGap
+            ? `已定位空白段并创建第 ${String(newShotNo).padStart(2, "0")} 镜，已生成免费分帧方案`
+            : `已创建第 ${String(newShotNo).padStart(2, "0")} 镜，已生成免费分帧方案`
+        );
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "承接后方空白镜头失败";
+        toast.error(msg);
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [
+      storyId,
+      timelineItems,
+      liveTimelineClips,
+      insertShotMut,
+      renumberShotsMut,
+      proposeVisualMut,
+      utils,
+      onSynced,
+    ]
+  );
+
   const start = useCallback(
     async (params: {
       instruction: string;
       stableShotId?: string;
       timelineFrame?: number;
       referenceImageIds?: number[];
+      onShotFocused?: (info: { stableShotId: string; shotNo: number; timelineFrame: number }) => void;
     }) => {
       if (!storyId || storyId <= 0) return false;
       const refIds = (params.referenceImageIds ?? []).slice(0, 4);
+      const remembered = refIds.length ? getRememberedFrameSeekDetail(refIds[0]) : null;
       const matchedClip =
         refIds.length === 1
           ? liveTimelineClips.find(c => c.imageId === refIds[0])
           : undefined;
-      const anchorFrame = matchedClip?.timelineFrame ?? params.timelineFrame;
+      const anchorFrame =
+        remembered?.timelineFrame ?? matchedClip?.timelineFrame ?? params.timelineFrame;
       const anchorShot =
         typeof anchorFrame === "number" && timelineItems?.length
           ? resolveShotAtTimelineFrame(timelineItems, anchorFrame)
           : null;
-      const resolvedShotId = anchorShot?.stableShotId ?? params.stableShotId;
+      const resolvedShotId =
+        anchorShot?.stableShotId ?? remembered?.stableShotId ?? params.stableShotId;
+
+      if (isTrailingContinuationOrGapShotRequest(params.instruction)) {
+        return continueIntoTrailingGap({
+          anchorStableShotId: resolvedShotId,
+          timelineFrame: anchorFrame,
+          referenceImageIds: refIds,
+          instruction: params.instruction,
+          onShotFocused: params.onShotFocused,
+        });
+      }
 
       if (refIds.length === 1 && isSingleImageNewShotRequest(params.instruction, 1)) {
         const fallbackFirst = (timelineItems ?? [])[0];
@@ -924,6 +1173,7 @@ export function useSceneVisualHook(input: {
             endImageId: null,
             anchorTimelineFrame: targetStartFrame,
             instruction: params.instruction,
+            autoOpenComposer: true,
           });
           if (started) return true;
         }
@@ -948,6 +1198,7 @@ export function useSceneVisualHook(input: {
           ...(typeof anchorFrame === "number"
             ? { timelineFrame: anchorFrame }
             : {}),
+          ...(refIds.length ? { referenceImageIds: refIds } : {}),
         });
         const plannedFrames: PlannedKeyframeSlot[] = (plan.plannedFrames ?? []).map(
           frame => ({
@@ -1004,7 +1255,7 @@ export function useSceneVisualHook(input: {
         setBusy(false);
       }
     },
-    [storyId, state, liveTimelineClips, timelineItems, warehouseImages, proposeVisualMut]
+    [storyId, state, liveTimelineClips, timelineItems, warehouseImages, proposeVisualMut, continueIntoTrailingGap]
   );
 
   const refineWithFeedback = useCallback(
@@ -1064,7 +1315,7 @@ export function useSceneVisualHook(input: {
         setBusy(false);
       }
     },
-    [storyId, state, liveTimelineClips, timelineItems, warehouseImages, proposeVisualMut]
+    [storyId, state, liveTimelineClips, timelineItems, warehouseImages, proposeVisualMut, continueIntoTrailingGap]
   );
 
   const submitRenderImage = useCallback(
@@ -1821,6 +2072,7 @@ export function useSceneVisualHook(input: {
       middleReferenceFrames?: Array<{ imageId: number; imageUrl: string }>;
       durationSec?: number;
       anchorTimelineFrame?: number | null;
+      autoOpenComposer?: boolean;
     }) => {
       if (!storyId || storyId <= 0 || !params.stableShotId || !params.firstImageId) {
         return false;
@@ -1914,6 +2166,53 @@ export function useSceneVisualHook(input: {
       setState(working);
       setBusy(true);
       try {
+        const clampedDurationSec =
+          typeof params.durationSec === "number" && Number.isFinite(params.durationSec)
+            ? Math.max(2, Math.min(10, Math.round(params.durationSec)))
+            : undefined;
+        // Open ShotVideoComposer immediately when requested, before waiting on LLM derivation.
+        if (params.autoOpenComposer) {
+          const cachedMat = utils.storyAgent.storyMaterialState.getData({ storyId });
+          const cachedStory = utils.storyAgent.storyGet.getData({ id: storyId });
+          const openWithData = (
+            material: NonNullable<typeof cachedMat>,
+            story: typeof cachedStory
+          ) => {
+            const resolvedStoryCtx = resolveTimelineShotContext({
+              body: story?.body,
+              timeline: material.timeline,
+              stableShotId: params.stableShotId,
+              shotNo: params.shotNo,
+              timelineFrame: anchorFrame,
+              durationFrames: (clampedDurationSec || 5) * 30,
+            });
+            const storyBodyRec =
+              story?.body && typeof story.body === "object" && !Array.isArray(story.body)
+                ? (story.body as Record<string, unknown>)
+                : {};
+            const targetShotRec = { stableShotId: params.stableShotId };
+            const shotNoLabel = String(params.shotNo || 0).padStart(2, "0");
+            setVideoComposerCtx({
+              storyId,
+              stableShotId: params.stableShotId,
+              label: `第 ${shotNoLabel} 镜${params.title ? ` · ${params.title}` : ""}`,
+              storyContext: resolvedStoryCtx.imageContext,
+              confirmedScene: confirmedShotScene(storyBodyRec, targetShotRec),
+              observedIssues: latestShotSceneIssues(storyBodyRec, targetShotRec),
+              images: collectShotVideoImages(material, params.stableShotId, "zh-CN"),
+              takes: collectShotVideoTakes(material, params.stableShotId, null),
+            });
+          };
+          if (cachedMat) {
+            openWithData(cachedMat, cachedStory);
+          } else {
+            const [material, story] = await Promise.all([
+              utils.storyAgent.storyMaterialState.fetch({ storyId }).catch(() => null),
+              utils.storyAgent.storyGet.fetch({ id: storyId }).catch(() => null),
+            ]);
+            if (material) openWithData(material, story ?? undefined);
+          }
+        }
         const frameDescriptions = (existing?.plannedFrames ?? [])
           .filter(f => f.imageId && f.summary?.trim())
           .map(f => ({
@@ -1928,6 +2227,8 @@ export function useSceneVisualHook(input: {
           ...(params.endImageId !== undefined ? { endImageId: params.endImageId } : {}),
           ...(middleIds.length ? { referenceImageIds: middleIds } : {}),
           ...(frameDescriptions.length ? { frameDescriptions } : {}),
+          ...(clampedDurationSec != null ? { durationSec: clampedDurationSec } : {}),
+          renderMode: "economy",
           instruction,
           visualSummary: existing?.imageUserSummary,
         });
@@ -1975,7 +2276,7 @@ export function useSceneVisualHook(input: {
         setBusy(false);
       }
     },
-    [storyId, state, hooksByShot, timelineItems, liveTimelineClips, proposeVideoMut]
+    [storyId, state, hooksByShot, timelineItems, liveTimelineClips, proposeVideoMut, utils]
   );
   startVideoPlanForShotRef.current = startVideoPlanForShot;
 
@@ -1986,7 +2287,7 @@ export function useSceneVisualHook(input: {
         override?.endImageId !== undefined ? override.endImageId : state?.endImageId;
       const effectivePrompt = override?.prompt?.trim() || state?.videoPrompt?.trim();
       const effectiveDuration = override?.durationSec ?? state?.videoQuote?.durationSec ?? 5;
-      const effectiveRenderMode: ShotVideoRenderMode = override?.renderMode ?? "wan-2.7";
+      const effectiveRenderMode: ShotVideoRenderMode = override?.renderMode ?? "economy";
       if (!storyId || !state) {
         toast.error("当前镜头状态尚未就绪，请重新打开制作台后再试");
         return;
@@ -2072,6 +2373,15 @@ export function useSceneVisualHook(input: {
           const baseItem = matTimelineItems.find(
             it => it.stableShotId === state.stableShotId
           );
+          const baseAlreadyHasVideo =
+            Boolean(baseItem?.primaryVideoEdit?.takeId) ||
+            Boolean(
+              baseItem?.visualClips?.some(
+                c =>
+                  !isBookPacingVisualClip(c) &&
+                  ((typeof c.takeId === "number" && c.takeId > 0) || Boolean(c.videoUrl))
+              )
+            );
           const startFrame =
             typeof state.anchorTimelineFrame === "number" &&
             state.anchorTimelineFrame >= 0
@@ -2080,40 +2390,45 @@ export function useSceneVisualHook(input: {
           const baseOwnsStart = baseItem
             ? shotOwnsImage(baseItem.stableShotId, effectiveStartImageId)
             : false;
-          const existingV2 =
-            baseItem &&
-            (baseItem.visualLayer ?? 0) > 0 &&
-            (baseItem.timelineStartFrame ?? 0) === startFrame &&
-            (baseItem.referencedImageId === effectiveStartImageId || baseOwnsStart)
-              ? baseItem
-              : matTimelineItems.find(
-                  it =>
-                    (it.visualLayer ?? 0) > 0 &&
-                    (it.timelineStartFrame ?? 0) === startFrame &&
-                    it.referencedImageId === effectiveStartImageId
-                );
-          if (existingV2?.stableShotId) {
-            targetShotId = existingV2.stableShotId;
+          // Static-image / empty shots convert to video IN PLACE rather than spawning a duplicate V2 shot.
+          if (baseItem && !baseAlreadyHasVideo) {
+            targetShotId = baseItem.stableShotId;
           } else {
-            const inserted = await insertShotMut.mutateAsync({
-              storyId,
-              stableShotId: state.stableShotId,
-              timelineFrame: startFrame,
-              visualLayer: 1,
-              referencedImageId: effectiveStartImageId,
-            });
-            const ins = inserted as {
-              status?: string;
-              error?: string;
-              insertedStableShotId?: string;
-              stableShotId?: string;
-            };
-            if (ins.status === "error") {
-              throw new Error(ins.error || "在 V2 轨插入新镜头失败");
-            }
-            const newShotId = ins.insertedStableShotId ?? ins.stableShotId;
-            if (newShotId) {
-              targetShotId = newShotId;
+            const existingV2 =
+              baseItem &&
+              (baseItem.visualLayer ?? 0) > 0 &&
+              (baseItem.timelineStartFrame ?? 0) === startFrame &&
+              (baseItem.referencedImageId === effectiveStartImageId || baseOwnsStart)
+                ? baseItem
+                : matTimelineItems.find(
+                    it =>
+                      (it.visualLayer ?? 0) > 0 &&
+                      (it.timelineStartFrame ?? 0) === startFrame &&
+                      it.referencedImageId === effectiveStartImageId
+                  );
+            if (existingV2?.stableShotId) {
+              targetShotId = existingV2.stableShotId;
+            } else {
+              const inserted = await insertShotMut.mutateAsync({
+                storyId,
+                stableShotId: state.stableShotId,
+                timelineFrame: startFrame,
+                visualLayer: 1,
+                referencedImageId: effectiveStartImageId,
+              });
+              const ins = inserted as {
+                status?: string;
+                error?: string;
+                insertedStableShotId?: string;
+                stableShotId?: string;
+              };
+              if (ins.status === "error") {
+                throw new Error(ins.error || "在 V2 轨插入新镜头失败");
+              }
+              const newShotId = ins.insertedStableShotId ?? ins.stableShotId;
+              if (newShotId) {
+                targetShotId = newShotId;
+              }
             }
           }
           const targetShotRec = mat?.shots.find(s => s.stableShotId === targetShotId);
@@ -2671,6 +2986,7 @@ export function useSceneVisualHook(input: {
         )}
         {videoComposerCtx && state && (
           <ShotVideoComposer
+            key={`${videoComposerCtx.storyId}:${videoComposerCtx.stableShotId ?? state.id}`}
             request={{
               ...videoComposerCtx,
               timelineSec: state.timelineSec,
@@ -2798,6 +3114,7 @@ export function useSceneVisualHook(input: {
 
   return {
     start,
+    continueIntoTrailingGap,
     refineWithFeedback,
     parkCurrent,
     openComposerForShot,

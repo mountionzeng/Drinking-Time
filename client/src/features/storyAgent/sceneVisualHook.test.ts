@@ -8,6 +8,7 @@ import {
   formatSyncedClipLabel,
   isSceneVisualRequest,
   isSingleImageNewShotRequest,
+  isTrailingContinuationOrGapShotRequest,
   parkSceneVisualHook,
   planGapDurationAdjustment,
   reconcileKeyframesWithTimeline,
@@ -336,4 +337,25 @@ it("extracts deduplicated inline image refs and recognizes new-shot prompts with
     "按照这个场景，结合台词，重新给我生成一个镜头"
   );
   expect(isSingleImageNewShotRequest(msg, ids.length)).toBe(true);
+});
+
+it("recognizes trailing-gap continuation intents without hijacking single-image or audio edits", () => {
+  expect(
+    isTrailingContinuationOrGapShotRequest("我希望就这个角度开始制作后面的镜头")
+  ).toBe(true);
+  expect(
+    isTrailingContinuationOrGapShotRequest("继续开始做后面的空白")
+  ).toBe(true);
+  expect(
+    isTrailingContinuationOrGapShotRequest("顺着这个画面往后做下一镜")
+  ).toBe(true);
+  expect(
+    isSingleImageNewShotRequest("我希望就这个角度开始制作后面的镜头", 1)
+  ).toBe(false);
+  expect(
+    isTrailingContinuationOrGapShotRequest("把这一段配乐换温柔一点")
+  ).toBe(false);
+  expect(
+    isTrailingContinuationOrGapShotRequest("第08镜放慢一点")
+  ).toBe(false);
 });

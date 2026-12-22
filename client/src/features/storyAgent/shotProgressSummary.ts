@@ -1,7 +1,13 @@
 import { displayShotCode } from "@shared/shotIdentity";
+import { isBookPacingVisualClip } from "@shared/bookVideoPacing";
 import type { StoryMaterialState, StoryTimelineItem } from "@shared/storyMaterial";
 import { normalizeAudioState } from "@shared/timelineAudioModel";
 import { normalizeSubtitleState } from "@shared/timelineSubtitleModel";
+import {
+  detectTimelineVisualGaps,
+  findTrailingVisualGapForShot,
+  type TimelineVisualGap,
+} from "@shared/timelineVisualGaps";
 import type { VideoTakeAsset } from "@shared/videoAsset";
 import type { CreationEditorShot } from "@/features/creationEditor/types";
 import { overlappingBaseShotIds } from "@/features/creationEditor/warehouseShotMedia";
@@ -34,6 +40,24 @@ export type ShotReadyFrame = {
   roleLabel: "首帧" | "中间参考" | "尾帧";
 };
 
+export type ShotDiagnosisKind =
+  | "empty_shot"
+  | "planned_needs_image"
+  | "image_only_ready_for_video"
+  | "candidate_video_ready"
+  | "video_rendering"
+  | "trailing_blank_gap"
+  | "audio_or_duration_check"
+  | "complete";
+
+export type ShotDiagnosis = {
+  kind: ShotDiagnosisKind;
+  headline: string;
+  detail?: string;
+  actionLabel?: string;
+  tone: "info" | "action" | "warning" | "ok";
+};
+
 export type ShotProgressSummary = {
   stableShotId: string;
   displayCode: string;
@@ -41,6 +65,10 @@ export type ShotProgressSummary = {
   startSec: number | null;
   endSec: number | null;
   durationSec: number | null;
+  isImageOnlyShot: boolean;
+  continuityImageId: number | null;
+  trailingGap: TimelineVisualGap | null;
+  diagnosis: ShotDiagnosis;
   keyframes: {
     plannedCount: number;
     placedCount: number;
@@ -53,6 +81,7 @@ export type ShotProgressSummary = {
   video: {
     status: "adopted" | "rendering" | "candidates_ready" | "none";
     adoptedTakeId: number | null;
+    adoptedSegmentTakeIds: number[];
     succeededCount: number;
     renderingCount: number;
     summary: string;
@@ -223,6 +252,32 @@ export function buildShotProgressSummary(input: {
       roleLabel: ROLE_LABEL[role],
     });
   }
+  const refImgId = timelineItem?.referencedImageId;
+  if (
+    typeof refImgId === "number" &&
+    refImgId > 0 &&
+    !resolvedFrames.some(f => f.imageId === refImgId)
+  ) {
+    const refPool = [
+      ...(archiveImages ?? []),
+      ...(materialState?.warehouseImages ?? []),
+      ...(materialState?.unassignedImages ?? []),
+      ...(materialState?.shots ?? []).flatMap(s => [
+        ...s.imageVersions,
+        ...(s.relatedImages ?? []),
+        ...(s.currentImage ? [s.currentImage] : []),
+      ]),
+    ];
+    const matchedRef = refPool.find(img => img.id === refImgId && img.imageUrl);
+    if (matchedRef?.imageUrl) {
+      resolvedFrames.unshift({
+        imageId: matchedRef.id,
+        imageUrl: matchedRef.imageUrl,
+        role: "first",
+        roleLabel: "首帧",
+      });
+    }
+  }
   const firstFrameImageId =
     resolvedFrames.find(f => f.role === "first")?.imageId ??
     resolvedFrames[0]?.imageId ??
@@ -247,9 +302,22 @@ export function buildShotProgressSummary(input: {
     resolvedFrames.length >= 2 ? resolvedFrames.length - 1 : 0
   );
 
-  // Video takes belonging to this shot
+  // Video takes belonging to this shot (including multi-segment visualClips)
   const materialShot = materialState?.shots.find(
     s => s.stableShotId === stableShotId
+  );
+  const adoptedVisualClips = (timelineItem?.visualClips ?? []).filter(
+    clip =>
+      !isBookPacingVisualClip(clip) &&
+      ((typeof clip.takeId === "number" && clip.takeId > 0) ||
+        Boolean(clip.videoUrl))
+  );
+  const adoptedSegmentTakeIds = Array.from(
+    new Set(
+      adoptedVisualClips
+        .map(clip => clip.takeId)
+        .filter((id): id is number => typeof id === "number" && id > 0)
+    )
   );
   const takeMap = new Map<number, VideoTakeAsset>();
   for (const t of [
@@ -263,6 +331,7 @@ export function buildShotProgressSummary(input: {
   const allTakes = [...takeMap.values()].sort((a, b) => b.id - a.id);
   const adoptedTakeId =
     timelineItem?.primaryVideoEdit?.takeId ??
+    adoptedSegmentTakeIds[0] ??
     materialShot?.currentVideo?.id ??
     allTakes.find(t => t.isTimelineSelected)?.id ??
     null;
@@ -275,9 +344,16 @@ export function buildShotProgressSummary(input: {
 
   let videoStatus: ShotProgressSummary["video"]["status"] = "none";
   let videoSummary = "尚未生成视频";
-  if (adoptedTakeId) {
+  if (adoptedVisualClips.length >= 2) {
     videoStatus = "adopted";
-    videoSummary = `成片已上轨 · Take #${adoptedTakeId}`;
+    videoSummary = `成片已上轨 · ${adoptedVisualClips.length} 段视频${
+      adoptedSegmentTakeIds.length
+        ? `（${adoptedSegmentTakeIds.map(id => `#${id}`).join(" / ")}）`
+        : ""
+    }`;
+  } else if (adoptedTakeId || adoptedVisualClips.length === 1) {
+    videoStatus = "adopted";
+    videoSummary = `成片已上轨 · Take #${adoptedTakeId ?? adoptedVisualClips[0]?.takeId}`;
   } else if (renderingTakes.length > 0) {
     videoStatus = "rendering";
     videoSummary = `正在渲染 (${renderingTakes.length})`;
@@ -285,6 +361,22 @@ export function buildShotProgressSummary(input: {
     videoStatus = "candidates_ready";
     videoSummary = `${succeededTakes.length} 条备选成片待采用`;
   }
+
+  const isImageOnlyShot =
+    videoStatus !== "adopted" &&
+    videoStatus !== "rendering" &&
+    resolvedFrames.length >= 1;
+
+  const latestAdoptedTake = adoptedSegmentTakeIds.length
+    ? takeMap.get(adoptedSegmentTakeIds[adoptedSegmentTakeIds.length - 1])
+    : adoptedTakeId
+      ? takeMap.get(adoptedTakeId)
+      : undefined;
+  const continuityImageId =
+    lastFrameImageId ??
+    latestAdoptedTake?.sourceImageId ??
+    firstFrameImageId ??
+    (typeof refImgId === "number" && refImgId > 0 ? refImgId : null);
 
   // Subtitles & audio track checks overlapping this shot
   const extensions = materialState?.timeline?.extensions as
@@ -408,24 +500,102 @@ export function buildShotProgressSummary(input: {
     return b.id - a.id;
   });
 
-  // Next-action guidance in plain Chinese
-  let nextActionHint =
-    "可直接在下方说你想看到的画面，或从仓库挑图放到剪辑栏";
-  if (videoStatus !== "adopted" && videoStatus !== "rendering" && resolvedFrames.length >= 2) {
-    nextActionHint = `已就绪 ${resolvedFrames.length} 张参考帧（${resolvedFrames.map(f => f.roleLabel).join(" · ")}），直接点第 3 步进入视频方案`;
-  } else if (videoStatus !== "adopted" && videoStatus !== "rendering" && resolvedFrames.length === 1) {
-    nextActionHint = `已就绪首帧 #${resolvedFrames[0].imageId}，可直接点第 3 步进入视频方案，或继续补尾帧/中间参考`;
-  } else if (bridgeableGapCount > 0 && videoStatus !== "adopted") {
-    nextActionHint = "已放好前后关键帧，可直接把中间空白连成视频";
-  } else if (plannedCount > placedCount) {
-    nextActionHint = `关键帧已放上剪辑栏 ${placedCount}/${plannedCount} 张，补齐后即可连成视频`;
-  } else if (videoStatus === "rendering") {
-    nextActionHint = "正在渲染视频中，完成后会自动同步到本镜";
+  // Detect visual blank gap immediately after this shot
+  const allGaps = detectTimelineVisualGaps({
+    items: timelineItems,
+    subtitleTracks: extensions?.subtitleTracks,
+    audioTracks: extensions?.audioTracks,
+    minGapFrames: 30,
+  });
+  const trailingGap = findTrailingVisualGapForShot(
+    allGaps,
+    stableShotId,
+    endFrame,
+    15
+  );
+
+  const missingAudioLabels = [
+    ...(!hasDialogue ? ["台词"] : []),
+    ...(!hasNarration ? ["旁白"] : []),
+    ...(!hasMusic ? ["配乐"] : []),
+  ];
+
+  // Accurate next-step diagnosis prioritizing live timeline state over stale checklists
+  let diagnosis: ShotDiagnosis;
+  if (videoStatus === "rendering") {
+    diagnosis = {
+      kind: "video_rendering",
+      headline: `正在渲染本镜视频（${renderingTakes.length} 条）`,
+      detail: "完成后会自动同步到剪辑栏",
+      tone: "info",
+    };
+  } else if (videoStatus === "adopted" && trailingGap) {
+    diagnosis = {
+      kind: "trailing_blank_gap",
+      headline: `本镜成片已就绪 · 后方 ${trailingGap.startSec}s–${trailingGap.endSec}s 有 ${trailingGap.durationSec}s 画面空白`,
+      detail: trailingGap.dialogueSummary
+        ? `空白段台词：「${trailingGap.dialogueSummary.slice(0, 60)}${trailingGap.dialogueSummary.length > 60 ? "…" : ""}」`
+        : trailingGap.hasUncoveredNarration
+          ? "空白段已有旁白/配音覆盖，但缺少画面"
+          : "可直接沿用本镜画面角度继续补齐下一镜",
+      actionLabel: `接着做后方空白（${trailingGap.durationSec}s）`,
+      tone: "warning",
+    };
   } else if (videoStatus === "candidates_ready") {
-    nextActionHint = `仓库已有 ${succeededTakes.length} 条可用成片，可点选采用到剪辑栏`;
+    diagnosis = {
+      kind: "candidate_video_ready",
+      headline: `仓库已有 ${succeededTakes.length} 条可用成片待采用`,
+      detail: "打开仓库或点下方第 3 步采用上轨",
+      actionLabel: "去采用成片",
+      tone: "action",
+    };
+  } else if (isImageOnlyShot) {
+    diagnosis = {
+      kind: "image_only_ready_for_video",
+      headline:
+        resolvedFrames.length >= 2
+          ? `当前是静态图片镜头（已就绪 ${resolvedFrames.length} 张参考帧），可直接制作视频`
+          : `当前是静态图片镜头（首帧 #${firstFrameImageId}），可直接制作视频`,
+      detail: "点击直接打开视频制作台，生成后将原位替换为动态视频",
+      actionLabel: "开始制作视频",
+      tone: "action",
+    };
   } else if (videoStatus === "adopted") {
-    nextActionHint = "当前镜头成片已上轨，随时可改图、换图或调台词声音";
+    if (missingAudioLabels.length > 0) {
+      diagnosis = {
+        kind: "audio_or_duration_check",
+        headline: `本镜成片已上轨，待核对${missingAudioLabels.join(" / ")}`,
+        detail: "可展开第 4 步微调台词、旁白或配乐",
+        tone: "info",
+      };
+    } else {
+      diagnosis = {
+        kind: "complete",
+        headline: "本镜画面、视频与音字轨均已就绪",
+        detail: "可随时在时间轴拖动、调速，或点击任意步骤重做",
+        tone: "ok",
+      };
+    }
+  } else if (plannedCount > placedCount) {
+    diagnosis = {
+      kind: "planned_needs_image",
+      headline: `已规划 ${plannedCount} 张关键帧，尚有 ${plannedCount - placedCount} 张待上轨`,
+      detail: "去生图/改图并放上剪辑栏后即可连成视频",
+      actionLabel: "去生图/改图",
+      tone: "action",
+    };
+  } else {
+    diagnosis = {
+      kind: "empty_shot",
+      headline: "本镜尚无画面素材",
+      detail: "可先规划关键帧，或在下方说你想看到的画面 / 从仓库放图",
+      actionLabel: "规划关键帧",
+      tone: "info",
+    };
   }
+
+  // Next-action guidance in plain Chinese
+  const nextActionHint = diagnosis.headline;
 
   return {
     stableShotId,
@@ -434,6 +604,10 @@ export function buildShotProgressSummary(input: {
     startSec,
     endSec,
     durationSec,
+    isImageOnlyShot,
+    continuityImageId,
+    trailingGap,
+    diagnosis,
     keyframes: {
       plannedCount,
       placedCount,
@@ -446,6 +620,7 @@ export function buildShotProgressSummary(input: {
     video: {
       status: videoStatus,
       adoptedTakeId,
+      adoptedSegmentTakeIds,
       succeededCount: succeededTakes.length,
       renderingCount: renderingTakes.length,
       summary: videoSummary,

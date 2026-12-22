@@ -2297,7 +2297,12 @@ export function StoryboardEditRow({
       onSelectVisualObject?.(object);
       // Preview/current-shot changes are not edit-target changes. In particular,
       // seeking an image must not project its owning V1 shot into this selection.
-      if (followShot && object?.type === "story-shot") onSelectShot(object.shotNo ?? null);
+      if (followShot && object?.type === "story-shot") {
+        onSelectShot(object.shotNo ?? null);
+      } else if (followShot && object?.type === "owned-video-clip") {
+        const owner = shots.find(s => s.stableShotId === object.ownerStableShotId);
+        if (owner) onSelectShot(owner.shotNo);
+      }
     },
     [controlledSelectedVisualObject, onSelectShot, onSelectVisualObject]
   );

@@ -231,9 +231,19 @@ export function collectShotVideoImages(
   const targetShot = stableShotId
     ? material.shots.find(s => s.stableShotId === stableShotId)
     : undefined;
+  const targetTimelineItem = stableShotId
+    ? material.timeline?.items?.find(it => it.stableShotId === stableShotId)
+    : undefined;
   const currentShotIds = new Set<number>([
     ...(targetShot?.imageVersions ?? []).map(i => i.id),
     ...(targetShot?.currentImage ? [targetShot.currentImage.id] : []),
+    ...(typeof targetTimelineItem?.referencedImageId === "number" &&
+    targetTimelineItem.referencedImageId > 0
+      ? [targetTimelineItem.referencedImageId]
+      : []),
+    ...(targetTimelineItem?.imageClips ?? [])
+      .map(c => c.imageId)
+      .filter((id): id is number => typeof id === "number" && id > 0),
   ]);
 
   const isOwnedByShot = (img: ImageAsset): boolean => {

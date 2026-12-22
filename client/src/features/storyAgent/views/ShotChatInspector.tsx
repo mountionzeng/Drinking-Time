@@ -58,6 +58,7 @@ export function ShotChatInspector({
   onOpenImageProducer,
   onPlaceImageOnTimeline,
   onStartVideoBridge,
+  onContinueTrailingGap,
   onPrefillChatPrompt,
 }: {
   storyId: number;
@@ -91,6 +92,7 @@ export function ShotChatInspector({
   onOpenImageProducer?: (refImage?: { imageId: number; imageUrl: string }) => void;
   onPlaceImageOnTimeline?: (image: { imageId: number; imageUrl: string }) => void;
   onStartVideoBridge?: () => void;
+  onContinueTrailingGap?: () => void;
   onPrefillChatPrompt?: (text: string) => void;
 }) {
   const [showAudioTools, setShowAudioTools] = useState(false);
@@ -268,20 +270,20 @@ export function ShotChatInspector({
 
       {progress && (() => {
         const readyFrames = progress.keyframes.readyFrames ?? [];
+        const videoAdopted = progress.video.status === "adopted";
         const hasAudioAll =
           progress.tracks.hasDialogue &&
           progress.tracks.hasNarration &&
           progress.tracks.hasMusic;
-        const recommendedStep: 1 | 2 | 3 | 4 | null =
-          progress.keyframes.placedCount === 0 && progress.keyframes.plannedCount === 0
+        const recommendedStep: 1 | 2 | 3 | 4 | null = videoAdopted
+          ? !hasAudioAll
+            ? 4
+            : null
+          : progress.keyframes.placedCount === 0 && progress.keyframes.plannedCount === 0
             ? 1
             : progress.keyframes.placedCount === 0 && progress.keyframes.plannedCount > 0
               ? 2
-              : progress.keyframes.placedCount > 0 && progress.video.status !== "adopted"
-                ? 3
-                : progress.video.status === "adopted" && !hasAudioAll
-                  ? 4
-                  : null;
+              : 3;
         const stepClass = (step: 1 | 2 | 3 | 4) =>
           recommendedStep === step
             ? "flex w-full items-center justify-between gap-2 rounded border border-[var(--nayin-accent)]/70 bg-[var(--nayin-accent)]/5 px-2 py-1.5 text-left transition hover:border-[var(--nayin-accent)] hover:bg-[var(--nayin-accent)]/10 disabled:opacity-50"
@@ -294,11 +296,68 @@ export function ShotChatInspector({
             当前一步
           </span>
         );
+        const diagnosisAction = (() => {
+          const d = progress.diagnosis;
+          if (!d.actionLabel) return null;
+          if (d.kind === "trailing_blank_gap" && onContinueTrailingGap) {
+            return { label: d.actionLabel, onClick: onContinueTrailingGap };
+          }
+          if (
+            (d.kind === "image_only_ready_for_video" ||
+              d.kind === "candidate_video_ready") &&
+            onStartVideoBridge
+          ) {
+            return { label: d.actionLabel, onClick: onStartVideoBridge };
+          }
+          if (d.kind === "planned_needs_image" && onOpenImageProducer) {
+            return { label: d.actionLabel, onClick: () => onOpenImageProducer() };
+          }
+          if (d.kind === "empty_shot" && onStartKeyframePlan) {
+            return { label: d.actionLabel, onClick: onStartKeyframePlan };
+          }
+          return null;
+        })();
         return (
         <div
           data-testid="shot-live-progress"
           className="mt-2 space-y-2 rounded-md border border-border/60 bg-background/80 p-2 text-[11px]"
         >
+          {/* Proactive context-aware shot diagnosis */}
+          <div
+            data-testid="shot-diagnosis-banner"
+            className={`flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 ${
+              progress.diagnosis.tone === "warning"
+                ? "border-amber-500/45 bg-amber-500/10"
+                : progress.diagnosis.tone === "action"
+                  ? "border-[var(--nayin-accent)]/45 bg-[var(--nayin-accent)]/10"
+                  : progress.diagnosis.tone === "ok"
+                    ? "border-emerald-500/35 bg-emerald-500/10"
+                    : "border-border/60 bg-muted/40"
+            }`}
+          >
+            <div className="min-w-0 flex-1">
+              <p className="font-medium leading-4 text-foreground">
+                {progress.diagnosis.headline}
+              </p>
+              {progress.diagnosis.detail && (
+                <p className="mt-0.5 truncate text-[10px] leading-4 text-muted-foreground">
+                  {progress.diagnosis.detail}
+                </p>
+              )}
+            </div>
+            {diagnosisAction && (
+              <button
+                type="button"
+                data-testid="shot-diagnosis-action-btn"
+                disabled={busy}
+                onClick={diagnosisAction.onClick}
+                className="shrink-0 rounded-md bg-[var(--nayin-accent)] px-2 py-1 text-[10px] font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
+              >
+                {diagnosisAction.label}
+              </button>
+            )}
+          </div>
+
           {/* Interactive 4-Step Shot Production Todo */}
           <div data-testid="shot-todo-steps" className="space-y-1">
             <div className="flex items-center justify-between text-[10px] text-muted-foreground">
@@ -308,6 +367,7 @@ export function ShotChatInspector({
             {/* Step 1: Visual / Multi-keyframe planning */}
             {(() => {
               const done =
+                videoAdopted ||
                 progress.keyframes.plannedCount > 0 ||
                 progress.keyframes.placedCount > 0 ||
                 Boolean(hasActiveTodo);
@@ -335,9 +395,11 @@ export function ShotChatInspector({
                       <p className="truncate text-[10px] text-muted-foreground">
                         {readyFrames.length > 0
                           ? `已确定 ${readyFrames.map(f => f.roleLabel).join(" · ")}（共 ${readyFrames.length} 张）`
-                          : done
+                          : progress.keyframes.plannedCount > 0
                             ? `已规划 ${progress.keyframes.plannedCount} 张关键帧（已在下方展开）`
-                            : "点击自动拆分本镜需要几张图，并同步时间点"}
+                            : videoAdopted
+                              ? "已由当前上轨成片承载 · 如需重做可重新规划"
+                              : "点击自动拆分本镜需要几张图，并同步时间点"}
                       </p>
                     </div>
                   </div>
@@ -351,7 +413,7 @@ export function ShotChatInspector({
 
             {/* Step 2: Produce / edit images and place onto timeline */}
             {(() => {
-              const placed = progress.keyframes.placedCount > 0;
+              const placed = videoAdopted || progress.keyframes.placedCount > 0;
               const imageCount = progress.warehouseMedia.filter(
                 m => m.kind === "image"
               ).length;
@@ -379,11 +441,13 @@ export function ShotChatInspector({
                       <p className="truncate text-[10px] text-muted-foreground">
                         {readyFrames.length > 0
                           ? `已就绪：${readyFrames.map(f => `${f.roleLabel} #${f.imageId}`).join(" / ")} · 可随时改图`
-                          : placed
+                          : progress.keyframes.placedCount > 0
                             ? `剪辑栏已放 ${progress.keyframes.placedCount}/${Math.max(1, progress.keyframes.plannedCount)} 张关键帧，可随时改图`
-                            : imageCount > 0
-                              ? `已有 ${imageCount} 张关联图，可直接点开生图/改图界面或下方点「上轨」`
-                              : "点击直接打开生图/改图界面（可拖入外部参考图）"}
+                            : videoAdopted
+                              ? "成片已上轨 · 点击可基于本镜抽帧或素材改图"
+                              : imageCount > 0
+                                ? `已有 ${imageCount} 张关联图，可直接点开生图/改图界面或下方点「上轨」`
+                                : "点击直接打开生图/改图界面（可拖入外部参考图）"}
                       </p>
                     </div>
                   </div>
@@ -397,10 +461,12 @@ export function ShotChatInspector({
 
             {/* Step 3: Bridge keyframes into video */}
             {(() => {
-              const adopted = progress.video.status === "adopted";
+              const adopted = videoAdopted;
               const rendering = progress.video.status === "rendering";
               const canBridge = progress.keyframes.bridgeableGapCount > 0;
               const canMakeVideo = readyFrames.length >= 1 || canBridge;
+              const isSingleImageShot =
+                progress.isImageOnlyShot && readyFrames.length === 1;
               return (
                 <button
                   type="button"
@@ -426,7 +492,9 @@ export function ShotChatInspector({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <p className="font-medium text-foreground">
-                          3. 把关键帧连成视频
+                          {isSingleImageShot
+                            ? "3. 把当前图片做成视频"
+                            : "3. 把关键帧连成视频"}
                         </p>
                         {recommendedStep === 3 && recommendedBadge}
                       </div>
@@ -436,9 +504,9 @@ export function ShotChatInspector({
                           : rendering
                             ? progress.video.summary
                             : readyFrames.length >= 2
-                              ? `已识别 ${readyFrames.map(f => f.roleLabel).join(" → ")}，点击直接进入视频方案（不回图片阶段）`
+                              ? `已识别 ${readyFrames.map(f => f.roleLabel).join(" → ")}，点击直接打开视频制作台`
                               : readyFrames.length === 1
-                                ? `已识别首帧 #${readyFrames[0].imageId}，点击直接进入视频方案（不回图片阶段）`
+                                ? `已识别首帧 #${readyFrames[0].imageId}，点击直接打开视频制作台`
                                 : canBridge
                                   ? `已放好前后图（${progress.keyframes.bridgeableGapCount} 段），点此生成视频方案`
                                   : progress.video.status === "candidates_ready"

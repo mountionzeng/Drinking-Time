@@ -243,7 +243,9 @@ describe("buildShotProgressSummary", () => {
 
     expect(summary.displayCode).toBe("04");
     expect(summary.video.status).toBe("none");
-    expect(summary.nextActionHint).toContain("第 3 步");
+    expect(summary.diagnosis.kind).toBe("image_only_ready_for_video");
+    expect(summary.diagnosis.actionLabel).toBe("开始制作视频");
+    expect(summary.nextActionHint).toContain("静态图片镜头");
   });
 
   it("recognizes ordered 首帧 / 中间参考 / 尾帧 from shot imageVersions and generationParams", () => {
@@ -274,7 +276,9 @@ describe("buildShotProgressSummary", () => {
       "中间参考:302",
       "尾帧:303",
     ]);
-    expect(summary.nextActionHint).toContain("直接点第 3 步进入视频方案");
+    expect(summary.isImageOnlyShot).toBe(true);
+    expect(summary.diagnosis.kind).toBe("image_only_ready_for_video");
+    expect(summary.nextActionHint).toContain("可直接制作视频");
   });
 
   it("includes sourceImageId and overlapping V1 base shot images for V2 upper-layer shots", () => {
@@ -323,5 +327,119 @@ describe("buildShotProgressSummary", () => {
     });
     expect(summary.warehouseMedia.map(m => m.key)).toContain("image:2737");
     expect(summary.warehouseMedia.map(m => m.key)).toContain("image:2739");
+  });
+
+  it("recognizes multi-segment visualClips as adopted and diagnoses trailing blank gap with uncovered subtitles", () => {
+    const mat = baseMaterialState();
+    mat.timeline.items = [
+      {
+        stableShotId: "shot-8",
+        included: true,
+        position: 0,
+        plannedDurationMs: 10000,
+        durationFrames: 300,
+        timelineStartFrame: 1408,
+        visualLayer: 0,
+        transform: mat.timeline.items[0].transform,
+        visualClipsReplacePrimary: true,
+        visualClips: [
+          {
+            id: "camera-seg:1",
+            takeId: 1782,
+            rangeId: 0,
+            sourceStableShotId: "shot-8",
+            label: "段1",
+            videoUrl: "/1782.mp4",
+            offsetMs: 0,
+            durationMs: 5000,
+            sourceStartSec: 0,
+            sourceEndSec: 5,
+            visualLayer: 0,
+          },
+          {
+            id: "camera-seg:2",
+            takeId: 1783,
+            rangeId: 0,
+            sourceStableShotId: "shot-8",
+            label: "段2",
+            videoUrl: "/1783.mp4",
+            offsetMs: 5000,
+            durationMs: 5000,
+            sourceStartSec: 0,
+            sourceEndSec: 5,
+            visualLayer: 0,
+          },
+        ],
+      },
+      {
+        stableShotId: "shot-9",
+        included: true,
+        position: 1,
+        plannedDurationMs: 10000,
+        durationFrames: 300,
+        timelineStartFrame: 2040,
+        visualLayer: 0,
+        transform: mat.timeline.items[0].transform,
+      },
+    ];
+    mat.timeline.extensions!.subtitleTracks = {
+      tracks: [
+        {
+          id: "subtitle",
+          cues: [
+            {
+              id: "cue-gap",
+              startFrame: 1800,
+              durationFrames: 83,
+              text: "西北城角终于举起了白旗。",
+              provenance: { kind: "manual" },
+              sourceTextRevision: 1,
+              textEdited: false,
+              timingEdited: false,
+              textRevision: 1,
+            },
+          ],
+        },
+      ],
+    };
+    const summary = buildShotProgressSummary({
+      shot: { stableShotId: "shot-8", shotNo: 8 },
+      materialState: mat,
+    });
+    expect(summary.video.status).toBe("adopted");
+    expect(summary.video.adoptedSegmentTakeIds).toEqual([1782, 1783]);
+    expect(summary.video.summary).toContain("2 段视频");
+    expect(summary.trailingGap?.durationSec).toBe(11.1);
+    expect(summary.diagnosis.kind).toBe("trailing_blank_gap");
+    expect(summary.diagnosis.detail).toContain("西北城角终于举起了白旗");
+    expect(summary.diagnosis.actionLabel).toContain("接着做后方空白");
+  });
+
+  it("recognizes standalone referencedImageId shots as image-only ready for video", () => {
+    const mat = baseMaterialState();
+    mat.timeline.items = [
+      {
+        stableShotId: "manual-img-shot",
+        included: true,
+        position: 0,
+        plannedDurationMs: 3000,
+        durationFrames: 90,
+        timelineStartFrame: 636,
+        visualLayer: 0,
+        referencedImageId: 2712,
+        transform: mat.timeline.items[0].transform,
+      },
+    ];
+    const summary = buildShotProgressSummary({
+      shot: { stableShotId: "manual-img-shot", shotNo: 3 },
+      materialState: mat,
+      archiveImages: [
+        { id: 2712, imageUrl: "/2712.png", assignment: "unassigned" },
+      ],
+    });
+    expect(summary.isImageOnlyShot).toBe(true);
+    expect(summary.keyframes.firstFrameImageId).toBe(2712);
+    expect(summary.diagnosis.kind).toBe("image_only_ready_for_video");
+    expect(summary.diagnosis.actionLabel).toBe("开始制作视频");
   });
 });

@@ -186,6 +186,7 @@ import {
 import { insertStoryShotAfter } from "../../shared/storyShotEditing";
 import {
   DEFAULT_TIMELINE_TRANSFORM,
+  timelineFramesToMs,
   timelineMsToFrames,
 } from "../../shared/storyMaterial";
 import { shotIdentityFromShot } from "../../shared/shotIdentity";
@@ -1557,6 +1558,10 @@ export const storyAgentRouter = router({
         storyId: persistedStoryIdSchema,
         stableShotId: stableShotIdSchema,
         dialogue: z.string().optional(),
+        subject: z.string().trim().max(120).optional(),
+        scriptText: z.string().trim().max(1000).optional(),
+        durationFrames: z.number().int().min(15).max(3600).optional(),
+        rippleFollowingItems: z.boolean().optional(),
         continueWithNext: z.boolean().optional(),
         timelineFrame: z.number().int().min(0).optional(),
         visualLayer: z.number().int().min(0).optional(),
@@ -1605,13 +1610,38 @@ export const storyAgentRouter = router({
       if (!inserted) {
         return { status: "error" as const, error: "镜头不存在或已经更新" };
       }
-      const nextShots = input.dialogue?.trim()
-        ? inserted.shots.map(shot =>
-            shot.shotNo === inserted.insertedShotNo
-              ? { ...shot, dialogue: input.dialogue!.trim() }
-              : shot
-          )
-        : inserted.shots;
+      const overrideDurationMs =
+        input.durationFrames != null
+          ? Math.max(100, timelineFramesToMs(input.durationFrames))
+          : null;
+      const nextShots =
+        input.dialogue?.trim() ||
+        input.subject?.trim() ||
+        input.scriptText?.trim() ||
+        overrideDurationMs != null
+          ? inserted.shots.map(shot =>
+              shot.shotNo === inserted.insertedShotNo
+                ? {
+                    ...shot,
+                    ...(input.dialogue?.trim()
+                      ? { dialogue: input.dialogue.trim() }
+                      : {}),
+                    ...(input.subject?.trim()
+                      ? { subject: input.subject.trim() }
+                      : {}),
+                    ...(input.scriptText?.trim()
+                      ? { scriptText: input.scriptText.trim() }
+                      : {}),
+                    ...(overrideDurationMs != null
+                      ? {
+                          durationMs: overrideDurationMs,
+                          durationSec: +(overrideDurationMs / 1000).toFixed(2),
+                        }
+                      : {}),
+                  }
+                : shot
+            )
+          : inserted.shots;
       const nextBody = prepareStoryBody(
         { ...body, shots: nextShots },
         getStoryRevision(story.body) + 1,
@@ -1626,16 +1656,20 @@ export const storyAgentRouter = router({
       const insertedShot = nextShots[inserted.insertedShotNo - 1] as
         | Record<string, unknown>
         | undefined;
-      const durationMs = Math.max(
-        100,
-        typeof insertedShot?.durationMs === "number" &&
-          Number.isFinite(insertedShot.durationMs)
-          ? insertedShot.durationMs
-          : typeof insertedShot?.durationSec === "number" &&
-              Number.isFinite(insertedShot.durationSec)
-            ? insertedShot.durationSec * 1000
-            : 3_000
-      );
+      const durationMs =
+        overrideDurationMs ??
+        Math.max(
+          100,
+          typeof insertedShot?.durationMs === "number" &&
+            Number.isFinite(insertedShot.durationMs)
+            ? insertedShot.durationMs
+            : typeof insertedShot?.durationSec === "number" &&
+                Number.isFinite(insertedShot.durationSec)
+              ? insertedShot.durationSec * 1000
+              : 3_000
+        );
+      const insertedDurationFrames =
+        input.durationFrames ?? timelineMsToFrames(durationMs);
       const anchorTimelineItem = material.timeline.items[timelineIndex];
       const anchorStartFrame = Math.max(
         0,
@@ -1646,6 +1680,8 @@ export const storyAgentRouter = router({
         anchorTimelineItem.durationFrames ??
           timelineMsToFrames(anchorTimelineItem.plannedDurationMs)
       );
+      const insertStartFrame =
+        input.timelineFrame ?? anchorStartFrame + anchorDurationFrames;
       const stackOrder =
         Math.max(
           -1,
@@ -1656,9 +1692,8 @@ export const storyAgentRouter = router({
         included: true,
         position: timelineIndex + 1,
         plannedDurationMs: durationMs,
-        durationFrames: timelineMsToFrames(durationMs),
-        timelineStartFrame:
-          input.timelineFrame ?? anchorStartFrame + anchorDurationFrames,
+        durationFrames: insertedDurationFrames,
+        timelineStartFrame: insertStartFrame,
         stackOrder,
         ...(input.visualLayer == null
           ? {}
@@ -1668,10 +1703,36 @@ export const storyAgentRouter = router({
           : { referencedImageId: input.referencedImageId }),
         transform: { ...DEFAULT_TIMELINE_TRANSFORM },
       };
+      const shiftItemForward = (item: (typeof material.timeline.items)[number]) => {
+        if (
+          !input.rippleFollowingItems ||
+          item.timelineStartFrame == null ||
+          item.timelineStartFrame < insertStartFrame
+        ) {
+          return item;
+        }
+        return {
+          ...item,
+          timelineStartFrame: item.timelineStartFrame + insertedDurationFrames,
+          ...(item.imageClips?.length
+            ? {
+                imageClips: item.imageClips.map(clip =>
+                  typeof clip.timelineStartFrame === "number"
+                    ? {
+                        ...clip,
+                        timelineStartFrame:
+                          clip.timelineStartFrame + insertedDurationFrames,
+                      }
+                    : clip
+                ),
+              }
+            : {}),
+        };
+      };
       const nextTimelineItems = [
-        ...material.timeline.items.slice(0, timelineIndex + 1),
+        ...material.timeline.items.slice(0, timelineIndex + 1).map(shiftItemForward),
         insertedTimelineItem,
-        ...material.timeline.items.slice(timelineIndex + 1),
+        ...material.timeline.items.slice(timelineIndex + 1).map(shiftItemForward),
       ].map((item, position) => ({ ...item, position }));
       let saved;
       try {
@@ -3761,6 +3822,7 @@ export const storyAgentRouter = router({
         storyId: z.number().int().positive(),
         stableShotId: z.string().min(1).max(240).optional(),
         timelineFrame: z.number().int().min(0).optional(),
+        referenceImageIds: z.array(z.number().int().positive()).max(4).optional(),
         instruction: z.string().trim().min(1).max(1000),
       })
     )

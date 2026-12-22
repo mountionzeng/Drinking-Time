@@ -168,7 +168,7 @@ export function ShotVideoComposer({
     clampShotVideoDuration(request.initialDurationSec ?? saved?.durationSec ?? 5)
   );
   const [renderMode, setRenderMode] = useState<ShotVideoRenderMode>(
-    () => request.initialRenderMode ?? saved?.renderMode ?? "wan-2.7"
+    () => request.initialRenderMode ?? saved?.renderMode ?? "economy"
   );
   const [deriving, setDeriving] = useState(false);
   const [deriveError, setDeriveError] = useState("");
@@ -182,6 +182,29 @@ export function ShotVideoComposer({
   const [gapDurationDrafts, setGapDurationDrafts] = useState<Record<string, string>>({});
   const [confirmingGapId, setConfirmingGapId] = useState<string | null>(null);
   const skipFirstSaveRef = useRef(true);
+  const userEditedTextRef = useRef(false);
+
+  // Backfill async AI derivation results when the composer opens immediately before the plan finishes.
+  useEffect(() => {
+    if (userEditedTextRef.current) return;
+    if (!userContent.trim() && request.initialSummary?.trim()) {
+      setUserContent(request.initialSummary.trim());
+    }
+    if (!compiledPrompt.trim() && request.initialPrompt?.trim()) {
+      setCompiledPrompt(request.initialPrompt.trim());
+      setNeedsRederive(false);
+    }
+    if (!cameraPlan && request.initialCameraPlan?.segments?.length) {
+      setCameraPlan(request.initialCameraPlan);
+    }
+  }, [
+    request.initialSummary,
+    request.initialPrompt,
+    request.initialCameraPlan,
+    userContent,
+    compiledPrompt,
+    cameraPlan,
+  ]);
 
   const persistDraft = () =>
     saveShotVideoDraft(draftKey, {
@@ -874,6 +897,7 @@ export function ShotVideoComposer({
                 rows={4}
                 value={userContent}
                 onChange={e => {
+                  userEditedTextRef.current = true;
                   setUserContent(e.target.value);
                   setNeedsRederive(true);
                 }}
@@ -968,7 +992,10 @@ export function ShotVideoComposer({
                   data-testid="video-composer-prompt"
                   rows={4}
                   value={compiledPrompt}
-                  onChange={e => setCompiledPrompt(e.target.value)}
+                  onChange={e => {
+                    userEditedTextRef.current = true;
+                    setCompiledPrompt(e.target.value);
+                  }}
                   placeholder={t(
                     "由「AI 重新推导整理」自动生成，通常无需手动修改。",
                     "Generated automatically by AI re-derive."

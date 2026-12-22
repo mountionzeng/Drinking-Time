@@ -182,6 +182,35 @@ export function stripInlineImageRefTokens(raw: string): string {
 }
 
 /**
+ * Recognizes natural requests asking to continue from the current frame/angle
+ * into the trailing blank gap or next shot (e.g. "我希望就这个角度开始制作后面的镜头",
+ * "继续开始做后面的空白", "顺着这个画面往后做下一镜").
+ */
+export function isTrailingContinuationOrGapShotRequest(raw: string): boolean {
+  const text = stripInlineImageRefTokens(raw);
+  if (!text || text.length > 240) return false;
+  if (isWholeFilmDialogueRewriteRequest(text) || parseShotSpeedIntent(text)) {
+    return false;
+  }
+  if (
+    /配乐|背景音|音乐|旁白|配音|字幕/.test(text) &&
+    !/镜头|画面|空白|空档|下一镜/.test(text)
+  ) {
+    return false;
+  }
+  if (/书稿|文章|正文|绘本/.test(text)) return false;
+  const refersAfter =
+    /(?:后面|后方|之后|往后|接下来|接着|紧接着|顺着).{0,10}(?:镜头|空白|空档|画面|下一镜|一镜|这一段|那一段|段)|下一(?:个)?镜|后一(?:个)?镜/.test(
+      text
+    );
+  const wantsMakeOrContinue =
+    /(?:开始|继续|着手|尝试|帮我)?(?:制作|做|拍|补|填|画|生成|来|弄|搞|衔接|接上)|就(?:用|按|从|以)?(?:这个|这|该|此)?(?:角度|画面|构图|视角|帧|位置)/.test(
+      text
+    );
+  return refersAfter && wantsMakeOrContinue;
+}
+
+/**
  * Recognizes single-image requests asking to generate a brand-new shot/video
  * directly from the pinned or selected timeline image (e.g. "就这一张图从新的再生成一个镜头出来").
  */
@@ -194,8 +223,11 @@ export function isSingleImageNewShotRequest(
   if (isWholeFilmDialogueRewriteRequest(text) || parseShotSpeedIntent(text)) {
     return false;
   }
+  if (isTrailingContinuationOrGapShotRequest(text)) {
+    return false;
+  }
   const hasNewShotIntent =
-    /(?:重新|从新|再|新)?(?:生成|做|建|来)(?:一|个|一个|段|一段|个新|一个新)?(?:新)?(?:镜头|视频)|(?:就|用|拿|基于|按)(?:这|该|此)?(?:一)?张(?:图|画面|抽帧).*(?:镜头|视频|动起来)|动起来|转(?:成)?视频|做成视频|变成视频/.test(
+    /(?:重新|从新|再|新)?(?:制作|生成|做|建|来)(?:一|个|一个|段|一段|个新|一个新)?(?:新)?(?:镜头|视频)|(?:就|用|拿|基于|按)(?:这|该|此)?(?:一)?(?:张|个)(?:图|画面|抽帧|角度|构图|视角).*(?:镜头|视频|动起来)|动起来|转(?:成)?视频|做成视频|变成视频/.test(
       text
     );
   if (!hasNewShotIntent) return false;

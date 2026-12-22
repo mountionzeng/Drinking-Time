@@ -1,6 +1,8 @@
 import { STORY_TIMELINE_FPS, type StoryMaterialState } from "@shared/storyMaterial";
+import { isBookPacingVisualClip } from "@shared/bookVideoPacing";
 import { normalizeAudioState } from "@shared/timelineAudioModel";
 import { normalizeSubtitleState } from "@shared/timelineSubtitleModel";
+import { detectTimelineVisualGaps } from "@shared/timelineVisualGaps";
 import type { CreationEditorShot } from "../creationEditor/types";
 
 export type CompletedShotReceipt = {
@@ -14,6 +16,7 @@ export type ShortFilmActionKind =
   | "resume_parked"
   | "focus_shot"
   | "focus_gap"
+  | "continue_gap"
   | "send_prompt"
   | "preview_film";
 
@@ -50,6 +53,8 @@ export type ShortFilmProgressionPlan = {
     hasMusic: boolean;
     hasSubtitles: boolean;
     tailGapSec: number;
+    midGapCount?: number;
+    midGapTotalSec?: number;
   };
   shotStatuses?: ShortFilmShotStatus[];
   actions: ShortFilmNextAction[];
@@ -71,6 +76,19 @@ function shotHasReadyVideo(
   materialState?: StoryMaterialState | null
 ): boolean {
   const id = shot.stableShotId ?? shot.shotIdentity;
+  const timelineItem = id
+    ? materialState?.timeline?.items?.find(r => r.stableShotId === id)
+    : shot.timelineItem;
+  if (
+    timelineItem?.primaryVideoEdit?.takeId ||
+    timelineItem?.visualClips?.some(
+      c =>
+        !isBookPacingVisualClip(c) &&
+        ((typeof c.takeId === "number" && c.takeId > 0) || Boolean(c.videoUrl))
+    )
+  ) {
+    return true;
+  }
   if (
     shot.videoTakes?.some(
       t => t.videoUrl && ["available", "unfollowable"].includes(t.status)
@@ -188,37 +206,27 @@ export function buildShortFilmProgressionPlan(input: {
   const subtitleCues = subtitleState.tracks.flatMap(t => t.cues);
   const hasSubtitles = subtitleCues.length > 0;
 
-  // Compute visual end vs audio/subtitle end to detect noticeable tail gap
+  // Compute mid-timeline and tail visual blank gaps using the authoritative detector
   const timelineItems = materialState?.timeline?.items ?? [];
-  let visualEndFrame = 0;
-  for (const item of timelineItems) {
-    if (item.included === false) continue;
-    const start = item.timelineStartFrame ?? 0;
-    const dur = Math.max(0, item.durationFrames ?? 0);
-    if (start + dur > visualEndFrame) visualEndFrame = start + dur;
-  }
-  let audioEndFrame = 0;
-  for (const track of audioTracks) {
-    for (const clip of track.clips) {
-      const end = (clip.timelineStartFrame ?? 0) + Math.max(0, clip.durationFrames ?? 0);
-      if (end > audioEndFrame) audioEndFrame = end;
-    }
-  }
-  for (const cue of subtitleCues) {
-    const end = (cue.startFrame ?? 0) + Math.max(0, cue.durationFrames ?? 0);
-    if (end > audioEndFrame) audioEndFrame = end;
-  }
-  const tailGapFrames =
-    visualEndFrame > 0 && audioEndFrame > visualEndFrame
-      ? audioEndFrame - visualEndFrame
-      : 0;
+  const allVisualGaps = detectTimelineVisualGaps({
+    items: timelineItems,
+    subtitleTracks: materialState?.timeline?.extensions?.subtitleTracks,
+    audioTracks: materialState?.timeline?.extensions?.audioTracks,
+    minGapFrames: 30,
+  });
+  const midGaps = allVisualGaps.filter(g => g.kind === "between");
+  const midGapTotalSec =
+    Math.round(midGaps.reduce((sum, g) => sum + g.durationSec, 0) * 10) / 10;
+  const tailGap = allVisualGaps.find(g => g.kind === "tail") ?? null;
+  const visualEndFrame = tailGap?.startFrame ?? 0;
+  const audioEndFrame = tailGap?.endFrame ?? 0;
   const tailGapSec =
-    tailGapFrames >= STORY_TIMELINE_FPS * 1.5
-      ? Math.round((tailGapFrames / STORY_TIMELINE_FPS) * 10) / 10
+    tailGap && tailGap.durationFrames >= STORY_TIMELINE_FPS * 1.5
+      ? tailGap.durationSec
       : 0;
 
   const stage: ShortFilmProgressionPlan["stage"] =
-    missingVideoShots.length > 0
+    missingVideoShots.length > 0 || midGaps.length > 0
       ? "visuals"
       : !hasNarration && !hasMusic
         ? "audio"
@@ -230,19 +238,49 @@ export function buildShortFilmProgressionPlan(input: {
     ? `第 ${padShot(lastCompleted.shotNo)} 镜已完成${
         lastCompleted.takeId ? `（Take #${lastCompleted.takeId} 已入轨）` : ""
       } · 继续推进短片`
-    : missingVideoShots.length > 0
-      ? `短片推进 · ${videoShots}/${totalShots} 镜已出视频`
-      : `短片推进 · ${totalShots} 镜画面已齐，可继续打磨或预演`;
+    : midGaps.length > 0
+      ? `短片推进 · 检测到 ${midGaps.length} 处画面空白（共 ${midGapTotalSec.toFixed(1)}s 待补）`
+      : missingVideoShots.length > 0
+        ? `短片推进 · ${videoShots}/${totalShots} 镜已出视频`
+        : `短片推进 · ${totalShots} 镜画面已齐，可继续打磨或预演`;
 
   const subline = lastCompleted?.shotNo
     ? "这一镜已经稳妥放进剪辑栏。选一个下一步，我们顺着把整条短片打磨成型："
-    : missingVideoShots.length > 0
-      ? `还有 ${missingVideoShots.length} 个镜头尚未生成动态视频，可以按顺序逐镜补齐：`
-      : tailGapSec > 0
-        ? `全片镜头已齐全，末尾 ${formatClock(visualEndFrame / STORY_TIMELINE_FPS)}–${formatClock(audioEndFrame / STORY_TIMELINE_FPS)} 有 ${tailGapSec.toFixed(1)}s 画面留白，可直接进入精修或全片预演：`
-        : "全片画面与音字轨都已齐备，可以再抽查情绪节奏，或直接从头预演准备导出成片：";
+    : midGaps.length > 0
+      ? `中段 ${midGaps[0].startSec}s–${midGaps[0].endSec}s 有 ${midGaps[0].durationSec.toFixed(1)}s 画面空白${
+          midGaps[0].dialogueSummary
+            ? `（台词：「${midGaps[0].dialogueSummary.slice(0, 26)}${midGaps[0].dialogueSummary.length > 26 ? "…" : ""}」）`
+            : ""
+        }，可沿用前一镜角度直接补齐：`
+      : missingVideoShots.length > 0
+        ? `还有 ${missingVideoShots.length} 个镜头尚未生成动态视频，可以按顺序逐镜补齐：`
+        : tailGapSec > 0
+          ? `全片镜头已齐全，末尾 ${formatClock(visualEndFrame / STORY_TIMELINE_FPS)}–${formatClock(audioEndFrame / STORY_TIMELINE_FPS)} 有 ${tailGapSec.toFixed(1)}s 画面留白，可直接进入精修或全片预演：`
+          : "全片画面与音字轨都已齐备，可以再抽查情绪节奏，或直接从头预演准备导出成片：";
 
   const actions: ShortFilmNextAction[] = [];
+
+  if (midGaps.length > 0) {
+    const primaryGap =
+      [...midGaps].sort((a, b) => b.durationFrames - a.durationFrames)[0];
+    const anchorShot = primaryGap.prevStableShotId
+      ? sortedShots.find(
+          s => (s.stableShotId ?? s.shotIdentity) === primaryGap.prevStableShotId
+        )
+      : undefined;
+    actions.push({
+      id: `continue-gap-${primaryGap.startFrame}`,
+      kind: "continue_gap",
+      label: `补齐空白画面（${primaryGap.startSec}s–${primaryGap.endSec}s）`,
+      description: primaryGap.dialogueSummary
+        ? `空白段台词：「${primaryGap.dialogueSummary.slice(0, 32)}${primaryGap.dialogueSummary.length > 32 ? "…" : ""}」`
+        : `共 ${primaryGap.durationSec.toFixed(1)}s 待补画面，可沿用前一镜角度继续制作`,
+      primary: true,
+      shotNo: anchorShot?.shotNo,
+      stableShotId: primaryGap.prevStableShotId ?? undefined,
+      timelineFrame: primaryGap.startFrame,
+    });
+  }
 
   const firstMissing = missingVideoShots[0];
   const firstMissingReadyFrames = firstMissing
@@ -368,6 +406,9 @@ export function buildShortFilmProgressionPlan(input: {
       hasMusic,
       hasSubtitles,
       tailGapSec,
+      ...(midGaps.length > 0
+        ? { midGapCount: midGaps.length, midGapTotalSec }
+        : {}),
     },
     shotStatuses,
     actions: actions.slice(0, 5),

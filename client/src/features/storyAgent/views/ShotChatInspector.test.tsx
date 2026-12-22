@@ -86,6 +86,15 @@ it("renders live shot progress and inline warehouse strip with active badge", ()
     startSec: 18,
     endSec: 27,
     durationSec: 9,
+    isImageOnlyShot: false,
+    continuityImageId: null,
+    trailingGap: null,
+    diagnosis: {
+      kind: "audio_or_duration_check",
+      headline: "本镜成片已上轨，待核对配乐",
+      detail: "可展开第 4 步微调台词、旁白或配乐",
+      tone: "info",
+    },
     keyframes: {
       plannedCount: 2,
       placedCount: 1,
@@ -98,6 +107,7 @@ it("renders live shot progress and inline warehouse strip with active badge", ()
     video: {
       status: "adopted",
       adoptedTakeId: 1761,
+      adoptedSegmentTakeIds: [],
       succeededCount: 1,
       renderingCount: 0,
       summary: "成片已上轨 · Take #1761",
@@ -168,6 +178,16 @@ it("highlights step 3 with 当前一步 and 进入视频方案 when shot frames 
     startSec: 18,
     endSec: 21,
     durationSec: 3,
+    isImageOnlyShot: true,
+    continuityImageId: 430,
+    trailingGap: null,
+    diagnosis: {
+      kind: "image_only_ready_for_video",
+      headline: "当前是静态图片镜头（已就绪 3 张参考帧），可直接制作视频",
+      detail: "点击直接打开视频制作台，生成后将原位替换为动态视频",
+      actionLabel: "开始制作视频",
+      tone: "action",
+    },
     keyframes: {
       plannedCount: 3,
       placedCount: 3,
@@ -184,6 +204,7 @@ it("highlights step 3 with 当前一步 and 进入视频方案 when shot frames 
     video: {
       status: "none",
       adoptedTakeId: null,
+      adoptedSegmentTakeIds: [],
       succeededCount: 0,
       renderingCount: 0,
       summary: "尚未生成视频",
