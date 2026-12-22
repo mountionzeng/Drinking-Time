@@ -36,6 +36,7 @@ import {
 import { canonicalizeShotNo } from "@shared/imageAsset";
 import {
   ensureShotIdentities,
+  isManualShotIdentity,
   normalizeShotIdentity,
   shotIdentityMatchKeys,
   shotIdentityFromShot,
@@ -1171,6 +1172,7 @@ export function mergeShotsWithImages(
 
   return shots.map(shot => {
     const identity = shotIdentityFromShot(shot);
+    const isManualShot = isManualShotIdentity(identity);
     const hasUniqueShotNo = shotNoCounts.get(shot.shotNo) === 1;
     const identityKeys = new Set(
       hasUniqueShotNo
@@ -1203,6 +1205,7 @@ export function mergeShotsWithImages(
           return true;
         }
         return (
+          !image.shotIdentity && !isManualShot &&
           shot.publishingVideo?.referenceImageIds === undefined &&
           image.shotNo === shot.shotNo && shotNoCounts.get(shot.shotNo) === 1
         );
@@ -1227,7 +1230,7 @@ export function mergeShotsWithImages(
         : undefined;
     const matchedImageCandidate =
       matchedIdentityImage ??
-      (hasUniqueShotNo && shot.publishingVideo?.referenceImageIds === undefined ? displayByShotNo.get(shot.shotNo) : undefined);
+      (hasUniqueShotNo && !isManualShot && shot.publishingVideo?.referenceImageIds === undefined ? displayByShotNo.get(shot.shotNo) : undefined);
     const matchedImage =
       matchedImageCandidate &&
       !imageRelatesExactlyToShot(matchedImageCandidate, identity)

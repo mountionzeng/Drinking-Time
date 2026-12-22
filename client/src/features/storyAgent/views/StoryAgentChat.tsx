@@ -2073,18 +2073,26 @@ export default function StoryAgentChat({
           : null,
       });
 
+      const appendMessagesDeduped = (user: ChatMessage, reply: ChatMessage) => {
+        if (!activeStoryId) return;
+        const latest = storySpineStore.getState();
+        if (latest.activeStoryId !== activeStoryId) return;
+        latest.setMessages(rows => {
+          const next = [...rows];
+          if (!next.some(m => m.id === user.id)) next.push(user);
+          if (!next.some(m => m.id === reply.id)) next.push(reply);
+          return next;
+        });
+      };
       const appendHookReply = (user: ChatMessage, replyText: string) => {
         if (!activeStoryId || !replyText.trim()) return;
-        const state = storySpineStore.getState();
         const reply: ChatMessage = {
           id: crypto.randomUUID(),
           role: "assistant",
           content: replyText,
           timestamp: Date.now() + 1,
         };
-        if (state.activeStoryId === activeStoryId) {
-          state.setMessages(rows => [...rows, reply]);
-        }
+        appendMessagesDeduped(user, reply);
         void trialUtils.client.storyConversation.appendTurn
           .mutate({
             storyId: activeStoryId,
@@ -2144,9 +2152,7 @@ export default function StoryAgentChat({
           }
         }
         const reply: ChatMessage = { id: crypto.randomUUID(), role: "assistant", content, timestamp: Date.now() + 1 };
-        if (storySpineStore.getState().storyScopeEpoch === state.storyScopeEpoch &&
-            storySpineStore.getState().activeStoryId === activeStoryId)
-          state.setMessages(rows => [...rows, reply]);
+        appendMessagesDeduped(user, reply);
         void trialUtils.client.storyConversation.appendTurn.mutate({ storyId: activeStoryId,
           userMessage: { clientMessageId: user.id, content: user.content },
           assistantMessage: { clientMessageId: reply.id, content },
@@ -2296,10 +2302,7 @@ export default function StoryAgentChat({
           replyText = `调速失败：${err instanceof Error ? err.message : "请稍后重试"}`;
         }
         const reply: ChatMessage = { id: crypto.randomUUID(), role: "assistant", content: replyText, timestamp: Date.now() + 1 };
-        if (storySpineStore.getState().storyScopeEpoch === state.storyScopeEpoch &&
-            storySpineStore.getState().activeStoryId === activeStoryId) {
-          state.setMessages(rows => [...rows, reply]);
-        }
+        appendMessagesDeduped(user, reply);
         void trialUtils.client.storyConversation.appendTurn.mutate({
           storyId: activeStoryId,
           userMessage: { clientMessageId: user.id, content: user.content },
@@ -2325,6 +2328,12 @@ export default function StoryAgentChat({
         resizeAndFocusInput();
         void (async () => {
           let replyText = "";
+          let insertedShotQuote: ChatMessage["selectionQuote"] | undefined;
+          let insertedInfo: {
+            stableShotId: string;
+            shotNo: number;
+            timelineFrame: number;
+          } | null = null;
           try {
             const mat = await trialUtils.storyAgent.storyMaterialState.fetch({
               storyId: activeStoryId,
@@ -2381,25 +2390,24 @@ export default function StoryAgentChat({
                 renumbered.order.find(
                   o => o.stableShotId === inserted.insertedStableShotId
                 )?.shotNo ?? inserted.insertedShotNo;
-              await Promise.all([
-                loadStory(activeStoryId, {
-                  silent: true,
-                  expectedActiveStoryId: activeStoryId,
-                }).catch(() => undefined),
-                trialUtils.storyAgent.storyMaterialState
-                  .invalidate({ storyId: activeStoryId })
-                  .catch(() => undefined),
-              ]);
-              focusTimelineShot({
-                stableShotId: inserted.insertedStableShotId,
-                shotNo: finalShotNo,
-                timelineFrame: resolved.timelineFrame,
-              });
               const secText = (resolved.durationFrames / 30).toFixed(1);
               const code = String(finalShotNo).padStart(2, "0");
               replyText = resolved.filledExistingGap
                 ? `已将图片 #${imagePlacementIntent.imageId} 放入${resolved.label}，作为独立的第 ${code} 镜（${secText}s，未移动后续音画）。点击该镜头即可直接开始制作视频。`
                 : `已将图片 #${imagePlacementIntent.imageId} 插入${resolved.label}，作为独立的第 ${code} 镜（${secText}s，后续镜头已顺移避免重叠）。点击该镜头即可直接开始制作视频。`;
+              insertedInfo = {
+                stableShotId: inserted.insertedStableShotId,
+                shotNo: finalShotNo,
+                timelineFrame: resolved.timelineFrame,
+              };
+              insertedShotQuote = {
+                sourceType: "shot",
+                sourceId: inserted.insertedStableShotId,
+                storyId: activeStoryId,
+                stableShotId: inserted.insertedStableShotId,
+                shotNo: finalShotNo,
+                selectedText: `第 ${code} 镜`,
+              };
             }
           } catch (err) {
             replyText = `放入时间轴失败：${err instanceof Error ? err.message : "请稍后重试"}`;
@@ -2409,21 +2417,29 @@ export default function StoryAgentChat({
             role: "assistant",
             content: replyText,
             timestamp: Date.now() + 1,
+            ...(insertedShotQuote ? { selectionQuote: insertedShotQuote } : {}),
           };
-          if (
-            storySpineStore.getState().storyScopeEpoch ===
-              state.storyScopeEpoch &&
-            storySpineStore.getState().activeStoryId === activeStoryId
-          ) {
-            state.setMessages(rows => [...rows, reply]);
-          }
-          void trialUtils.client.storyConversation.appendTurn
+          // Persist the turn BEFORE loadStory replaces messages from server body.
+          await trialUtils.client.storyConversation.appendTurn
             .mutate({
               storyId: activeStoryId,
               userMessage: { clientMessageId: user.id, content: user.content },
               assistantMessage: { clientMessageId: reply.id, content: replyText },
             })
             .catch(() => undefined);
+          if (insertedInfo) {
+            await Promise.all([
+              loadStory(activeStoryId, {
+                silent: true,
+                expectedActiveStoryId: activeStoryId,
+              }).catch(() => undefined),
+              trialUtils.storyAgent.storyMaterialState
+                .invalidate({ storyId: activeStoryId })
+                .catch(() => undefined),
+            ]);
+            focusTimelineShot(insertedInfo);
+          }
+          appendMessagesDeduped(user, reply);
         })();
         return true;
       }

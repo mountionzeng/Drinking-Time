@@ -869,8 +869,38 @@ describe("creation editor route and shell", () => {
       ]
     );
 
+    expect(merged[0].imageVersions).toBeUndefined();
     expect(merged[0].imageUrl).toBeUndefined();
     expect(merged[1].imageUrl).toBe("/api/images/legacy-sh03.png");
+  });
+
+  it("does not leak deleted-shot images with explicit shotIdentity into a newly inserted manual shot at the same shotNo", () => {
+    const manualShotId = "manual-sh03-mxyc5yub-c1ozff";
+    const merged = mergeShotsWithImages(
+      [shot(3, { stableShotId: manualShotId, shotIdentity: manualShotId })],
+      [
+        {
+          id: 2739,
+          shotNo: 3,
+          shotIdentity: "book-shot-21-f14efdf3-7465-48c2-8e48-dd7bf6a1866e",
+          imageUrl: "/api/images/2739.png",
+          prompt: "old book shot 3",
+          isPrimary: false,
+        },
+        {
+          id: 2742,
+          shotNo: 3,
+          shotIdentity: "manual-sh04-mxk3bjun-01z3v9",
+          imageUrl: "/api/images/2742.png",
+          prompt: "old manual shot 4",
+          isPrimary: false,
+        },
+      ]
+    );
+
+    expect(merged[0].imageVersions).toBeUndefined();
+    expect(merged[0].imageId).toBeUndefined();
+    expect(merged[0].imageUrl).toBeUndefined();
   });
 
   it("does not attach unbound pending drafts to the animatic fallback", () => {

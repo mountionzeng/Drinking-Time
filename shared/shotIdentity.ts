@@ -123,8 +123,11 @@ export function shotIdentityAliasesForNumber(shotNo: number): string[] {
   ];
 }
 
-function isManualShotIdentity(value: string | null): boolean {
-  return Boolean(value && /^manual[-_:]sh[-_:]?0*\d+(?:$|[-_:])/.test(value));
+export function isManualShotIdentity(value: unknown): boolean {
+  const normalized = normalizeShotIdentity(value);
+  return Boolean(
+    normalized && /^manual[-_:]sh[-_:]?0*\d+(?:$|[-_:])/.test(normalized)
+  );
 }
 
 export function shotIdentityMatchKeys(
