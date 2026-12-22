@@ -4,6 +4,7 @@ import {
   classifyActiveSceneChatMessage,
   createSceneVisualHook,
   explainRenderFailure,
+  extractContinuationAnchorShotNo,
   extractInlineImageRefIds,
   formatSyncedClipLabel,
   isSceneVisualRequest,
@@ -358,4 +359,15 @@ it("recognizes trailing-gap continuation intents without hijacking single-image 
   expect(
     isTrailingContinuationOrGapShotRequest("第08镜放慢一点")
   ).toBe(false);
+  expect(
+    isTrailingContinuationOrGapShotRequest("顺着这个画面往后加一个镜头，表现守军举白旗")
+  ).toBe(true);
+  expect(
+    isTrailingContinuationOrGapShotRequest("按这张图的视角接着拍下一镜")
+  ).toBe(true);
+  expect(
+    isTrailingContinuationOrGapShotRequest("基于这一帧继续做后面的内容")
+  ).toBe(true);
+  expect(extractContinuationAnchorShotNo("顺着第08镜往后做")).toBe(8);
+  expect(extractContinuationAnchorShotNo("我希望就这个角度开始制作后面的镜头")).toBeNull();
 });

@@ -442,4 +442,52 @@ describe("buildShotProgressSummary", () => {
     expect(summary.diagnosis.kind).toBe("image_only_ready_for_video");
     expect(summary.diagnosis.actionLabel).toBe("开始制作视频");
   });
+
+  it("does not leak neighbor shot imageClips into a standalone referencedImageId shot", () => {
+    const mat = baseMaterialState();
+    mat.timeline.items = [
+      {
+        stableShotId: "manual-img-shot",
+        included: true,
+        position: 0,
+        plannedDurationMs: 1833,
+        durationFrames: 55,
+        timelineStartFrame: 540,
+        visualLayer: 0,
+        referencedImageId: 2712,
+        transform: mat.timeline.items[0].transform,
+      },
+      {
+        stableShotId: "neighbor-shot",
+        included: true,
+        position: 1,
+        plannedDurationMs: 4000,
+        durationFrames: 120,
+        timelineStartFrame: 595,
+        visualLayer: 0,
+        transform: mat.timeline.items[0].transform,
+        imageClips: [
+          {
+            id: "neighbor-kf-1",
+            imageId: 2739,
+            imageUrl: "/2739.png",
+            label: "邻镜图",
+            offsetFrames: 0,
+            timelineStartFrame: 595,
+            durationFrames: 1,
+            visualLayer: 1,
+          },
+        ],
+      },
+    ];
+    const summary = buildShotProgressSummary({
+      shot: { stableShotId: "manual-img-shot", shotNo: 3 },
+      materialState: mat,
+      archiveImages: [
+        { id: 2712, imageUrl: "/2712.png", assignment: "unassigned" },
+        { id: 2739, imageUrl: "/2739.png", shotIdentity: "neighbor-shot" },
+      ],
+    });
+    expect(summary.keyframes.readyFrames.map(f => f.imageId)).toEqual([2712]);
+  });
 });

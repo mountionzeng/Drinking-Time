@@ -258,6 +258,50 @@ export function isWholeFilmDialogueRewriteRequest(raw: string): boolean {
 }
 
 /**
+ * Matches standalone or subtitle-selected dialogue / narration / subtitle writing
+ * and polishing requests (e.g. "给第8镜后面写一句台词", "帮我写一段旁白词",
+ * "把这里的字幕润色一下", or with a selected cue: "太书面了，改得口语自然一点").
+ */
+export function isContextualSubtitleOrDialogueWriteRequest(
+  raw: string,
+  hasSelectedSubtitleCue: boolean
+): boolean {
+  const text = raw.trim();
+  if (!text) return false;
+  if (
+    /\[\[ref:image/i.test(text) ||
+    /改图|重画|重绘|画成|重新画|生成视频|渲染视频|做成视频|转成视频|变成视频|动起来|(?:换|加).{0,6}(?:配乐|音乐|bgm)|音效|淡入|淡出|放慢|变慢|加快|变快|加速|倍速|放[在到进].*(?:之间|中间|后面|前面|空白)/i.test(
+      text
+    )
+  ) {
+    return false;
+  }
+  const hasCueFeelingOrRewrite =
+    FEELING_OR_REWRITE_RE.test(text) ||
+    /口语|书面|自然一点|顺口|短一点|长一点|精炼|沉稳|克制|深情|温暖|平实|有力|煽情|重说|改写|改一下|换一句|换个说法/.test(
+      text
+    );
+  const isLiteralSingleShotReplace =
+    /第\s*\d+\s*镜/.test(text) &&
+    /(?:改成|改为|换成|设为)/.test(text) &&
+    !hasCueFeelingOrRewrite &&
+    !/全片|整片|整个台词|所有镜头|这版|本的台词/.test(text);
+  if (isLiteralSingleShotReplace) return false;
+
+  if (hasSelectedSubtitleCue && hasCueFeelingOrRewrite) {
+    return true;
+  }
+
+  const mentionsWritingTarget =
+    /台词|旁白|解说词|字幕|对白|文案|过渡词|开场白|结语/.test(text);
+  const hasWritingAction =
+    /(?:写|补|添|加|拟|编|起草|组织|润色|改写|重写|改顺|优化|精简|调整|改一下|改得)/.test(
+      text
+    );
+  return mentionsWritingTarget && (hasWritingAction || hasCueFeelingOrRewrite);
+}
+
+/**
  * Recognizes follow-up guidance while a dialogue proposal card is open for review
  * (e.g., "我希望这个承前启后的关系是……", "再克制一点", "不要太像口号").
  */
@@ -265,7 +309,12 @@ export function isDialogueHookFollowUp(raw: string): boolean {
   const text = raw.trim();
   if (text.length < 2) return false;
   if (
+    /\[\[ref:image/i.test(text) ||
     /改图|重画|画成|重新画|(?:换|加).{0,6}(?:配乐|音乐|bgm)|音乐轨|变快|变慢|放慢|加速|倍速|删(?:掉|除)?(?:这|第).*镜|撤销|回滚/i.test(
+      text
+    ) ||
+    /放[在到进].*(?:之间|中间|后面|前面|空白)|作为.*镜头/.test(text) ||
+    /制作后面的镜头|做后面的(?:镜头|空白)|做成视频|转成视频|变成视频|加一个镜头|插一个镜头|补一个镜头/.test(
       text
     )
   ) {

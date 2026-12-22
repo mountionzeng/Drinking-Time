@@ -5,6 +5,7 @@ import {
   editProposalText,
   evaluateTimelineAlignment,
   extractBookShotTarget,
+  isContextualSubtitleOrDialogueWriteRequest,
   isDialogueHookFollowUp,
   isWholeFilmDialogueRewriteRequest,
   resolveNarrationGenerateResult,
@@ -36,12 +37,29 @@ it("detects subjective feeling, bridging, and whole-film dialogue requests witho
   expect(isWholeFilmDialogueRewriteRequest("把第 2 镜放大一点")).toBe(false);
 });
 
-it("recognizes follow-up guidance while excluding explicit visual/audio/speed commands", () => {
+it("recognizes follow-up guidance while excluding explicit visual/audio/speed/placement commands", () => {
   expect(isDialogueHookFollowUp("我希望这个承前启后的关系是和平很稀有")).toBe(true);
   expect(isDialogueHookFollowUp("再克制一点，不要太像口号")).toBe(true);
   expect(isDialogueHookFollowUp("帮我重新画这一帧")).toBe(false);
   expect(isDialogueHookFollowUp("把第 3 镜放慢一点")).toBe(false);
   expect(isDialogueHookFollowUp("换一段背景音乐")).toBe(false);
+  expect(isDialogueHookFollowUp("[[ref:image%3A2712]] 这张图放在02和03之间")).toBe(false);
+  expect(isDialogueHookFollowUp("这张图放在02和03之间")).toBe(false);
+  expect(isDialogueHookFollowUp("把这张图作为单独镜头")).toBe(false);
+  expect(isDialogueHookFollowUp("我希望就这个角度开始制作后面的镜头")).toBe(false);
+  expect(isDialogueHookFollowUp("在08和09之间再加一个镜头")).toBe(false);
+});
+
+it("detects subtitle-selected and standalone dialogue writing requests", () => {
+  expect(isContextualSubtitleOrDialogueWriteRequest("太书面了，改得口语自然一点", true)).toBe(true);
+  expect(isContextualSubtitleOrDialogueWriteRequest("精简一点", true)).toBe(true);
+  expect(isContextualSubtitleOrDialogueWriteRequest("语气再沉稳些", true)).toBe(true);
+  expect(isContextualSubtitleOrDialogueWriteRequest("精简一点", false)).toBe(false);
+  expect(isContextualSubtitleOrDialogueWriteRequest("给第8镜后面写一句台词", false)).toBe(true);
+  expect(isContextualSubtitleOrDialogueWriteRequest("帮我写一段旁白词", false)).toBe(true);
+  expect(isContextualSubtitleOrDialogueWriteRequest("把这里的字幕润色一下", false)).toBe(true);
+  expect(isContextualSubtitleOrDialogueWriteRequest("第 3 镜的台词改成明天见", false)).toBe(false);
+  expect(isContextualSubtitleOrDialogueWriteRequest("[[ref:image%3A2712]] 改图", true)).toBe(false);
 });
 
 it("distributes rewritten dialogue evenly across existing C1 cues and clears short leftovers", () => {

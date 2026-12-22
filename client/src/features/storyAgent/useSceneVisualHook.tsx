@@ -23,6 +23,7 @@ import { syncWarehouseShot } from "@/features/creationEditor/warehouseShotMedia"
 import {
   buildKeyframeGaps,
   createSceneVisualHook,
+  extractContinuationAnchorShotNo,
   isSingleImageNewShotRequest,
   isTrailingContinuationOrGapShotRequest,
   planGapDurationAdjustment,
@@ -889,6 +890,7 @@ export function useSceneVisualHook(input: {
       referenceImageIds?: number[];
       instruction?: string;
       onShotFocused?: (info: { stableShotId: string; shotNo: number; timelineFrame: number }) => void;
+      onAssistantReply?: (replyText: string) => void;
     }): Promise<boolean> => {
       if (!storyId || storyId <= 0) return false;
       const mat = await utils.storyAgent.storyMaterialState
@@ -897,6 +899,7 @@ export function useSceneVisualHook(input: {
       const matItems = mat?.timeline?.items ?? timelineItems ?? [];
       if (!matItems.length) return false;
 
+      const onTimelineIds = new Set(matItems.map(it => it.stableShotId));
       const refIds = Array.from(
         new Set((params.referenceImageIds ?? []).filter(id => id > 0))
       ).slice(0, 4);
@@ -904,6 +907,40 @@ export function useSceneVisualHook(input: {
       const matchedClip = refIds.length
         ? liveTimelineClips.find(c => c.imageId === refIds[0])
         : undefined;
+
+      // 7-level owner shot resolution so referencing any image/frame works regardless of playhead position or reload
+      const explicitShotNo = params.instruction
+        ? extractContinuationAnchorShotNo(params.instruction)
+        : null;
+      const explicitShotId =
+        explicitShotNo != null && mat?.shots?.length
+          ? mat.shots.find(s => s.shotNo === explicitShotNo)?.stableShotId ?? null
+          : null;
+      const resolveOwnerShotIdForImage = (imgId: number): string | null => {
+        const fromItem = matItems.find(it => it.referencedImageId === imgId);
+        if (fromItem) return fromItem.stableShotId;
+        const fromShotMat = mat?.shots?.find(
+          s =>
+            onTimelineIds.has(s.stableShotId) &&
+            (s.currentImage?.id === imgId ||
+              s.imageVersions.some(v => v.id === imgId) ||
+              (s.relatedImages ?? []).some(v => v.id === imgId) ||
+              (s.videoTakes ?? []).some(t => t.sourceImageId === imgId))
+        );
+        if (fromShotMat) return fromShotMat.stableShotId;
+        const fromWarehouse = mat?.warehouseImages?.find(w => w.id === imgId);
+        if (fromWarehouse) {
+          if (fromWarehouse.shotIdentity && onTimelineIds.has(fromWarehouse.shotIdentity)) {
+            return fromWarehouse.shotIdentity;
+          }
+          const libHit = (fromWarehouse.libraryShotIds ?? []).find(id =>
+            onTimelineIds.has(id)
+          );
+          if (libHit) return libHit;
+        }
+        return null;
+      };
+      const imageOwnerShotId = refIds.length ? resolveOwnerShotIdForImage(refIds[0]) : null;
       const anchorFrame =
         remembered?.timelineFrame ??
         matchedClip?.timelineFrame ??
@@ -913,8 +950,15 @@ export function useSceneVisualHook(input: {
           ? resolveShotAtTimelineFrame(matItems, anchorFrame)
           : null;
       const anchorShotId =
+        (explicitShotId && onTimelineIds.has(explicitShotId) ? explicitShotId : null) ??
+        (remembered?.stableShotId && onTimelineIds.has(remembered.stableShotId)
+          ? remembered.stableShotId
+          : null) ??
+        (matchedClip?.ownerStableShotId && onTimelineIds.has(matchedClip.ownerStableShotId)
+          ? matchedClip.ownerStableShotId
+          : null) ??
+        imageOwnerShotId ??
         params.anchorStableShotId ??
-        remembered?.stableShotId ??
         anchorFromFrame?.stableShotId ??
         matItems[0]?.stableShotId;
       if (!anchorShotId) return false;
@@ -927,6 +971,15 @@ export function useSceneVisualHook(input: {
           Math.round(((anchorItem?.plannedDurationMs ?? 8000) / 1000) * 30)
       );
       const anchorEndFrame = anchorStartFrame + anchorDurationFrames;
+      const maxTimelineEndFrame = matItems.reduce((max, it) => {
+        const end =
+          (it.timelineStartFrame ?? 0) +
+          Math.max(
+            1,
+            it.durationFrames ?? Math.round(((it.plannedDurationMs ?? 8000) / 1000) * 30)
+          );
+        return Math.max(max, end);
+      }, 0);
 
       const gaps = detectTimelineVisualGaps({
         items: matItems,
@@ -965,6 +1018,7 @@ export function useSceneVisualHook(input: {
       const gapDurationFrames = trailingGap
         ? Math.max(30, Math.min(3600, trailingGap.durationFrames))
         : 150;
+      const shouldRipple = !trailingGap && anchorEndFrame < maxTimelineEndFrame;
       const gapDialogue = trailingGap?.dialogueSummary?.trim() || "";
       const userHint = params.instruction?.trim() || "";
       const subjectLabel = gapDialogue
@@ -983,6 +1037,7 @@ export function useSceneVisualHook(input: {
           timelineFrame: gapStartFrame,
           durationFrames: gapDurationFrames,
           visualLayer: 0,
+          rippleFollowingItems: shouldRipple,
           subject: subjectLabel,
           ...(gapDialogue ? { dialogue: gapDialogue, scriptText: gapDialogue } : {}),
         });
@@ -1083,10 +1138,15 @@ export function useSceneVisualHook(input: {
           imagePrompt: plan.imagePrompt,
           imageQuote: plan.imageQuote,
         });
+        const code = String(newShotNo).padStart(2, "0");
+        const replySummary = trailingGap
+          ? `已在 ${trailingGap.startSec}s–${trailingGap.endSec}s 空白段建好第 ${code} 镜（${trailingGap.durationSec}s，未移动后续音画）${gapDialogue ? `，对应台词：「${gapDialogue}」` : ""}，并规划了 ${frameCount} 张承接关键帧（待你确认报价后再出图）。`
+          : `已新建第 ${code} 镜（${(gapDurationFrames / 30).toFixed(1)}s${shouldRipple ? "，后续镜头已顺移避免重叠" : ""}），并规划了 ${frameCount} 张承接关键帧（待你确认报价后再出图）。`;
+        params.onAssistantReply?.(replySummary);
         toast.success(
           trailingGap
-            ? `已定位空白段并创建第 ${String(newShotNo).padStart(2, "0")} 镜，已生成免费分帧方案`
-            : `已创建第 ${String(newShotNo).padStart(2, "0")} 镜，已生成免费分帧方案`
+            ? `已定位空白段并创建第 ${code} 镜，已生成免费分帧方案`
+            : `已创建第 ${code} 镜，已生成免费分帧方案`
         );
         return true;
       } catch (err) {
@@ -1116,6 +1176,7 @@ export function useSceneVisualHook(input: {
       timelineFrame?: number;
       referenceImageIds?: number[];
       onShotFocused?: (info: { stableShotId: string; shotNo: number; timelineFrame: number }) => void;
+      onAssistantReply?: (replyText: string) => void;
     }) => {
       if (!storyId || storyId <= 0) return false;
       const refIds = (params.referenceImageIds ?? []).slice(0, 4);
@@ -1140,6 +1201,7 @@ export function useSceneVisualHook(input: {
           referenceImageIds: refIds,
           instruction: params.instruction,
           onShotFocused: params.onShotFocused,
+          onAssistantReply: params.onAssistantReply,
         });
       }
 
@@ -2170,7 +2232,7 @@ export function useSceneVisualHook(input: {
           typeof params.durationSec === "number" && Number.isFinite(params.durationSec)
             ? Math.max(2, Math.min(10, Math.round(params.durationSec)))
             : undefined;
-        // Open ShotVideoComposer immediately when requested, before waiting on LLM derivation.
+        // Open ShotVideoComposer immediately with 0-cost local prefill (never auto-fire billed LLM derivation on open).
         if (params.autoOpenComposer) {
           const cachedMat = utils.storyAgent.storyMaterialState.getData({ storyId });
           const cachedStory = utils.storyAgent.storyGet.getData({ id: storyId });
@@ -2192,6 +2254,29 @@ export function useSceneVisualHook(input: {
                 : {};
             const targetShotRec = { stableShotId: params.stableShotId };
             const shotNoLabel = String(params.shotNo || 0).padStart(2, "0");
+            const localSeed =
+              instruction ||
+              resolvedStoryCtx.alignedDialogue ||
+              `沿用首帧 #${params.firstImageId} 画面，平稳自然演绎本镜动态。`;
+            setState(curr => {
+              const base = curr && curr.id === working.id ? curr : working;
+              return {
+                ...updateSceneStep(base, "plan_video", {
+                  status: "awaiting_confirm",
+                  detail: `已直接打开视频制作台（首帧 #${params.firstImageId} · 0 算力），可随时点「AI 重新推导整理」`,
+                }),
+                videoUserSummary: localSeed,
+                videoPrompt: base.videoPrompt || localSeed,
+                videoQuote: {
+                  estimatedCny: estimateShotVideoCost({
+                    durationSec: Math.max(2, Math.min(10, clampedDurationSec || 5)),
+                    motion: "low",
+                    priceProfile: "vidu-economy",
+                  }).estimatedCny,
+                  durationSec: Math.max(2, Math.min(10, clampedDurationSec || 5)),
+                },
+              };
+            });
             setVideoComposerCtx({
               storyId,
               stableShotId: params.stableShotId,
@@ -2212,6 +2297,7 @@ export function useSceneVisualHook(input: {
             ]);
             if (material) openWithData(material, story ?? undefined);
           }
+          return true;
         }
         const frameDescriptions = (existing?.plannedFrames ?? [])
           .filter(f => f.imageId && f.summary?.trim())

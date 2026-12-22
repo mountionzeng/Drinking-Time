@@ -1,17 +1,12 @@
 import { ShotTextTrials } from "./ShotTextTrials";
 import { chatPrintCleanupRequest } from "@shared/printCleanup";
-import { parseShotFieldEdits } from "@shared/shotFieldEdit";
 import {
   parseGapFillIntent,
   parseShotPaceEdit,
   parseTimestampBridgeEdit,
 } from "@shared/timelineChatIntents";
 import { detectTimelineVisualGaps } from "@shared/timelineVisualGaps";
-import {
-  parseInsertBlankShotBetweenIntent,
-  parseVideoImageShotPlacementIntent,
-  resolveVideoImageShotPlacement,
-} from "@shared/timelineImagePlacement";
+import { resolveVideoImageShotPlacement } from "@shared/timelineImagePlacement";
 import {
   getPendingMusicRegenQuote,
   getPendingNarrationRegenQuote,
@@ -94,20 +89,16 @@ import { ChatImageRevisionGallery, ChatImageRevisionCards } from "./ChatImageRev
 import { chatRevisionSlots } from "../chatRevisionOrder";
 import { parseArtSystemChat } from "@shared/artSystemChat";
 import { parseArtPreviewChat } from "@shared/artPreview";
-import {
-  isDialogueHookFollowUp,
-  isWholeFilmDialogueRewriteRequest,
-} from "../dialogueHookPipeline";
 import { useDialogueHookPipeline } from "../useDialogueHookPipeline";
-import { computeNextPlaybackRate, parseShotSpeedIntent } from "../shotSpeedChat";
+import { computeNextPlaybackRate } from "../shotSpeedChat";
 import {
-  classifyActiveSceneChatMessage,
   extractInlineImageRefIds,
-  isSceneVisualRequest,
-  isSingleImageNewShotRequest,
-  isTrailingContinuationOrGapShotRequest,
   stripInlineImageRefTokens,
 } from "../sceneVisualHook";
+import {
+  classifyStoryChatIntent,
+  type StoryChatIntentDecision,
+} from "../storyChatIntentRouter";
 import { useSceneVisualHook } from "../useSceneVisualHook";
 import {
   buildShortFilmProgressionPlan,
@@ -2027,10 +2018,101 @@ export default function StoryAgentChat({
   const handleSubmit = async () => {
     draftEpoch.current++;
     const submittedInput = input;
-    // 对话改镜头字段（免费）：把「第 N 镜的 情绪/景别/时长/运镜/转场/台词 改成 X」识别出来直接落库。
+    let chatIntent: StoryChatIntentDecision | null = null;
     if (activeStoryId && !isReplying && !pendingMedia.length && !voice.isBusy && !isImportingMedia) {
-      const fieldEdits = parseShotFieldEdits(submittedInput);
-      if (fieldEdits.length) {
+      const pinnedRefs =
+        chatImageRefsStore.getState().storyId === activeStoryId
+          ? chatImageRefsStore.getState().refs
+          : [];
+      const inlineRefIds = extractInlineImageRefIds(submittedInput);
+      const warehouseSelIds =
+        readWarehouseChatSelection(activeStoryId)?.imageIds ?? [];
+      const selectionRefIds =
+        activeSelection?.sourceType === "storyboard-image" &&
+        typeof activeSelection.imageId === "number" &&
+        activeSelection.imageId > 0
+          ? [activeSelection.imageId]
+          : [];
+      const effectiveRefIds = Array.from(
+        new Set([
+          ...pinnedRefs.map(r => r.imageId),
+          ...inlineRefIds,
+          ...(pinnedRefs.length === 0 && inlineRefIds.length === 0
+            ? warehouseSelIds.length > 0
+              ? warehouseSelIds
+              : selectionRefIds
+            : []),
+        ])
+      );
+      const cleanInstruction =
+        stripInlineImageRefTokens(submittedInput) || submittedInput.trim();
+      const clock = readFeedbackClock(activeStoryId);
+      const selectedCue = clock?.selectedCueId
+        ? clock.cues.find(c => c.id === clock.selectedCueId)
+        : undefined;
+      const hasInlineImageChips = hasInlineChatImages(submittedInput);
+      const hasTextSelection = Boolean(
+        activeSelection?.selection?.kind === "text" ||
+          (activeSelection?.selectedText && !activeSelection?.imageId)
+      );
+      chatIntent = classifyStoryChatIntent({
+        rawInput: submittedInput,
+        workspaceContext,
+        inVideoEditor,
+        effectiveRefImageIds: effectiveRefIds,
+        pinnedRefCount: pinnedRefs.length,
+        hasInlineImageChips,
+        hasPausedFrame: Boolean(
+          pausedFrameChat.hasManualFrame || pausedFrameChat.contextLabel
+        ),
+        hasSelectedSubtitleCue: Boolean(selectedCue),
+        hasTextSelection,
+        dialogueHookCanRefine: dialogueHook.canRefine,
+        sceneVisualHookState: sceneVisualHook.active
+          ? sceneVisualHook.state
+          : null,
+      });
+
+      const appendHookReply = (user: ChatMessage, replyText: string) => {
+        if (!activeStoryId || !replyText.trim()) return;
+        const state = storySpineStore.getState();
+        const reply: ChatMessage = {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content: replyText,
+          timestamp: Date.now() + 1,
+        };
+        if (state.activeStoryId === activeStoryId) {
+          state.setMessages(rows => [...rows, reply]);
+        }
+        void trialUtils.client.storyConversation.appendTurn
+          .mutate({
+            storyId: activeStoryId,
+            userMessage: { clientMessageId: user.id, content: user.content },
+            assistantMessage: { clientMessageId: reply.id, content: replyText },
+          })
+          .catch(() => undefined);
+      };
+      const focusTimelineShot = (info: {
+        stableShotId: string;
+        shotNo: number;
+        timelineFrame: number;
+      }) => {
+        if (creationEditor?.setSelectedShotNo) {
+          creationEditor.setSelectedShotNo(info.shotNo);
+        }
+        openConversationShot(info.stableShotId);
+        syncWarehouseShot(activeStoryId, info.stableShotId, info.shotNo);
+        seekChatReference({
+          timelineFrame: info.timelineFrame,
+          stableShotId: info.stableShotId,
+          autoPlay: false,
+        });
+      };
+
+      // 对话改镜头字段（免费）：把「第 N 镜的 情绪/景别/时长/运镜/转场/台词 改成 X」识别出来直接落库。
+      if (chatIntent.action === "shot_field_edit") {
+        const fieldEdits = chatIntent.edits;
         const shotNo = fieldEdits[0].shotNo;
         const shot = storyShots.find((row: { shotNo?: string | number; stableShotId?: string; shotIdentity?: string }) => Number(row.shotNo) === shotNo);
         const stableShotId = shot?.stableShotId ?? shot?.shotIdentity;
@@ -2056,7 +2138,6 @@ export default function StoryAgentChat({
           content = failed
             ? `修改中断：${failed}（已改：${applied.join("、") || "无"}）`
             : `已改第 ${shotNo} 镜：${applied.join("、")}（免费，未改原视频）。`;
-          // 让右侧分镜表和剪辑台看到新值：重新加载 story 并失效时间线素材缓存。
           if (applied.length) {
             await loadStory(activeStoryId, { silent: true, expectedActiveStoryId: activeStoryId }).catch(() => undefined);
             void trialUtils.storyAgent.storyMaterialState.invalidate({ storyId: activeStoryId }).catch(() => undefined);
@@ -2072,21 +2153,14 @@ export default function StoryAgentChat({
         }).catch(() => toast.info("字段已修改，聊天记录暂未同步。"));
         setInput(""); resizeAndFocusInput(); return true;
       }
-      const isDialogueRewriteTrigger =
-        (workspaceContext === "video" || Boolean(videoWorkspace)) &&
-        ((dialogueHook.canRefine && isDialogueHookFollowUp(submittedInput)) ||
-          isWholeFilmDialogueRewriteRequest(submittedInput));
-      if (isDialogueRewriteTrigger) {
+
+      if (chatIntent.action === "dialogue_rewrite") {
         const state = storySpineStore.getState();
         const user: ChatMessage = { id: crypto.randomUUID(), role: "user", content: submittedInput, timestamp: Date.now() };
         const recentMessages = state.messages
           .slice(-4)
           .filter(m => (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim())
           .map(m => ({ role: m.role as "user" | "assistant", content: m.content.slice(0, 600) }));
-        const clock = readFeedbackClock(activeStoryId);
-        const selectedCue = clock?.selectedCueId
-          ? clock.cues.find(c => c.id === clock.selectedCueId)
-          : undefined;
         const focus = selectedCue
           ? {
               selectedText: selectedCue.text.slice(0, 200),
@@ -2128,18 +2202,16 @@ export default function StoryAgentChat({
         pausedFrameChat.change("");
         setInput("");
         resizeAndFocusInput();
-        if (dialogueHook.canRefine && isDialogueHookFollowUp(submittedInput)) {
+        if (chatIntent.mode === "refine") {
           void dialogueHook.refine(submittedInput, focus, recentMessages);
         } else {
           void dialogueHook.start(submittedInput, focus, recentMessages);
         }
         return true;
       }
-      const speedIntent =
-        workspaceContext === "video" || Boolean(videoWorkspace)
-          ? parseShotSpeedIntent(submittedInput)
-          : null;
-      if (speedIntent) {
+
+      if (chatIntent.action === "shot_speed_edit") {
+        const speedIntent = chatIntent.intent;
         const state = storySpineStore.getState();
         const user: ChatMessage = { id: crypto.randomUUID(), role: "user", content: submittedInput, timestamp: Date.now() };
         state.setMessages(rows => [...rows, user]);
@@ -2235,149 +2307,176 @@ export default function StoryAgentChat({
         }).catch(() => undefined);
         return true;
       }
-      if (workspaceContext === "video" || Boolean(videoWorkspace)) {
-        const pinnedRefs =
-          chatImageRefsStore.getState().storyId === activeStoryId
-            ? chatImageRefsStore.getState().refs
-            : [];
-        const inlineRefIds = extractInlineImageRefIds(submittedInput);
-        const selectionRefIds =
-          activeSelection?.sourceType === "storyboard-image" &&
-          typeof activeSelection.imageId === "number" &&
-          activeSelection.imageId > 0
-            ? [activeSelection.imageId]
-            : [];
-        const effectiveRefIds = Array.from(
-          new Set([
-            ...pinnedRefs.map(r => r.imageId),
-            ...inlineRefIds,
-            ...(pinnedRefs.length === 0 && inlineRefIds.length === 0
-              ? selectionRefIds
-              : []),
-          ])
-        );
-        const cleanInstruction =
-          stripInlineImageRefTokens(submittedInput) || submittedInput.trim();
-        const focusTimelineShot = (info: {
-          stableShotId: string;
-          shotNo: number;
-          timelineFrame: number;
-        }) => {
-          if (creationEditor?.setSelectedShotNo) {
-            creationEditor.setSelectedShotNo(info.shotNo);
-          }
-          if (activeStoryId) {
-            openConversationShot(info.stableShotId);
-            syncWarehouseShot(activeStoryId, info.stableShotId, info.shotNo);
-          }
-          seekChatReference({
-            timelineFrame: info.timelineFrame,
-            stableShotId: info.stableShotId,
-            autoPlay: false,
-          });
-        };
 
-        // 1. Place a single referenced image onto the timeline as its own standalone static-image shot
-        const imagePlacementIntent =
-          activeStoryId && workspaceContext === "video"
-            ? parseVideoImageShotPlacementIntent(submittedInput, effectiveRefIds)
-            : null;
-        if (imagePlacementIntent && activeStoryId) {
-          const state = storySpineStore.getState();
-          const user: ChatMessage = {
-            id: crypto.randomUUID(),
-            role: "user",
-            content: submittedInput,
-            timestamp: Date.now(),
-          };
-          state.setMessages(rows => [...rows, user]);
-          feedbackClock.change("");
-          pausedFrameChat.change("");
-          setInput("");
-          chatImageRefsStore.getState().clear();
-          resizeAndFocusInput();
-          void (async () => {
-            let replyText = "";
-            try {
-              const mat = await trialUtils.storyAgent.storyMaterialState.fetch({
+      if (chatIntent.action === "place_image_as_shot") {
+        const imagePlacementIntent = chatIntent.intent;
+        const state = storySpineStore.getState();
+        const user: ChatMessage = {
+          id: crypto.randomUUID(),
+          role: "user",
+          content: submittedInput,
+          timestamp: Date.now(),
+        };
+        state.setMessages(rows => [...rows, user]);
+        feedbackClock.change("");
+        pausedFrameChat.change("");
+        setInput("");
+        chatImageRefsStore.getState().clear();
+        resizeAndFocusInput();
+        void (async () => {
+          let replyText = "";
+          try {
+            const mat = await trialUtils.storyAgent.storyMaterialState.fetch({
+              storyId: activeStoryId,
+            });
+            const matItems = mat?.timeline?.items ?? [];
+            const gaps = detectTimelineVisualGaps({
+              items: matItems,
+              subtitleTracks: mat?.timeline?.extensions?.subtitleTracks,
+              audioTracks: mat?.timeline?.extensions?.audioTracks,
+              minGapFrames: 15,
+            });
+            const playheadFrame =
+              clock && typeof clock.positionMs === "number"
+                ? Math.round((clock.positionMs / 1000) * 30)
+                : null;
+            const resolved = resolveVideoImageShotPlacement({
+              intent: imagePlacementIntent,
+              items: matItems,
+              shots: creationEditor?.shots ?? [],
+              gaps,
+              playheadFrame,
+            });
+            if (!resolved) {
+              replyText = "未找到对应的镜头或时间位置，请核对镜号后再试。";
+            } else {
+              const inserted = await trialUtils.client.storyAgent.insertStoryShotAfter.mutate({
                 storyId: activeStoryId,
+                stableShotId: resolved.anchorStableShotId,
+                timelineFrame: resolved.timelineFrame,
+                durationFrames: resolved.durationFrames,
+                visualLayer: resolved.visualLayer,
+                referencedImageId: imagePlacementIntent.imageId,
+                rippleFollowingItems: resolved.rippleFollowingItems,
+                subject: `图片 #${imagePlacementIntent.imageId}`,
+                ...(resolved.dialogueSummary
+                  ? {
+                      dialogue: resolved.dialogueSummary,
+                      scriptText: resolved.dialogueSummary,
+                    }
+                  : {}),
               });
-              const matItems = mat?.timeline?.items ?? [];
-              const gaps = detectTimelineVisualGaps({
-                items: matItems,
-                subtitleTracks: mat?.timeline?.extensions?.subtitleTracks,
-                audioTracks: mat?.timeline?.extensions?.audioTracks,
-                minGapFrames: 15,
-              });
-              const clock = readFeedbackClock(activeStoryId);
-              const playheadFrame =
-                clock && typeof clock.positionMs === "number"
-                  ? Math.round((clock.positionMs / 1000) * 30)
-                  : null;
-              const resolved = resolveVideoImageShotPlacement({
-                intent: imagePlacementIntent,
-                items: matItems,
-                shots: creationEditor?.shots ?? [],
-                gaps,
-                playheadFrame,
-              });
-              if (!resolved) {
-                replyText = "未找到对应的镜头或时间位置，请核对镜号后再试。";
-              } else {
-                const inserted = await trialUtils.client.storyAgent.insertStoryShotAfter.mutate({
-                  storyId: activeStoryId,
-                  stableShotId: resolved.anchorStableShotId,
-                  timelineFrame: resolved.timelineFrame,
-                  durationFrames: resolved.durationFrames,
-                  visualLayer: resolved.visualLayer,
-                  referencedImageId: imagePlacementIntent.imageId,
-                  rippleFollowingItems: resolved.rippleFollowingItems,
-                  subject: `图片 #${imagePlacementIntent.imageId}`,
-                  ...(resolved.dialogueSummary
-                    ? {
-                        dialogue: resolved.dialogueSummary,
-                        scriptText: resolved.dialogueSummary,
-                      }
-                    : {}),
-                });
-                if (inserted.status !== "ok" || !inserted.insertedStableShotId) {
-                  throw new Error(
-                    inserted.status === "error"
-                      ? inserted.error
-                      : "放入时间轴失败"
-                  );
-                }
-                const renumbered =
-                  await trialUtils.client.storyAgent.renumberShotsByTimeline.mutate({
-                    storyId: activeStoryId,
-                  });
-                const finalShotNo =
-                  renumbered.order.find(
-                    o => o.stableShotId === inserted.insertedStableShotId
-                  )?.shotNo ?? inserted.insertedShotNo;
-                await Promise.all([
-                  loadStory(activeStoryId, {
-                    silent: true,
-                    expectedActiveStoryId: activeStoryId,
-                  }).catch(() => undefined),
-                  trialUtils.storyAgent.storyMaterialState
-                    .invalidate({ storyId: activeStoryId })
-                    .catch(() => undefined),
-                ]);
-                focusTimelineShot({
-                  stableShotId: inserted.insertedStableShotId,
-                  shotNo: finalShotNo,
-                  timelineFrame: resolved.timelineFrame,
-                });
-                const secText = (resolved.durationFrames / 30).toFixed(1);
-                const code = String(finalShotNo).padStart(2, "0");
-                replyText = resolved.filledExistingGap
-                  ? `已将图片 #${imagePlacementIntent.imageId} 放入${resolved.label}，作为独立的第 ${code} 镜（${secText}s，未移动后续音画）。点击该镜头即可直接开始制作视频。`
-                  : `已将图片 #${imagePlacementIntent.imageId} 插入${resolved.label}，作为独立的第 ${code} 镜（${secText}s，后续镜头已顺移避免重叠）。点击该镜头即可直接开始制作视频。`;
+              if (inserted.status !== "ok" || !inserted.insertedStableShotId) {
+                throw new Error(
+                  inserted.status === "error"
+                    ? inserted.error
+                    : "放入时间轴失败"
+                );
               }
-            } catch (err) {
-              replyText = `放入时间轴失败：${err instanceof Error ? err.message : "请稍后重试"}`;
+              const renumbered =
+                await trialUtils.client.storyAgent.renumberShotsByTimeline.mutate({
+                  storyId: activeStoryId,
+                });
+              const finalShotNo =
+                renumbered.order.find(
+                  o => o.stableShotId === inserted.insertedStableShotId
+                )?.shotNo ?? inserted.insertedShotNo;
+              await Promise.all([
+                loadStory(activeStoryId, {
+                  silent: true,
+                  expectedActiveStoryId: activeStoryId,
+                }).catch(() => undefined),
+                trialUtils.storyAgent.storyMaterialState
+                  .invalidate({ storyId: activeStoryId })
+                  .catch(() => undefined),
+              ]);
+              focusTimelineShot({
+                stableShotId: inserted.insertedStableShotId,
+                shotNo: finalShotNo,
+                timelineFrame: resolved.timelineFrame,
+              });
+              const secText = (resolved.durationFrames / 30).toFixed(1);
+              const code = String(finalShotNo).padStart(2, "0");
+              replyText = resolved.filledExistingGap
+                ? `已将图片 #${imagePlacementIntent.imageId} 放入${resolved.label}，作为独立的第 ${code} 镜（${secText}s，未移动后续音画）。点击该镜头即可直接开始制作视频。`
+                : `已将图片 #${imagePlacementIntent.imageId} 插入${resolved.label}，作为独立的第 ${code} 镜（${secText}s，后续镜头已顺移避免重叠）。点击该镜头即可直接开始制作视频。`;
             }
+          } catch (err) {
+            replyText = `放入时间轴失败：${err instanceof Error ? err.message : "请稍后重试"}`;
+          }
+          const reply: ChatMessage = {
+            id: crypto.randomUUID(),
+            role: "assistant",
+            content: replyText,
+            timestamp: Date.now() + 1,
+          };
+          if (
+            storySpineStore.getState().storyScopeEpoch ===
+              state.storyScopeEpoch &&
+            storySpineStore.getState().activeStoryId === activeStoryId
+          ) {
+            state.setMessages(rows => [...rows, reply]);
+          }
+          void trialUtils.client.storyConversation.appendTurn
+            .mutate({
+              storyId: activeStoryId,
+              userMessage: { clientMessageId: user.id, content: user.content },
+              assistantMessage: { clientMessageId: reply.id, content: replyText },
+            })
+            .catch(() => undefined);
+        })();
+        return true;
+      }
+
+      if (chatIntent.action === "insert_blank_shot") {
+        const insertBetweenIntent = chatIntent.intent;
+        const state = storySpineStore.getState();
+        const user: ChatMessage = {
+          id: crypto.randomUUID(),
+          role: "user",
+          content: submittedInput,
+          timestamp: Date.now(),
+        };
+        state.setMessages(rows => [...rows, user]);
+        feedbackClock.change("");
+        pausedFrameChat.change("");
+        setInput("");
+        chatImageRefsStore.getState().clear();
+        resizeAndFocusInput();
+        void (async () => {
+          try {
+            const mat = await trialUtils.storyAgent.storyMaterialState.fetch({
+              storyId: activeStoryId,
+            });
+            const matItems = mat?.timeline?.items ?? [];
+            const gaps = detectTimelineVisualGaps({
+              items: matItems,
+              subtitleTracks: mat?.timeline?.extensions?.subtitleTracks,
+              audioTracks: mat?.timeline?.extensions?.audioTracks,
+              minGapFrames: 15,
+            });
+            const resolved = resolveVideoImageShotPlacement({
+              intent: {
+                imageId: 0,
+                placement: insertBetweenIntent.placement,
+                instruction: insertBetweenIntent.instruction,
+              },
+              items: matItems,
+              shots: creationEditor?.shots ?? [],
+              gaps,
+            });
+            if (!resolved) {
+              throw new Error("未找到对应的镜头位置，请核对镜号后再试。");
+            }
+            await sceneVisualHook.continueIntoTrailingGap({
+              anchorStableShotId: resolved.anchorStableShotId,
+              timelineFrame: resolved.timelineFrame,
+              instruction: insertBetweenIntent.instruction,
+              onShotFocused: focusTimelineShot,
+              onAssistantReply: replyText => appendHookReply(user, replyText),
+            });
+          } catch (err) {
+            const replyText = `新增镜头失败：${err instanceof Error ? err.message : "请稍后重试"}`;
             const reply: ChatMessage = {
               id: crypto.randomUUID(),
               role: "assistant",
@@ -2391,179 +2490,75 @@ export default function StoryAgentChat({
             ) {
               state.setMessages(rows => [...rows, reply]);
             }
-            void trialUtils.client.storyConversation.appendTurn
-              .mutate({
-                storyId: activeStoryId,
-                userMessage: { clientMessageId: user.id, content: user.content },
-                assistantMessage: { clientMessageId: reply.id, content: replyText },
-              })
-              .catch(() => undefined);
-          })();
-          return true;
-        }
+          }
+        })();
+        return true;
+      }
 
-        // 1b. No-image request to insert a new blank/planned shot between/after/before shots
-        const insertBetweenIntent =
-          activeStoryId && workspaceContext === "video" && !imagePlacementIntent
-            ? parseInsertBlankShotBetweenIntent(submittedInput, effectiveRefIds)
-            : null;
-        if (insertBetweenIntent && activeStoryId) {
-          const state = storySpineStore.getState();
-          const user: ChatMessage = {
-            id: crypto.randomUUID(),
-            role: "user",
-            content: submittedInput,
-            timestamp: Date.now(),
-          };
-          state.setMessages(rows => [...rows, user]);
-          feedbackClock.change("");
-          pausedFrameChat.change("");
-          setInput("");
-          chatImageRefsStore.getState().clear();
-          resizeAndFocusInput();
-          void (async () => {
-            try {
-              const mat = await trialUtils.storyAgent.storyMaterialState.fetch({
-                storyId: activeStoryId,
-              });
-              const matItems = mat?.timeline?.items ?? [];
-              const gaps = detectTimelineVisualGaps({
-                items: matItems,
-                subtitleTracks: mat?.timeline?.extensions?.subtitleTracks,
-                audioTracks: mat?.timeline?.extensions?.audioTracks,
-                minGapFrames: 15,
-              });
-              const resolved = resolveVideoImageShotPlacement({
-                intent: {
-                  imageId: 0,
-                  placement: insertBetweenIntent.placement,
-                  instruction: insertBetweenIntent.instruction,
-                },
-                items: matItems,
-                shots: creationEditor?.shots ?? [],
-                gaps,
-              });
-              if (!resolved) {
-                throw new Error("未找到对应的镜头位置，请核对镜号后再试。");
-              }
-              await sceneVisualHook.continueIntoTrailingGap({
-                anchorStableShotId: resolved.anchorStableShotId,
-                timelineFrame: resolved.timelineFrame,
-                instruction: insertBetweenIntent.instruction,
-                onShotFocused: focusTimelineShot,
-              });
-            } catch (err) {
-              const replyText = `新增镜头失败：${err instanceof Error ? err.message : "请稍后重试"}`;
-              const reply: ChatMessage = {
-                id: crypto.randomUUID(),
-                role: "assistant",
-                content: replyText,
-                timestamp: Date.now() + 1,
-              };
-              if (
-                storySpineStore.getState().storyScopeEpoch ===
-                  state.storyScopeEpoch &&
-                storySpineStore.getState().activeStoryId === activeStoryId
-              ) {
-                state.setMessages(rows => [...rows, reply]);
-              }
-            }
-          })();
-          return true;
-        }
+      if (chatIntent.action === "refine_active_scene") {
+        const activeRoute = chatIntent.route;
+        const state = storySpineStore.getState();
+        const user: ChatMessage = {
+          id: crypto.randomUUID(),
+          role: "user",
+          content: submittedInput,
+          timestamp: Date.now(),
+        };
+        state.setMessages(rows => [...rows, user]);
+        feedbackClock.change("");
+        pausedFrameChat.change("");
+        setInput("");
+        chatImageRefsStore.getState().clear();
+        resizeAndFocusInput();
+        const refIds =
+          activeRoute.kind === "refine_candidate"
+            ? [activeRoute.candidate.imageId, ...pinnedRefs.map(r => r.imageId)]
+            : pinnedRefs.map(r => r.imageId);
+        void sceneVisualHook.refineWithFeedback({
+          feedback: cleanInstruction,
+          referenceImageIds: Array.from(new Set(refIds)).slice(0, 4),
+        });
+        return true;
+      }
 
-        const forceSingleShotStart =
-          effectiveRefIds.length === 1 &&
-          isSingleImageNewShotRequest(cleanInstruction, 1);
-        const wantsTrailingGapContinuation =
-          isTrailingContinuationOrGapShotRequest(cleanInstruction);
-        const activeRoute =
-          !forceSingleShotStart &&
-          !wantsTrailingGapContinuation &&
-          sceneVisualHook.active
-            ? classifyActiveSceneChatMessage(
-                cleanInstruction,
-                sceneVisualHook.state,
-                pinnedRefs.length
-              )
-            : ({ kind: "other_topic" } as const);
-        if (
-          activeRoute.kind === "refine_candidate" ||
-          activeRoute.kind === "refine_all"
-        ) {
-          const state = storySpineStore.getState();
-          const user: ChatMessage = {
-            id: crypto.randomUUID(),
-            role: "user",
-            content: submittedInput,
-            timestamp: Date.now(),
-          };
-          state.setMessages(rows => [...rows, user]);
-          feedbackClock.change("");
-          pausedFrameChat.change("");
-          setInput("");
-          chatImageRefsStore.getState().clear();
-          resizeAndFocusInput();
-          const refIds =
-            activeRoute.kind === "refine_candidate"
-              ? [activeRoute.candidate.imageId, ...pinnedRefs.map(r => r.imageId)]
-              : pinnedRefs.map(r => r.imageId);
-          void sceneVisualHook.refineWithFeedback({
-            feedback: cleanInstruction,
-            referenceImageIds: Array.from(new Set(refIds)).slice(0, 4),
-          });
-          return true;
-        }
-        const hasInlineSceneCreation =
-          inlineRefIds.length > 0 &&
-          /(?:继续|开始|制作|做|拍|补|填|画|生成|角度|空白|后面|下一镜)/.test(
-            cleanInstruction
-          ) &&
-          !/[？?]|怎么|为什么|如何/.test(cleanInstruction);
-        if (
-          forceSingleShotStart ||
-          wantsTrailingGapContinuation ||
-          pinnedRefs.length > 0 ||
-          hasInlineSceneCreation ||
-          isSceneVisualRequest(
-            cleanInstruction,
-            Boolean(pausedFrameChat.hasManualFrame || pausedFrameChat.contextLabel)
-          )
-        ) {
-          const state = storySpineStore.getState();
-          const user: ChatMessage = {
-            id: crypto.randomUUID(),
-            role: "user",
-            content: submittedInput,
-            timestamp: Date.now(),
-          };
-          state.setMessages(rows => [...rows, user]);
-          feedbackClock.change("");
-          pausedFrameChat.change("");
-          setInput("");
-          chatImageRefsStore.getState().clear();
-          resizeAndFocusInput();
-          const rememberedRef = effectiveRefIds.length
-            ? getRememberedFrameSeekDetail(effectiveRefIds[0])
-            : null;
-          const clock = readFeedbackClock(activeStoryId);
-          const timelineFrame =
-            rememberedRef?.timelineFrame ??
-            (clock && typeof clock.positionMs === "number"
-              ? Math.round((clock.positionMs / 1000) * 30)
-              : undefined);
-          void sceneVisualHook.start({
-            instruction: cleanInstruction,
-            stableShotId:
-              rememberedRef?.stableShotId ??
-              activeSelection?.stableShotId ??
-              undefined,
-            timelineFrame,
-            referenceImageIds: effectiveRefIds,
-            onShotFocused: focusTimelineShot,
-          });
-          return true;
-        }
+      if (
+        chatIntent.action === "continue_trailing_shot" ||
+        chatIntent.action === "single_image_to_video" ||
+        chatIntent.action === "plan_scene_visual"
+      ) {
+        const state = storySpineStore.getState();
+        const user: ChatMessage = {
+          id: crypto.randomUUID(),
+          role: "user",
+          content: submittedInput,
+          timestamp: Date.now(),
+        };
+        state.setMessages(rows => [...rows, user]);
+        feedbackClock.change("");
+        pausedFrameChat.change("");
+        setInput("");
+        chatImageRefsStore.getState().clear();
+        resizeAndFocusInput();
+        const rememberedRef = effectiveRefIds.length
+          ? getRememberedFrameSeekDetail(effectiveRefIds[0])
+          : null;
+        const timelineFrame =
+          rememberedRef?.timelineFrame ??
+          (clock && typeof clock.positionMs === "number"
+            ? Math.round((clock.positionMs / 1000) * 30)
+            : undefined);
+        void sceneVisualHook.start({
+          instruction: cleanInstruction,
+          stableShotId:
+            rememberedRef?.stableShotId ??
+            activeSelection?.stableShotId ??
+            undefined,
+          timelineFrame,
+          referenceImageIds: effectiveRefIds,
+          onShotFocused: focusTimelineShot,
+          onAssistantReply: replyText => appendHookReply(user, replyText),
+        });
+        return true;
       }
     }
     if (activeStoryId && !pendingMedia.length && !isImportingMedia && !voice.isBusy &&
@@ -3780,7 +3775,37 @@ export default function StoryAgentChat({
       const review = latestFrameRegionReview(messages, activeStoryId, "", activeSelection.stableShotId);
       reviewReply = selectedRegionReply(entered, activeSelection.imageId, review);
     }
-    const text = reviewReply ?? (inVideoEditor && activeSelection?.storyId === activeStoryId
+    const resolvedIntent =
+      chatIntent ??
+      classifyStoryChatIntent({
+        rawInput: entered,
+        workspaceContext,
+        inVideoEditor,
+        effectiveRefImageIds: extractInlineImageRefIds(entered),
+        pinnedRefCount:
+          chatImageRefsStore.getState().storyId === activeStoryId
+            ? chatImageRefsStore.getState().refs.length
+            : 0,
+        hasInlineImageChips: hasInlineChatImages(entered),
+        hasPausedFrame: Boolean(
+          pausedFrameChat.hasManualFrame || pausedFrameChat.contextLabel
+        ),
+        hasSelectedSubtitleCue: Boolean(
+          activeStoryId && readFeedbackClock(activeStoryId)?.selectedCueId
+        ),
+        hasTextSelection: Boolean(
+          activeSelection?.selection?.kind === "text" ||
+            (activeSelection?.selectedText && !activeSelection?.imageId)
+        ),
+        dialogueHookCanRefine: dialogueHook.canRefine,
+        sceneVisualHookState: sceneVisualHook.active
+          ? sceneVisualHook.state
+          : null,
+      });
+    const blockInlineImageHijack =
+      resolvedIntent.domain === "text_or_dialogue" ||
+      resolvedIntent.domain === "audio_or_sound";
+    const text = reviewReply ?? (inVideoEditor && !blockInlineImageHijack && activeSelection?.storyId === activeStoryId
       ? continueInlineImageEdit(entered, activeSelection.imageId, inlineImages, Boolean(activeSelection.selection) || usesPausedFrame(entered) || isFrameReferenceChat(entered) || Boolean(regionReviewDecision(entered)) || Boolean(regionInheritanceDecision(entered)))
       : entered);
     if (text || pendingMedia.length) followCurrentConversation();
@@ -3891,7 +3916,7 @@ export default function StoryAgentChat({
       } catch (error) { toast.error(error instanceof Error ? error.message : "图片引用暂时无法发送"); }
       resizeAndFocusInput(); return;
     }
-    if (workspaceContext === "video" && activeStoryId) {
+    if (inVideoEditor && activeStoryId) {
       const shot = conversationWarehouseShot(text, activeStoryId, creationEditor?.shots ?? [], activeSelection);
       const id = shot?.stableShotId ?? shot?.shotIdentity;
       if (id) openShotWarehouse(activeStoryId, id);
@@ -3947,11 +3972,11 @@ export default function StoryAgentChat({
         resizeAndFocusInput(); return;
       }
     }
-    if (workspaceContext === "video" && text && !pendingMedia.length && !voice.isBusy && !isImportingMedia && await splitChat.handle(text)) {
+    if (inVideoEditor && text && !pendingMedia.length && !voice.isBusy && !isImportingMedia && await splitChat.handle(text)) {
       contentEdits.dismiss();
       setInput(current => current.trim() === text ? "" : current); resizeAndFocusInput(); return;
     }
-    if (workspaceContext === "video" && text && !pendingMedia.length && !voice.isBusy && !isImportingMedia && await contentEdits.handle(text)) {
+    if (inVideoEditor && text && !pendingMedia.length && !voice.isBusy && !isImportingMedia && await contentEdits.handle(text)) {
       splitChat.dismiss();
       setInput(current => current.trim() === text ? "" : current); resizeAndFocusInput(); return;
     }
@@ -3995,7 +4020,7 @@ export default function StoryAgentChat({
       return;
     }
     // 「第 3 镜把图片 #2047 设为尾帧」：按编号设帧角色，免费，只改镜头设定。
-    const explicitFrame = workspaceContext === "video" && creationEditor && !isReplying && !pendingMedia.length ? explicitImageFrameRole(text) : null;
+    const explicitFrame = inVideoEditor && creationEditor && !isReplying && !pendingMedia.length ? explicitImageFrameRole(text) : null;
     if (explicitFrame && creationEditor) {
       const found = resolveExplicitFrameRole(explicitFrame, creationEditor.shots, selectedChatShot);
       if ("error" in found) { toast.info(found.error); return; }
@@ -6455,7 +6480,21 @@ export default function StoryAgentChat({
               }
               feedbackClock.change(text); pausedFrameChat.change(text); setInput(text);
             }}
-            onEnterBeforeSubmit={() => input.trim() ? pausedFrameChat.pinLiveOnEnter() : false}
+            onEnterBeforeSubmit={() => {
+              if (!input.trim()) return false;
+              if (
+                hasInlineChatImages(input) ||
+                (chatImageRefsStore.getState().storyId === activeStoryId &&
+                  chatImageRefsStore.getState().refs.length > 0) ||
+                Boolean(
+                  activeStoryId &&
+                    readWarehouseChatSelection(activeStoryId)?.imageIds.length
+                )
+              ) {
+                return false;
+              }
+              return pausedFrameChat.pinLiveOnEnter();
+            }}
             onSubmit={() => { if (!input.trim() && !pendingMedia.length && pausedFrameChat.pinLive()) return; void handleSubmit(); }} onError={message => toast.info(message)}
           /> : <textarea
             ref={inputRef}

@@ -236,8 +236,12 @@ export function buildShotProgressSummary(input: {
     }
     return a.imageId - b.imageId;
   });
+  const ownClipIds = new Set((timelineItem?.imageClips ?? []).map(c => c.id));
   for (const clip of syncedKeyframes) {
     if (!clip.onTimeline || !clip.imageId || !clip.imageUrl) continue;
+    // Only merge live imageClips actually belonging to this shot; never pull neighbor clips.
+    if (ownClipIds.size > 0 && !ownClipIds.has(clip.clipId)) continue;
+    if (ownClipIds.size === 0) continue;
     if (resolvedFrames.some(f => f.imageId === clip.imageId)) continue;
     const role: "first" | "reference" | "last" =
       resolvedFrames.length === 0

@@ -182,9 +182,21 @@ export function stripInlineImageRefTokens(raw: string): string {
 }
 
 /**
+ * Extracts an explicit anchor shot number from continuation requests such as
+ * "顺着第8镜往后做" or "在第 08 镜后面加一个镜头".
+ */
+export function extractContinuationAnchorShotNo(raw: string): number | null {
+  const text = stripInlineImageRefTokens(raw);
+  const match = text.match(/第\s*0?(\d{1,2})\s*镜/);
+  if (!match) return null;
+  const n = Number(match[1]);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/**
  * Recognizes natural requests asking to continue from the current frame/angle
  * into the trailing blank gap or next shot (e.g. "我希望就这个角度开始制作后面的镜头",
- * "继续开始做后面的空白", "顺着这个画面往后做下一镜").
+ * "继续开始做后面的空白", "顺着这个画面往后加一个镜头", "按这张图的视角接着拍下一镜").
  */
 export function isTrailingContinuationOrGapShotRequest(raw: string): boolean {
   const text = stripInlineImageRefTokens(raw);
@@ -200,11 +212,11 @@ export function isTrailingContinuationOrGapShotRequest(raw: string): boolean {
   }
   if (/书稿|文章|正文|绘本/.test(text)) return false;
   const refersAfter =
-    /(?:后面|后方|之后|往后|接下来|接着|紧接着|顺着).{0,10}(?:镜头|空白|空档|画面|下一镜|一镜|这一段|那一段|段)|下一(?:个)?镜|后一(?:个)?镜/.test(
+    /(?:后面|后方|之后|往后|接下来|接着|紧接着|顺着|这后面).{0,12}(?:镜头|空白|空档|画面|下一镜|一镜|这一段|那一段|段|内容)|下一(?:个)?镜|后一(?:个)?镜/.test(
       text
     );
   const wantsMakeOrContinue =
-    /(?:开始|继续|着手|尝试|帮我)?(?:制作|做|拍|补|填|画|生成|来|弄|搞|衔接|接上)|就(?:用|按|从|以)?(?:这个|这|该|此)?(?:角度|画面|构图|视角|帧|位置)/.test(
+    /(?:开始|继续|着手|尝试|帮我|新|再)?(?:制作|做|拍|补|填|画|生成|加|添|插|来|弄|搞|衔接|接上)|就(?:用|按|从|以)?(?:这个|这|该|此)?(?:角度|画面|构图|视角|帧|位置)|(?:基于|按|沿着|顺着)(?:这|该|此)(?:一)?(?:张图|帧|画面|角度|视角)/.test(
       text
     );
   return refersAfter && wantsMakeOrContinue;
@@ -501,7 +513,7 @@ export function classifyActiveSceneChatMessage(
   if (!awaitingVisualDecision) return { kind: "other_topic" };
 
   const looksLikeRefinement =
-    /(不满意|重画|重来|重做|重生成|太静态|太暗|太亮|太乱|太整齐|不够|改成|换成|加上|加点|去掉|不要|希望|想要|感觉|氛围|光线|构图|画面|人物|动作|打仗|硝烟|激烈|紧张|近景|远景|特写|俯拍|仰拍|细节|表情|角度|微调|改一下|再改)/.test(
+    /(不满意|重画|重来|重做|重生成|太静态|太暗|太亮|太乱|太整齐|不够|改成|换成|加上|加点|加一点|压暗|提亮|去掉|不要|希望|想要|感觉|氛围|光线|构图|画面|人物|动作|打仗|硝烟|激烈|紧张|近景|远景|特写|俯拍|仰拍|细节|表情|角度|微调|改一下|再改)/.test(
       text
     );
   if (looksLikeRefinement) {

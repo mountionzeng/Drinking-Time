@@ -10,7 +10,8 @@ export type VideoImagePlacementTarget =
   | { kind: "after"; shotNo: number }
   | { kind: "before"; shotNo: number }
   | { kind: "at_sec"; targetSec: number }
-  | { kind: "into_gap"; shotNo?: number | null };
+  | { kind: "into_gap"; shotNo?: number | null }
+  | { kind: "at_context" };
 
 export type VideoImageShotPlacementIntent = {
   imageId: number;
@@ -111,7 +112,7 @@ export function parseVideoImageShotPlacementIntent(
 
   // 1. Between A and B: "放在02和03之间" / "放到第2镜和第3镜中间"
   const betweenRe = new RegExp(
-    `(?:第\\s*)?(${CN_NUM})\\s*(?:镜|号)?\\s*(?:和|与|跟|到|至|-|–|~)\\s*(?:第\\s*)?(${CN_NUM})\\s*(?:镜|号)?\\s*(?:之?间|中间)`,
+    `(?:第\\s*)?(${CN_NUM})\\s*(?:镜|号)?\\s*(?:和|与|跟|到|至|、|[-–~])\\s*(?:第\\s*)?(${CN_NUM})\\s*(?:镜|号)?\\s*(?:之?间|中间)`,
     "u"
   );
   const betweenMatch = betweenRe.exec(text);
@@ -195,6 +196,19 @@ export function parseVideoImageShotPlacementIntent(
     };
   }
 
+  // 5. Contextual placement without shot number: "放上去单独作为一个镜头" / "放到这里当新镜头"
+  if (
+    /(?:放[上去这]|插[在到]这|加[到入]这|单独作为|作为(?:一个|个)?(?:单独的?)?(?:新)?镜头|当(?:一个|个)?(?:新)?镜头)/.test(
+      text
+    )
+  ) {
+    return {
+      imageId,
+      placement: { kind: "at_context" },
+      instruction: text,
+    };
+  }
+
   return null;
 }
 
@@ -231,7 +245,7 @@ export function parseInsertBlankShotBetweenIntent(
   if (!wantsShot) return null;
 
   const betweenRe = new RegExp(
-    `(?:第\\s*)?(${CN_NUM})\\s*(?:镜|号)?\\s*(?:和|与|跟|到|至|-|–|~)\\s*(?:第\\s*)?(${CN_NUM})\\s*(?:镜|号)?\\s*(?:之?间|中间)`,
+    `(?:第\\s*)?(${CN_NUM})\\s*(?:镜|号)?\\s*(?:和|与|跟|到|至|、|[-–~])\\s*(?:第\\s*)?(${CN_NUM})\\s*(?:镜|号)?\\s*(?:之?间|中间)`,
     "u"
   );
   const betweenMatch = betweenRe.exec(text);
@@ -461,10 +475,11 @@ export function resolveVideoImageShotPlacement(input: {
     };
   }
 
-  // into_gap
-  const byShot = placement.shotNo
-    ? findRowByShotNo(orderedRows, input.shots, placement.shotNo)
-    : null;
+  // into_gap / at_context
+  const byShot =
+    placement.kind === "into_gap" && placement.shotNo
+      ? findRowByShotNo(orderedRows, input.shots, placement.shotNo)
+      : null;
   const playhead =
     typeof input.playheadFrame === "number" && input.playheadFrame >= 0
       ? Math.round(input.playheadFrame)
@@ -485,16 +500,35 @@ export function resolveVideoImageShotPlacement(input: {
       : null) ??
     input.gaps.find(g => g.kind === "between") ??
     input.gaps[0];
-  if (!targetGap) return null;
-  return {
-    anchorStableShotId:
-      targetGap.prevStableShotId ?? orderedRows[0].item.stableShotId,
-    timelineFrame: targetGap.startFrame,
-    durationFrames: targetGap.durationFrames,
-    visualLayer: 0,
-    rippleFollowingItems: false,
-    dialogueSummary: targetGap.dialogueSummary,
-    filledExistingGap: true,
-    label: `${targetGap.startSec}s–${targetGap.endSec}s 空白段`,
-  };
+  if (targetGap && targetGap.durationFrames >= 15) {
+    return {
+      anchorStableShotId:
+        targetGap.prevStableShotId ?? orderedRows[0].item.stableShotId,
+      timelineFrame: targetGap.startFrame,
+      durationFrames: targetGap.durationFrames,
+      visualLayer: 0,
+      rippleFollowingItems: false,
+      dialogueSummary: targetGap.dialogueSummary,
+      filledExistingGap: true,
+      label: `${targetGap.startSec}s–${targetGap.endSec}s 空白段`,
+    };
+  }
+  if (placement.kind === "at_context") {
+    const contextRow =
+      (playhead != null
+        ? [...orderedRows].reverse().find(r => r.startFrame <= playhead)
+        : null) ?? orderedRows[orderedRows.length - 1];
+    return {
+      anchorStableShotId: contextRow.item.stableShotId,
+      timelineFrame: contextRow.endFrame,
+      durationFrames: DEFAULT_STATIC_IMAGE_SHOT_FRAMES,
+      visualLayer: 0,
+      rippleFollowingItems:
+        contextRow.endFrame < orderedRows[orderedRows.length - 1].endFrame,
+      dialogueSummary: "",
+      filledExistingGap: false,
+      label: "当前位置之后",
+    };
+  }
+  return null;
 }

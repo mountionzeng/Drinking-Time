@@ -153,4 +153,41 @@ describe("timelineImagePlacement", () => {
       parseInsertBlankShotBetweenIntent("把这张图放在02和03之间", [2712])
     ).toBeNull();
   });
+
+  it("supports contextual single-image shot placement and Chinese separators", () => {
+    expect(
+      parseVideoImageShotPlacementIntent("[[ref:image:2712]] 这张图放在2、3之间", [2712])
+    ).toMatchObject({
+      imageId: 2712,
+      placement: { kind: "between", leftShotNo: 2, rightShotNo: 3 },
+    });
+    expect(
+      parseVideoImageShotPlacementIntent(
+        "[[ref:image:2712]] 把这张图放上去单独作为一个镜头",
+        [2712]
+      )
+    ).toMatchObject({
+      imageId: 2712,
+      placement: { kind: "at_context" },
+    });
+    const resolved = resolveVideoImageShotPlacement({
+      intent: parseVideoImageShotPlacementIntent(
+        "[[ref:image:2712]] 把这张图放上去单独作为一个镜头",
+        [2712]
+      )!,
+      items: [makeItem("s1", 0, 0, 120), makeItem("s2", 1, 120, 120)],
+      shots: [
+        { shotNo: 1, stableShotId: "s1" },
+        { shotNo: 2, stableShotId: "s2" },
+      ],
+      gaps: [],
+      playheadFrame: 60,
+    });
+    expect(resolved).toMatchObject({
+      anchorStableShotId: "s1",
+      timelineFrame: 120,
+      durationFrames: 90,
+      rippleFollowingItems: true,
+    });
+  });
 });
