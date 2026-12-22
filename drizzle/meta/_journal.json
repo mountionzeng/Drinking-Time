@@ -316,6 +316,13 @@
       "when": 1795362579602,
       "tag": "0044_web_activity_journey",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "5",
+      "when": 1797912794657,
+      "tag": "0045_mini_payment_checks",
+      "breakpoints": true
     }
   ]
 }

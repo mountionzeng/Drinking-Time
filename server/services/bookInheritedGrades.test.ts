@@ -8,7 +8,7 @@ const { get, read, save } = vi.hoisted(() => ({
   read: vi.fn(),
   save: vi.fn(),
 }));
-vi.mock("../repositories/images", () => ({ getGeneratedImageById: get }));
+vi.mock("../repositories/images", () => ({ getGeneratedImageById: get, getStoryGeneratedImages: vi.fn() }));
 vi.mock("./ownedImageBytes", () => ({ readOwnedImageBytes: read }));
 vi.mock("./imageGen", () => ({ storeImageBytes: save }));
 const owner = { userId: 1, storyId: 2 };

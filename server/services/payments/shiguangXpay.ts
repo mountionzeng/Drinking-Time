@@ -2,6 +2,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { createComputePaymentOrder, miniOrders, settleComputePayment } from "../../repositories/computePayments";
 import { computeTopUpUnitsSchema, getComputeTopUpTerms } from "../computeTopUp";
+import { durableChecksEnabled, queueMiniCheck, startMiniChecks } from "./miniPaymentChecks";
 
 const appid = "wx86ae3e9d507ce52d";
 const payer = z.object({ openid: z.string().regex(/^[\w-]{1,128}$/) }).strict();
@@ -43,9 +44,14 @@ const paidOrder = z.object({
   left_fee: z.number(), refund_fee: z.literal(0).optional(),
 });
 
-// The cashier may close the app before success fires. Keep a bounded, independent
-// check in the issuing process. After a restart, "我的" can still recover from MySQL.
+export function startMiniPaymentRecovery() {
+  return startMiniChecks((userId, openid, orderId) =>
+    miniPayment(userId, "shiguang:" + sha(appid + ":" + openid), {op:"check",openid,orderId}));
+}
+
+// Compatibility for deployments that have not migrated to durable checks.
 export function watchMiniOrder(userId: number, subject: string, openid: string, orderId: string) {
+  if (durableChecksEnabled()) return;
   const delays = [15, 45, 120, 420, 1200];
   function schedule() {
     const delay = delays.shift();
@@ -99,6 +105,8 @@ export async function miniPayment(userId: number, subject: string, input: z.infe
         userId, merchantId, channel: "wechat", requestId: trial?.requestId ?? randomUUID(), amountFen, creditMinor,
       });
       if (trial && order.status === "paid") return { status: "paid", orderId:order.orderId };
+      // Never hand out a payable signature if durable scheduling failed.
+      if (durableChecksEnabled()) await queueMiniCheck(order.orderId, openid);
       const signData = JSON.stringify({
         offerId, buyQuantity: input.units, env: 0, currencyType: "CNY", productId,
         goodsPrice: 100, outTradeNo: external(order.orderId), attach: order.orderId,
@@ -122,6 +130,16 @@ export async function miniPayment(userId: number, subject: string, input: z.infe
       return { status: "pending" };
     }
     if (query.order?.order_id !== order_id) return { status: "invalid" };
+    const receipt = query.order;
+    if (receipt.refund_fee !== undefined && receipt.refund_fee !== 0) {
+      if (receipt.env_type !== 1 || ![0,7].includes(receipt.order_type) ||
+          !Number.isSafeInteger(receipt.refund_fee) || receipt.refund_fee <= 0 ||
+          receipt.refund_fee > order.amountFen || receipt.order_fee !== order.amountFen ||
+          receipt.paid_fee !== order.amountFen || receipt.left_fee !== order.amountFen - receipt.refund_fee ||
+          !order.providerTransactionId || receipt.wx_order_id !== order.providerTransactionId)
+        return { status: "invalid" };
+      return { status: "refund_review", refundFen: receipt.refund_fee };
+    }
     if (query.order.status === 6) return { status: "closed" };
     if ([0, 1].includes(query.order.status)) return { status: "pending" };
     const paid = paidOrder.parse(query.order);

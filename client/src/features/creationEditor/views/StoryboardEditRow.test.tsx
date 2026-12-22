@@ -21,6 +21,11 @@ import { emptyAudioState } from "@shared/timelineAudioModel";
 
 vi.stubGlobal("React", React);
 
+// SSR renders the emotion track without a mounted query provider.
+vi.mock("@/lib/trpc", () => ({
+  trpc: { storyAgent: { storyGet: { useQuery: () => ({ data: undefined }) } } },
+}));
+
 // SSR does not mount portal content. Inspect the expanded track menu here;
 // opening/closing the real Radix popover is also checked in the browser.
 vi.mock("@/components/ui/popover", () => ({

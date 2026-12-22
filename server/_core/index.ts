@@ -8,6 +8,7 @@ import { handleWechatImportMedia } from "./wechatImportMediaRoute";
 import { startMediaBillingRecovery } from "../services/mediaBillingRecovery";
 import { resumePersistedBookImageFollows } from "../services/bookModuleImageRecovery";
 import { startImageTaskWorker } from "../services/imageGenerationTaskWorker";
+import { startMiniPaymentRecovery } from "../services/payments/shiguangXpay";
 import { startComputeStaleRelease } from "../services/computeStaleRelease";
 import "dotenv/config";
 import express from "express";
@@ -95,6 +96,7 @@ async function startServer() {
   const stopMediaBillingRecovery = startMediaBillingRecovery();
   // Dark launch: no-op unless IMAGE_TASK_WORKER_ENABLED=1.
   const stopImageTaskWorker = startImageTaskWorker();
+  const stopMiniPaymentRecovery = startMiniPaymentRecovery();
   void resumePersistedBookImageFollows().catch(error => console.warn("[book-image] resume failed", error));
   // Dark launch: no-op unless COMPUTE_STALE_RELEASE_ENABLED=1.
   const stopComputeStaleRelease = startComputeStaleRelease();
@@ -117,6 +119,7 @@ async function startServer() {
     shuttingDown = true;
     stopMediaBillingRecovery();
     stopImageTaskWorker();
+    stopMiniPaymentRecovery();
     stopComputeStaleRelease();
     const timeoutMs = shutdownDrainTimeoutMs();
     console.log(`[Server] 收到 ${signal}，停止接新请求，等待 ${inFlight.active} 个在途请求与本地落盘（最长 ${timeoutMs}ms）...`);

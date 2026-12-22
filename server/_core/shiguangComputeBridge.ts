@@ -167,6 +167,8 @@ export function createShiguangComputeBridgeRouter(deps: Dependencies) {
       if (action === "topup" && "payment" in parsed.data) {
         const payment = miniRequest.parse(parsed.data.payment);
         const result = await miniPayment(userId, parsed.data.subject, payment);
+        // Refund review is internal. Preserve the existing public response.
+        if (result.status === "refund_review") return res.json({status:"unavailable"});
         if (result.status === "created" && result.orderId) {
           watchMiniOrder(userId, parsed.data.subject, payment.openid, result.orderId);
         }

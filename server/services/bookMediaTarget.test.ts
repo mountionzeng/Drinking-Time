@@ -8,6 +8,7 @@ vi.mock("../repositories/stories", () => ({ getStoryById: mocks.story }));
 vi.mock("../repositories/chapters", () => ({ getChapter: mocks.chapter }));
 vi.mock("../repositories/images", () => ({
   getGeneratedImageById: mocks.image,
+  getStoryGeneratedImages: vi.fn(),
 }));
 import { bookMediaTargetIsCurrent } from "./bookMediaTarget";
 const input = {

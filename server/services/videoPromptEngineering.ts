@@ -153,6 +153,12 @@ function fingerprint(finalPrompt: string): string {
   return createHash("sha256").update(finalPrompt).digest("hex").slice(0, 24);
 }
 
+function clipOnlyLines(value?: string) {
+  return value?.split("\n").filter(line =>
+    !/切镜|切换|硬切|切到|切回|就切|再切|跨镜|下一镜|上一镜|\b(?:cut|transition)\b/iu.test(line)
+  ).join(" ");
+}
+
 function labeled(label: string, value: unknown): string {
   const resolved = clean(value);
   return resolved ? `${label}：${resolved}` : "";
@@ -211,9 +217,7 @@ export function compileVideoPromptEngineering(
     fallbackDirection
   );
   const emotionPacing = clean(current.emotionPacing, 240);
-  const clipPacing = clean(current.emotionPacing?.split("\n").filter(line =>
-    !/切镜|切换|硬切|切到|切回|就切|再切|跨镜|下一镜|上一镜|\b(?:cut|transition)\b/iu.test(line)
-  ).join(" "), 240);
+  const clipPacing = clean(clipOnlyLines(current.emotionPacing), 240);
   const clipBeat = join(
     [current.intent, input.subtitle, current.dialogue],
     "让这一镜的动作服务当前叙事节拍，不把台词直接画进画面"
@@ -285,7 +289,7 @@ export function compileVideoPromptEngineering(
   });
   const visualContinuity = join(
     [
-      labeled("情绪", current.mood),
+      labeled("情绪", clipOnlyLines(current.mood)),
       labeled("时间与基础光线", current.timeLight),
       labeled("灯光", current.lighting),
       labeled("色彩", current.colorPalette),

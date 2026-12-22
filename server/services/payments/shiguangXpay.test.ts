@@ -26,6 +26,7 @@ const network = vi.fn(async (url: string, _options?: RequestInit) => Response.js
   url.includes("query_order") ? { errcode: 0, order: receipt } : { errcode: deliveryError }
 ));
 beforeEach(() => {
+  vi.stubEnv("SHIGUANG_XPAY_RECOVERY", undefined);
   vi.stubEnv("SHIGUANG_XPAY_TRIAL",undefined);
   vi.stubEnv("SHIGUANG_XPAY_ENABLED","true");
   vi.stubEnv("SHIGUANG_XPAY_OFFER_ID","123");
@@ -39,6 +40,27 @@ beforeEach(() => {
   deliveryError = 0;
 });
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+it("withholds checkout if the durable schedule cannot be saved", async () => {
+  vi.stubEnv("SHIGUANG_XPAY_RECOVERY","true");
+  vi.stubEnv("SHIGUANG_XPAY_RECOVERY_KEY","");
+  expect(await miniPayment(5, subject, create)).toEqual({status:"unavailable"});
+});
+
+it.each([1, 500, 1000])("flags a verified refund of %i fen without delivery or wallet writes",async refund_fee=>{
+  vi.mocked(miniOrders).mockResolvedValue([{...order,status:"paid",providerTransactionId:"wx123"}] as never);
+  receipt={...paid,status:4,refund_fee,left_fee:1000-refund_fee};
+  expect(await miniPayment(5,subject,check)).toEqual({status:"refund_review",refundFen:refund_fee});
+  expect(settleComputePayment).not.toHaveBeenCalled();
+  expect(network.mock.calls.some(([url])=>url.includes("notify_provide_goods"))).toBe(false);
+});
+
+it.each([{env_type:2},{wx_order_id:"wrong"},{refund_fee:1001},{left_fee:0},{paid_fee:500}])("rejects inconsistent refund %j",async change=>{
+  vi.mocked(miniOrders).mockResolvedValue([{...order,status:"paid",providerTransactionId:"wx123"}] as never);
+  receipt={...paid,status:4,refund_fee:500,left_fee:500,...change};
+  expect(await miniPayment(5,subject,check)).toEqual({status:"invalid"});
+  expect(settleComputePayment).not.toHaveBeenCalled();
+});
 it("restricts the trial to one payer, one yuan and one reusable order until expiry",async()=>{
   vi.stubEnv("SHIGUANG_XPAY_ENABLED","false");
   const trial = {subject, until:Date.now()+60000, requestId:orderId};

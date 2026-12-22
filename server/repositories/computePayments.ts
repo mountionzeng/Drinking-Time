@@ -35,9 +35,9 @@ export const paymentReceiptSchema = z
   .strict();
 export type PaymentReceipt = z.infer<typeof paymentReceiptSchema>;
 
-async function paymentDatabase() {
+export async function paymentDatabase() {
   // Never silently fall back to the local JSON store for real money.
-  const db = await getDb();
+  const db = await getDb({ allowLocalFallback: false });
   if (!db) throw new Error("PAYMENTS_REQUIRE_MYSQL");
   return db;
 }

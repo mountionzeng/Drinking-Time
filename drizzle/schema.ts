@@ -2233,6 +2233,17 @@ export const computePaymentOrders = mysqlTable("compute_payment_orders", {
 
 export type ComputePaymentOrder = typeof computePaymentOrders.$inferSelect;
 
+// Separate from the wallet ledger. A review flag must never imply a debit.
+export const miniPaymentChecks = mysqlTable("mini_payment_checks", {
+  orderId: varchar("orderId", { length: 36 }).primaryKey()
+    .references(() => computePaymentOrders.orderId, { onDelete: "restrict" }),
+  payerBox: varchar("payerBox", { length: 256 }),
+  dueAt: timestamp("dueAt", { mode: "date", fsp: 3 }),
+  attempts: int("attempts").notNull().default(0),
+  review: mysqlEnum("review", ["refund", "unconfirmed", "invalid"]),
+  refundFen: int("refundFen"),
+}, t => [index("mini_payment_due_idx").on(t.dueAt)]);
+
 /**
  * BillingOperations — 业务层的一次付费操作。
  *
