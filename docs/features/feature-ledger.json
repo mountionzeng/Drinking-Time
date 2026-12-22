@@ -5155,7 +5155,7 @@
         "shared/visualObjectOperations.ts",
         "client/src/features/creationEditor/currentFrameEditingSession.ts",
         "client/src/features/creationEditor/useTimelinePlaybackClock.ts",
-        "client/src/features/creationEditor/TimelineAudioPlayback.tsx",
+        "client/src/features/creationEditor/timelineMedia/TimelineAudioEngine.tsx",
         "client/src/features/storyAgent/views/StoryboardTimelineRuler.tsx",
         "shared/visualObjectBatch.ts"
       ],
