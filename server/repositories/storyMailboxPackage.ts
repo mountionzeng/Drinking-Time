@@ -22,6 +22,8 @@ import type {
 import { mailboxChanges } from "../../shared/storyMailbox";
 import { decodeStoryTimelinePayload } from "./timelineCodec";
 
+export const WEB_MAILBOX_MAX_BYTES = 12 * 1024 * 1024;
+
 /** Server-only immutable package. APIs return an inventory, never these rows. */
 export type MailboxPackage = {
   schemaVersion: 1;
@@ -488,7 +490,7 @@ async function capture(
       0
     ),
   };
-  if (Buffer.byteLength(JSON.stringify(data)) > 12 * 1024 * 1024)
+  if (Buffer.byteLength(JSON.stringify(data)) > WEB_MAILBOX_MAX_BYTES)
     throw new TRPCError({
       code: "PAYLOAD_TOO_LARGE",
       message: "故事版本资料超过发送容量；原稿与全部版本仍保留",

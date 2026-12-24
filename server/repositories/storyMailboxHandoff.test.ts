@@ -8,6 +8,7 @@ import { previewMailboxStory } from "./storyMailboxActions";
 import {
   confirmMailboxHandoff,
   createMailboxHandoff,
+  prepareWechatFriendInvite,
   getMailboxHandoff,
   listNativeMailbox,
   previewMailboxHandoff,
@@ -75,6 +76,19 @@ async function draft(requestId = randomUUID()) {
   return { input, result: await createMailboxHandoff(1, input) };
 }
 describe("private native mailbox handoff", () => {
+  it("allows a web edit invite above the native limit without opening native receipt access", async () => {
+    vi.stubEnv("WECHAT_MAILBOX_ENABLED", "true");
+    vi.stubEnv("WECHAT_MAILBOX_ALLOWED_USER_IDS", "1");
+    memoryState.storyChapters[0].blocks.body = "x".repeat(901 * 1024);
+    const { fingerprint } = await previewMailboxStory(1, storyId);
+    const input = { storyId, fingerprint, requestId: randomUUID() };
+    await expect(createMailboxHandoff(1, input)).rejects.toMatchObject({ code: "PAYLOAD_TOO_LARGE" });
+    const invite = await prepareWechatFriendInvite(1, { ...input, mode: "edit" });
+    expect(invite.mode).toBe("edit");
+    expect(memoryState.storyMailboxHandoffs).toHaveLength(1);
+    expect(memoryState.storyMailboxWechatBindings).toEqual([]);
+    expect((await getMailboxHandoff(invite.id))?.snapshot.webFriendInvite).toBe(true);
+  });
   it("rejects oversized receipts without leaving a binding or stored handoff", async () => {
     memoryState.storyChapters[0].blocks.body = "x".repeat(901 * 1024);
     memoryState.storyChapters[0].blocks.blockIds = ["share"];

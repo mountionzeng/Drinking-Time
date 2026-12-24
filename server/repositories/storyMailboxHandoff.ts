@@ -11,6 +11,7 @@ import {
 } from "./runtime";
 import {
   captureMailboxPackage,
+  WEB_MAILBOX_MAX_BYTES,
   mailboxDigest,
   type MailboxSql,
 } from "./storyMailboxPackage";
@@ -233,11 +234,15 @@ async function storeHandoff(
         input.selection
       );
       if (pkg.fingerprint !== input.fingerprint) throw conflict();
-      if (Buffer.byteLength(JSON.stringify(pkg)) > 900 * 1024)
+      // A web invitation shares storage with native receipts, but never sends
+      // the editor snapshot through the mini-program receipt channel.
+      const maxBytes = friendInvite ? WEB_MAILBOX_MAX_BYTES : 900 * 1024;
+      if (Buffer.byteLength(JSON.stringify(pkg)) > maxBytes)
         throw new TRPCError({
           code: "PAYLOAD_TOO_LARGE",
-          message:
-            "本次小程序来稿过大，请选择更少内容 / Select fewer parts for this mini-program receipt",
+          message: friendInvite
+            ? "网页邀请内容超过 12 MiB，请选择更少内容"
+            : "本次小程序来稿过大，请选择更少内容 / Select fewer parts for this mini-program receipt",
         });
       validateMailboxReferences(pkg);
       const snapshot = await retainMailboxVideos(
