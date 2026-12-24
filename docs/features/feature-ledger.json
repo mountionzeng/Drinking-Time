@@ -16614,6 +16614,7 @@
         "停留帧改图（框选/配色）提示词已带信息包；区域识别仍只有 forest/plane/cloud/city 四类，城墙/人物/灯/天空需要扩展或改走视觉模型框选并在预览确认。"
       ],
       "history": [
+        {"date":"2026-12-25","kind":"fix","summary":"抽帧鉴权后按输出路径合并重复任务，每个网页进程最多并行两次抽帧，限制解码线程，失败后允许重试。","evidence":["server/services/videoEndpointFrames.test.ts"]},
         {
           "date": "2026-12-10",
           "kind": "fix",
