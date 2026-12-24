@@ -1,3 +1,4 @@
+import { remapMailboxValue } from "../services/storyMailboxReferences";
 import { TRPCError } from "@trpc/server";
 import { and, asc, desc, eq, lt, or } from "drizzle-orm";
 import { storyMailboxEntries as entries, type StoryMailboxEntry, type StoryMailboxHandoff, type StoryMailboxThread } from "../../drizzle/schema";
@@ -188,6 +189,19 @@ function chapterText(pkg: MailboxPackage) {
   return text ? [{ id: 0, title: pkg.title, text }] : [];
 }
 
+// The two initial snapshots retain the same envelope keys, even though local asset IDs differ.
+type AudioRefs = readonly Pick<MailboxPackage["audio"][number], "id" | "storageKey">[];
+export function rebindChapterAudio(body: string, storyId: number, userId: number, peer: AudioRefs, mine: AudioRefs) {
+  const own = new Map(mine.map(asset => [asset.storageKey, asset.id]));
+  const audio = new Map<number, number>();
+  for (const asset of peer) {
+    const id = own.get(asset.storageKey);
+    if (asset.storageKey && id !== undefined) audio.set(asset.id, id);
+  }
+  return remapMailboxValue(body, { audio, images: new Map(), videos: new Map(), ranges: new Map() },
+    storyId, userId, "章节音频") as string;
+}
+
 async function peerChapterMap(userId: number, storyId: number, entry: StoryMailboxEntry) {
   const match = (await storyCollaborations(userId, storyId)).find(p => p.thread.id === entry.threadId);
   if (!match || entry.recipientId !== userId) throw mailboxGone();
@@ -198,12 +212,12 @@ async function peerChapterMap(userId: number, storyId: number, entry: StoryMailb
     if (author) mapping.set(copy, Number(source));
     else mapping.set(Number(source), copy);
   }
-  return mapping;
+  return { mapping, match, author };
 }
 
 export async function reviewMailboxCollaboration(userId: number, storyId: number, entryId: string) {
   const entry = await mailboxEntry(userId, entryId);
-  const localChapters = await peerChapterMap(userId, storyId, entry);
+  const { mapping: localChapters } = await peerChapterMap(userId, storyId, entry);
   const previous = await lastContribution(entry.threadId, entry.senderId, entry);
   const mine = await captureMailboxPackage(storyId, userId);
 
@@ -246,7 +260,7 @@ export async function reviewMailboxCollaboration(userId: number, storyId: number
  */
 export async function adoptMailboxCollaborationChapter(userId: number, storyId: number, entryId: string, friendChapterId: number) {
   const entry = await mailboxEntry(userId, entryId);
-  const localChapters = await peerChapterMap(userId, storyId, entry);
+  const { mapping: localChapters, match, author } = await peerChapterMap(userId, storyId, entry);
   const incoming = chapterText(entry.snapshot).find(chapter => chapter.id === friendChapterId);
   if (!incoming) throw new TRPCError({ code: "NOT_FOUND", message: "这个协作版本里已经没有这一章。" });
   const ownerId = Number(localChapters.get(friendChapterId));
@@ -254,9 +268,17 @@ export async function adoptMailboxCollaborationChapter(userId: number, storyId: 
   const { listChapters, saveChapterContent } = await import("./chapters");
   const chapter = (await listChapters(storyId, userId, "all")).find(row => row.id === ownerId);
   if (!chapter) throw mailboxGone();
+  let body = incoming.text;
+  if (body.includes("/api/story-audio")) {
+    const receipt = await receivedVideoBaseline(match.thread.id, match.thread.recipientId);
+    if (!receipt) throw mailboxGone();
+    const original = match.origin.snapshot.audio;
+    const copy = receipt.snapshot.audio;
+    body = rebindChapterAudio(body, storyId, userId, author ? copy : original, author ? original : copy);
+  }
   const saved = await saveChapterContent({
     id: chapter.id, userId, expectedVersion: chapter.version, reason: "adopt-collaboration",
-    content: { blocks: { ...chapter.blocks, body: incoming.text } },
+    content: { blocks: { ...chapter.blocks, body } },
   });
   return { chapterId: saved.id, version: saved.version, title: saved.title };
 }

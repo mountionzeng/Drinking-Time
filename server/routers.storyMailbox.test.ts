@@ -1264,6 +1264,16 @@ it("joins from the same WeChat identity, retains finished video, and compares in
   expect(await alice.refreshCollaborations({ storyId: id })).toEqual(beforeRevocation);
 });
 
+it("adopts chapter audio through matching envelope keys and rejects unshared references", async () => {
+  const { rebindChapterAudio } = await import("./repositories/storyMailboxCollaborationReview");
+  const a = [{ id: 47, storageKey: "a" }], b = [{ id: 101, storageKey: "a" }];
+  const original = "/api/story-audio-asset/1226/47#frames=0,240";
+  const copy = "/api/story-audio-asset/1227/101#frames=0,240";
+  expect(rebindChapterAudio(copy, 1226, 1, b, a)).toBe(original);
+  expect(rebindChapterAudio(original, 1227, 2, a, b)).toBe(copy);
+  expect(() => rebindChapterAudio(copy, 1226, 1, b, [])).toThrow();
+});
+
 it("omits failed attempts from frozen shots without relaxing real clip validation", async () => {
   const attempt = { id: 1676, status: "failed", videoUrl: null, videoKey: null };
   const shot = { videoTakes: [attempt] };

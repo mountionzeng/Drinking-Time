@@ -1,7 +1,15 @@
+import { readBookAudio } from "@shared/bookAudioBlock";
 import { useMemo } from "react";
 import { compareStoryText } from "@shared/storyTextDiff";
 import { useUiText } from "@/features/uiLanguage/UiLanguage";
 import { diffRowSegments } from "./collaborationSeen";
+
+function readableManuscript(text: string) {
+  return text.replace(/!\[[^\]\n]*\]\(\/api\/(?:images|story-audio-asset)\/[^)\n]+\)/g, token => {
+    const audio = readBookAudio(token);
+    return audio ? "【" + audio.label + " · " + audio.title + "】" : "【" + token.slice(2, token.indexOf("]")) + "】";
+  });
+}
 
 /**
  * 按句左右对照，并标出句内改动。未变的句子合成一段灰字，
@@ -15,7 +23,7 @@ export function CollaborationTextDiff({
   after: string;
 }) {
   const t = useUiText();
-  const rows = useMemo(() => compareStoryText(before, after), [before, after]);
+  const rows = useMemo(() => compareStoryText(readableManuscript(before), readableManuscript(after)), [before, after]);
   return (
     <div className="space-y-1.5" data-testid="collaboration-text-diff">
       <div className="grid gap-2 text-[11px] font-medium text-muted-foreground sm:grid-cols-2">

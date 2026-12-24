@@ -17070,6 +17070,7 @@
         "2026-12-09：好友轨按普通轨道补齐——行头加了与其他图层一致的显示/隐藏小眼睛（按故事记在本机），没有头像时用昵称首字兜底而不是破图；轨道本身已按同一时间尺摆放图片/声音/字幕/视频块。作者侧的书稿「版本」下拉新增「协作版本」分组，列出好友保存过的版本，选中后打开与顶部提示同一个对照弹窗（按句高亮 + 逐章采用 + 忽略），不改变当前稿件版本。"
       ],
       "history": [
+        {"date":"2026-12-25","kind":"fix","summary":"章节采用时按邀请与接收快照中的共同音频键还原本地编号。长素材链接不再挤出采用按钮。","evidence":["server/routers.storyMailbox.test.ts"]},
         {"date":"2026-12-24","kind":"fix","summary":"双方查看已保存的修改并按章节采用。空列表继续轮询，回到前台刷新，关闭对照后再标记已读。","evidence":["server/routers.storyMailbox.test.ts"]},
         {"date":"2026-12-24","kind":"fix","summary":"邀请页集中呈现故事名、扫码登录与加入操作，编辑邀请的长篇预览默认收起，只读作品仍直接显示。","evidence":["client/src/pages/MailboxCollaborationPage.test.tsx"]},
         {"date":"2026-12-24","kind":"fix","summary":"手机邀请可登录并进入自己的故事，保留电脑接力。作者可返回原稿，重复加入打开已有副本。","evidence":["client/src/pages/MailboxCollaborationPage.test.tsx"]},

@@ -63,7 +63,7 @@ export function CollaborationReviewDialog({
   const savedAt = review.data?.savedAt ?? fallbackSavedAt;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
+      <DialogContent className="max-h-[85vh] grid-cols-1 overflow-y-auto [overflow-wrap:anywhere] sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>
             {t("{0} 的协作版本", [review.data?.authorName ?? fallbackAuthorName ?? ""])}
@@ -77,7 +77,7 @@ export function CollaborationReviewDialog({
         ) : review.isError ? (
           <p role="alert">{t("暂时无法读取这个协作版本。")}</p>
         ) : (
-          <div className="space-y-5">
+          <div className="min-w-0 space-y-5">
             {(review.data?.chapters.length ?? 0) === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {t("这次保存没有改动可对照的正文。")}
