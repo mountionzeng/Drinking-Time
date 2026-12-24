@@ -84,15 +84,20 @@ async function sourceData(owner: number) {
   } else {
     let after = 0;
     while (true) {
-      const page = await db
-        .select()
+      // Sort only IDs. MySQL filesort can run out of memory on a single large story body.
+      const ids = await db
+        .select({ id: stories.id })
         .from(stories)
         .where(and(eq(stories.userId, owner), gt(stories.id, after)))
         .orderBy(asc(stories.id))
         .limit(100);
-      rows.push(...page.filter(row => !Object.hasOwn(trashed, String(row.id))));
-      if (page.length < 100) break;
-      after = page[page.length - 1].id;
+      const visible = ids.map(row => row.id).filter(id => !Object.hasOwn(trashed, String(id)));
+      if (visible.length) {
+        rows.push(...await db.select().from(stories)
+          .where(and(eq(stories.userId, owner), inArray(stories.id, visible))));
+      }
+      if (ids.length < 100) break;
+      after = ids[ids.length - 1].id;
     }
     for (const table of [storyContextShares, artworkShares]) {
       const receipts = await db

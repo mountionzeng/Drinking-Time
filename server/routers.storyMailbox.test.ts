@@ -1253,6 +1253,23 @@ it("joins from the same WeChat identity, retains finished video, and compares in
   expect(await alice.refreshCollaborations({ storyId: id })).toEqual(beforeRevocation);
 });
 
+it("omits failed attempts from frozen shots without relaxing real clip validation", async () => {
+  const attempt = { id: 1676, status: "failed", videoUrl: null, videoKey: null };
+  const shot = { videoTakes: [attempt] };
+  const body = { videoWorkflow: { versions: [{ material: { shots: [shot] } }] } };
+  const { id } = await createStory({ userId: 1, title: "旧版失败记录", body });
+  const { captureMailboxPackage } = await import("./repositories/storyMailboxPackage");
+  const pkg = await captureMailboxPackage(id, 1);
+  expect(pkg.body.videoWorkflow).toMatchObject({ versions: [{ material: { shots: [{ videoTakes: [] }] } }] });
+  expect(shot.videoTakes).toEqual([attempt]);
+  await api(1).preview({ storyId: id });
+  const missing = { ...attempt, status: "available", videoUrl: "/api/videos/take-1676.mp4" };
+  const other = await createStory({ userId: 1, title: "缺失文件", body: {
+    videoWorkflow: { versions: [{ material: { shots: [{ videoTakes: [missing] }] } }] },
+  } });
+  await expect(api(1).preview({ storyId: other.id })).rejects.toThrow(/缺失/);
+});
+
 it("opens a recipient QR after registration and exposes only a joined editor's copy in their own WeChat", async () => {
   vi.stubEnv("WECHAT_MAILBOX_ENABLED", "true");
   vi.stubEnv("WECHAT_MAILBOX_ALLOWED_USER_IDS", "1");

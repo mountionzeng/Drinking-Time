@@ -17070,6 +17070,7 @@
         "2026-12-09：好友轨按普通轨道补齐——行头加了与其他图层一致的显示/隐藏小眼睛（按故事记在本机），没有头像时用昵称首字兜底而不是破图；轨道本身已按同一时间尺摆放图片/声音/字幕/视频块。作者侧的书稿「版本」下拉新增「协作版本」分组，列出好友保存过的版本，选中后打开与顶部提示同一个对照弹窗（按句高亮 + 逐章采用 + 忽略），不改变当前稿件版本。"
       ],
       "history": [
+        {"date":"2026-12-24","kind":"fix","summary":"联系人分页只排序故事编号，再按账号读取正文，避免大故事排序内存不足。整篇邀请只从历史候选中排除没有产物的失败渲染，实际引用失效仍拒绝，保留作者原稿和好友轨。","evidence":["server/routers.storyMailbox.test.ts","server/integration/memorySpace.mysql.test.ts","server/integration/storyMailbox.mysql.test.ts"]},
         {
           "date": "2026-12-16",
           "kind": "verification",
