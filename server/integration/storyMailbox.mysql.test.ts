@@ -76,7 +76,8 @@ describeMysql("story mailbox MySQL transactions", () => {
         await db.execute("INSERT INTO account_identities (userId,provider,subject,verifiedAt) VALUES (?, 'wechat', ?, NOW())", [b, friendSubject]);
         const [story] = await db.execute<mysql.ResultSetHeader>(
           "INSERT INTO stories (userId,title,body) VALUES (?, '合成纸飞机', ?)",
-          [a, JSON.stringify({ shots: [{ stableShotId: "paper", shotNo: 1, subject: "纸飞机" }] })]
+          [a, JSON.stringify({ shots: [{ stableShotId: "paper", shotNo: 1, subject: "纸飞机",
+            action: channel === "qr" ? "飞".repeat(350000) : "飞" }] })]
         );
         const storyId = story.insertId;
         const plan = (durationFrames: number) => JSON.stringify([
