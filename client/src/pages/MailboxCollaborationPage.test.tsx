@@ -47,6 +47,8 @@ it("distinguishes author, first join, returning collaborator and viewer", () => 
   try {
     expect(render({ own: true, sourceStoryId: 18 })).toContain("/editing?storyId=18");
     expect(render({})).toContain("加入我的故事并打开");
+    expect(render({})).toContain("预览故事");
+    expect(render({ canEdit: false })).not.toContain("预览故事");
     expect(render({ copyStoryId: 22 })).toContain("/editing?storyId=22");
     expect(render({ canEdit: false })).not.toContain("加入我的故事并打开");
   } finally { session.signed = false; session.data = null; }

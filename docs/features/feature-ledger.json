@@ -17070,6 +17070,7 @@
         "2026-12-09：好友轨按普通轨道补齐——行头加了与其他图层一致的显示/隐藏小眼睛（按故事记在本机），没有头像时用昵称首字兜底而不是破图；轨道本身已按同一时间尺摆放图片/声音/字幕/视频块。作者侧的书稿「版本」下拉新增「协作版本」分组，列出好友保存过的版本，选中后打开与顶部提示同一个对照弹窗（按句高亮 + 逐章采用 + 忽略），不改变当前稿件版本。"
       ],
       "history": [
+        {"date":"2026-12-24","kind":"fix","summary":"邀请页集中呈现故事名、扫码登录与加入操作，编辑邀请的长篇预览默认收起，只读作品仍直接显示。","evidence":["client/src/pages/MailboxCollaborationPage.test.tsx"]},
         {"date":"2026-12-24","kind":"fix","summary":"手机邀请可登录并进入自己的故事，保留电脑接力。作者可返回原稿，重复加入打开已有副本。","evidence":["client/src/pages/MailboxCollaborationPage.test.tsx"]},
         {"date":"2026-12-24","kind":"fix","summary":"网页邀请列表只按返回的摘要时间排序，避免大故事快照导致查看和停止分享入口消失。MySQL 用超过 900 KiB 的作品验证邀请、列表与加入。","evidence":["server/integration/storyMailbox.mysql.test.ts"]},
         {"date":"2026-12-24","kind":"fix","summary":"网页好友邀请使用网页故事快照的 12 MiB 限额，原生小程序收件仍限制为 900 KiB。","evidence":["server/repositories/storyMailboxHandoff.test.ts"]},
