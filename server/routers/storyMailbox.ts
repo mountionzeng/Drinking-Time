@@ -71,7 +71,7 @@ export const storyMailboxRouter = router({
       if (web) {
         const own = web.userId === ctx.user.id;
         if (!own) await requireMailboxPair(await getDb(), web.userId, ctx.user.id);
-        return { title: web.snapshot.title, partial: Boolean(web.snapshot.selection), own, canEdit: Boolean(web.snapshot.shareCollaboration),
+        return { title: web.snapshot.title, partial: Boolean(web.snapshot.selection), own, ...(own ? { sourceStoryId: web.sourceStoryId } : {}), canEdit: Boolean(web.snapshot.shareCollaboration),
           copyStoryId: !own && web.snapshot.shareCollaboration ? await existingCollaboratorCopy(await getDb(), web, ctx.user.id) : null,
           document: nativeMailboxDocument(web, false) };
       }
