@@ -1161,7 +1161,7 @@ it("joins from the same WeChat identity, retains finished video, and compares in
   expect(await bob.peerVideoTracks({ storyId: joined.storyId })).toMatchObject({ tracks: [{
     authorName: "林", clips: [{ startFrame: 30, durationFrames: 150, change: "updated" }],
   }] });
-  const continued = await saveChapterContent({ id: chapter.id, userId: 2, expectedVersion: saved.version, reason: "继续编辑",
+  await saveChapterContent({ id: chapter.id, userId: 2, expectedVersion: saved.version, reason: "继续编辑",
     content: { blocks: blocks("飞机在门口停稳。") } });
   expect(await alice.refreshPeerVideoTracks({ storyId: id })).toEqual(friendEdit);
   const clip = friendEdit.tracks[0].clips[0];
@@ -1180,6 +1180,17 @@ it("joins from the same WeChat identity, retains finished video, and compares in
   const destination = memoryState.videoTakes.find(t => t.id === adopted.takeId)!;
   expect(destination).toMatchObject({ storyId: id, userId: 1, stableShotId: "paper" });
   expect((await readFile(path.join(localVideoDir(), destination.videoKey!))).length).toBeGreaterThan(500);
+  const sourceChapter = memoryState.storyChapters.find(row => row.storyId === id)!;
+  await saveChapterContent({ id: sourceChapter.id, userId: 1, expectedVersion: sourceChapter.version,
+    reason: "保存修改", content: { blocks: blocks("作者的新版本") } });
+  const [reverseUpdate] = await bob.refreshCollaborations({ storyId: joined.storyId });
+  const reverseReview = { storyId: joined.storyId, entryId: reverseUpdate.entryId };
+  expect(await bob.reviewCollaboration(reverseReview)).toMatchObject({ chapters: [
+    { id: sourceChapter.id, after: "作者的新版本", mine: "飞机在门口停稳。" },
+  ] });
+  await expect(other.adoptCollaborationText({ ...reverseReview, friendChapterId: sourceChapter.id })).rejects.toThrow();
+  await bob.adoptCollaborationText({ ...reverseReview, friendChapterId: sourceChapter.id });
+  expect(memoryState.storyChapters.find(row => row.id === chapter.id)?.blocks.body).toBe("作者的新版本");
   await executeNativeMailbox(ownerSubject, { action: "avatar", id: handoff.id, base64: avatar });
   const reverseTrack = (await bob.peerVideoTracks({ storyId: joined.storyId })).tracks[0];
   expect(reverseTrack).toMatchObject({ isStoryAuthor: true, avatarUrl: expect.stringContaining("data:image/jpeg;base64,") });
@@ -1241,7 +1252,7 @@ it("joins from the same WeChat identity, retains finished video, and compares in
   const beforeRevocation = await alice.collaborations({ storyId: id });
   await shareNativeMailbox(ownerSubject, handoff.id, true);
   await expect(bob.joinCollaboration(invite)).rejects.toMatchObject({ code: "NOT_FOUND" });
-  await saveChapterContent({ id: chapter.id, userId: 2, expectedVersion: continued.version, reason: "继续编辑",
+  await saveChapterContent({ id: chapter.id, userId: 2, expectedVersion: memoryState.storyChapters.find(row => row.id === chapter.id)!.version, reason: "继续编辑",
     content: { blocks: blocks("停止分享后只保存在好友自己的版本。") } });
   const currentTimeline = memoryState.storyTimelines.find(row => row.storyId === joined.storyId)!;
   await updateDuration(joined.storyId, 2, currentTimeline.version, 60);

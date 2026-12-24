@@ -137,7 +137,7 @@ export function ChapterWorkspace({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [comparingReading, setComparingReading] = useState<string | null>(null);
   const [collaborationEntryId, setCollaborationEntryId] = useState<string | null>(null);
-  // 好友保存过的协作版本：只有作者侧拿得到数据，非作者时是空数组。
+  // 双方在自己的故事里查看对方已保存的版本。
   const collaborationUpdates = useCollaborationUpdates(props.storyId, true).updates;
   const latestLayout = useRef<ChapterEdit | null>(null);
   const comparisonCurrent = active ? { ...active,

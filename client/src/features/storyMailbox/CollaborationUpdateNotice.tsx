@@ -40,7 +40,6 @@ export function CollaborationUpdateNotice({ storyId }: { storyId: number }) {
     setSeenVersion(value => value + 1);
   };
   const openReview = () => {
-    markSeen();
     setOpen(true);
   };
 
@@ -73,7 +72,7 @@ export function CollaborationUpdateNotice({ storyId }: { storyId: number }) {
         storyId={storyId}
         entryId={latest.entryId}
         open={open}
-        onOpenChange={setOpen}
+        onOpenChange={next => { if (!next) markSeen(); setOpen(next); }}
         onIgnore={markSeen}
         fallbackAuthorName={latest.authorName}
         fallbackSavedAt={latest.savedAt}

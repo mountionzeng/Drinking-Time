@@ -170,10 +170,10 @@ async function lastContribution(threadId: string, senderId: number, before?: Sto
 }
 
 export async function mailboxCollaborationUpdates(userId: number, storyId: number, handoffId?: string) {
-  const pairs = (await authoredCollaborations(userId, storyId)).filter(p => !handoffId || p.collaboration.handoffId === handoffId);
+  const pairs = (await storyCollaborations(userId, storyId)).filter(p => !handoffId || p.collaboration.handoffId === handoffId);
   const updates = await Promise.all(pairs.map(async ({ thread }) => {
-    const latest = await lastContribution(thread.id, thread.recipientId);
-    if (!latest) return null;
+    const latest = await lastContribution(thread.id, thread.senderId === userId ? thread.recipientId : thread.senderId);
+    if (!latest || latest.kind === "sent") return null;
     return { threadId: thread.id, entryId: latest.id, authorName: latest.authorName, savedAt: latest.createdAt.toISOString(),
       changes: latest.changes, joined: latest.kind === "received" };
   }));
@@ -188,21 +188,32 @@ function chapterText(pkg: MailboxPackage) {
   return text ? [{ id: 0, title: pkg.title, text }] : [];
 }
 
+async function peerChapterMap(userId: number, storyId: number, entry: StoryMailboxEntry) {
+  const match = (await storyCollaborations(userId, storyId)).find(p => p.thread.id === entry.threadId);
+  if (!match || entry.recipientId !== userId) throw mailboxGone();
+  const author = match.thread.senderId === userId;
+  if (entry.senderId !== (author ? match.thread.recipientId : match.thread.senderId)) throw mailboxGone();
+  const mapping = new Map<number, number>();
+  for (const [source, copy] of Object.entries(match.collaboration.chapters ?? {})) {
+    if (author) mapping.set(copy, Number(source));
+    else mapping.set(Number(source), copy);
+  }
+  return mapping;
+}
+
 export async function reviewMailboxCollaboration(userId: number, storyId: number, entryId: string) {
   const entry = await mailboxEntry(userId, entryId);
-  const match = (await authoredCollaborations(userId, storyId)).find(p => p.thread.id === entry.threadId);
-  if (!match || entry.recipientId !== userId || entry.senderId !== match.thread.recipientId) throw mailboxGone();
+  const localChapters = await peerChapterMap(userId, storyId, entry);
   const previous = await lastContribution(entry.threadId, entry.senderId, entry);
   const mine = await captureMailboxPackage(storyId, userId);
 
   const was = previous ? chapterText(previous.snapshot) : chapterText(entry.snapshot);
   const now = chapterText(entry.snapshot);
   const ownerChapters = chapterText(mine);
-  const ownerByFriend = new Map(Object.entries(match.collaboration.chapters ?? {}).map(([owner, friend]) => [friend, Number(owner)]));
   const changed = [...new Set([...now.map(c => c.id), ...was.map(c => c.id)])].flatMap(id => {
     const before = was.find(c => c.id === id), after = now.find(c => c.id === id);
     if (before?.title === after?.title && before?.text === after?.text) return [];
-    const ownerId = id === 0 ? 0 : ownerByFriend.get(id);
+    const ownerId = id === 0 ? 0 : localChapters.get(id);
     const ownerText = ownerChapters.find(chapter => chapter.id === ownerId)?.text;
     return [{ id, title: after?.title ?? before?.title ?? "",
       before: before?.text ?? "", after: after?.text ?? "", ...(ownerText !== undefined ? { mine: ownerText } : {}) }];
@@ -230,17 +241,15 @@ export async function reviewMailboxCollaboration(userId: number, storyId: number
 }
 
 /**
- * 作者采用好友改过的一章。只写作者自己的章节，并保留被替换前的正文为一个版本；
+ * 双方均可采用对方改过的一章。只写当前用户自己的章节，并保留被替换前的正文为一个版本；
  * 好友副本、协作快照和剪辑线都不动。
  */
 export async function adoptMailboxCollaborationChapter(userId: number, storyId: number, entryId: string, friendChapterId: number) {
   const entry = await mailboxEntry(userId, entryId);
-  const match = (await authoredCollaborations(userId, storyId)).find(p => p.thread.id === entry.threadId);
-  if (!match || entry.recipientId !== userId || entry.senderId !== match.thread.recipientId) throw mailboxGone();
+  const localChapters = await peerChapterMap(userId, storyId, entry);
   const incoming = chapterText(entry.snapshot).find(chapter => chapter.id === friendChapterId);
   if (!incoming) throw new TRPCError({ code: "NOT_FOUND", message: "这个协作版本里已经没有这一章。" });
-  const ownerId = Number(Object.entries(match.collaboration.chapters ?? {})
-    .find(([, friend]) => friend === friendChapterId)?.[0]);
+  const ownerId = Number(localChapters.get(friendChapterId));
   if (!Number.isInteger(ownerId) || ownerId <= 0) throw mailboxGone();
   const { listChapters, saveChapterContent } = await import("./chapters");
   const chapter = (await listChapters(storyId, userId, "all")).find(row => row.id === ownerId);

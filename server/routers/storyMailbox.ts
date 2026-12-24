@@ -32,7 +32,7 @@ import {
   mailboxStoryChoices,
 } from "../repositories/storyMailboxActions";
 import { mailboxCollaborationInvite } from "../../shared/mailboxCollaboration";
-import { authoredCollaborations, adoptMailboxCollaborationChapter, mailboxCollaborationUpdates, reviewMailboxCollaboration, storyCollaborations, mailboxPeerVideoTracks } from "../repositories/storyMailboxCollaborationReview";
+import { adoptMailboxCollaborationChapter, mailboxCollaborationUpdates, reviewMailboxCollaboration, storyCollaborations, mailboxPeerVideoTracks } from "../repositories/storyMailboxCollaborationReview";
 import { authorizeMailboxCollaboration, webFriendInvitation } from "../repositories/storyMailboxCollaboration";
 import { receiveMailboxStory, joinMailboxCollaboration, existingCollaboratorCopy } from "../repositories/storyMailboxImport";
 import { AUDIO_TRACK_KINDS } from "../../shared/timelineAudioModel";
@@ -86,7 +86,7 @@ export const storyMailboxRouter = router({
     .query(({ ctx, input }) => mailboxCollaborationUpdates(ctx.user.id, input.storyId)),
   refreshCollaborations: protectedProcedure.input(z.object({ storyId: z.number().int().positive() }))
     .mutation(async ({ ctx, input }) => {
-      const related = await authoredCollaborations(ctx.user.id, input.storyId);
+      const related = await storyCollaborations(ctx.user.id, input.storyId);
       for (const { thread } of related) {
         try { await refreshMailboxThread(ctx.user.id, thread.id); }
         catch (error) {

@@ -11,7 +11,7 @@ export type CollaborationUpdate = {
 };
 
 /**
- * 作者视角的协作更新：先取一次更新列表，再每 15 秒请服务端把双方最新保存
+ * 双向协作更新：先取一次更新列表，再每 15 秒请服务端把双方最新保存
  * 形成一次不可变记录（`refreshCollaborations`）。
  *
  * 和历史面板不同，这里即使还没有更新也先刷新一次，避免「好友第一次保存
@@ -30,11 +30,9 @@ export function useCollaborationUpdates(
       enabled: active,
       retry: false,
       refetchOnWindowFocus: true,
-      refetchInterval: 15_000,
     }
   );
   const updates = (active ? query.data ?? [] : []) as CollaborationUpdate[];
-  const hasUpdates = updates.length > 0;
   useEffect(() => {
     if (!active) return;
     let running = false;
@@ -55,14 +53,13 @@ export function useCollaborationUpdates(
       }
     }
     void sync();
-    if (!hasUpdates) return () => {
-      live = false;
-    };
+    document.addEventListener("visibilitychange", sync);
     const timer = window.setInterval(sync, 15_000);
     return () => {
       live = false;
+      document.removeEventListener("visibilitychange", sync);
       window.clearInterval(timer);
     };
-  }, [active, scope, hasUpdates, utils]);
+  }, [active, scope, utils]);
   return { updates, isError: query.isError };
 }
