@@ -214,14 +214,15 @@ export async function renderTransitionVideoFrame(input: {
     try {
       await runFfmpeg([
         "-y", "-threads", "1", "-filter_threads", "1",
-        ...(tailStart === undefined ? ["-i", sourcePath, "-ss", atSec.toFixed(3)]
+        // Accurate input seeking decodes from the preceding keyframe, not frame zero.
+        ...(tailStart === undefined ? ["-ss", atSec.toFixed(3), "-i", sourcePath]
           // Restrict decoding to a short interval before reversing its frames.
           : ["-ss", tailStart.toFixed(3), "-t", (atSec - tailStart).toFixed(3), "-i", sourcePath]),
         "-frames:v",
         "1",
         "-vf",
         tailStart === undefined ? filter : `reverse,${filter}`,
-        "-threads", "1", temporaryPath,
+        "-threads", "1", "-compression_level", "1", temporaryPath,
       ]);
       await fs.promises.rename(temporaryPath, outputPath);
     } catch (error) {
