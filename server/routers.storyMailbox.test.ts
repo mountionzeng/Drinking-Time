@@ -1190,11 +1190,13 @@ it("joins from the same WeChat identity, retains finished video, and compares in
     reason: "保存修改", content: { blocks: blocks("作者的新版本") } });
   const [reverseUpdate] = await bob.refreshCollaborations({ storyId: joined.storyId });
   const reverseReview = { storyId: joined.storyId, entryId: reverseUpdate.entryId };
-  expect(await bob.reviewCollaboration(reverseReview)).toMatchObject({ chapters: [
+  const reverseComparison = await bob.reviewCollaboration(reverseReview);
+  expect(reverseComparison).toMatchObject({ chapters: [
     { id: sourceChapter.id, after: "作者的新版本", mine: "飞机在门口停稳。" },
   ] });
-  await expect(other.adoptCollaborationText({ ...reverseReview, friendChapterId: sourceChapter.id })).rejects.toThrow();
-  await bob.adoptCollaborationText({ ...reverseReview, friendChapterId: sourceChapter.id });
+  const reverseAdoption = { ...reverseReview, friendChapterId: sourceChapter.id, expectedVersion: reverseComparison.chapters[0].version };
+  await expect(other.adoptCollaborationText(reverseAdoption)).rejects.toThrow();
+  await bob.adoptCollaborationText(reverseAdoption);
   expect(memoryState.storyChapters.find(row => row.id === chapter.id)?.blocks.body).toBe("作者的新版本");
   await executeNativeMailbox(ownerSubject, { action: "avatar", id: handoff.id, base64: avatar });
   const reverseTrack = (await bob.peerVideoTracks({ storyId: joined.storyId })).tracks[0];

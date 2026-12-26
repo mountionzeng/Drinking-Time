@@ -4,12 +4,12 @@ import { getDb, memoryState, nextMemoryId, now, persistMemoryState, withLocalAgg
 
 /** The browser never supplies a WeChat identity, appid, openid or grant. */
 export async function wechatImportSubject(
-  userId: number
+  userId: number, verifiedOnly=false
 ): Promise<string | null> {
   const db = await getDb();
   const rows = db
     ? await db
-        .select({ subject: accountIdentities.subject })
+        .select({ subject: accountIdentities.subject,verifiedAt:accountIdentities.verifiedAt })
         .from(accountIdentities)
         .where(
           and(
@@ -27,6 +27,7 @@ export async function wechatImportSubject(
   ];
   // Ambiguous linked identities need an explicit account choice, never guess.
   if (subjects.length > 1) throw new Error("wechat_import_identity_ambiguous");
+  if(verifiedOnly && !rows.some(row=>row.subject===subjects[0] && row.verifiedAt))return null;
   return subjects[0] ?? null;
 }
 

@@ -261,17 +261,18 @@ export async function ensureWechatRegistrationGift(
 
 type WechatIdentityReader = Pick<WebLoginTransaction, "select">;
 
-async function findWechatIdentity(db: WechatIdentityReader, subject: string) {
-  const [row] = await db.select({ userId: accountIdentities.userId, subject: accountIdentities.subject }).from(accountIdentities)
+async function findWechatIdentity(db: WechatIdentityReader, subject: string, verifiedOnly = false) {
+  const [row] = await db.select({ userId: accountIdentities.userId, subject: accountIdentities.subject, verifiedAt: accountIdentities.verifiedAt }).from(accountIdentities)
     .where(and(eq(accountIdentities.provider, 'wechat'), eq(accountIdentities.subject, subject))).limit(1);
   if (row && row.subject !== subject) throw new Error('wechat_identity_collision');
+  if (verifiedOnly && !row?.verifiedAt) return undefined;
   return row?.userId;
 }
 
-export async function findWechatWalletOwner(subject: string): Promise<number | null> {
+export async function findWechatWalletOwner(subject: string, verifiedOnly = false): Promise<number | null> {
   const db = await getDb({ allowLocalFallback: false });
   if (!db) throw new Error('wechat_database_unavailable');
-  return (await findWechatIdentity(db, subject)) ?? null;
+  return (await findWechatIdentity(db, subject, verifiedOnly)) ?? null;
 }
 
 /** Call only for explicit registration, after the caller has validated authorization. */

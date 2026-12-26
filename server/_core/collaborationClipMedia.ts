@@ -1,3 +1,4 @@
+import { resolveWorkspaceMedia } from "../services/wechatWorkspaceMedia";
 import { Router, type Response } from "express";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -59,6 +60,20 @@ export function collaborationClipMediaRoutes(auth = resolveMediaRouteUserId) {
     res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
     next();
+  });
+  router.get("/workspace/:proof", async (req, res) => {
+    try {
+      const load = () => resolveWorkspaceMedia(req.params.proof);
+      const match = await load();
+      if (!match) return res.sendStatus(404);
+      if (match.asset) {
+        if (match.asset.mime) res.type(match.asset.mime);
+        return res.sendFile(match.asset.file, error => { if (error && !res.headersSent) res.sendStatus(404); });
+      }
+      await sendPreview(res, async () => (await load())?.segment);
+    } catch {
+      if (!res.headersSent) res.sendStatus(404);
+    }
   });
   router.get("/native/:proof", async (req, res) => {
     try {

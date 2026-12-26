@@ -32,6 +32,20 @@ async function call<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 export const wechatBookImportRouter = router({
+  originals: protectedProcedure.input(z.object({cursor:z.number().int().min(0).max(10000).default(0)}).strict())
+    .query(({ctx,input})=>{
+      ctx.res.setHeader?.("Cache-Control","private, no-store");
+      if(!wechatImportEnabled())return {stories:[],nextCursor:null};
+      return call(()=>wechatBookImportService.originals(ctx.user.id,input.cursor));
+    }),
+  original: protectedProcedure.input(wechatStoryRefSchema).query(({ctx,input})=>{
+    ctx.res.setHeader?.("Cache-Control","private, no-store");
+    return call(()=>wechatBookImportService.original(ctx.user.id,input));
+  }),
+  photo: protectedProcedure.input(z.object({ref:wechatStoryRefSchema,mediaRef:z.string().min(1).max(240)}).strict()).query(({ctx,input})=>{
+    ctx.res.setHeader?.("Cache-Control","private, no-store");
+    return call(()=>wechatBookImportService.photo(ctx.user.id,input.ref,input.mediaRef));
+  }),
   list: protectedProcedure
     .input(
       z

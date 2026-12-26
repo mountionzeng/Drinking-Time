@@ -17,6 +17,7 @@ import { router, protectedProcedure, publicProcedure } from "../_core/trpc";
 import {
   mailboxContacts,
   mailboxEntries,
+  mailboxEntry,
   mailboxThreads,
   markMailboxRead,
   removeMailboxContact,
@@ -32,7 +33,10 @@ import {
   mailboxStoryChoices,
 } from "../repositories/storyMailboxActions";
 import { mailboxCollaborationInvite } from "../../shared/mailboxCollaboration";
-import { adoptMailboxCollaborationChapter, mailboxCollaborationUpdates, reviewMailboxCollaboration, storyCollaborations, mailboxPeerVideoTracks } from "../repositories/storyMailboxCollaborationReview";
+import {
+  adoptMailboxCollaborationChapter, mailboxCollaborationUpdates, reviewMailboxCollaboration,
+  refreshStoryCollaborations, mailboxPeerVideoTracks, collaborationPreferences, changeCollaborationPreference,
+} from "../repositories/storyMailboxCollaborationReview";
 import { authorizeMailboxCollaboration, webFriendInvitation } from "../repositories/storyMailboxCollaboration";
 import { receiveMailboxStory, joinMailboxCollaboration, existingCollaboratorCopy } from "../repositories/storyMailboxImport";
 import { AUDIO_TRACK_KINDS } from "../../shared/timelineAudioModel";
@@ -84,15 +88,14 @@ export const storyMailboxRouter = router({
     .mutation(({ ctx, input }) => joinMailboxCollaboration(ctx.user.id, input)),
   collaborations: protectedProcedure.input(z.object({ storyId: z.number().int().positive() }))
     .query(({ ctx, input }) => mailboxCollaborationUpdates(ctx.user.id, input.storyId)),
+  collaborationPreferences: protectedProcedure.input(z.object({storyId:z.number().int().positive()}))
+    .query(({ctx,input})=>collaborationPreferences(ctx.user.id,input.storyId)),
+  changeCollaborationPreference: protectedProcedure.input(z.object({storyId:z.number().int().positive(),
+    threadId:z.string().uuid(),field:z.enum(["push","receive"]),enabled:z.boolean()}).strict())
+    .mutation(({ctx,input})=>changeCollaborationPreference(ctx.user.id,input.storyId,input)),
   refreshCollaborations: protectedProcedure.input(z.object({ storyId: z.number().int().positive() }))
     .mutation(async ({ ctx, input }) => {
-      const related = await storyCollaborations(ctx.user.id, input.storyId);
-      for (const { thread } of related) {
-        try { await refreshMailboxThread(ctx.user.id, thread.id); }
-        catch (error) {
-          if (!(error instanceof TRPCError && error.code === "FORBIDDEN")) throw error;
-        }
-      }
+      await refreshStoryCollaborations(ctx.user.id, input.storyId);
       return mailboxCollaborationUpdates(ctx.user.id, input.storyId);
     }),
   peerVideoTracks: protectedProcedure.input(z.object({ storyId: z.number().int().positive() }))
@@ -115,13 +118,7 @@ export const storyMailboxRouter = router({
     .mutation(({ ctx, input }) => adoptPeerAsset(ctx.user.id, input)),
   refreshPeerVideoTracks: protectedProcedure.input(z.object({ storyId: z.number().int().positive() }))
     .mutation(async ({ ctx, input }) => {
-      const related = await storyCollaborations(ctx.user.id, input.storyId);
-      for (const { thread } of related) {
-        try { await refreshMailboxThread(ctx.user.id, thread.id); }
-        catch (error) {
-          if (!(error instanceof TRPCError && error.code === "FORBIDDEN")) throw error;
-        }
-      }
+      await refreshStoryCollaborations(ctx.user.id, input.storyId);
       return mailboxPeerVideoTracks(ctx.user.id, input.storyId);
     }),
   reviewCollaboration: protectedProcedure.input(z.object({ storyId: z.number().int().positive(), entryId: z.string().uuid() }))
@@ -130,8 +127,9 @@ export const storyMailboxRouter = router({
       return reviewMailboxCollaboration(ctx.user.id, input.storyId, input.entryId);
     }),
   adoptCollaborationText: protectedProcedure.input(z.object({ storyId: z.number().int().positive(),
-    entryId: z.string().uuid(), friendChapterId: z.number().int().nonnegative() }))
-    .mutation(({ ctx, input }) => adoptMailboxCollaborationChapter(ctx.user.id, input.storyId, input.entryId, input.friendChapterId)),
+    entryId: z.string().uuid(), friendChapterId: z.number().int().nonnegative(),
+    expectedVersion:z.number().int().nonnegative().optional(),scope:z.string().length(64).optional() }))
+    .mutation(({ ctx, input }) => adoptMailboxCollaborationChapter(ctx.user.id, input.storyId, input.entryId, input.friendChapterId,input.expectedVersion,input.scope)),
   nativeStatus: protectedProcedure.query(async ({ ctx }) => ({
     friendInviteEnabled: mailboxHandoffCanCreate(ctx.user.id),
     enabled: mailboxHandoffCanCreate(ctx.user.id) && wechatLoginQrConfigured(),
@@ -245,6 +243,13 @@ export const storyMailboxRouter = router({
     .mutation(({ ctx, input }) =>
       receiveMailboxStory(ctx.user.id, input.entryId, input.targetStoryId)
     ),
+  seenCollaboration: protectedProcedure.input(z.object({ entryId: z.string().uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      const row = await mailboxEntry(ctx.user.id, input.entryId);
+      if (row.recipientId !== ctx.user.id) throw new TRPCError({code:"FORBIDDEN"});
+      await markMailboxRead(ctx.user.id, row.senderId, [row.id]);
+      return {ok:true};
+    }),
   markRead: protectedProcedure
     .input(contact.extend({ entryIds: z.array(z.string().uuid()).max(30) }))
     .mutation(async ({ ctx, input }) => {

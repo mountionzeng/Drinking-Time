@@ -4,6 +4,7 @@ import { bookChatDocumentInput } from "../../shared/bookWritingConversation";
 import { blankShotManuscript, structureShotDraft } from "../../shared/bookShotFormat";
 import { manuscriptKindSchema, readBookWorkflow } from "../../shared/bookWorkflow";
 import { bookEntry } from "../repositories/bookWorkflow";
+import { normalizePublishingDraftState } from "../../shared/publishingDraft";
 import { trialManuscript } from "../services/shotTextTrials";
 import { listOwnChapterDeliveryHistory } from "../repositories/chapterDeliveries";
 import { getUserById } from "../repositories/users";
@@ -40,6 +41,7 @@ import {
   insertChapter,
   commitChapterImport,
   listChapterVersions,
+  onlyWechatEditsSince,
   listOwnChapterExports,
   listChapters,
   listReturnCandidates,
@@ -153,11 +155,12 @@ export const chaptersRouter = router({
   }),
 
   /** One chapter plus fresh image urls; urls are never stored. */
-  get: protectedProcedure.input(chapterInput).query(async ({ ctx, input }) => {
+  get: protectedProcedure.input(chapterInput.extend({since:z.number().int().positive().optional()})).query(async ({ ctx, input }) => {
     requireEnabled();
     const chapter = await ownChapter(input.chapterId, ctx.user.id);
     return {
       chapter: view(chapter),
+      ...(input.since && await onlyWechatEditsSince(chapter.id,ctx.user.id,input.since,chapter.version) ? {phoneFrom:input.since} : {}),
       imageUrls: await imageUrls(
         chapterKeys(
           chapter.blocks,
@@ -239,6 +242,17 @@ export const chaptersRouter = router({
         await insertChapter({
           storyId: input.storyId,
           userId: ctx.user.id,
+          // The automatic first chapter must see a phone save that won the
+          // story lock, even when the browser still has an empty preview.
+          seedFromPublishing: input.draftSource && input.kind!=="storyboard" ? raw=>{
+            const publishing=normalizePublishingDraftState((raw as {publishing?:unknown}|null)?.publishing);
+            const current=publishing.drafts[publishing.activePlatform]?.content;
+            if(!current || current.body===body)return;
+            if(current.body.length>MAX_BODY)throw new TRPCError({code:"BAD_REQUEST",message:"文稿过长，请分开保存"});
+            const title=current.title.trim().slice(0,200)||input.title;
+            return {title,layout:null,blocks:{...emptyBlocks(current.body),manuscriptKind:"text",
+              containsAiText:Boolean(current.body.trim()),attribution:{editorName:artworkAuthorName(ctx.user.name),action:"created"}}};
+          }:undefined,
           content: {
             title: input.title,
             blocks: {

@@ -25,6 +25,7 @@ import {
 } from "@shared/memorySpace";
 import { mixedBookViews } from "./bookArrangement";
 import { MemoryBookCover } from "./MemoryBookPreview";
+import { useWechatOriginals } from "./WechatOriginals";
 import "./memorySpace.css";
 import { useMobileBookGesture } from "./useMobileBookGesture";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -97,6 +98,7 @@ function MemorySpaceContent({
     refetchInterval: 30000,
   });
   const change = trpc.memorySpace.change.useMutation();
+  const native=useWechatOriginals(tab==="stories" && storyId===null && accountId!==null,search);
   const lock = useRef(false);
   async function act(operation: MemorySpaceOperation) {
     if (
@@ -149,6 +151,7 @@ function MemorySpaceContent({
       void act(op);
     },
   });
+  if (native.reader) return native.reader;
   if (storyId !== null)
     return (
       <MemoryReader
@@ -388,6 +391,7 @@ function MemorySpaceContent({
                 data-view="mixed"
                 data-organizing={organizing}
               >
+                {!organizing && native.shelf}
                 {data.shelves.map((shelf, index) => (
                   <Shelf
                     key={shelf.id}

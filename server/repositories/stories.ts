@@ -1,4 +1,6 @@
 import { readStoryTags } from "../../shared/storyTags";
+import { TRPCError } from "@trpc/server";
+import { manuscriptRows } from "./bookWorkflow";
 /** Persistence operations for stories. Local and MySQL behavior share this boundary. */
 import { eq, and, desc, inArray, notInArray, sql } from "drizzle-orm";
 import {
@@ -8,6 +10,7 @@ import {
 import {
   InsertStory,
   stories,
+  storyChapters,
   Story,
   generatedImages,
   GeneratedImage,
@@ -456,6 +459,7 @@ export async function writeStoryTitle(input: {
  */
 export async function updateStoryBodyIfRevision(input: {
   id: number;
+  requireNoTextChapters?: boolean;
   userId: number;
   expectedRevision: number;
   body: unknown;
@@ -467,6 +471,9 @@ export async function updateStoryBodyIfRevision(input: {
   personalMemoryCapture?: PersonalMemoryCapture;
 }): Promise<boolean> {
   const nextRevision = persistedStoryBodyRevision(input.body);
+  const checkChapters=(rows:typeof memoryState.storyChapters)=>{
+    if(manuscriptRows(rows,"text").length) throw new TRPCError({code:"CONFLICT",message:"故事已有正文目录，请刷新后继续。"});
+  };
   if (nextRevision !== input.expectedRevision + 1) {
     throw new Error(
       `Story CAS body revision ${nextRevision} must follow expected revision ${input.expectedRevision}`
@@ -475,6 +482,7 @@ export async function updateStoryBodyIfRevision(input: {
   const db = await getDb();
   if (!db) {
     return withLocalBodyMutation(async () => {
+      if(input.requireNoTextChapters)checkChapters(memoryState.storyChapters.filter(c=>c.storyId===input.id&&c.userId===input.userId));
       const row = memoryState.stories.find(
         story => story.id === input.id && story.userId === input.userId
       );
@@ -561,6 +569,10 @@ export async function updateStoryBodyIfRevision(input: {
         )
       );
     if (result[0].affectedRows !== 1) return false;
+    // The update holds the same story row lock as automatic chapter seeding.
+    // A new chapter means the entire body write must roll back.
+    if(input.requireNoTextChapters)checkChapters(await tx.select().from(storyChapters)
+      .where(and(eq(storyChapters.storyId,input.id),eq(storyChapters.userId,input.userId))).for("update"));
     if (input.personalMemoryCapture) {
       await capturePersonalMemoryEvent(
         { mode: "mysql", tx },

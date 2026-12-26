@@ -24,7 +24,7 @@ export function mailboxTimelineItems(pkg: Pick<VideoData, "timeline">): StoryTim
 
 type VideoSource = { takeId: number; startSec?: number; endSec?: number; effects?: TimelineVideoEffects; transform?: TimelineTransform };
 
-function placedVideos(pkg: VideoData) {
+export function placedVideos(pkg: VideoData) {
   const rows = buildTimelineLayout(mailboxTimelineItems(pkg).filter(item => item.included !== false));
   const takes = new Set(pkg.videos.map(take => take.id));
   const selected = new Map(pkg.selections.map(selection => [selection.stableShotId, selection]));

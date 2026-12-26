@@ -168,11 +168,15 @@ export function useChapters(storyId: number, releaseCleanText?: (latest: Chapter
       checking = true;
       try {
         // Read outside the mounted query cache: a dirty editor must not silently acquire a newer save token.
-        const fresh = await utils.client.chapters.get.query({ chapterId: id });
+        const since = queue.current?.queue.version;
+        const fresh = await utils.client.chapters.get.query({ chapterId: id, since });
         if (disposed || queue.current?.id !== id || fresh.chapter.version <= queue.current.queue.version) return;
-        setExternalVersion(fresh.chapter.version);
-        // A newer version is offered explicitly, even when the editor is clean.
-        // Never advance the save token or remount the editor before the user compares it.
+        // Only follow a continuous sequence of this account's phone edits.
+        // Editing, another tab's changes and non-phone revisions still require comparison.
+        if (since && fresh.phoneFrom === since && queue.current.queue.version === since &&
+            !queue.current.queue.dirty && releaseText.current?.(fresh.chapter) === true) {
+          installLatest(fresh);
+        } else setExternalVersion(fresh.chapter.version);
       } catch { /* Offline checks never discard the local manuscript or interrupt writing. */ }
       finally { checking = false; }
     };
@@ -182,6 +186,12 @@ export function useChapters(storyId: number, releaseCleanText?: (latest: Chapter
     const interval = setInterval(visible, 15000);
     return () => { disposed = true; clearInterval(interval); window.removeEventListener('focus', visible); document.removeEventListener('visibilitychange', visible); };
   }, [active?.id, epoch, storyId]);
+  function installLatest(fresh: NonNullable<typeof detail.data>) {
+    utils.chapters.get.setData({ chapterId: fresh.chapter.id }, fresh);
+    utils.chapters.list.setData(listInput, rows => rows?.map(row => row.id === fresh.chapter.id ? fresh.chapter : row));
+    setExternalVersion(null);
+    setEpoch(value => value + 1);
+  }
   async function refresh() {
     if (!selectedKind) {
       const retry = await entry.refetch();
@@ -239,10 +249,7 @@ export function useChapters(storyId: number, releaseCleanText?: (latest: Chapter
       const fresh = await utils.client.chapters.get.query({ chapterId: active.id });
       if (fresh.chapter.version !== expectedVersion) throw new Error("对比期间又有新版本，请重新查看更新后接收。");
       if (queue.current?.queue.dirty || releaseText.current?.(fresh.chapter) === false) throw new Error("当前文字尚未保存，请保留草稿并重新对比。");
-      utils.chapters.get.setData({ chapterId: active.id }, fresh);
-      utils.chapters.list.setData(listInput, rows => rows?.map(row => row.id === active.id ? fresh.chapter : row));
-      setExternalVersion(null);
-      setEpoch(value => value + 1);
+      installLatest(fresh);
     },
     reloadList: () => utils.chapters.list.invalidate({ storyId }),
     selectPreparedChapter: setOpenId,

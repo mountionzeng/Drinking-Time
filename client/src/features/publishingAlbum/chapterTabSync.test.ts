@@ -29,6 +29,15 @@ function setup(canRelease = true) {
   cleanups = mock.effects.map(effect => effect()).filter(Boolean);
   return {state,release};
 }
+it.each([true,false])('follows phone saves only after the editor releases a clean draft (%s)',async clean=>{
+  const {release}=setup(clean);
+  mock.query.mockResolvedValueOnce({chapter:{...chapter,version:4},phoneFrom:3,imageUrls:{}});
+  window.dispatchEvent(new Event("focus"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(release).toHaveBeenCalledOnce();
+  expect(mock.setDetail).toHaveBeenCalledTimes(clean ? 1 : 0);
+  if(!clean) expect(mock.states).toContain(4);
+});
 it('announces newer saved text even in a clean editor without silently adopting it', async () => {
   const {release,state} = setup();
   window.dispatchEvent(new Event('focus'));

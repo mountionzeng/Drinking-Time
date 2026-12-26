@@ -42,12 +42,15 @@ export function CollaborationReviewDialog({
   });
   const adoptChapter = async (friendChapterId: number) => {
     try {
-      await adopt.mutateAsync({ storyId, entryId, friendChapterId });
+      const target=review.data?.chapters.find(c=>c.id===friendChapterId);
+      if(target?.version===undefined)return;
+      await adopt.mutateAsync({ storyId, entryId, friendChapterId,expectedVersion:target.version,scope:target.scope });
       toast.success(t("已采用好友的版本，原来的正文保留为一个版本。"));
       await Promise.all([
         utils.chapters.list.invalidate(),
         utils.chapters.get.invalidate(),
         utils.chapters.bookEntry.invalidate(),
+        utils.publishingDraft.read.invalidate({storyId}),
         utils.storyAgent.storyMaterialState.invalidate({ storyId }),
         utils.storyMailbox.collaborations.invalidate({ storyId }),
       ]);
@@ -89,7 +92,7 @@ export function CollaborationReviewDialog({
                   <h4 className="text-sm font-medium">{chapter.title}</h4>
                   <button
                     type="button"
-                    disabled={adopt.isPending}
+                    disabled={adopt.isPending || chapter.version===undefined || chapter.after===chapter.mine}
                     className="inline-flex min-h-8 items-center rounded-md border border-emerald-600/40 px-3 text-xs text-emerald-800 transition-colors hover:bg-emerald-500/10 disabled:opacity-45 dark:text-emerald-300"
                     onClick={() => void adoptChapter(chapter.id)}
                   >

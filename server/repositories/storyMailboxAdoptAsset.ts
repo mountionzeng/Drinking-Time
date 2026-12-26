@@ -18,6 +18,7 @@ import { localVideoDir } from "../services/videoMedia";
 import { mintAudioStorageKey, resolveManagedAudioPath } from "../services/audioMedia";
 import { memoryState, nextMemoryId } from "./runtime";
 import { requireMailboxPair, withMailboxPair, mailboxGone } from "./storyMailbox";
+import { canDeliverUpdate } from "./memorySpace";
 import { receivedVideoBaseline, sharedAudioIds, storyCollaborations } from "./storyMailboxCollaborationReview";
 import { getMailboxHandoff, mailboxHandoffEnabled } from "./storyMailboxHandoff";
 import { captureMailboxPackage } from "./storyMailboxPackage";
@@ -46,6 +47,7 @@ export async function adoptPeerAsset(userId: number, input: AdoptPeerClip) {
   try {
     return await withMailboxPair(userId, peerId, async sql => {
       await requireMailboxPair(sql, userId, peerId);
+      if (!await canDeliverUpdate(thread.id,peerId,userId,sql)) throw mailboxGone();
       const handoff = await getMailboxHandoff(match.collaboration.handoffId, sql);
       if (!mailboxHandoffEnabled() || !handoff?.confirmedAt || !handoff.snapshot.shareCollaboration || handoff.snapshot.selection ||
           handoff.shareHash !== match.collaboration.generation || handoff.userId !== thread.senderId || handoff.sourceStoryId !== thread.sourceStoryId) throw mailboxGone();

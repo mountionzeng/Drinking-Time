@@ -1,4 +1,5 @@
 import type { MailboxSelection } from "../../shared/storyMailboxSelection";
+import { canDeliverUpdate } from "./memorySpace";
 import { mailboxParts, selectMailboxPackage } from "./storyMailboxSelection";
 import {
   retainMailboxVideos,
@@ -163,6 +164,8 @@ export async function refreshMailboxThread(userId: number, threadId: string) {
         [current.recipientId, current.copyStoryId],
       ] as const) {
         if (!storyId) continue;
+        if (collaboration && !await canDeliverUpdate(threadId,owner,
+          owner===current.senderId?current.recipientId:current.senderId,sql)) continue;
         const [last] = sql
           ? await sql
               .select()

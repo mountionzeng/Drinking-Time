@@ -72,6 +72,21 @@ describe("confirmed chat documents", () => {
 });
 
 describe("chapter CRUD and order", () => {
+  it("seeds only one first chapter from the latest mobile draft and blocks late platform saves",async()=>{
+    const storyId=await story(),owner=caller(10);
+    const {workspacePublishing,saveWorkspacePublishing}=await import("./services/workspacePublishing");
+    const base=await workspacePublishing(10,storyId);
+    await saveWorkspacePublishing(10,storyId,{...base,text:"手机上刚刚写的正文"});
+    const current=await workspacePublishing(10,storyId);
+    const create=()=>owner.create({storyId,title:"满城",body:"",draftSource:"platform-A"});
+    const [first,duplicate]=await Promise.all([create(),create()]);
+    expect(duplicate.id).toBe(first.id);
+    expect((await owner.list({storyId}))).toHaveLength(1);
+    expect(first.blocks.body).toBe(current.text);
+    await expect(saveWorkspacePublishing(10,storyId,{...current,text:"旧页面"})).rejects.toMatchObject({code:"CONFLICT"});
+    expect((await workspacePublishing(10,storyId)).text).toBe(current.text);
+  });
+
   it("starts a manually created storyboard with an editable root shot and a separate speech field", async () => {
     const owner = caller(10), storyId = await story();
     const chapter = await owner.create({ storyId, title: "新故事分镜", kind: "storyboard" });

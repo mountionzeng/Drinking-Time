@@ -365,7 +365,8 @@ export default function PublishingDraftWorkspace({
     {
       enabled: Boolean(activeStoryId && activeStoryId > 0), retry: false,
       refetchInterval: query => query.state.data?.coverRounds.some(round => round.qualityCheckPendingUntil) ? 1_500
-        : Date.now() < coverGatewayPollUntilRef.current ? COVER_POLL_MS : false,
+        : Date.now() < coverGatewayPollUntilRef.current ? COVER_POLL_MS : 15_000,
+      refetchOnWindowFocus: "always",
     }
   );
   const initBodyMut = trpc.publishingDraft.initBody.useMutation({ retry: false });
@@ -485,6 +486,14 @@ export default function PublishingDraftWorkspace({
     setPlatformContextBusy(null);
   }, [activeStoryId, versionId]);
 
+  const platform = publishing.activePlatform;
+  const editorBuffer = activeStoryId == null ? undefined : publishingBuffers[
+    publishingDraftBufferKey(activeStoryId, platform, versionId)
+  ];
+  const holdRemote = !unifiedChapters && Boolean(editorBuffer && (
+    editorBuffer.textDraftVersionId || !publishing.drafts[platform] ||
+    !publishingContentEquals(editorBuffer.content, publishing.drafts[platform]!.content)
+  ));
   useEffect(() => {
     const readData = readQuery.data;
     const remote = readData?.publishing;
@@ -492,6 +501,8 @@ export default function PublishingDraftWorkspace({
     if (remote.revision >= publishing.revision) {
       setGeneratedCoverRounds({ storyId: readData.storyId, rounds: readData.coverRounds });
     }
+    // Never pair unsaved text with the revision of a peer device's save.
+    if (holdRemote) return;
     if (
       remote.revision > publishing.revision ||
       (remote.revision === publishing.revision &&
@@ -504,10 +515,10 @@ export default function PublishingDraftWorkspace({
     publishing.revision,
     publishing.updatedAt,
     readQuery.data,
+    holdRemote,
     setPublishing,
   ]);
 
-  const platform = publishing.activePlatform;
   const activeVersion =
     publishing.versions?.find(version => version.versionId === versionId) ??
     publishing.versions?.[0] ??
@@ -561,9 +572,6 @@ export default function PublishingDraftWorkspace({
   const textDraftVersions = [...(textDraftHistoryQuery.data?.versions ?? [])]
     .filter(version => version.status === "ready" && version.generated && version.request.platform === platform)
     .reverse();
-  const editorBuffer = activeStoryId == null ? undefined : publishingBuffers[
-    publishingDraftBufferKey(activeStoryId, platform, versionId)
-  ];
   // Legacy previews had no source ID: only an exact match can safely identify them.
   const previewVersion = textDraftVersions.find(version =>
     !version.adoption && (editorBuffer?.textDraftVersionId
@@ -1965,6 +1973,10 @@ export default function PublishingDraftWorkspace({
             </div>
           ) : (
             <div ref={articleTopRef} className="flex min-h-0 flex-1 flex-col">
+              {holdRemote && readQuery.data?.storyId === activeStoryId &&
+                (readQuery.data?.publishing.revision ?? 0) > publishing.revision && (
+                <p role="alert">{_ui("另一端已有新版，请先保留本机修改，再核对新版。")}</p>
+              )}
               <header
                 aria-label={_ui("文稿操作")}
                 className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3"

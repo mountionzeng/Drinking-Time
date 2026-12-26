@@ -1,4 +1,6 @@
 import express from "express";
+import { createRequire } from "node:module";
+import { saveChapterContent, onlyWechatEditsSince } from "../repositories/chapters";
 import { createServer, type Server } from "node:http";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -35,7 +37,9 @@ import type { StoryChapter, User, VideoTake } from "../../drizzle/schema";
 vi.mock("../services/accountIdentity", () => ({
   accountDatabaseReady: async () => true,
   allowShiguangDesktopTransferAttempt: async () => true,
-  findWechatWalletOwner: async (subject: string) => memoryState.accountIdentities.find(row => row.subject === subject)?.userId ?? null,
+  allowShiguangBridgeAttempt: async () => true,
+  findWechatWalletOwner: async (subject: string,verifiedOnly=false) => memoryState.accountIdentities.find(row =>
+    row.subject === subject && (!verifiedOnly||row.verifiedAt))?.userId ?? null,
 }));
 const nonces = vi.hoisted(() => new Set<string>());
 vi.mock("../repositories/shiguangBridgeNonces", () => ({
@@ -95,6 +99,53 @@ async function post(body: unknown, nonce: string, signatureBody = body) {
     body: JSON.stringify(body),
   });
 }
+it.runIf(process.env.SHIGUANG_TEST_ROOT)("满城 — one verified owner, both directions through the native bridge, stale saves and foreign story refs rejected", async () => {
+  vi.stubEnv("CHAPTER_PACKAGE_ENABLED","true");
+  const native=createRequire(path.join(process.env.SHIGUANG_TEST_ROOT!,"package.json"));
+  const {runMailbox}=native("./cloudfunctions/drinkingTimeBridge/mailbox");
+  const {subjectFor}=native("./cloudfunctions/drinkingTimeBridge/core");
+  const at=new Date();
+  const call=(OPENID:string,command:unknown)=>runMailbox({action:"mailboxWorkspace",command},
+    {APPID:"wxTest",OPENID},{moderate:async()=>true,post:async(route:string,body:unknown,validate:Function)=>{
+      expect(route).toBe("/mailbox");
+      const response=await post(body,randomUUID());
+      const data=await response.json();
+      if(!response.ok || validate("application/json",data))throw new Error("bridge rejected");
+      return data;
+    }});
+  for(const [i,openid] of ["owner","guest"].entries()){
+    const userId=i+1;
+    memoryState.users.push({id:userId,name:openid} as User);
+    memoryState.accountIdentities.push({id:userId,userId,provider:"wechat",subject:subjectFor("wxTest",openid),verifiedAt:at,createdAt:at,updatedAt:at});
+    const {id}=await createStory({userId,title:"满城",body:{shots:[{stableShotId:"keep"}]}});
+    memoryState.storyChapters.push({id:100+userId,storyId:id,userId,position:0,title:"开场",blocks:{body:"窗边",blockIds:["original"],
+      containsAiText:false,settings:null,coverKey:"cover",bodyTextureKey:null,images:{},illustrations:[]},version:1,layout:null,createdAt:at,updatedAt:at});
+  }
+  expect((await call("absent",{op:"shelf"})).status).toBe("unlinked");
+  memoryState.accountIdentities[1].verifiedAt=null;
+  expect((await call("guest",{op:"shelf"})).status).toBe("unlinked");
+  memoryState.accountIdentities[1].verifiedAt=at;
+  const shelf=await call("guest",{op:"shelf"});
+  expect(shelf.books).toHaveLength(1);
+  const {ref}=shelf.books[0];
+  await expect(call("owner",{op:"read",ref})).rejects.toThrow();
+  await expect(call("guest",{op:"chapter",ref,chapterId:101})).rejects.toThrow();
+  const cmd={ref,chapterId:102};
+  const web=memoryState.storyChapters[1];
+  await saveChapterContent({id:web.id,userId:2,expectedVersion:1,reason:"edit",content:{blocks:{...web.blocks,body:"网页稿"}}});
+  expect(await call("guest",{op:"chapter",...cmd})).toMatchObject({text:"网页稿",version:2});
+  const write={op:"write",...cmd,version:2,text:"手机稿"};
+  expect(await call("guest",write)).toMatchObject({status:"ok",version:3});
+  expect(await call("guest",{...write,text:"误覆盖"})).toMatchObject({status:"conflict"});
+  expect(await onlyWechatEditsSince(102,2,2,3)).toBe(true);
+  expect(await onlyWechatEditsSince(102,2,1,3)).toBe(false);
+  expect(memoryState.storyChapters.map(row=>row.blocks.body)).toEqual(["窗边","手机稿"]);
+  expect(web.blocks.coverKey).toBe("cover");
+  expect(memoryState.stories[1].body).toEqual({shots:[{stableShotId:"keep"}]});
+  memoryState.accountIdentities[1].userId=1;
+  await expect(call("guest",{op:"read",ref})).rejects.toThrow();
+});
+
 it("requires the signed cloud subject and accepted replay check; rejects browser identity injection", async () => {
   const body = { subject: `shiguang:${"a".repeat(64)}`, action: "list" };
   expect((await post(body, "valid-nonce-000000001")).status).toBe(200);
@@ -324,6 +375,17 @@ it("forwards the same playable film and lets a collaborator preview only the fri
   memoryState.storyTimelines.push({ id: 1, storyId, userId: 1, items: [item], version: 1, createdAt: at, updatedAt: at });
   const { rememberStoryFinishedFilm } = await import("../repositories/storyFinishedFilm");
   const shotRanges = [{ shotNo: 1, startMs: 0, endMs: 3000 }];
+  const accountShelf = await (await post({subject:owner,action:"workspace",command:{op:"shelf"}},randomUUID())).json() as {books:{ref:string}[]};
+  const ref=accountShelf.books[0].ref;
+  const workspace = await (await post({subject:owner,action:"workspace",command:{op:"media",ref}},randomUUID())).json() as {cuts:{url:string}[]};
+  expect(workspace.cuts[0]).toMatchObject({shot:1,durationMs:3000});
+  const privateUrl=new URL(workspace.cuts[0].url);
+  const clipUrl=new URL(privateUrl.pathname,base);
+  expect((await fetch(clipUrl,{headers:{range:"bytes=0-3"}})).status).toBe(206);
+  expect((await fetch(clipUrl.href+"1")).status).toBe(404);
+  memoryState.accountIdentities[0].verifiedAt=null;
+  expect((await fetch(clipUrl)).status).toBe(404);
+  memoryState.accountIdentities[0].verifiedAt=at;
   const page = { id: "1".repeat(64), shotId: "paper", title: "飞出窗外", text: "画面：纸飞机迎光。\n旁白：出发了。" };
   await rememberStoryFinishedFilm(1, storyId, { createdAt: +at, durationSec: 3, videoUrl: `/api/videos/${exportKey}`, shotRanges, storyboard: [page] });
   const preview = await previewMailboxStory(1, storyId);

@@ -279,6 +279,7 @@ export function SubtitleTrackRow({
   const [drag, setDrag] = useState<DragState | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const submittedRef = useRef(false);
+  const originalCue = useRef<Pick<SubtitleCue, "text" | "textRevision"> | null>(null);
   const cues = binding.cues;
 
   const editingCue = useMemo(
@@ -289,6 +290,7 @@ export function SubtitleTrackRow({
   // 切故事 / cue 消失时收掉编辑态，避免把草稿写到别的 cue 上。
   useEffect(() => {
     if (editingCueId && !cues.some(cue => cue.id === editingCueId)) {
+      originalCue.current = null;
       setEditingCueId(null);
       setDraft("");
     }
@@ -299,12 +301,15 @@ export function SubtitleTrackRow({
   }, [binding.error]);
 
   const beginEdit = useCallback((cue: SubtitleCue) => {
+    if (originalCue.current) return;
+    originalCue.current = { text: cue.text, textRevision: cue.textRevision };
     submittedRef.current = false;
     setEditingCueId(cue.id);
     setDraft(cue.text);
   }, []);
 
   const cancelEdit = useCallback(() => {
+    originalCue.current = null;
     submittedRef.current = true;
     setEditingCueId(null);
     setDraft("");
@@ -312,24 +317,35 @@ export function SubtitleTrackRow({
 
   /** Enter 与失焦共用这一个提交函数，重复调用只生效一次。 */
   const submitEdit = useCallback(async () => {
-    if (submittedRef.current || !editingCue) return;
-    submittedRef.current = true;
+    const base = originalCue.current;
+    if (submittedRef.current || !editingCue || !base) return;
     const next = draft;
-    setEditingCueId(null);
-    setDraft("");
-    if (next === editingCue.text) return;
+    if (next === base.text || next === editingCue.text) return cancelEdit();
+    if (editingCue.textRevision !== base.textRevision || editingCue.text !== base.text) {
+      setStatus("字幕已在另一端更新。请复制草稿，按 Esc 查看新版。");
+      return;
+    }
     if (!next.trim()) {
       setStatus("字幕文字不能为空，已保留原文");
       return;
     }
+    submittedRef.current = true;
     setStatus("正在保存字幕…");
-    const saved = await binding.onEditText({
-      cueId: editingCue.id,
-      text: next,
-      expectedTextRevision: editingCue.textRevision,
-    });
-    setStatus(subtitleSaveStatus(saved));
-  }, [binding, draft, editingCue]);
+    try {
+      const saved = await binding.onEditText({
+        cueId: editingCue.id,
+        text: next,
+        expectedTextRevision: base.textRevision,
+      });
+      if (originalCue.current !== base) return;
+      if (saved !== false) cancelEdit();
+      setStatus(subtitleSaveStatus(saved));
+    } catch {
+      if (originalCue.current === base) setStatus(subtitleSaveStatus(false));
+    } finally {
+      if (originalCue.current === base) submittedRef.current = false;
+    }
+  }, [binding, draft, editingCue, cancelEdit]);
 
   const commitDrag = useCallback(
     async (state: DragState) => {
@@ -592,7 +608,7 @@ export function SubtitleTrackRow({
                 data-testid={`storyboard-subtitle-editor-${cue.id}`}
                 aria-label={_ui("修改字幕文字")}
                 className="absolute inset-0 z-10 h-full w-full resize-none rounded-[2px] border border-primary bg-[var(--background)] px-1 py-0.5 text-[9px] leading-tight text-foreground outline-none"
-                onChange={event => setDraft(event.target.value)}
+                onChange={event => { if (!submittedRef.current) setDraft(event.target.value); }}
                 onCompositionStart={() => setComposing(true)}
                 onCompositionEnd={() => setComposing(false)}
                 onPointerDown={event => event.stopPropagation()}

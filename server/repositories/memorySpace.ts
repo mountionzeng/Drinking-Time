@@ -270,6 +270,28 @@ async function editSpace<T>(
   });
 }
 
+/** Already joined web collaborations have always shared saved changes in both
+ * directions. These switches never grant access or touch native invitations. */
+export async function collaborationSettings(owner:number,threadId:string,db:Pick<NonNullable<Awaited<ReturnType<typeof getDb>>>,"select"> | null) {
+  const row = db ? (await db.select({state:accountMemorySpaces.state}).from(accountMemorySpaces)
+    .where(eq(accountMemorySpaces.userId, owner)).limit(1))[0] : memoryState.accountMemorySpaces.find(s=>s.userId===owner);
+  return row?.state.collaborationPrefs?.[threadId] ?? {push:true,receive:true};
+}
+
+export async function canDeliverUpdate(threadId:string,sender:number,recipient:number,db:Parameters<typeof collaborationSettings>[2]){
+  const from=await collaborationSettings(sender,threadId,db);
+  return from.push && (await collaborationSettings(recipient,threadId,db)).receive;
+}
+
+export async function setCollaborationSetting(owner:number,threadId:string,field:"push"|"receive",enabled:boolean){
+  return (await editSpace(owner,state=>{
+    const prefs=state.collaborationPrefs??={};
+    const current=prefs[threadId]??{push:true,receive:true};
+    prefs[threadId]={...current,[field]:enabled};
+    return prefs[threadId];
+  },false)).result;
+}
+
 export function applyMemoryOperation(
   state: MemorySpaceState,
   op: MemorySpaceOperation,

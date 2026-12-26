@@ -105,6 +105,21 @@ async function service(snapshot = book) {
     }),
   };
 }
+it("reads the authorized phone original and photo without persisting or importing; rejects stale tokens",async()=>{
+  const {api}=await service();
+  expect((await api.originals(10,0)).stories).toHaveLength(1);
+  expect((await api.originals(20,0)).stories).toEqual([]);
+  const result=await api.original(10,ref);
+  expect(result.chapters[0].content[0].text).toBe(book.chapters[0].content[0].text);
+  expect(JSON.stringify(result)).not.toContain("sourceIds");
+  expect(await api.photo(10,ref,"photo-demo")).toMatch(/^data:image\/png;base64,/);
+  await expect(api.original(10,{...ref,version:2})).rejects.toThrow("story_version_conflict");
+  await expect(api.original(20,ref)).rejects.toThrow();
+  await expect(api.photo(20,ref,"photo-demo")).rejects.toThrow();
+  expect(runtime.memoryState.stories).toHaveLength(0);
+  expect(runtime.memoryState.storyChapters).toHaveLength(0);
+});
+
 it("lists only metadata and creates nothing before explicit selection", async () => {
   const { api, request } = await service();
   expect((await api.catalog(10)).stories[0].importedStoryId).toBeNull();
@@ -247,6 +262,9 @@ it("resolves only verified identity records, never user names or request identit
   });
   expect(await wechatImportSubject(10)).toBe(subject);
   expect(await wechatImportSubject(20)).toBeNull();
+  runtime.memoryState.accountIdentities[0].verifiedAt=null;
+  expect(await wechatImportSubject(10,true)).toBeNull();
+  runtime.memoryState.accountIdentities[0].verifiedAt=new Date();
   await expect(
     wechatBookImportRouter.createCaller(ctx(null)).list({ cursor: 0 })
   ).rejects.toThrow();

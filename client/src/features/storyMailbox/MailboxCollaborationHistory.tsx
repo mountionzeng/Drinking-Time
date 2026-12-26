@@ -8,11 +8,31 @@ import { CollaborationTextDiff } from "./CollaborationTextDiff";
 export function MailboxCollaborationHistory({ storyId }: { storyId: number }) {
   const t = useUiText();
   const { updates } = useCollaborationUpdates(storyId, true);
+  const utils = trpc.useUtils();
+  const preferences = trpc.storyMailbox.collaborationPreferences.useQuery({storyId}, {retry:false,refetchOnWindowFocus:"always"});
+  const change = trpc.storyMailbox.changeCollaborationPreference.useMutation({
+    retry:false, onSuccess:async()=> {
+      setEntryId("");
+      await Promise.all([preferences.refetch(),utils.storyMailbox.collaborations.invalidate({storyId}),
+        utils.storyMailbox.peerVideoTracks.invalidate({storyId})]);
+    }
+  });
   const [entryId, setEntryId] = useState("");
   const review = trpc.storyMailbox.reviewCollaboration.useQuery({ storyId, entryId }, { enabled: Boolean(entryId), retry: false });
-  if (!updates.length) return null;
+  if (!updates.length && !preferences.data?.length) return null;
 
   return <section aria-label={t("协作版本")} className="space-y-3 rounded border p-3 text-sm">
+    {preferences.data?.map(peer=><details key={peer.threadId}>
+      <summary className="cursor-pointer">{peer.authorName} · {t("更新设置")}</summary>
+      <div className="mt-2 flex flex-wrap gap-3">
+        {(["push","receive"] as const).map(field=><label key={field} className="inline-flex items-center gap-2">
+          <input type="checkbox" checked={peer[field]} disabled={change.isPending}
+            onChange={e=>change.mutate({storyId,threadId:peer.threadId,field,enabled:e.target.checked})}/>
+          {t(field==="push"?"推送我的更新":"接收对方更新")}
+        </label>)}
+      </div>
+    </details>)}
+    {change.isError && <p role="alert">{t("设置未保存，请重新打开后再试。")}</p>}
     <h3 className="font-medium">{t("协作版本")}</h3>
     {updates.map(update => <div key={update.threadId} className="space-y-1">
       <button type="button" className="text-left underline underline-offset-2"

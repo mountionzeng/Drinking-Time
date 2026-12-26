@@ -1,3 +1,4 @@
+import { workspaceRequest, executeWorkspace } from "../services/wechatWorkspace";
 import { nativeFilmProofPattern, prepareNativeFilmShare, readNativeFilmShare, resolveNativeFilmShare } from "../repositories/storyMailboxFilmShare";
 import { saveNativeStoryBrief, saveNativeStoryVideoIntent } from "../repositories/storyMailboxBookFilm";
 import { Router, json } from "express";
@@ -8,6 +9,7 @@ import { hasValidBridgeSignature } from "./shiguangBridgeSignature";
 import { claimShiguangBridgeNonce } from "../repositories/shiguangBridgeNonces";
 import {
   allowShiguangDesktopTransferAttempt,
+  allowShiguangBridgeAttempt,
   accountDatabaseReady,
 } from "../services/accountIdentity";
 import {
@@ -60,6 +62,7 @@ const nativeBriefSchema = z.object({
   aspectRatio: z.enum(["1:1", "4:3", "3:4", "16:9", "9:16", "2:3", "3:2"]).optional(),
 }).strict();
 const requestSchema = z.discriminatedUnion("action", [
+  workspaceRequest,
   z.object({ action: z.literal("receiveBook"), id: z.string().uuid(), token: receiptToken }).strict(),
   z.object({ action: z.literal("savedBook"), storyId: z.string().regex(/^story-received-[0-9a-f-]{36}-[0-9a-f]{44}$/) }).strict(),
   z
@@ -140,6 +143,7 @@ export async function executeNativeMailbox(
   subject: string,
   input: z.infer<typeof requestSchema>
 ) {
+  if (input.action === "workspace") return executeWorkspace(subject,input.command);
   if (input.action === "shareBookFilm" || input.action === "shareMailboxFilm")
     return prepareNativeFilmShare(subject, input);
   if (input.action === "readSharedFilm") return readNativeFilmShare(input.proof, subject);
@@ -345,7 +349,10 @@ export function storyMailboxNativeRoutes() {
       const { subject, ...raw } = req.body ?? {};
       if (!/^shiguang:[0-9a-f]{64}$/.test(subject || ""))
         return res.status(400).json({ error: "invalid_input" });
-      if (!(await allowShiguangDesktopTransferAttempt(subject)))
+      const allowed = raw.action === "workspace"
+        ? await allowShiguangBridgeAttempt(subject)
+        : await allowShiguangDesktopTransferAttempt(subject);
+      if (!allowed)
         return res.status(429).json({ error: "rate_limited" });
       const result = await executeNativeMailbox(
         subject,

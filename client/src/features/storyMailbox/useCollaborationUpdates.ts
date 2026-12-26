@@ -8,6 +8,7 @@ export type CollaborationUpdate = {
   savedAt: string;
   changes: readonly { kind: string; added?: number; removed?: number; names?: readonly string[] }[];
   joined: boolean;
+  seen?: boolean;
 };
 
 /**
@@ -61,5 +62,7 @@ export function useCollaborationUpdates(
       window.clearInterval(timer);
     };
   }, [active, scope, utils]);
-  return { updates, isError: query.isError };
+  return { updates, isError: query.isError, markSeen: (entryId: string) => {
+    void utils.client.storyMailbox.seenCollaboration.mutate({entryId}).catch(() => {});
+  } };
 }
