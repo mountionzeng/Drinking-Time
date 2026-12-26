@@ -1855,6 +1855,68 @@ export async function withVisualEditServiceLock<T>(
   return visualEditServiceLock.run(key, action);
 }
 
+/** 仅将已上轨视频源的内置音轨静音（不改时长、不顺移相邻片段），避免与分离出的音轨重复播放。 */
+export async function mutePlacedVideoSourceForStory(input: {
+  storyId: number;
+  userId: number;
+  stableShotId: string;
+  takeId: number;
+  clipId?: string | null;
+}): Promise<VisualClipEditResult> {
+  return withVisualEditDocument(
+    {
+      storyId: input.storyId,
+      userId: input.userId,
+      failureMessage: "静音原视频音轨失败",
+      recordUndo: false,
+      normalizeLegacy: () => ({
+        kind: "sources",
+        sourceStableShotIds: [input.stableShotId],
+      }),
+    },
+    document => {
+      const item = document.items.find(c => c.stableShotId === input.stableShotId);
+      if (!item) return { status: "ok", document, changed: false };
+      if (input.clipId) {
+        const clip = item.visualClips?.find(c => c.id === input.clipId && c.takeId === input.takeId);
+        if (!clip) return { status: "ok", document, changed: false };
+        if (clip.effects?.muted) return { status: "ok", document, changed: false };
+        const nextItem: StoryTimelineItem = {
+          ...item,
+          visualClips: item.visualClips?.map(c =>
+            c.id === clip.id
+              ? { ...c, effects: { ...(c.effects ?? DEFAULT_TIMELINE_VIDEO_EFFECTS), muted: true } }
+              : c
+          ),
+        };
+        return {
+          status: "ok",
+          document: { ...document, items: document.items.map(c => (c === item ? nextItem : c)) },
+          changed: true,
+        };
+      }
+      if (!item.primaryVideoEdit || item.primaryVideoEdit.takeId !== input.takeId) {
+        return { status: "ok", document, changed: false };
+      }
+      if (item.primaryVideoEdit.effects.muted) {
+        return { status: "ok", document, changed: false };
+      }
+      const nextItem: StoryTimelineItem = {
+        ...item,
+        primaryVideoEdit: {
+          ...item.primaryVideoEdit,
+          effects: { ...item.primaryVideoEdit.effects, muted: true },
+        },
+      };
+      return {
+        status: "ok",
+        document: { ...document, items: document.items.map(c => (c === item ? nextItem : c)) },
+        changed: true,
+      };
+    }
+  );
+}
+
 /** 改一段视频的入出点、速度、音量与构图。纯计算住在 shared，服务端只负责读写。 */
 export async function updateVideoEditForStory(input: {
   storyId: number;

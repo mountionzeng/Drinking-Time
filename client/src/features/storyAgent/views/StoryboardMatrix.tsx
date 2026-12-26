@@ -256,7 +256,7 @@ export function StoryboardVoiceCell({
                 })
               : void onGenerate?.(narrationText.trim())
           }
-          aria-label={prepareSound ? _ui("{0} 生成配乐和配音", [shotLabel]) : undefined}
+          aria-label={prepareSound ? _ui("{0} 生成本镜声音", [shotLabel]) : undefined}
           onPointerDown={event => event.stopPropagation()}
           className="inline-flex min-h-10 max-w-full flex-col items-center justify-center gap-0.5 rounded-sm border border-border bg-background px-1 py-1 text-[9px] font-semibold text-foreground transition hover:border-[var(--nayin-accent)]/45 hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--nayin-accent)]/35"
         >
@@ -266,7 +266,7 @@ export function StoryboardVoiceCell({
           ) : (
             <Volume2 className="h-3 w-3" />
           )}
-          {prepareSound ? _ui("生成配乐和配音") : generating ? _ui("生成中…") : _ui("生成旁白")}
+          {prepareSound ? _ui("生成本镜声音") : generating ? _ui("生成中…") : _ui("生成旁白")}
           </span>
           {!prepareSound && narrationText.trim() && (
             <span className="whitespace-nowrap text-[8px] font-normal tabular-nums text-muted-foreground">

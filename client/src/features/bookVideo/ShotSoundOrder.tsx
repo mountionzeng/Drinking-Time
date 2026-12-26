@@ -1,5 +1,6 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { toast } from "sonner";
+import { readShotField } from "@shared/bookShotFormat";
 import {
   formatComputeQuote,
   formatComputeUnits,
@@ -50,9 +51,10 @@ function readOrder(key: string): Order | undefined {
 }
 function quoteText(jobs: Job[]) {
   const lines = jobs.map(({ shotNo, kind, edits, quote: q }) => {
+    const kindLabel = kind === "music" ? "配乐" : kind === "sfx" ? "音效" : "配音";
     const details =
-      kind === "music"
-        ? [q.content, edits.intent].filter(Boolean).join(" · ")
+      kind === "music" || kind === "sfx"
+        ? [q.content, edits.intent, q.model].filter(Boolean).join(" · ")
         : [
             edits.voice === "male"
               ? "男声"
@@ -64,7 +66,7 @@ function quoteText(jobs: Job[]) {
           ]
             .filter(Boolean)
             .join(" · ");
-    return `第 ${String(shotNo).padStart(2, "0")} 镜 · ${kind === "music" ? "配乐" : "配音"} · 镜内 ${seconds(q.startFrame)}–${seconds(q.endFrame)} 秒 · ${details}（${formatComputeQuote(q.estimatedCny)}）`;
+    return `第 ${String(shotNo).padStart(2, "0")} 镜 · ${kindLabel} · 镜内 ${seconds(q.startFrame)}–${seconds(q.endFrame)} 秒 · ${details}（${formatComputeQuote(q.estimatedCny)}）`;
   });
   const total = jobs.reduce(
     (sum, job) => sum + fromYuan(job.quote.estimatedCny),
@@ -74,6 +76,32 @@ function quoteText(jobs: Job[]) {
     ...lines,
     "合计 " + formatComputeUnits(total) + "。可以继续改参数，或确认提交渲染。",
   ].join("\n");
+}
+
+function splitDraftSound(raw?: string): { music: string; sfx: string } {
+  if (!raw?.trim()) return { music: "", sfx: "" };
+  const lines = raw.split(/\r?\n/);
+  const labelled = lines.some(line => Boolean(readShotField(line)));
+  if (!labelled) return { music: raw.trim(), sfx: "" };
+  const musicLines: string[] = [];
+  const sfxLines: string[] = [];
+  let bucket: "music" | "sfx" | null = null;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const field = readShotField(trimmed);
+    if (field) {
+      bucket = field.kind === "music" ? "music" : field.kind === "sound" ? "sfx" : null;
+      if (bucket && field.inline) {
+        (bucket === "music" ? musicLines : sfxLines).push(field.inline.trim());
+      }
+      continue;
+    }
+    if (bucket && !/\/api\/story-audio-asset\//i.test(trimmed)) {
+      (bucket === "music" ? musicLines : sfxLines).push(trimmed);
+    }
+  }
+  return { music: musicLines.join("\n").trim(), sfx: sfxLines.join("\n").trim() };
 }
 
 /** Mounted only by an editable video table. A hidden tab cannot claim chat turns. */
@@ -188,14 +216,14 @@ export function ShotSoundOrder({
         order.confirmed = true;
         save(order);
         const receipt = order;
-        toast.info("已确认声音方案，正在处理配乐和配音。");
+        toast.info("已确认声音方案，正在处理配乐、音效和配音。");
         const fetchTask = (id: string) =>
           utils.timelineMedia.mediaTaskStatus.fetch(
             { mediaTaskId: id },
             { staleTime: 0 }
           );
         const processJob = async (job: Job) => {
-          const label = `第 ${job.shotNo} 镜${job.kind === "music" ? "配乐" : "配音"}`;
+          const label = `第 ${job.shotNo} 镜${job.kind === "music" ? "配乐" : job.kind === "sfx" ? "音效" : "配音"}`;
           if (job.placed) return label + "已放入";
           if (!job.started && job.quote.expiresAt <= Date.now())
             return label + "未提交，报价已过期，请回复「重新报价」。";
@@ -212,7 +240,7 @@ export function ShotSoundOrder({
                 operation,
                 quoteToken: job.quote.quoteToken,
               };
-              if (job.kind === "music") {
+              if (job.kind === "music" || job.kind === "sfx") {
                 const result = await awaitMediaTask(
                   await utils.client.timelineMedia.generateSceneAudio.mutate(
                     input
@@ -330,7 +358,8 @@ export function ShotSoundOrder({
       const rows = renew
         ? existing
         : changeSoundOrder(text, shots, existing, buttonShot);
-      if (draft && !renew)
+      if (draft && !renew) {
+        const draftSplit = splitDraftSound(draft.sound);
         for (const row of rows) {
           if (
             row.kind === "narration" &&
@@ -338,9 +367,12 @@ export function ShotSoundOrder({
             !row.edits.spokenText
           )
             row.edits.spokenText = draft.narration;
-          if (row.kind === "music" && draft.sound && !row.edits.intent)
-            row.edits.intent = draft.sound;
+          if (row.kind === "music" && draftSplit.music && !row.edits.intent)
+            row.edits.intent = draftSplit.music;
+          if (row.kind === "sfx" && draftSplit.sfx && !row.edits.intent)
+            row.edits.intent = draftSplit.sfx;
         }
+      }
       if (!rows.length && !kept.length)
         throw new Error("这行分镜没有可生成的声音参数。");
       const jobs: Job[] = kept.map(job => ({ ...job }));
@@ -374,10 +406,10 @@ export function ShotSoundOrder({
       type="button"
       className="ml-1 text-xs font-normal underline decoration-dotted"
       onClick={() =>
-        void handle("按当前分镜表生成配乐和配音", undefined, "all")
+        void handle("按当前分镜表生成配乐、音效和配音", undefined, "all")
       }
     >
-      生成配乐和配音
+      生成声音
     </button>
   );
 }

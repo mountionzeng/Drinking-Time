@@ -3756,7 +3756,7 @@ export function StoryboardEditRow({
           onRequestAdd={() => undefined}
           addControl={
             prepareSound ? <button type="button" className="rounded border px-1.5 py-1 text-xs"
-              onClick={() => prepareSound("all")}>{_ui("生成全片配乐和配音")}</button> : timeline.addMedia ? (
+              onClick={() => prepareSound("all")}>{_ui("生成全片声音")}</button> : timeline.addMedia ? (
               <AddTimelineMediaMenu
                 {...timeline.addMedia}
                 triggerLabel={_ui("添加声音")}

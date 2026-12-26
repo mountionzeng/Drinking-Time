@@ -154,6 +154,77 @@ describe("scene audio context", () => {
     ).toContain("不要煽情");
   });
 
+  it("keeps sfx prompts concise, omits music-bridge/dialogue tails, deduplicates sound text, and caps at 420 chars", () => {
+    const prompt = composeStorySceneAudioPrompt({
+      kind: "sfx",
+      intent: "蹄声由急到停。最后一蹄之后，听见马喘了一口气。",
+      context: {
+        stableShotId: "s1",
+        shotNo: 1,
+        endShotNo: 1,
+        startFrame: 0,
+        durationFrames: 300,
+        emotionSummary: "未标 · 起势",
+        sceneSummary: "沿用当前镜头空间",
+        actionSummary: "跟随当前镜头动作",
+        soundSummary: "蹄声由急到停。最后一蹄之后，听见马喘了一口气。",
+        dialogue: "日本宣布投降已经一个月了。满城城门前，一封通牒送上去，被城头挥手挡了回来。",
+        previousShotMusic: "钢琴低音单音",
+        nextShotMusic: "音效：衣袖擦过砖沿。台词｜第 1 秒开口 有声书：城头的手",
+        filmPosition: "第 1/13 镜 · 阶段：起势",
+      },
+    });
+    expect(prompt.length).toBeLessThanOrEqual(420);
+    expect(prompt).toContain("蹄声由急到停");
+    expect(prompt.split("蹄声由急到停").length - 1).toBe(1);
+    expect(prompt).not.toContain("Dialogue");
+    expect(prompt).not.toContain("前一镜音乐衔接");
+    expect(prompt).not.toContain("后一镜音乐衔接");
+    expect(prompt).not.toContain("全片位置");
+    expect(prompt).not.toContain("沿用当前镜头空间");
+
+    const huge = composeStorySceneAudioPrompt({
+      kind: "sfx",
+      intent: "马蹄声。".repeat(120),
+      context: {
+        stableShotId: "s1",
+        shotNo: 1,
+        endShotNo: 1,
+        startFrame: 0,
+        durationFrames: 300,
+        emotionSummary: "紧张",
+        sceneSummary: "城门外土路".repeat(30),
+        actionSummary: "快马停住".repeat(30),
+        soundSummary: "喘息声".repeat(30),
+      },
+    });
+    expect(huge.length).toBeLessThanOrEqual(420);
+  });
+
+  it("falls back to promptDraft and videoPrompt on book-imported shots with empty structured fields", () => {
+    const context = resolveStorySceneAudioContext({
+      kind: "sfx",
+      targetFrame: 0,
+      timelineItems: [{ stableShotId: "book-1", included: true, position: 0, durationFrames: 300 }],
+      storyBody: {
+        shots: [
+          {
+            stableShotId: "book-1",
+            shotNo: 1,
+            subject: "",
+            action: "",
+            location: "",
+            promptDraft: "清晨，通讯员骑马赶向右上方的城门。",
+            videoPrompt: "前四秒贴着马肩向前，蹄声突然停下。",
+            sound: "音效：蹄声由急到停。",
+          },
+        ],
+      },
+    });
+    expect(context.sceneSummary).toContain("通讯员骑马赶向右上方的城门");
+    expect(context.actionSummary).toContain("前四秒贴着马肩向前");
+  });
+
   it("derives consecutive and whole-story ranges from authoritative layout", () => {
     const input = {
       targetFrame: 70,
@@ -682,4 +753,37 @@ describe("story scene audio download recovery", () => {
     expect(op.status).not.toBe("reserved");
     expect(op.actualCostMinor ?? 0).toBe(0);
   });
+});
+
+it("ignores manual placeholder subject '新增镜头' when resolving audio context and falls back to videoPrompt", () => {
+  const ctx = resolveStorySceneAudioContext({
+    kind: "sfx",
+    targetFrame: 0,
+    stableShotId: "manual-sh06",
+    timelineItems: [
+      {
+        stableShotId: "manual-sh06",
+        position: 0,
+        included: true,
+        timelineStartFrame: 0,
+        durationFrames: 300,
+        plannedDurationMs: 10000,
+        transform: { cropX: 0, cropY: 0, cropWidth: 1, cropHeight: 1, zoom: 1, panX: 0, panY: 0 },
+      },
+    ],
+    storyBody: {
+      shots: [
+        {
+          stableShotId: "manual-sh06",
+          shotNo: 7,
+          subject: "新增镜头",
+          action: "",
+          videoPrompt: "快速抖动推镜，城门炮火连天",
+          promptDraft: "城门外硝烟弥漫",
+        },
+      ],
+    },
+  });
+  expect(ctx.sceneSummary).toBe("城门外硝烟弥漫");
+  expect(ctx.actionSummary).toBe("快速抖动推镜，城门炮火连天");
 });

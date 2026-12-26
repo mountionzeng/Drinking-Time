@@ -374,3 +374,117 @@ it("allows trailing-shot narration to extend into open tail space while still re
     api.bookMedia.placeShotSound({ storyId: story.id, assetId: headVoice.candidate.assetId })
   ).rejects.toThrow("当前剪辑的镜头已移除或时长不足");
 });
+
+it("quotes and places storyboard sfx through eleven_text_to_sound_v2 onto the live sfx track", async () => {
+  vi.stubEnv("CHAPTER_PACKAGE_ENABLED", "true");
+  vi.stubEnv(
+    "LOCAL_AUDIO_DIR",
+    path.join(path.dirname(process.env.LOCAL_PERSIST_PATH!), "audio")
+  );
+  vi.stubEnv("MEDIA_TASK_ASYNC_SUBMIT", "0");
+  ENV.databaseUrl = "";
+  ENV.api302Key = "test-only";
+  ENV.audio302SoundModel = "eleven_text_to_sound_v2";
+  vi.mocked(generateStoryAudio302).mockClear();
+  const userId = 10578;
+  await upsertUser({
+    id: userId,
+    openId: "shot-sound-sfx-test",
+    loginMethod: "email",
+  });
+  await grantCredit({
+    userId,
+    amountMinor: fromYuan(10),
+    idempotencyKey: "shot-sound-sfx-credit",
+  });
+  const story = await createStory({
+    userId,
+    title: "分镜音效测试",
+    body: { shots: [] },
+  });
+  const api = appRouter.createCaller({
+    user: { id: userId, role: "user" },
+    req: {},
+    res: {},
+  } as TrpcContext);
+  const rows = [
+    ["s1", "shot", "托付", null],
+    ["s1v", "text", "视频｜8秒：镜头定在合影全貌", "s1"],
+    ["s1s", "text", "音效：先听到一阵轻风，人声进来时风声低下去。", "s1"],
+  ] as const;
+  const chapter = await insertChapter({
+    userId,
+    storyId: story.id,
+    content: {
+      title: "分镜",
+      layout: null,
+      blocks: {
+        manuscriptKind: "storyboard",
+        body: rows.map(r => r[2]).join("\n"),
+        writingStyle: rows.map(([id, format, , parentId]) => ({
+          id,
+          format,
+          parentId,
+          collapsed: false,
+        })),
+        blockIds: [],
+        containsAiText: false,
+        settings: null,
+        coverKey: null,
+        bodyTextureKey: null,
+        images: {},
+        illustrations: [],
+      },
+    },
+  });
+  const selections = readBookShotChapter(chapter).shots.map((shot, i) =>
+    shotSoundSelection(shot, i + 1)
+  );
+  expect(selections[0].hasSfx).toBe(true);
+  const order = changeSoundOrder("生成第 01 镜的音效", selections, [], 1);
+  expect(order.map(r => r.kind)).toEqual(["sfx"]);
+  const quote = await api.bookMedia.quoteShotSound({
+    storyId: story.id,
+    chapterId: chapter.id,
+    moduleId: "s1",
+    kind: "sfx",
+    edits: order[0].edits,
+  });
+  expect(quote.model).toBe("eleven_text_to_sound_v2");
+  expect(quote.content).toContain("先听到一阵轻风");
+  expect(generateStoryAudio302).not.toHaveBeenCalled();
+  vi.mocked(generateStoryAudio302).mockResolvedValue({
+    provider: "302-elevenlabs",
+    model: "eleven_text_to_sound_v2",
+    source: { kind: "url", url: "https://file.302.ai/sfx.mp3" },
+  });
+  const generated = await api.timelineMedia.generateSceneAudio({
+    storyId: story.id,
+    operation: { editorSessionEpoch: "sfx-order", operationId: "sfx-order-1" },
+    quoteToken: quote.quoteToken,
+  });
+  if (generated.status !== "ready") throw new Error(JSON.stringify(generated));
+  expect(generateStoryAudio302).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "sfx",
+      durationSeconds: 8,
+      prompt: expect.stringContaining("先听到一阵轻风"),
+    })
+  );
+  await api.bookVideo.ensureShotLink({
+    storyId: story.id,
+    chapterId: chapter.id,
+    moduleId: "s1",
+    expectedChapterVersion: chapter.version,
+  });
+  expect(
+    await api.bookMedia.placeShotSound({ storyId: story.id, assetId: generated.assetId })
+  ).toMatchObject({ linkedToLiveCut: true });
+  const live = await api.storyAgent.storyMaterialState({ storyId: story.id });
+  const tracks = (live?.timeline.extensions?.audioTracks as {
+    tracks?: Array<{ kind: string; clips: Array<{ assetId: number }> }>;
+  })?.tracks ?? [];
+  expect(tracks.find(t => t.kind === "sfx")?.clips.map(c => c.assetId)).toContain(
+    generated.assetId
+  );
+});

@@ -398,6 +398,8 @@ export type InsertAudioClipCommand = {
   /** Optional explicit end; defaults to the asset's real media length. */
   sourceOutFrame?: number;
   gain?: number;
+  fadeInFrames?: number;
+  fadeOutFrames?: number;
   linkedVisualSourceId?: string;
   /** Mix-neutral metadata set only by server-owned generated-sound flows. */
   speakerId?: string;
@@ -443,6 +445,8 @@ async function insertAudioClipForStoryWithSessionPolicy(
         sourceInFrame: input.sourceInFrame ?? 0,
         sourceOutFrame,
         gain: input.gain ?? 1,
+        fadeInFrames: input.fadeInFrames ?? 0,
+        fadeOutFrames: input.fadeOutFrames ?? 0,
         linkedVisualSourceId: input.linkedVisualSourceId ?? null,
         speakerId: input.speakerId ?? null,
         speakerLabel: input.speakerLabel ?? null,
@@ -461,6 +465,8 @@ async function insertAudioClipForStoryWithSessionPolicy(
           sourceInFrame: input.sourceInFrame ?? 0,
           sourceOutFrame,
           gain: input.gain,
+          ...(input.fadeInFrames !== undefined ? { fadeInFrames: input.fadeInFrames } : {}),
+          ...(input.fadeOutFrames !== undefined ? { fadeOutFrames: input.fadeOutFrames } : {}),
           ...(input.linkedVisualSourceId
             ? { linkedVisualSourceId: input.linkedVisualSourceId }
             : {}),

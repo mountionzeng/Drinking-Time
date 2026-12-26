@@ -9,16 +9,16 @@ import { resolveComputeCandidates } from "../_core/textComputeProvider";
 import { runInference } from "../_core/inferenceOrchestrator";
 import type { Message } from "../_core/llm";
 
-function visionCandidateOptions() {
+function visionCandidateOptions(fallback302Model?: string) {
   return {
-    fallback302Model: ENV.vision302Model,
+    fallback302Model: fallback302Model ?? ENV.vision302Model,
     fallback302ApiKey: ENV.vision302ApiKey,
     fallback302BaseUrl: ENV.vision302BaseUrl,
   };
 }
 
-export function visionChannelConfigured(): boolean {
-  return resolveComputeCandidates("vision", visionCandidateOptions()).length > 0;
+export function visionChannelConfigured(fallback302Model?: string): boolean {
+  return resolveComputeCandidates("vision", visionCandidateOptions(fallback302Model)).length > 0;
 }
 
 export async function invokeVisionJson(params: {
@@ -30,10 +30,15 @@ export async function invokeVisionJson(params: {
   attemptTimeoutMs?: number;
   preferredProvider?: "302" | "openai-next";
   preferredNextModel?: string;
+  fallback302Model?: string;
   requireJsonObject?: boolean;
   replaySafe?: boolean;
 }): Promise<{ text: string; modelLabel: string }> {
-  if (!visionChannelConfigured()) {
+  const candidateOptions = {
+    ...visionCandidateOptions(params.fallback302Model),
+    preferredNextModel: params.preferredNextModel,
+  };
+  if (resolveComputeCandidates("vision", candidateOptions).length === 0) {
     throw new Error(
       "视觉通道未配置：需要 OPENAI_NEXT_API_KEY，或 VISION_302_MODEL 与 302 Key"
     );
@@ -59,8 +64,8 @@ export async function invokeVisionJson(params: {
   const outcome = await runInference({
     useCase: "vision",
     messages,
-    candidates: { ...visionCandidateOptions(), preferredNextModel: params.preferredNextModel },
-    ...(params.preferredProvider ? { explicitCandidates: resolveComputeCandidates("vision", { ...visionCandidateOptions(), preferredNextModel: params.preferredNextModel }).sort((a, b) => Number(b.id === params.preferredProvider) - Number(a.id === params.preferredProvider)) } : {}),
+    candidates: candidateOptions,
+    ...(params.preferredProvider ? { explicitCandidates: resolveComputeCandidates("vision", candidateOptions).sort((a, b) => Number(b.id === params.preferredProvider) - Number(a.id === params.preferredProvider)) } : {}),
     // 视觉模型多为 thinking 系（如 gemini-3-pro-preview），思考也消耗
     // completion 预算：给太少会把正式回答截成空串。
     maxTokens: params.maxTokens ?? 4000,

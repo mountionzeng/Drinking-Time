@@ -489,6 +489,71 @@ describe("timelineAudioModel", () => {
     expect(plan.suppressedVisualSourceIds).toEqual(["visual-a"]);
   });
 
+  it("suppresses matching visual audio when linked clip lives on sfx or is reclassified", () => {
+    let state = emptyAudioState();
+    const inserted = insertAudioClip(state, {
+      id: "sep-sfx",
+      kind: "sfx",
+      assetId: 12,
+      timelineStartFrame: 0,
+      sourceOutFrame: 90,
+      linkedVisualSourceId: "primary:shot-1:take-7",
+    });
+    if (inserted.status !== "ok") throw new Error(inserted.message);
+    state = inserted.state;
+
+    const sfxPlan = buildAudioMixPlan({
+      audioState: state,
+      visualSources: [
+        {
+          id: "primary:shot-1:take-7",
+          timelineStartFrame: 0,
+          sourceInFrame: 0,
+          sourceOutFrame: 90,
+          durationFrames: 90,
+          gain: 1,
+          muted: false,
+        },
+        {
+          id: "primary:shot-2:take-8",
+          timelineStartFrame: 90,
+          sourceInFrame: 0,
+          sourceOutFrame: 90,
+          durationFrames: 90,
+          gain: 1,
+          muted: false,
+        },
+      ],
+    });
+    expect(sfxPlan.inputs.map(input => input.id)).toEqual([
+      "visual:primary:shot-2:take-8",
+      "sep-sfx",
+    ]);
+    expect(sfxPlan.suppressedVisualSourceIds).toEqual(["primary:shot-1:take-7"]);
+
+    const moved = reclassifyAudioClip(state, {
+      clipId: "sep-sfx",
+      toKind: "source",
+    });
+    if (moved.status !== "ok") throw new Error(moved.message);
+    const sourcePlan = buildAudioMixPlan({
+      audioState: moved.state,
+      visualSources: [
+        {
+          id: "primary:shot-1:take-7",
+          timelineStartFrame: 0,
+          sourceInFrame: 0,
+          sourceOutFrame: 90,
+          durationFrames: 90,
+          gain: 1,
+          muted: false,
+        },
+      ],
+    });
+    expect(sourcePlan.inputs.map(input => input.id)).toEqual(["sep-sfx"]);
+    expect(sourcePlan.suppressedVisualSourceIds).toEqual(["primary:shot-1:take-7"]);
+  });
+
   it("supports multiple layered music tracks without overwriting on normalize, with independent mute/gain and simultaneous mix plan", () => {
     let state = withMusicClip();
     const added = addMusicTrack(state);

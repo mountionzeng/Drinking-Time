@@ -25,6 +25,7 @@ import { estimateShotVideoCost } from "../../shared/shotDirector";
 import { createHash } from "node:crypto";
 import { activeArtSystemRecipe, artSystemVideoPrompt, withArtSystemVideoPrompt } from "../../shared/artSystem";
 import path from "node:path";
+import { probeVideoAudioPresence } from "./videoAudioSeparation";
 import {
   clearVideoTimelineSelection,
   createVideoTake,
@@ -1249,12 +1250,23 @@ export async function refreshVideoTakeStatus(
         return { status: "ok", take: failed ?? take };
       }
     }
+    const embeddedAudio = finalVideo.videoKey
+      ? await probeVideoAudioPresence(path.join(localVideoDir(), finalVideo.videoKey)).catch(() => undefined)
+      : undefined;
     const updated = await updateVideoTake(take.id, userId, {
       status: "available",
       videoUrl: finalVideo.videoUrl,
       videoKey: finalVideo.videoKey,
       extractionCapability: finalVideo.videoKey ? "available" : "unavailable",
       errorMessage: null,
+      ...(embeddedAudio
+        ? {
+            parameterSnapshot: {
+              ...parameterSnapshotRecord(take.parameterSnapshot),
+              embeddedAudio,
+            },
+          }
+        : {}),
     });
     const ready = updated ?? take;
     if (isRunwayExpandTake(take) && ready.status === "available") {

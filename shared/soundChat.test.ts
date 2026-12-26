@@ -36,4 +36,29 @@ describe("sound chat", () => {
     expect(applySoundChat(before, parsed.commands).status).toBe("error");
     expect(before.tracks[2].clips[0].gain).toBe(.25);
   });
+
+  it("routes SFX generation and backfill requests without touching volume edits", () => {
+    expect(parseSoundChat("把缺的音效补出来")).toMatchObject({
+      type: "generate-sfx",
+      scope: "story",
+      missingOnly: true,
+    });
+    expect(parseSoundChat("给第3镜生成一阵轻风的音效")).toMatchObject({
+      type: "generate-sfx",
+      scope: "shot",
+      shotNo: 3,
+      missingOnly: false,
+    });
+    expect(parseSoundChat("模型没渲染声音，用音效模型补一下")).toMatchObject({
+      type: "generate-sfx",
+      scope: "story",
+      missingOnly: true,
+    });
+    expect(parseSoundChat("把所有没有渲染的音效全部渲染出来")).toMatchObject({
+      type: "generate-sfx",
+      scope: "story",
+      missingOnly: true,
+    });
+    expect(parseSoundChat("音效小一点")?.type).toBe("edit");
+  });
 });

@@ -12,6 +12,7 @@ import { usePausedPreviewFrameReport } from "../usePausedPreviewFrameReport";
 import { shotConversationSelection } from "@/features/storyAgent/shotConversation";
 import { focusShotChat } from "@/features/storyAgent/shotChatFocus";
 import { syncWarehouseShot } from "../warehouseShotMedia";
+import { extractShotSfxIntent } from "../timelineMedia/videoAudioSeparationFeedback";
 import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
 import { Clapperboard, Loader2 } from "lucide-react";
 import { BookVideoStartButton } from "@/features/bookVideo/BookVideoStartButton";
@@ -2138,11 +2139,11 @@ export default function EditingNleWorkspace({
               ? "sfx"
               : null;
       if (kind) {
-        timelineMedia.clearError();
-        setAudioCreationRequest({ kind, targetFrame: frame });
+        const sfxHint = kind === "sfx" ? extractShotSfxIntent(shots.find(s => s.stableShotId === timings.find(t => frame >= t.startFrame && frame < t.startFrame + t.durationFrames)?.stableShotId)?.sound) || undefined : undefined;
+        timelineMedia.clearError(); setAudioCreationRequest({ kind, targetFrame: frame, ...(sfxHint ? { initialIntent: sfxHint } : {}) });
       }
     },
-    [playbackClock.playheadMs, subtitleCandidates, timelineMedia]
+    [playbackClock.playheadMs, shots, subtitleCandidates, timelineMedia, timings]
   );
 
   const startSoundDirector = useCallback(() => {
