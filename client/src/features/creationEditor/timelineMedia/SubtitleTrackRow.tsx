@@ -520,6 +520,7 @@ export function SubtitleTrackRow({
       }}
       aria-label={isScreenText ? _ui("屏幕文字轨") : _ui("字幕轨")}
       data-testid="storyboard-subtitle-track"
+      data-storyboard-subtitle-track-id={disabled || binding.readOnly ? undefined : trackId}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}

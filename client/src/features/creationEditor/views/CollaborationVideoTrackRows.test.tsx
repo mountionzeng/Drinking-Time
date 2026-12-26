@@ -40,10 +40,10 @@ describe("CollaborationVideoTrackRows", () => {
     const show = (assets: typeof asset[], syncFailed = false, removed = false) =>
       render(<CollaborationVideoTrackRows tracks={[{ ...track, assets, clips: [removed ? { ...clip, change: "removed" } : clip] }]}
         viewport={viewport} columnSpan={2} storyId={134} onStartCopy={() => {}} syncFailed={syncFailed} />);
-    expect(show([asset])).toMatch(/<button[^>]*拖到自己的声音轨采用完整音频[^>]*draggable="true"/);
-    expect(show([])).not.toContain("采用完整音频");
-    expect(show([asset], true)).not.toContain("采用完整音频");
-    expect(show([asset], false, true)).not.toContain("采用完整音频");
+    expect(show([asset])).toMatch(/<button[^>]*拖到声音轨，保留原时间和裁剪[^>]*draggable="true"/);
+    expect(show([])).not.toContain("保留原时间和裁剪");
+    expect(show([asset], true)).not.toContain("保留原时间和裁剪");
+    expect(show([asset], false, true)).not.toContain("保留原时间和裁剪");
   });
 
   it("shows the friend name, their clip block and the new material", () => {
@@ -53,6 +53,23 @@ describe("CollaborationVideoTrackRows", () => {
     expect(markup).toContain("新素材");
     expect(markup).toContain("图片 #45");
     expect(markup).toContain("第 1 镜");
+  });
+
+  it("lets a viewer drag live subtitles and the shared music cut without listing it as a new recording", () => {
+    const clips: CollaborationVideoTrack["clips"] = [
+      { ...track.clips[0], id: "subtitle:sub:1", mediaKind: "subtitle", label: "开场" },
+      { ...track.clips[0], id: "audio:1", mediaKind: "audio", ownAudioId: 101,
+        audioEdit: { kind: "music", sourceInFrame: 5, sourceOutFrame: 65, gain: 1, muted: false, fadeInFrames: 0, fadeOutFrames: 0 } },
+    ];
+    const show = (syncFailed: boolean) => render(<CollaborationVideoTrackRows tracks={[{ ...track, clips, assets: [] }]}
+      viewport={viewport} columnSpan={2} storyId={134} onStartCopy={() => {}} syncFailed={syncFailed} />);
+    const html = show(false);
+    expect(html).toContain("字幕 · 开场");
+    expect(html).toContain("音乐");
+    expect(html).toContain("拖到字幕轨，保留原时间");
+    expect(html.match(/draggable="true"/g)).toHaveLength(2);
+    expect(html).not.toContain("新素材");
+    expect(show(true)).not.toContain('draggable="true"');
   });
 
   it("offers an eye toggle with a readable label", () => {

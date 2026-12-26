@@ -3261,7 +3261,9 @@ export function StoryboardEditRow({
   };
   function peerDropTarget(target: EventTarget) {
     if (!peerDrag.current || !(target instanceof Element)) return null;
-    return target.closest<HTMLElement>(peerDrag.current.clipId.startsWith("asset:audio:") ? "[data-storyboard-audio-layer]" : "[data-storyboard-visual-layer]");
+    const { clipId } = peerDrag.current;
+    if (clipId.startsWith("subtitle:")) return target.closest<HTMLElement>("[data-storyboard-subtitle-track-id]");
+    return target.closest<HTMLElement>(/^(asset:)?audio:/.test(clipId) ? "[data-storyboard-audio-layer]" : "[data-storyboard-visual-layer]");
   }
   const showMediaInspector = Boolean(
     selectedSubtitleCue || timeline.audio?.selectedClipId
@@ -3548,7 +3550,8 @@ export function StoryboardEditRow({
         const startFrame = drop.clipId.startsWith("asset:") ? pxToFrame(viewport, e.clientX - element.getBoundingClientRect().left) : undefined;
         setCopyingPeerClip(true);
         const notice = toast.loading(_ui("正在采用…"));
-        void timeline.onAdoptPeerClip({ ...drop, startFrame, audioKind: audioKind || undefined, layer: Number(element.dataset.storyboardVisualLayer ?? 0) })
+        const targetTrackId = element.dataset.storyboardSubtitleTrackId ?? element.dataset.storyboardAudioTrackId;
+        void timeline.onAdoptPeerClip({ ...drop, startFrame, targetTrackId, audioKind: audioKind || undefined, layer: Number(element.dataset.storyboardVisualLayer ?? 0) })
           .then(() => { if (isRenderedStorySessionCurrent()) toast.success(_ui("已放入自己的剪辑轨")); })
           .catch(error => { if (isRenderedStorySessionCurrent()) toast.error(error instanceof Error ? error.message : _ui("采用失败，请重试。")); })
           .finally(() => { toast.dismiss(notice); setCopyingPeerClip(false); });

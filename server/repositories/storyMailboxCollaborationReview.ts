@@ -147,7 +147,10 @@ export async function mailboxPeerVideoTracks(userId: number, storyId: number) {
     const video = await peerVideoData(participant, userId);
     if (!video) return null;
     const assets = video.live ? await peerAssetList(video.peerIsOwner ? thread.sourceStoryId : thread.copyStoryId!, peerId, video.baseline) : [];
-    const clips = [...mailboxVideoChanges(video.baseline, video.latest, video.live), ...mailboxMediaChanges(video.baseline, video.latest, assets)]
+    const mine = video.live && video.peerIsOwner && video.baseline.audio.length
+      ? (await receivedVideoBaseline(thread.id, userId))?.snapshot.audio : origin.snapshot.audio;
+    const common = video.live ? sharedAudioIds(video.baseline.audio, mine ?? []) : undefined;
+    const clips = [...mailboxVideoChanges(video.baseline, video.latest, video.live), ...mailboxMediaChanges(video.baseline, video.latest, assets, video.live, common)]
       .sort((a, b) => a.startFrame - b.startFrame);
     if (!clips.length && !assets.length) return null;
     if (video.live && !await activeVideoShare(participant)) return null;
@@ -191,14 +194,18 @@ function chapterText(pkg: MailboxPackage) {
 
 // The two initial snapshots retain the same envelope keys, even though local asset IDs differ.
 type AudioRefs = readonly Pick<MailboxPackage["audio"][number], "id" | "storageKey">[];
-export function rebindChapterAudio(body: string, storyId: number, userId: number, peer: AudioRefs, mine: AudioRefs) {
+export function sharedAudioIds(peer: AudioRefs, mine: AudioRefs) {
   const own = new Map(mine.map(asset => [asset.storageKey, asset.id]));
   const audio = new Map<number, number>();
   for (const asset of peer) {
     const id = own.get(asset.storageKey);
     if (asset.storageKey && id !== undefined) audio.set(asset.id, id);
   }
-  return remapMailboxValue(body, { audio, images: new Map(), videos: new Map(), ranges: new Map() },
+  return audio;
+}
+
+export function rebindChapterAudio(body: string, storyId: number, userId: number, peer: AudioRefs, mine: AudioRefs) {
+  return remapMailboxValue(body, { audio: sharedAudioIds(peer, mine), images: new Map(), videos: new Map(), ranges: new Map() },
     storyId, userId, "章节音频") as string;
 }
 

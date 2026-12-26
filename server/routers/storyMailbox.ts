@@ -103,6 +103,11 @@ export const storyMailboxRouter = router({
   adoptPeerClip: protectedProcedure.input(z.object({ storyId: z.number().int().positive(), threadId: z.string().uuid(),
     clipId: z.string().min(1).max(200), revision: z.string().regex(/^[a-f0-9]{64}$/), expectedVersion: z.number().int().nonnegative(),
     layer: z.number().int().min(0).max(63) })).mutation(({ ctx, input }) => adoptMailboxClip(ctx.user.id, input)),
+  adoptPeerMedia: protectedProcedure.input(z.object({ storyId: z.number().int().positive(), threadId: z.string().uuid(),
+    clipId: z.string().max(512).regex(/^(audio|subtitle):.+$/), revision: z.string().regex(/^[a-f0-9]{64}$/),
+    expectedVersion: z.number().int().nonnegative(), targetTrackId: z.string().min(1).max(200).optional(),
+    audioKind: z.enum(AUDIO_TRACK_KINDS).optional(), layer: z.literal(0) }))
+    .mutation(({ ctx, input }) => adoptPeerAsset(ctx.user.id, input)),
   adoptPeerAsset: protectedProcedure.input(z.object({ storyId: z.number().int().positive(), threadId: z.string().uuid(),
     clipId: z.string().regex(/^asset:(image|video|audio):[1-9]\d*$/), revision: z.string().regex(/^[a-f0-9]{64}$/),
     expectedVersion: z.number().int().nonnegative(), startFrame: z.number().int().min(0).max(2_147_483_647),

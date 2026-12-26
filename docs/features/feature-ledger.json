@@ -10809,6 +10809,11 @@
         "client/src/features/mobileWorkspace/MobileStoriesPage.tsx",
         "client/src/features/mobileWorkspace/MobileMePage.tsx",
         "server/repositories/storyMailboxVideoTracks.ts",
+        "shared/collaborationVideoTrack.ts",
+        "server/repositories/storyMailboxAdoptAsset.ts",
+        "client/src/features/storyMailbox/useCollaborationVideoTracks.ts",
+        "client/src/features/creationEditor/views/StoryboardEditRow.tsx",
+        "client/src/features/creationEditor/timelineMedia/SubtitleTrackRow.tsx",
         "client/src/features/creationEditor/views/CollaborationVideoTrackRows.tsx",
         "shared/storyTextDiff.ts",
         "client/src/features/storyMailbox/CollaborationUpdateNotice.tsx",
@@ -10860,6 +10865,7 @@
       ],
       "replaces": [],
       "knownGaps": [
+        "好友声音和字幕保时拖入待浏览器双账号验收。试听按源裁剪区间播放，未模拟整轨混音。仅可采用已共享录音或已授权的新声音，音轨冲突需换轨。",
         "正式站双账号文字分享/候选提交/作者采用/独立承接已验收；图文分享/p跨账号完整操作及真机浏览器仍待进一步验收。",
         "权限对所有链接持有人生效，暂无指定收件人、逐条撤销或到期时间。",
         "桌面快捷历史与文风说明沿用通用文案，完整历史已正确展示贡献者；部分公网操作等待较长，需继续观察。",
@@ -10874,6 +10880,12 @@
         "2026-12-09 正式站只读核对：正式站仍是 12-05 构建（发布号 d363b154），顶部提示、按句高亮与逐章采用都还不在线上；另发现小程序故事导入接口 /v1/web-import 在正式站返回 503（桥接 12 秒超时），所以「把小程序故事带过来」目前导不进来。"
       ],
       "history": [
+        {
+          "date": "2026-12-26",
+          "kind": "fix",
+          "summary": "好友轨的声音和字幕按原帧拖入独立稿。新声音复制、共有素材匹配本地编号，保留片段裁剪、增益、淡化和静音。重叠字幕分轨，音频冲突不覆盖。服务端复核分享、来源修订及目标版本。",
+          "evidence": ["server/routers.storyMailbox.test.ts", "client/src/features/creationEditor/views/CollaborationVideoTrackRows.test.tsx"]
+        },
         {
           "date": "2026-12-09",
           "kind": "fix",

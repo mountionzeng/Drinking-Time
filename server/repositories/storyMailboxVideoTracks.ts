@@ -87,8 +87,9 @@ export function mailboxVideoChanges(baseline: VideoData, latest: VideoData, adop
 }
 
 /** Compare the other editorial media by their stable placement identity, in each person's own story. */
-export function mailboxMediaChanges(before: VideoData, after: VideoData, assets: readonly { id: string; kind: string }[] = []): CollaborationVideoClip[] {
-  const sounds = new Set(assets.filter(a => a.kind === "audio").map(a => a.id));
+export function mailboxMediaChanges(before: VideoData, after: VideoData, assets: readonly { id: string; kind: string; revision?: string }[] = [],
+  live = false, common?: ReadonlyMap<number, number>): CollaborationVideoClip[] {
+  const sounds = new Map(assets.filter(a => a.kind === "audio").map(a => [a.id, a]));
   function placements(data: VideoData) {
     const output = new Map<string, { clip: Omit<CollaborationVideoClip, "change">; digest: string }>();
     const put = (id: string, mediaKind: NonNullable<CollaborationVideoClip["mediaKind"]>, startFrame: number,
@@ -112,7 +113,15 @@ export function mailboxMediaChanges(before: VideoData, after: VideoData, assets:
       put(id, "audio", clip.timelineStartFrame, clip.durationFrames, "", [track.kind, track.muted, track.defaultGain, clip]);
       const asset = "asset:audio:" + clip.assetId;
       const entry = output.get(id);
-      if (data === after && entry && sounds.has(asset)) entry.clip.audioAssetId = asset;
+      const sound = sounds.get(asset);
+      const own = common?.get(clip.assetId);
+      if (data === after && entry && (sound || own)) {
+        const { sourceInFrame, sourceOutFrame, gain, muted, fadeInFrames, fadeOutFrames } = clip;
+        if (own) entry.clip.ownAudioId = own;
+        else entry.clip.audioAssetId = asset;
+        entry.clip.audioEdit = { kind: track.kind, sourceInFrame, sourceOutFrame, gain, muted, fadeInFrames, fadeOutFrames };
+        entry.clip.revision = mailboxDigest([entry.digest, own, sound?.id, sound?.revision]);
+      }
     }
     const subtitles = extensions?.subtitleTracks == null ? legacy.subtitleState : normalizeSubtitleState(extensions.subtitleTracks);
     for (const track of subtitles.tracks) for (const cue of track.cues)
@@ -121,8 +130,10 @@ export function mailboxMediaChanges(before: VideoData, after: VideoData, assets:
   }
   const a = placements(before), b = placements(after);
   const changes: CollaborationVideoClip[] = [];
-  for (const [id, entry] of b) if (a.get(id)?.digest !== entry.digest)
+  for (const [id, entry] of b) if (a.get(id)?.digest !== entry.digest) {
+    if (entry.clip.mediaKind === "subtitle" && live) entry.clip.revision = entry.digest;
     changes.push({ ...entry.clip, change: a.has(id) ? "updated" : "added" });
+  }
   for (const [id, entry] of a) if (!b.has(id)) changes.push({ ...entry.clip, change: "removed" });
   return changes;
 }
