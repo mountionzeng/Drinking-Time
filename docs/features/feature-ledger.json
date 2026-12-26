@@ -3933,7 +3933,14 @@
         "server/services/bookVideoAudio.ts",
         "scripts/align-book-narration.py",
         "shared/bookScreenText.ts",
-        "client/src/features/creationEditor/previewVideoHandoff.ts"
+        "client/src/features/creationEditor/previewVideoHandoff.ts",
+        "server/services/videoAudioSeparation.ts",
+        "server/services/sfxPromptCompiler.ts",
+        "server/services/timelineWindowContext.ts",
+        "server/services/shotStoryboardSync.ts",
+        "server/services/shotChapterBackSync.ts",
+        "shared/shotDualVersionSync.ts",
+        "client/src/features/creationEditor/timelineMedia/videoAudioSeparationFeedback.ts"
       ],
       "evidence": [
         "client/src/features/creationEditor/useTimelinePlaybackClock.test.ts",
@@ -3992,7 +3999,14 @@
         "docs/qa/2026-11-10-chatcut-launch-migration.md",
         "docs/qa/2026-11-15-film-style-continuity-captions.md",
         "shared/bookScreenText.test.ts",
-        "client/src/features/creationEditor/previewVideoHandoff.test.ts"
+        "client/src/features/creationEditor/previewVideoHandoff.test.ts",
+        "server/services/videoAudioSeparation.test.ts",
+        "server/services/sfxPromptCompiler.test.ts",
+        "server/services/timelineWindowContext.test.ts",
+        "server/services/shotStoryboardSync.test.ts",
+        "server/services/shotChapterBackSync.test.ts",
+        "shared/shotDualVersionSync.test.ts",
+        "docs/handoff/2026-12-26-video-audio-sfx-dual-sync-handoff.md"
       ],
       "invariants": [
         "所有字幕与音频结构时间使用 30fps 非负整数帧；总时长取视觉、字幕、音频三者的最大结束帧。",
@@ -4275,6 +4289,19 @@
           "date": "2026-11-23",
           "kind": "fix",
           "summary": "在预览切点预加载下一段，等待下一帧解码时保留前一画面。独立保留主动停顿和空白间隔。"
+        },
+        {
+          "date": "2026-12-26",
+          "kind": "feature",
+          "summary": "（提交 48420ee7）补齐视频音画自动分离（AI 成片入 sfx、本地导入入 source、原画面静音防重播、linkedVisualSourceId 全轨去重、多段拼接保留音轨）、纯英文 Foley 编译与残余 CJK 零扣费拦单、跨轨时间窗与 V2 > V1 覆盖裁决及 302 多模型视觉看帧回退，以及零前端改动的文字版 ↔ 提示词版 ↔ 剪辑栏 + 分镜稿章节双版本联动。21 套 177 项回归、类型、账本、迁移与构建全过；未部署。",
+          "evidence": [
+            "server/services/videoAudioSeparation.test.ts",
+            "server/services/sfxPromptCompiler.test.ts",
+            "server/services/timelineWindowContext.test.ts",
+            "shared/shotDualVersionSync.test.ts",
+            "server/services/shotChapterBackSync.test.ts",
+            "docs/handoff/2026-12-26-video-audio-sfx-dual-sync-handoff.md"
+          ]
         }
       ]
     },
@@ -15843,14 +15870,18 @@
         "shared/bookShotSound.ts",
         "server/services/bookShotSound.ts",
         "client/src/features/bookVideo/shotSoundChat.ts",
-        "client/src/features/bookVideo/ShotSoundOrder.tsx"
+        "client/src/features/bookVideo/ShotSoundOrder.tsx",
+        "client/src/features/creationEditor/timelineMedia/sfxRegenChatStore.ts"
       ],
       "evidence": [
         "shared/soundChat.test.ts",
         "server/services/timelineSoundChat.test.ts",
         "client/src/features/storyAgent/desktopChatQueue.test.ts",
         "docs/qa/2026-11-09-sound-chat-video-flow.md",
-        "client/src/features/creationEditor/timelineMedia/musicRegenChat.test.ts"
+        "client/src/features/creationEditor/timelineMedia/musicRegenChat.test.ts",
+        "client/src/features/creationEditor/timelineMedia/sfxRegenChat.test.ts",
+        "client/src/features/bookVideo/shotSoundChat.test.ts",
+        "server/services/bookShotSound.test.ts"
       ],
       "invariants": [
         "声音窄命令复用所有权/会话/CAS/持久幂等与撤销，不接受完整时间轴覆盖。",
@@ -15884,6 +15915,17 @@
           "evidence": [
             "shared/timelineChatIntents.test.ts",
             "client/src/features/creationEditor/timelineMedia/musicRegenChat.test.ts"
+          ]
+        },
+        {
+          "date": "2026-12-26",
+          "kind": "feature",
+          "summary": "（提交 48420ee7）打通分镜制作单与编辑对话 generate-sfx 补齐缺失音效流程（sfxRegenChatStore），支持报价/确认/部分失败保留、V2 > V1 重叠去重与 >=15 帧覆盖判定；《满城》1226 本地 3000 实测完成 11 段音效上 A3 轨（含第 07 镜 #90 爆炸交火音效与第 21 章 v172 同步），零新增常驻控件。",
+          "evidence": [
+            "client/src/features/creationEditor/timelineMedia/sfxRegenChat.test.ts",
+            "client/src/features/bookVideo/shotSoundChat.test.ts",
+            "server/services/bookShotSound.test.ts",
+            "docs/handoff/2026-12-26-video-audio-sfx-dual-sync-handoff.md"
           ]
         }
       ]
@@ -17616,5 +17658,5 @@
     }
   ],
   "schemaVersion": 1,
-  "updatedAt": "2026-12-15"
+  "updatedAt": "2026-12-26"
 }
