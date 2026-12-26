@@ -52,6 +52,16 @@ function digest(kind: "lookup" | "verifier" | "code", value: string): string {
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
+// Both halves of a successful login derive the same session marker. The
+// cloud still requires a separate, unexpired consent record for that login.
+function storySession(lookupHash: string) {
+  return createHmac("sha256", secret()).update("owned-stories:v1:" + lookupHash).digest("hex");
+}
+
+export function webLoginStorySession(lookup: string) {
+  return storySession(digest("lookup", lookup));
+}
+
 /** 只保留粗粒度的系统和浏览器，不保存完整 User-Agent 或 IP。 */
 export function coarseClientHint(userAgent: string | undefined): string {
   const ua = userAgent ?? "";
@@ -141,7 +151,7 @@ export async function pollWebLoginRequest(input: {
 export type ConfirmDecision = "preview" | "confirm" | "deny";
 export type ConfirmWebLoginResult =
   | { outcome: "preview"; clientHint: string; mode: "login" | "bind" }
-  | { outcome: "confirmed" | "denied" | "merge_required" }
+  | { outcome: "confirmed" | "denied" | "merge_required"; storySession?: string }
   | { outcome: "invalid" }
   | { outcome: "rate_limited" }
   | { outcome: "not_configured" };
@@ -154,6 +164,7 @@ export async function confirmWebLoginBySubject(input: {
   subject: string;
   code: string;
   decision: ConfirmDecision;
+  editOriginals?: boolean;
   displayName?: string;
   now?: Date;
 }): Promise<ConfirmWebLoginResult> {
@@ -205,5 +216,7 @@ export async function confirmWebLoginBySubject(input: {
       if (user?.loginMethod === "wechat") await upsertUser({ openId: user.openId, name });
     } catch { console.warn("[web-login] profile sync unavailable"); }
   }
-  return { outcome: "confirmed" };
+  return input.editOriginals === true && /^[A-F0-9]{28}$/.test(normalized)
+    ? { outcome: "confirmed", storySession: storySession(row.lookupHash) }
+    : { outcome: "confirmed" };
 }

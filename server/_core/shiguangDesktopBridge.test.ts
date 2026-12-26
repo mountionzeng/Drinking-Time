@@ -171,6 +171,17 @@ describe("契约 1.6.0 /web-login/confirm", () => {
     return { response, base };
   }
 
+  it("offers original editing only for QR login and only returns a session to the consenting signed bridge",async()=>{
+    const code="A".repeat(28),storySession="c".repeat(64);
+    const webLogin={enabled:true,originalEditing:true,confirm:vi.fn(async ({decision}: {decision:string})=>
+      decision==="preview" ? {outcome:"preview",clientHint:"Mac",mode:"login"} : {outcome:"confirmed",storySession})};
+    const send=async(body:object)=>(await confirm({webLogin},{subject,code,...body})).response;
+    expect(await (await send({decision:"preview"})).json()).toMatchObject({originalEditing:true});
+    expect(await (await send({decision:"confirm"})).json()).toEqual({outcome:"confirmed"});
+    expect((await send({decision:"deny",editOriginals:true})).status).toBe(400);
+    expect((await send({decision:"confirm",editOriginals:true,code:"ABC234"})).status).toBe(400);
+    expect(await (await send({decision:"confirm",editOriginals:true})).json()).toEqual({outcome:"confirmed",storySession});
+  });
   it("开关关闭时返回 503，不调用确认", async () => {
     const { response, base } = await confirm({}, { subject, code: "ABC234", decision: "confirm" }, false);
     expect(response.status).toBe(503);

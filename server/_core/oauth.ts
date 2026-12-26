@@ -39,6 +39,7 @@ import {
   createWebLoginRequest,
   isWechatScanLoginEnabled,
   pollWebLoginRequest,
+  webLoginStorySession,
 } from "../services/webLogin";
 import { openRegisteredAccount } from "../services/webLoginGift";
 import { phoneSmsConfigured, sendPhoneLoginSms } from "../services/phoneSms";
@@ -200,7 +201,8 @@ async function establishUserSession(
   req: Request,
   res: Response,
   userId: number,
-  displayName?: string | null
+  displayName?: string | null,
+  storySession?: string
 ): Promise<void> {
   const user = await db.getUserById(userId);
   if (!user) throw new Error("账号不存在，无法建立会话");
@@ -208,6 +210,7 @@ async function establishUserSession(
     name: (displayName ?? user.name ?? user.email?.split("@")[0]) || "拾光用户",
     expiresInMs: ACCOUNT_SESSION_TTL_MS,
     sessionVersion: Number(user.sessionVersion ?? 1),
+    ...(storySession ? { storySession } : {}),
   });
   res.cookie(COOKIE_NAME, sessionToken, {
     ...getSessionCookieOptions(req),
@@ -306,13 +309,14 @@ async function establishAccountSession(
 async function establishPairedSession(
   req: Request,
   res: Response,
-  userId: number
+  userId: number,
+  storySession?: string
 ): Promise<void> {
   const user = await db.getUserById(userId);
   if (!user) throw new Error("配对码指向的账号不存在");
   await db.upsertUser({ openId: user.openId, lastSignedIn: new Date() });
 
-  await establishUserSession(req, res, user.id);
+  await establishUserSession(req, res, user.id, undefined, storySession);
 }
 
 /** 需要人工映射时的统一响应：告诉用户找谁，而不是让他对着一个死循环重试。 */
@@ -897,7 +901,7 @@ export function registerOAuthRoutes(app: Express) {
       if (result.status === "rate_limited") { res.status(429).json({ error: "rate_limited", retryAfterMs: result.retryAfterMs }); return; }
       if (result.status === "not_configured") { res.status(503).json({ error: "not_configured" }); return; }
       if (result.status !== "confirmed") { res.json({ status: result.status }); return; }
-      if (result.mode === "login") await establishPairedSession(req, res, result.userId);
+      if (result.mode === "login") await establishPairedSession(req, res, result.userId, webLoginStorySession(l));
       res.json({ status: "confirmed", mode: result.mode });
     } catch (error) {
       console.error("[WechatScan] poll failed", error);

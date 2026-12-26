@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { createRequire } from "node:module";
 import sharp from "sharp";
 import * as runtime from "../repositories/runtime";
 import {
@@ -118,6 +119,62 @@ it("reads the authorized phone original and photo without persisting or importin
   await expect(api.photo(20,ref,"photo-demo")).rejects.toThrow();
   expect(runtime.memoryState.stories).toHaveLength(0);
   expect(runtime.memoryState.storyChapters).toHaveLength(0);
+});
+
+it.runIf(process.env.SHIGUANG_TEST_ROOT)("one browser edits multiple cloud originals without importing or elevating other sessions", async()=>{
+  const native=createRequire(path.join(process.env.SHIGUANG_TEST_ROOT!,"package.json"));
+  const {finishWebLogin}=native("./cloudfunctions/drinkingTimeBridge/egress");
+  const f=native("./tests/helpers/web-import-fixture").fixture();
+  f.options.originalEditing=true;
+  const session="1".repeat(64),other="2".repeat(64);
+  const login=await finishWebLogin(f.repo,f.context,{decision:"confirm",code:"A".repeat(28),editOriginals:true},
+    {outcome:"confirmed",storySession:session},{importing:true,editing:true});
+  expect(login).toEqual({outcome:"confirmed",originalEditing:true});
+  const api=createWechatBookImportService({
+    subject:async (id,verified)=> id===10 && verified ? f.subject : null,
+    request:async (owner,input)=>{expect(owner).toBe(f.subject);return f.request(input);},
+  });
+  // A newly created second story uses the same grant, with no paired-book receipt.
+  const second={storyId:"story-second",revisionId:"revision-second",version:1};
+  const story=structuredClone(f.data.get("stories/family_demo_story-demo"));
+  const record=structuredClone(f.data.get("biography_drafts/family_demo_revision-one"));
+  f.data.set("stories/family_demo_story-second",{...story,id:second.storyId,currentRevisionId:second.revisionId});
+  f.data.set("biography_drafts/family_demo_revision-second",{...record,storyId:second.storyId,
+    revision:{...record.revision,id:second.revisionId,storyId:second.storyId}});
+  for(const current of [ref,second]){
+    const opened=await api.original(10,current,session);
+    expect(opened.editable).toBe(true);
+    expect((await api.original(10,current)).editable).toBe(false);
+    expect((await api.original(10,current,other)).editable).toBe(false);
+    const input={ref:current,requestId:"test-web-"+current.storyId,edits:[
+      {action:"edit" as const,blockId:opened.chapters[0].content[0].id,text:"电脑续写"},
+      {action:"appendOwn" as const,chapterId:"chapter-empty",text:"空章新文字"},
+    ]};
+    await expect(api.saveOriginal(10,input,other)).rejects.toThrow();
+    await expect(api.saveOriginal(10,input)).rejects.toThrow();
+    await expect(api.saveOriginal(20,input,session)).rejects.toThrow();
+    const saved=await api.saveOriginal(10,input,session);
+    expect(saved.version).toBe(2);
+    expect(await api.saveOriginal(10,input,session)).toEqual(saved);
+    await expect(api.saveOriginal(10,{...input,requestId:"different-retry"},session)).rejects.toThrow("version_conflict");
+    const fresh=await api.original(10,saved,session);
+    expect(fresh.chapters[0].content[0].text).toBe("电脑续写");
+    expect(fresh.chapters[0].content[1].photo).toEqual(opened.chapters[0].content[1].photo);
+    expect(fresh.chapters[1].content[0].text).toBe("空章新文字");
+    expect(fresh.editable).toBe(true);
+    expect(f.data.get("stories/family_demo_"+current.storyId).currentRevisionId).toBe(saved.revisionId);
+    expect(f.data.get("biography_drafts/family_demo_"+current.revisionId).revision.draft.chapters[0].content[0].text).not.toBe("电脑续写");
+  }
+  expect(runtime.memoryState.stories).toHaveLength(0);
+  expect(runtime.memoryState.storyChapters).toHaveLength(0);
+});
+
+it("continues to read without edit permission on an older cloud bridge", async()=>{
+  const {api,request}=await service();
+  request.mockRejectedValueOnce(new Error("story_authority_unavailable"));
+  expect((await api.original(10,ref,"7".repeat(64))).editable).toBe(false);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls[1][1]).toEqual({operation:"read",...ref});
 });
 
 it("lists only metadata and creates nothing before explicit selection", async () => {

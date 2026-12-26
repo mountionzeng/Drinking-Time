@@ -98,7 +98,7 @@ function MemorySpaceContent({
     refetchInterval: 30000,
   });
   const change = trpc.memorySpace.change.useMutation();
-  const native=useWechatOriginals(tab==="stories" && storyId===null && accountId!==null,search);
+  const native=useWechatOriginals(tab==="stories" && storyId===null && accountId!==null,search,accountId);
   const lock = useRef(false);
   async function act(operation: MemorySpaceOperation) {
     if (

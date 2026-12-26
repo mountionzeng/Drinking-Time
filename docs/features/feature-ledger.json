@@ -4,7 +4,7 @@
       "id": "wechat-story-workspace",
       "name": "同一微信账号的网页稿跨端编辑与独立共创",
       "status": "observing",
-      "userValue": "手机从书架打开本人网页稿，接着写正文、试听素材、修改字幕或查看好友版本。网页从回忆书架查看获准访问的小程序云稿。",
+      "userValue": "手机从书架打开本人网页稿，接着写正文、试听素材、修改字幕或查看好友版本。扫码明确授权后，网页可直接编辑本人非受限小程序原稿。",
       "entryPoints": [
         "client/src/features/memorySpace/MemorySpace.tsx",
         "client/src/features/storyMailbox/MailboxCollaborationHistory.tsx",
@@ -14,6 +14,10 @@
       ],
       "owners": [
         "server/services/wechatWorkspace.ts",
+        "server/services/webLogin.ts",
+        "server/routers/wechatBookImport.ts",
+        "git:shiguang-jiayi-hackathon:cloudfunctions/drinkingTimeBridge/egress.js",
+        "git:shiguang-jiayi-hackathon:cloudfunctions/storyDesktopAccess/modules/storyDesktopAccess/webImport.js",
         "server/services/wechatStoryRef.ts",
         "server/services/wechatWorkspaceMedia.ts",
         "server/services/workspaceChapter.ts",
@@ -32,6 +36,9 @@
         "server/_core/storyMailboxNative.test.ts",
         "server/storyMailboxCollaborationFlow.test.ts",
         "server/integration/storyMailbox.mysql.test.ts",
+        "server/integration/wechatBookImport.mysql.test.ts",
+        "server/services/webLogin.test.ts",
+        "git:shiguang-jiayi-hackathon:tests/web-book-import.test.js",
         "server/routers.chapters.test.ts",
         "server/services/wechatBookImport.test.ts",
         "client/src/features/publishingAlbum/chapterTabSync.test.ts",
@@ -57,10 +64,15 @@
       "replaces": [],
       "knownGaps": [
         "《满城》仅核对了测试站结构并以隔离数据验证。未发布，未完成真实双账号与微信真机互改。",
-        "小程序自建原稿仅在已有单本编辑授权下允许网页回写。普通登录可查看授权范围内的原稿，旧副本保持独立。",
+        "本人非受限自建原稿的扫码写授权需网页、两个云函数与客户端共同支持。旧凭据不提权，独立副本不迁移。",
         "未验证独立微信测试云配置、媒体域名、长稿容量、真机键盘与不同机型播放。"
       ],
       "history": [
+        {
+          "date": "2026-12-27",
+          "kind": "feature",
+          "summary": "按用户确认接入扫码一次授权本人非受限原稿，授权绑定本次登录。新增多本写回、历史副本隔离、过期、撤销和会话回归。"
+        },
         {
           "date": "2026-12-26",
           "kind": "feature",
@@ -17737,5 +17749,5 @@
     }
   ],
   "schemaVersion": 1,
-  "updatedAt": "2026-12-26"
+  "updatedAt": "2026-12-27"
 }

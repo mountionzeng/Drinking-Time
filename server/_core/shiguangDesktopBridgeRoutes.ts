@@ -9,6 +9,7 @@ import { importShiguangStorySnapshot } from "../services/shiguangStoryImport";
 import { bindShiguangStoryAccess } from "../services/shiguangStoryAccess";
 import {claimShiguangBridgeNonce} from "../repositories/shiguangBridgeNonces";
 import { confirmWebLoginBySubject } from "../services/webLogin";
+import { wechatImportEnabled } from "../services/wechatBookImport";
 import {isShiguangStoryAuthorityConfigured} from "../services/shiguangStoryAuthorityClient";
 import { getUserById } from "../repositories/users";
 import { chapterDeliveryRouter } from "../routers/chapterDelivery";
@@ -28,6 +29,7 @@ export function shiguangDesktopBridgeRoutes() {
     issuePairing: userId => issuePairingCode({ userId }),
     webLogin: {
       enabled: process.env.WECHAT_SCAN_LOGIN_ENABLED === "true",
+      originalEditing: wechatImportEnabled(),
       confirm: confirmWebLoginBySubject,
     },
     chapterDelivery: {

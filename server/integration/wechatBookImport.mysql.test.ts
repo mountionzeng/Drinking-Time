@@ -15,7 +15,7 @@ vi.mock("../db", async original => ({
   getDb: access.getDb,
 }));
 import { resolveWechatAccount } from "../services/accountIdentity";
-import { createWebLoginRequest, confirmWebLoginBySubject, pollWebLoginRequest } from "../services/webLogin";
+import { createWebLoginRequest, confirmWebLoginBySubject, pollWebLoginRequest, webLoginStorySession } from "../services/webLogin";
 import { ENV } from "../_core/env";
 import { createWechatBookImportService } from "../services/wechatBookImport";
 import { listChapters, saveChapterContent } from "../repositories/chapters";
@@ -40,7 +40,7 @@ integration(
     const { webImport } = require(
       path.join(
         process.env.WECHAT_NATIVE_REPO!,
-        "cloudfunctions/storyDesktopAccess/webImport.js"
+        "cloudfunctions/storyDesktopAccess/modules/storyDesktopAccess/webImport.js"
       )
     );
     const f = fixture();
@@ -69,6 +69,7 @@ integration(
         const userId = ids[0];
         expect(await wechatImportSubject(userId)).toBe(f.subject);
         const priorSecret=ENV.otpDigestSecret;
+        let session: string;
         ENV.otpDigestSecret="mysql-wechat-qr-isolated-test-secret";
         try {
           const login=await createWebLoginRequest({requestIp:"qr-test",qr:true});
@@ -76,9 +77,15 @@ integration(
           const {webLoginBody}=require(path.join(process.env.WECHAT_NATIVE_REPO!,"cloudfunctions/drinkingTimeBridge/core.js"));
           expect(await confirmWebLoginBySubject(webLoginBody({code:login.code,decision:"preview"},f.context))).toMatchObject({outcome:"preview"});
           expect(await pollWebLoginRequest({l:login.l,v:login.v,requestIp:"qr-test"})).toEqual({status:"scanned"});
-          expect(await confirmWebLoginBySubject(webLoginBody({code:login.code,decision:"confirm"},f.context))).toEqual({outcome:"confirmed"});
+          const {finishWebLogin}=require(path.join(process.env.WECHAT_NATIVE_REPO!,"cloudfunctions/drinkingTimeBridge/egress.js"));
+          const consent={...webLoginBody({code:login.code,decision:"confirm"},f.context),editOriginals:true};
+          const confirmation=await confirmWebLoginBySubject(consent);
+          expect(await finishWebLogin(f.repo,f.context,consent,confirmation,{importing:true,editing:true}))
+            .toEqual({outcome:"confirmed",originalEditing:true});
+          f.options.originalEditing=true;
           expect(await pollWebLoginRequest({l:login.l,v:"x".repeat(43),requestIp:"other"})).toEqual({status:"expired"});
           expect(await pollWebLoginRequest({l:login.l,v:login.v,requestIp:"qr-test"})).toMatchObject({status:"confirmed",userId});
+          session=webLoginStorySession(login.l);
           expect(await pollWebLoginRequest({l:login.l,v:login.v,requestIp:"qr-test"})).toEqual({status:"expired"});
           const [beforeImport]=await pool.query<mysql.RowDataPacket[]>("SELECT COUNT(*) AS n FROM stories");
           expect(Number(beforeImport[0].n)).toBe(0);
@@ -160,6 +167,16 @@ integration(
         });
         const newer = await api.importBook(userId, next);
         expect(newer.storyId).not.toBe(chapter.storyId);
+        const phone=await api.original(userId,next,session);
+        expect(phone.editable).toBe(true);
+        expect((await api.original(userId,next)).editable).toBe(false);
+        const input={ref:next,requestId:"signed-browser-01",edits:[{action:"edit" as const,
+          blockId:phone.chapters[0].content[0].id,text:"电脑改动只写回原稿"}]};
+        await expect(api.saveOriginal(userId,input,"2".repeat(64))).rejects.toThrow();
+        const saved=await api.saveOriginal(userId,input,session);
+        expect((await api.original(userId,saved,session)).chapters[0].content[0].text).toBe(input.edits[0].text);
+        const [count]=await pool.query<mysql.RowDataPacket[]>("SELECT COUNT(*) AS n FROM stories");
+        expect(Number(count[0].n)).toBe(2);
         expect(
           (await listChapters(chapter.storyId, userId))[0].blocks.body
         ).toContain("网页独立草稿");

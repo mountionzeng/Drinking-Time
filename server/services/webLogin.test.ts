@@ -57,7 +57,7 @@ vi.mock("../repositories/webLoginRequests", () => ({
   }),
 }));
 
-import { coarseClientHint, confirmWebLoginBySubject, createWebLoginRequest, pollWebLoginRequest } from "./webLogin";
+import { coarseClientHint, confirmWebLoginBySubject, createWebLoginRequest, pollWebLoginRequest, webLoginStorySession } from "./webLogin";
 
 const subject = `shiguang:${"b".repeat(64)}`;
 const now = new Date("2026-10-23T10:00:00.000Z");
@@ -72,6 +72,18 @@ async function create(extra: { bindUserId?: number; qr?: boolean } = {}) {
 beforeEach(() => { store.rows = []; store.limited.clear(); bind.result = "bound"; bind.transactions = []; });
 
 describe("网页登录请求", () => {
+  it("only an explicitly confirmed QR login can issue this browser's original editing session",async()=>{
+    const qr=await create({qr:true});
+    const decide=(code:string)=>confirmWebLoginBySubject({subject,code,decision:"confirm",editOriginals:true,now:later(1000)});
+    const marker=webLoginStorySession(qr.l);
+    expect(await decide(qr.code)).toEqual({outcome:"confirmed",storySession:marker});
+    expect(await decide(qr.code)).toEqual({outcome:"invalid"});
+    const next=await create({qr:true});
+    expect(webLoginStorySession(next.l)).not.toEqual(marker);
+    expect(await confirmWebLoginBySubject({subject,code:next.code,decision:"deny",editOriginals:true,now:later(1000)})).toEqual({outcome:"denied"});
+    expect(await decide((await create()).code)).toEqual({outcome:"confirmed"});
+    expect(await decide((await create({qr:true,bindUserId:42})).code)).toEqual({outcome:"confirmed"});
+  });
   it("syncs the trusted mini-program name only on confirmed WeChat login", async () => {
     profile.save.mockClear(); profile.method = "wechat";
     const c = await create({ qr: true });

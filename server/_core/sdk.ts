@@ -19,6 +19,7 @@ const isNonEmptyString = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0;
 
 export type SessionPayload = {
+  storySession?: string;
   openId: string;
   appId: string;
   name: string;
@@ -170,6 +171,7 @@ class SDKServer {
       expiresInMs?: number;
       name?: string;
       sessionVersion?: number;
+      storySession?: string;
     } = {}
   ): Promise<string> {
     return this.signSession(
@@ -178,6 +180,7 @@ class SDKServer {
         appId: ENV.appId || "drinking-time",
         name: options.name || "",
         sessionVersion: options.sessionVersion,
+        storySession: options.storySession,
       },
       options
     );
@@ -196,6 +199,7 @@ class SDKServer {
       openId: payload.openId,
       appId: payload.appId,
       name: payload.name,
+      ...(payload.storySession ? { storySession: payload.storySession } : {}),
       ...(payload.sessionVersion === undefined
         ? {}
         : { sessionVersion: payload.sessionVersion }),
@@ -212,6 +216,7 @@ class SDKServer {
     appId: string;
     name: string;
     sessionVersion: number | null;
+    storySession?: string;
   } | null> {
     if (!cookieValue) {
       console.warn("[Auth] Missing session cookie");
@@ -241,6 +246,8 @@ class SDKServer {
         openId,
         appId,
         name,
+        ...(typeof payload.storySession === "string" && /^[0-9a-f]{64}$/.test(payload.storySession)
+          ? { storySession: payload.storySession } : {}),
         sessionVersion:
           typeof sessionVersion === "number" && Number.isSafeInteger(sessionVersion)
             ? sessionVersion
@@ -276,7 +283,7 @@ class SDKServer {
     } as GetUserInfoWithJwtResponse;
   }
 
-  async authenticateRequest(req: Request): Promise<User> {
+  async authenticateRequest(req: Request, onStorySession?: (id:string) => void): Promise<User> {
     // Regular authentication flow
     const cookies = this.parseCookies(req.headers.cookie);
     const sessionCookie = cookies.get(COOKIE_NAME);
@@ -333,6 +340,8 @@ class SDKServer {
       lastSignedIn: signedInAt,
     });
 
+    if (session.storySession && user.openId === session.openId &&
+        session.sessionVersion === Number(user.sessionVersion ?? 1)) onStorySession?.(session.storySession);
     return user;
   }
 }

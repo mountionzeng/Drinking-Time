@@ -13,6 +13,7 @@ import {
   wechatCatalogSchema,
   type WechatBookSnapshot,
   type WechatStoryRef,
+  type OriginalWrite,
 } from "../../shared/wechatBookImport";
 import {
   commitChapterImport,
@@ -175,10 +176,15 @@ export function wechatBookContent(
   };
 }
 
+const importGrant = (subject: string) => `desktop-grant-${hash(`web-import:${subject}`)}`;
+function originalGrant(subject: string, session?: string) {
+  if (!session || !/^[a-f0-9]{64}$/.test(session)) return;
+  return "desktop-grant-" + hash("web-originals:" + importGrant(subject) + ":" + session);
+}
 async function readAuthority(subject: string, input: Record<string, unknown>) {
   return authorityRequest(
     "/v1/web-import",
-    { grantId: `desktop-grant-${hash(`web-import:${subject}`)}`, ...input },
+    { ...input, grantId: importGrant(subject) },
     {
       enabled: wechatImportEnabled(),
       maxResponseBytes: input.operation === "media" ? 2900000 : 600000,
@@ -244,8 +250,16 @@ export function createWechatBookImportService(
       });
     return value;
   }
-  async function readBook(owner:string,ref:WechatStoryRef) {
-    const book=wechatBookSnapshotSchema.parse(await deps.request(owner,{operation:"read",...ref}));
+  async function readBook(owner:string,ref:WechatStoryRef,editGrantId?:string) {
+    const input = {operation:"read",...ref};
+    const response = await deps.request(owner, editGrantId ? {...input,editGrantId} : input)
+      .catch(error => {
+        // During a rolling update an older cloud function may reject the
+        // optional editing field. Retry only the original read-only contract.
+        if (!editGrantId || error?.message !== "story_authority_unavailable") throw error;
+        return deps.request(owner,input);
+      });
+    const book=wechatBookSnapshotSchema.safeExtend({editable:z.literal(true).optional()}).parse(response);
     if(book.storyId!==ref.storyId || book.revisionId!==ref.revisionId || book.version!==ref.version)
       throw new Error("story_version_conflict");
     return book;
@@ -255,17 +269,32 @@ export function createWechatBookImportService(
       await deps.request(owner,{operation:"media",...ref,mediaRef}));
   }
   return {
-    // The scoped web-import grant allows reading. No copies, receipts or write grants.
+    // Catalog and photo reads never carry the session's editing grant.
     async originals(userId:number,cursor:number) {
       const owner=await deps.subject(userId,true);
       if(!owner)return {stories:[],nextCursor:null};
       return wechatCatalogSchema.parse(await deps.request(owner,{operation:"list",cursor}));
     },
-    async original(userId:number,ref:WechatStoryRef){
-      const book=await readBook(await subject(userId,true),ref);
-      return {title:book.title,cover:book.cover,chapters:book.chapters.map(({id,title,content})=>({
+    async original(userId:number,ref:WechatStoryRef,session?:string){
+      const owner=await subject(userId,true);
+      const grant=originalGrant(owner,session);
+      const book=await readBook(owner,ref,grant);
+      return {editable:Boolean(grant && book.editable),title:book.title,cover:book.cover,chapters:book.chapters.map(({id,title,content})=>({
         id,title,content:content.map(({id,text,photo})=>({id,text,photo}))
       }))};
+    },
+    async saveOriginal(userId:number,input:OriginalWrite,session?:string){
+      const owner=await subject(userId,true);
+      const editGrantId=originalGrant(owner,session);
+      if(!editGrantId)throw new Error("story_access_revoked");
+      const {ref,edits,requestId}=input;
+      const saved=z.object({
+        ok:z.literal(true),storyId:z.literal(ref.storyId),version:z.literal(ref.version+1),
+        revisionId:z.string().regex(/^revision-[a-zA-Z0-9-]{1,120}$/),replayed:z.boolean(),
+      }).strict().parse(await deps.request(owner,{
+        operation:"writeOriginal",...ref,editGrantId,requestId,edits,
+      }));
+      return {storyId:saved.storyId,revisionId:saved.revisionId,version:saved.version};
     },
     async photo(userId:number,ref:WechatStoryRef,mediaRef:string){
       const {base64}=await readPhoto(await subject(userId,true),ref,mediaRef);

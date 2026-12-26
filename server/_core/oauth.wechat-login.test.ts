@@ -168,6 +168,8 @@ describe("网页六位码登录 HTTP 边界", () => {
     if (pairing.outcome !== "issued") throw new Error("local pairing not issued");
     const second = await cookieIdentity(await post("pair/redeem", { code: pairing.code }));
     expect(first?.openId).toBe(user.openId);
+    expect(first?.storySession).toMatch(/^[a-f0-9]{64}$/);
+    expect(second?.storySession).toBeUndefined();
     expect(second?.openId).toBe(first?.openId);
     const replay = await post("pair/redeem", { code: pairing.code });
     expect(replay.status).toBe(401);
@@ -175,6 +177,7 @@ describe("网页六位码登录 HTTP 边界", () => {
     // HTTP 请求不携带旧 Cookie，模拟退出后重新获取确认结果；不代表浏览器登出交互验收。
     const again = await cookieIdentity(await post("wechat-scan/poll", { l: "another-request", v: "another-verifier" }));
     expect(again?.openId).toBe(user.openId);
+    expect(again?.storySession).not.toBe(first?.storySession);
     poll.mockResolvedValueOnce({ status: "confirmed", userId: user.id, mode: "bind" });
     const bound = await post("wechat-scan/poll", { l: created.l, v: created.v });
     expect(await bound.json()).toEqual({ status: "confirmed", mode: "bind" });

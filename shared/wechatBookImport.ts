@@ -8,6 +8,43 @@ export const wechatStoryRefSchema = z
   })
   .strict();
 export type WechatStoryRef = z.infer<typeof wechatStoryRefSchema>;
+const originalText = z.string().max(20000);
+export const originalDraftSchema = z
+  .object({
+    ref: wechatStoryRefSchema,
+    requestId: z.string().regex(/^[a-zA-Z0-9-]{8,100}$/),
+    edits: z
+      .array(
+        z.discriminatedUnion("action", [
+          z
+            .object({
+              action: z.literal("edit"),
+              blockId: z.string().regex(/^block-[a-f0-9]{64}$/),
+              text: originalText,
+            })
+            .strict(),
+          z
+            .object({
+              action: z.literal("appendOwn"),
+              chapterId: z.string().regex(/^chapter-[a-z0-9-]{1,60}$/),
+              text: originalText,
+            })
+            .strict(),
+        ])
+      )
+      .min(1)
+      .max(512),
+  })
+  .strict();
+export const originalWriteSchema = originalDraftSchema.refine(
+  ({ edits }) =>
+    edits.length <= 128 &&
+    edits.reduce((n, edit) => n + edit.text.length, 0) <= 20000 &&
+    edits.every(
+      edit => edit.action !== "appendOwn" || Boolean(edit.text.trim())
+    )
+);
+export type OriginalWrite = z.infer<typeof originalWriteSchema>;
 export const wechatStorySummarySchema = wechatStoryRefSchema.extend({
   title: z.string().min(1).max(200),
   updatedAt: z.string().max(64),

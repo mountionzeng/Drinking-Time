@@ -1,8 +1,22 @@
-import { describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import { beforeEach, describe, expect, it } from "vitest";
+import { ENV } from "./env";
 
 import { sdk } from "./sdk";
 
 describe("SDKServer guest sessions", () => {
+  beforeEach(() => {
+    const previous = ENV.cookieSecret;
+    ENV.cookieSecret = randomUUID();
+    return () => { ENV.cookieSecret = previous; };
+  });
+  it("keeps the original editing marker inside the signed login session", async()=>{
+    const storySession="1".repeat(64);
+    const token=await sdk.createSessionToken("wx:test",{name:"测试",storySession,sessionVersion:1});
+    expect(await sdk.verifySession(token)).toMatchObject({storySession,sessionVersion:1});
+    const next=await sdk.createSessionToken("wx:test",{name:"测试",sessionVersion:1});
+    expect(await sdk.verifySession(next)).not.toHaveProperty("storySession");
+  });
   it("round-trips a signed guest session when the local app id is empty", async () => {
     const token = await sdk.createSessionToken("guest:test-browser", {
       name: "Guest",

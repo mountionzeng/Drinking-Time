@@ -22,7 +22,8 @@ type Dependencies = {
   /** 契约 1.6.0：网页扫码/输码登录确认。默认关闭，缺省则路由不存在。 */
   webLogin?: {
     enabled: boolean;
-    confirm: (input: { subject: string; code: string; decision: ConfirmDecision; displayName?: string }) => Promise<ConfirmWebLoginResult>;
+    originalEditing?: boolean;
+    confirm: (input: { subject: string; code: string; decision: ConfirmDecision; displayName?: string; editOriginals?: boolean }) => Promise<ConfirmWebLoginResult>;
   };
   chapterDelivery?: {
     enabled: boolean;
@@ -125,23 +126,28 @@ export function createShiguangDesktopBridgeRouter(deps: Dependencies) {
       if (!hasValidBridgeSignature(req, deps.secret, now)) return res.status(401).json({ error: "invalid_bridge_signature" });
       const timestamp = req.header("x-shiguang-timestamp")!, nonce = req.header("x-shiguang-nonce")!;
       if (!await deps.claimNonce(timestamp, nonce, now)) return res.status(401).json({ error: "replayed_request" });
-      const { subject, code, decision, displayName } = req.body ?? {};
+      const { subject, code, decision, displayName, editOriginals } = req.body ?? {};
       const keys = Object.keys(req.body ?? {});
       if (typeof subject !== "string" || !/^shiguang:[0-9a-f]{64}$/.test(subject) ||
         typeof code !== "string" || (code.length > 16 && !/^[A-F0-9]{28}$/.test(code)) ||
         !["preview", "confirm", "deny"].includes(decision) ||
         (displayName !== undefined && (typeof displayName !== "string" || Array.from(displayName).length > 8 || !displayName.trim())) ||
-        keys.some(key => !["subject", "code", "decision", "displayName"].includes(key))) {
+        (editOriginals !== undefined && (editOriginals !== true || decision !== "confirm" || !/^[A-F0-9]{28}$/.test(code))) ||
+        keys.some(key => !["subject", "code", "decision", "displayName", "editOriginals"].includes(key))) {
         return res.status(400).json({ error: "invalid_input" });
       }
       if (!await deps.ready()) return res.status(503).json({ error: "unavailable" });
-      const result = await deps.webLogin.confirm({ subject, code, decision, ...(displayName !== undefined ? { displayName } : {}) });
+      const available = deps.webLogin.originalEditing && deps.storyAccessReady() && /^[A-F0-9]{28}$/.test(code);
+      const result = await deps.webLogin.confirm({ subject, code, decision, ...(displayName !== undefined ? { displayName } : {}),
+        ...(available && editOriginals ? {editOriginals:true} : {}) });
       if (result.outcome === "rate_limited") return res.status(429).json({ error: "rate_limited" });
       if (result.outcome === "not_configured") return res.status(503).json({ error: "not_configured" });
       // 码不存在、过期、已用过对外只有一种失败。
       if (result.outcome === "invalid") return res.status(404).json({ error: "invalid_code" });
-      if (result.outcome === "preview") return res.json({ outcome: "preview", clientHint: result.clientHint, mode: result.mode });
-      return res.json({ outcome: result.outcome });
+      if (result.outcome === "preview") return res.json({ outcome: "preview", clientHint: result.clientHint, mode: result.mode,
+        ...(available && result.mode === "login" ? { originalEditing: true } : {}) });
+      return res.json({ outcome: result.outcome, ...(available && editOriginals && result.outcome === "confirmed" && result.storySession
+        ? { storySession: result.storySession } : {}) });
     } catch {
       return res.status(503).json({ error: "unavailable" });
     }
