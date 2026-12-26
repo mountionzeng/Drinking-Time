@@ -220,6 +220,7 @@ import {
 } from "../../shared/promptContext";
 import { migrateStoryPromptLineage } from "../services/promptLineageMigration";
 import { applyStoryShotFieldPatch } from "../services/storyShotFieldPatch";
+import { syncShotBackToStoryboardChapter } from "../services/shotChapterBackSync";
 import {
   persistOwnedSelectionTextReplacement,
   resolveOwnedSelectionTextSource,
@@ -1203,6 +1204,18 @@ export const storyAgentRouter = router({
         body: storyPromptLineageBody(saved),
         warningLabel: "updateStoryShotFields",
       });
+      if (
+        input.patch &&
+        Object.keys(input.patch).some(k =>
+          ["scriptText", "promptDraft", "videoPrompt", "sound", "dialogue", "subject", "action"].includes(k)
+        )
+      ) {
+        await syncShotBackToStoryboardChapter({
+          storyId: saved.id,
+          userId: ctx.user.id,
+          stableShotId: input.stableShotId,
+        }).catch(() => undefined);
+      }
       return {
         status: "ok" as const,
         story: await composeStoryWorkspace(saved, ctx.user.id),

@@ -71,7 +71,7 @@ export async function quoteShotSound(
   )?.assetId;
   bookTarget.shotSound.digest = source.fingerprint;
   const quote =
-    kind === "music"
+    kind === "music" || kind === "sfx"
       ? await quoteStorySceneAudio({
           ...input,
           kind,
@@ -167,16 +167,18 @@ export async function placeShotSound(scope: Scope, assetId: number) {
   const slot = rowId(target, kind);
   const window = sound.endFrame - sound.startFrame;
   const asset =
-    kind === "music"
-      ? raw
-      : await fitVoice(scope, raw, window, edits.speed ?? 1);
+    kind === "narration"
+      ? await fitVoice(scope, raw, window, edits.speed ?? 1)
+      : raw;
   const durationFrames = Math.min(asset.durationFrames ?? 0, window);
   if (!durationFrames) throw new Error("声音没有可播放的时长。");
   const timing = { startFrame: sound.startFrame, durationFrames };
+  const suffix =
+    kind === "music" ? " · 配乐" : kind === "sfx" ? " · 音效" : " · 配音";
   const line = bookAudioText(
     scope.storyId,
     asset.id,
-    sound.title + (kind === "music" ? " · 配乐" : " · 配音"),
+    sound.title + suffix,
     kind,
     timing
   );

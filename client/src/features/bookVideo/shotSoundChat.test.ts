@@ -101,4 +101,37 @@ describe("shot sound chat", () => {
     ).toThrow(/没有找到这个镜头/);
     expect(JSON.stringify(initial)).toBe(before);
   });
+
+  it("includes sfx only when the shot has sfx directions or the user asks for it explicitly", () => {
+    const withSfx: SoundSelection[] = [
+      { chapterId: 1, moduleId: "m1", shotNo: 1, hasDialogue: true, hasSfx: true },
+      { chapterId: 1, moduleId: "m2", shotNo: 2, hasDialogue: true, hasSfx: false },
+    ];
+    expect(isShotSoundRequest("补第01镜的音效")).toBe(true);
+    expect(isShotSoundRequest("生成全片配乐、音效和配音")).toBe(true);
+    expect(confirmsShotSound("确认生成音效")).toBe(true);
+    expect(
+      changeSoundOrder("生成全片配乐、音效和配音", withSfx, [], "all").map(r => [r.moduleId, r.kind])
+    ).toEqual([
+      ["m1", "music"],
+      ["m1", "sfx"],
+      ["m1", "narration"],
+      ["m2", "music"],
+      ["m2", "narration"],
+    ]);
+    expect(
+      changeSoundOrder("生成第02镜的音效，只做音效", withSfx, []).map(r => [r.moduleId, r.kind])
+    ).toEqual([["m2", "sfx"]]);
+    expect(
+      changeSoundOrder("音效从第 1 秒到第 4 秒，轻风渐弱", withSfx, [], 1)
+    ).toEqual([
+      {
+        chapterId: 1,
+        moduleId: "m1",
+        shotNo: 1,
+        kind: "sfx",
+        edits: { startFrame: 30, endFrame: 120, intent: "轻风渐弱" },
+      },
+    ]);
+  });
 });

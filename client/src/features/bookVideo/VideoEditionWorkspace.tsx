@@ -673,7 +673,7 @@ export function VideoEditionWorkspace({
         <div ref={soundSurface} className="relative min-h-0 flex-1 overflow-hidden">
           {fromWorking && working && <ShotSoundOrder listenerOnly table={soundSurface} storyId={storyId} chapterId={working.id} shots={soundShots} />}
           <VideoShotSoundContext.Provider value={fromWorking ? (shotNo, draft) => {
-            if (!sendShotSoundChat({storyId, buttonShot: shotNo, text: shotNo === "all" ? "生成全片配乐和配音" : `生成第 ${String(shotNo).padStart(2, "0")} 镜的配乐和配音`, draft}))
+            if (!sendShotSoundChat({storyId, buttonShot: shotNo, text: shotNo === "all" ? "生成全片配乐、音效和配音" : `生成第 ${String(shotNo).padStart(2, "0")} 镜的配乐、音效和配音`, draft}))
               setError("当前视图的分镜表没有接收这次请求。请切到分镜工作稿、等镜头列表出现后再点。");
           } : null}>
           {current

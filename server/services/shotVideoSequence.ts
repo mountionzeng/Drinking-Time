@@ -19,6 +19,7 @@ import {
   updateVideoTake,
 } from "../repositories/videos";
 import { probeVideoFileMetadata } from "./videoConform";
+import { probeMediaAudioStream } from "./timelineMediaExport";
 import { localVideoDir, materializeVideoUrl } from "./videoMedia";
 import { refreshVideoTakeStatus, startShotVideoJob } from "./videoJobs";
 
@@ -293,20 +294,36 @@ export async function stitchCameraSequenceFiles(input: {
   if (input.inputPaths.length < 2) {
     throw new Error("至少需要 2 个分段视频才能拼接");
   }
-  const firstMeta = await probeVideoFileMetadata(input.inputPaths[0]!);
-  const width = firstMeta.width && firstMeta.width > 0 ? firstMeta.width : 960;
-  const height = firstMeta.height && firstMeta.height > 0 ? firstMeta.height : 960;
+  const metas = await Promise.all(
+    input.inputPaths.map(file => probeVideoFileMetadata(file))
+  );
+  const audioStates = await Promise.all(
+    input.inputPaths.map(file => probeMediaAudioStream(file))
+  );
+  const hasAnyAudio = audioStates.some(state => state === "present");
+  const firstMeta = metas[0];
+  const width = firstMeta?.width && firstMeta.width > 0 ? firstMeta.width : 960;
+  const height = firstMeta?.height && firstMeta.height > 0 ? firstMeta.height : 960;
   const temporary = `${input.outputPath}.${process.pid}.${Date.now()}.tmp.mp4`;
-  const filter =
-    input.inputPaths
-      .map(
-        (_, i) =>
-          `[${i}:v]fps=30,scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[v${i}]`
-      )
-      .join(";") +
-    ";" +
-    input.inputPaths.map((_, i) => `[v${i}]`).join("") +
-    `concat=n=${input.inputPaths.length}:v=1:a=0[out]`;
+  const videoFilters = input.inputPaths.map(
+    (_, i) =>
+      `[${i}:v]fps=30,scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS[v${i}]`
+  );
+  const filter = hasAnyAudio
+    ? [
+        ...videoFilters,
+        ...input.inputPaths.map((_, i) => {
+          const segDur = Math.max(0.1, metas[i]?.durationSec ?? 5);
+          return audioStates[i] === "present"
+            ? `[${i}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS[a${i}]`
+            : `anullsrc=r=48000:cl=stereo,atrim=duration=${segDur.toFixed(6)},asetpts=PTS-STARTPTS[a${i}]`;
+        }),
+        `${input.inputPaths.map((_, i) => `[v${i}][a${i}]`).join("")}concat=n=${input.inputPaths.length}:v=1:a=1[vout][aout]`,
+      ].join(";")
+    : `${videoFilters.join(";")};${input.inputPaths.map((_, i) => `[v${i}]`).join("")}concat=n=${input.inputPaths.length}:v=1:a=0[out]`;
+  const outputMapAndAudio = hasAnyAudio
+    ? ["-map", "[vout]", "-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]
+    : ["-map", "[out]", "-an"];
   try {
     await runFile(
       process.env.FFMPEG_PATH ?? "ffmpeg",
@@ -315,9 +332,7 @@ export async function stitchCameraSequenceFiles(input: {
         ...input.inputPaths.flatMap(file => ["-i", file]),
         "-filter_complex",
         filter,
-        "-map",
-        "[out]",
-        "-an",
+        ...outputMapAndAudio,
         "-c:v",
         "libx264",
         "-crf",

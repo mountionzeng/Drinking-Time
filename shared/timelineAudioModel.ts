@@ -53,8 +53,9 @@ export type AudioClip = {
   /** True once the bound subtitle's text changed and this narration is out of date. */
   textStale?: boolean;
   /**
-   * A `source` clip that stands in for one specific video's embedded audio.
-   * Only an explicit linked identity suppresses the duplicate visual original.
+   * An audio clip (e.g. `source` or `sfx`) that stands in for one specific
+   * video's embedded audio. Only an explicit linked identity suppresses the
+   * duplicate visual original.
    */
   linkedVisualSourceId?: string;
   /** Mix-neutral grouping metadata. `unassigned` is an explicit valid choice. */
@@ -348,6 +349,8 @@ export type InsertAudioClipInput = {
   sourceInFrame?: number;
   sourceOutFrame: number;
   gain?: number;
+  fadeInFrames?: number;
+  fadeOutFrames?: number;
   linkedVisualSourceId?: string;
   speechBindingId?: string;
   speakerId?: string;
@@ -379,17 +382,24 @@ export function insertAudioClip(
   if (input.kind === "dialogue" && !speakerId) {
     return err("对白必须选择人物或明确设为未分配人物");
   }
+  const durationFrames = sourceOutFrame - sourceInFrame;
   const clip: AudioClip = {
     id: input.id,
     assetId: input.assetId,
     timelineStartFrame: input.timelineStartFrame,
     sourceInFrame,
     sourceOutFrame,
-    durationFrames: sourceOutFrame - sourceInFrame,
+    durationFrames,
     gain: input.gain === undefined ? 1 : clampGain(input.gain),
     muted: false,
-    fadeInFrames: 0,
-    fadeOutFrames: 0,
+    fadeInFrames:
+      typeof input.fadeInFrames === "number" && Number.isFinite(input.fadeInFrames)
+        ? Math.min(durationFrames, Math.max(0, Math.round(input.fadeInFrames)))
+        : 0,
+    fadeOutFrames:
+      typeof input.fadeOutFrames === "number" && Number.isFinite(input.fadeOutFrames)
+        ? Math.min(durationFrames, Math.max(0, Math.round(input.fadeOutFrames)))
+        : 0,
     ...(input.linkedVisualSourceId
       ? { linkedVisualSourceId: input.linkedVisualSourceId }
       : {}),
@@ -935,7 +945,6 @@ export function buildAudioMixPlan(input: {
   const audioState = normalizeAudioState(input.audioState);
   const linkedVisualSourceIds = new Set<string>();
   for (const audioTrack of audioState.tracks) {
-    if (audioTrack.kind !== "source") continue;
     for (const clip of audioTrack.clips) {
       if (clip.linkedVisualSourceId) {
         linkedVisualSourceIds.add(clip.linkedVisualSourceId);

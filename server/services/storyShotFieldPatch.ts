@@ -22,6 +22,7 @@ import {
   STORYBOARD_VERSIONED_FIELDS,
 } from "../../shared/storyboardFieldVersions";
 import { getStoryRevision, prepareStoryBody } from "./storySync";
+import { deriveDualVersionShotPatch } from "../../shared/shotDualVersionSync";
 import {
   applyStoryShotUpdate,
   type StoryShotCommandUpdate,
@@ -70,6 +71,7 @@ export async function applyStoryShotFieldPatch(input: {
   const body = asRecord(story.body) ?? {};
   const shots = Array.isArray(body.shots) ? body.shots : [];
   let found = false;
+  let effectivePatch: Record<string, string> = input.patch ?? {};
   const nextShots = shots.map((raw, index) => {
     const shot = asRecord(raw);
     if (!shot) return raw;
@@ -82,8 +84,9 @@ export async function applyStoryShotFieldPatch(input: {
     ) {
       return raw;
     }
+    effectivePatch = input.patch ? deriveDualVersionShotPatch(shot, input.patch) : {};
     return applyStoryShotUpdate(shot, {
-      patch: input.patch ?? {},
+      patch: effectivePatch,
       metadata: input.metadata,
     });
   });
@@ -99,9 +102,9 @@ export async function applyStoryShotFieldPatch(input: {
 
   const versionedFields = STORYBOARD_VERSIONED_FIELDS.filter(
     field =>
-      Object.prototype.hasOwnProperty.call(input.patch ?? {}, field) ||
+      Object.prototype.hasOwnProperty.call(effectivePatch, field) ||
       (field === "dialogue" &&
-        Object.prototype.hasOwnProperty.call(input.patch ?? {}, "sound"))
+        Object.prototype.hasOwnProperty.call(effectivePatch, "sound"))
   );
   const now = Date.now();
   const initializedFieldVersions = initializeStoryboardFieldVersions(

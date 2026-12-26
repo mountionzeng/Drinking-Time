@@ -122,6 +122,15 @@ const MODEL_CAPABILITIES: Readonly<Record<string, CapabilityTier>> = {
     supportsToolCalls: false,
     supportsVisionInput: true,
   },
+  "gpt-4o-mini": {
+    tokenLimitField: "max_tokens",
+    supportsReasoningEffort: false,
+    reasoningEfforts: [],
+    supportsTemperature: true,
+    supportsStructuredOutputs: true,
+    supportsToolCalls: true,
+    supportsVisionInput: true,
+  },
   "deepseek-v3.2": {
     tokenLimitField: "max_tokens",
     supportsReasoningEffort: false,

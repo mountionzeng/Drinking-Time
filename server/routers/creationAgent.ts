@@ -228,6 +228,8 @@ import {
   reuseVideoTakeForShot,
   appendVideoTakeToTimeline,
 } from "../services/videoTimeline";
+import { separateVideoTakeAudioOnTimeline } from "../services/videoAudioSeparation";
+import { syncStoryboardShotFromAdoptedTake } from "../services/shotStoryboardSync";
 import {
   shotIdentityForStoryShot,
   storyArtRecipe,
@@ -1731,7 +1733,11 @@ export const creationAgentRouter = router({
       try {
         const { replacePrimary, ...adoptInput } = input;
         // Keep selection and the primary edit in the same serial operation.
-        return await withVisualEditServiceLock(input.storyId, ctx.user.id, async () => {
+        let separationTarget:
+          | { kind: "primary" }
+          | { kind: "clip"; clipId: string }
+          | null = null;
+        const adopted = await withVisualEditServiceLock(input.storyId, ctx.user.id, async () => {
           const result = await adoptVideoTake(adoptInput, ctx.user.id);
           if (replacePrimary) {
             const storyTakes = await getStoryVideoTakes(input.storyId, ctx.user.id);
@@ -1806,10 +1812,29 @@ export const creationAgentRouter = router({
               ...(segmentPlacement ? { segmentPlacement } : {}),
             });
             if (promoted.status !== "ok") throw new Error(`视频已采用，但主视频没有换成功：${promoted.error}`);
+            separationTarget = segmentPlacement
+              ? { kind: "clip", clipId: `camera-seg:${segmentPlacement.segmentIndex}` }
+              : { kind: "primary" };
             return { status: "ok" as const, ...result, primaryReplaced: promoted.changed };
           }
           return { status: "ok" as const, ...result };
         });
+        const audioSeparation = separationTarget
+          ? await separateVideoTakeAudioOnTimeline({
+              storyId: input.storyId,
+              userId: ctx.user.id,
+              stableShotId: adopted.range.stableShotId,
+              takeId: input.takeId,
+              target: separationTarget,
+            }).catch(() => undefined)
+          : undefined;
+        await syncStoryboardShotFromAdoptedTake({
+          storyId: input.storyId,
+          userId: ctx.user.id,
+          stableShotId: adopted.range.stableShotId,
+          takeId: input.takeId,
+        }).catch(() => undefined);
+        return audioSeparation ? { ...adopted, audioSeparation } : adopted;
       } catch (error) {
         return {
           status: "error" as const,
@@ -1829,7 +1854,7 @@ export const creationAgentRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       try {
-        return await withVisualEditServiceLock(input.storyId, ctx.user.id, async () => {
+        const reused = await withVisualEditServiceLock(input.storyId, ctx.user.id, async () => {
           const result = await reuseVideoTakeForShot(input, ctx.user.id);
           const promoted = await promoteAdoptedTakeToPrimary({
             storyId: input.storyId,
@@ -1844,6 +1869,20 @@ export const creationAgentRouter = router({
           }
           return { status: "ok" as const, ...result };
         });
+        const audioSeparation = await separateVideoTakeAudioOnTimeline({
+          storyId: input.storyId,
+          userId: ctx.user.id,
+          stableShotId: reused.range.stableShotId,
+          takeId: reused.take.id,
+          target: { kind: "primary" },
+        }).catch(() => undefined);
+        await syncStoryboardShotFromAdoptedTake({
+          storyId: input.storyId,
+          userId: ctx.user.id,
+          stableShotId: reused.range.stableShotId,
+          takeId: reused.take.id,
+        }).catch(() => undefined);
+        return audioSeparation ? { ...reused, audioSeparation } : reused;
       } catch (error) {
         return {
           status: "error" as const,
@@ -1885,7 +1924,21 @@ export const creationAgentRouter = router({
     .mutation(async ({ ctx, input }) => {
       try {
         const result = await appendVideoTakeToTimeline(input, ctx.user.id);
-        return { status: "ok" as const, ...result };
+        const audioSeparation = await separateVideoTakeAudioOnTimeline({
+          storyId: input.storyId,
+          userId: ctx.user.id,
+          stableShotId: input.targetStableShotId,
+          takeId: result.clip.takeId,
+          target: { kind: "clip", clipId: result.clip.id },
+          label: result.clip.label,
+        }).catch(() => undefined);
+        await syncStoryboardShotFromAdoptedTake({
+          storyId: input.storyId,
+          userId: ctx.user.id,
+          stableShotId: input.targetStableShotId,
+          takeId: result.clip.takeId,
+        }).catch(() => undefined);
+        return { status: "ok" as const, ...result, ...(audioSeparation ? { audioSeparation } : {}) };
       } catch (error) {
         return {
           status: "error" as const,

@@ -35,6 +35,13 @@ import {
   parseTimestampBridgeEdit,
 } from "@shared/timelineChatIntents";
 import {
+  clearPendingSfxGenQuote,
+  getPendingSfxGenQuote,
+  handleSfxGenChat,
+  isSfxGenCancel,
+  isSfxGenConfirm,
+} from "@/features/creationEditor/timelineMedia/sfxRegenChatStore";
+import {
   clearPendingMusicRegenQuote,
   clearPendingNarrationRegenQuote,
   getPendingMusicRegenQuote,
@@ -1114,9 +1121,33 @@ export default function EditingStudioPage() {
           transitionCandidate: result.proposal,
         };
       };
-      // 待确认的音乐重做/旁白重录报价：确认才调用付费接口，取消直接清空不扣费
+      // 待确认的音乐重做/旁白重录/音效补全报价：确认才调用付费接口，取消直接清空不扣费
       const pendingMusic = getPendingMusicRegenQuote(storyId);
       const pendingNarration = getPendingNarrationRegenQuote(storyId);
+      const pendingSfx = getPendingSfxGenQuote(storyId);
+      if (pendingSfx && isSfxGenConfirm(instruction)) {
+        const fetchTask = (id: string) =>
+          utils.timelineMedia.mediaTaskStatus.fetch({ mediaTaskId: id }, { staleTime: 0 });
+        const outcome = await handleSfxGenChat({
+          storyId,
+          instruction,
+          scope: "story",
+          missingOnly: true,
+          confirm: true,
+          quoteSceneAudio: quoteSceneAudioMut.mutateAsync,
+          generateSceneAudio: async input => {
+            const first = await generateSceneAudioMut.mutateAsync(input);
+            return awaitMediaTask(first, fetchTask);
+          },
+        });
+        if (outcome.changed) {
+          await Promise.allSettled([
+            utils.storyAgent.storyMaterialState.invalidate({ storyId }),
+            utils.timelineMedia.audioAssetLibrary.invalidate({ storyId }),
+          ]);
+        }
+        return { handled: true as const, reply: outcome.reply };
+      }
       if (pendingMusic && isMusicRegenConfirm(instruction)) {
         const fetchTask = (id: string) =>
           utils.timelineMedia.mediaTaskStatus.fetch({ mediaTaskId: id }, { staleTime: 0 });
@@ -1171,9 +1202,10 @@ export default function EditingStudioPage() {
           reply: `旁白重录未完成：${"message" in settled ? settled.message : "请稍后重试"}。`,
         };
       }
-      if ((pendingMusic || pendingNarration) && isMusicRegenCancel(instruction)) {
+      if ((pendingMusic || pendingNarration || pendingSfx) && (isMusicRegenCancel(instruction) || isSfxGenCancel(instruction))) {
         clearPendingMusicRegenQuote(storyId);
         clearPendingNarrationRegenQuote(storyId);
+        clearPendingSfxGenQuote(storyId);
         return {
           handled: true as const,
           reply: "已取消待确认的声音生成方案，未扣费，原音轨未改动。",
@@ -1206,6 +1238,57 @@ export default function EditingStudioPage() {
       if (soundIntent) {
         if (soundIntent.type === "add-music-track" && workspace === "editing") {
           return runSoundChat(storyId, instruction, soundIntent);
+        }
+        if (soundIntent.type === "generate-sfx" && workspace === "editing") {
+          const [material, storyRow] = await Promise.all([
+            Promise.resolve(
+              utils.storyAgent.storyMaterialState.getData({ storyId }) ??
+                utils.storyAgent.storyMaterialState.fetch({ storyId }).catch(() => null)
+            ),
+            Promise.resolve(
+              utils.storyAgent.storyGet.getData({ id: storyId }) ??
+                utils.storyAgent.storyGet.fetch({ id: storyId }).catch(() => null)
+            ),
+          ]);
+          const bodyShots = Array.isArray((storyRow?.body as { shots?: unknown[] } | undefined)?.shots)
+            ? ((storyRow!.body as { shots: Array<Record<string, unknown>> }).shots)
+            : [];
+          const bodyById = new Map(
+            bodyShots
+              .filter(s => typeof s?.stableShotId === "string")
+              .map(s => [String(s.stableShotId), s])
+          );
+          const mergedShots = (material?.shots ?? []).map(ms => {
+            const bs = bodyById.get(ms.stableShotId);
+            return {
+              stableShotId: ms.stableShotId,
+              shotNo: ms.shotNo,
+              sound: typeof bs?.sound === "string" ? bs.sound : null,
+              dialogue: typeof bs?.dialogue === "string" ? bs.dialogue : null,
+              promptDraft: typeof bs?.promptDraft === "string" ? bs.promptDraft : null,
+              videoPrompt: typeof bs?.videoPrompt === "string" ? bs.videoPrompt : null,
+              scriptText: typeof bs?.scriptText === "string" ? bs.scriptText : null,
+              hasCurrentVideo: Boolean(ms.currentVideo),
+            };
+          });
+          const outcome = await handleSfxGenChat({
+            storyId,
+            instruction,
+            scope: soundIntent.scope,
+            shotNo: soundIntent.shotNo,
+            missingOnly: soundIntent.missingOnly,
+            timelineItems: material?.timeline.items,
+            shots: mergedShots,
+            audioTracks: material?.timeline.extensions?.audioTracks,
+            quoteSceneAudio: quoteSceneAudioMut.mutateAsync,
+            generateSceneAudio: async input => {
+              const fetchTask = (id: string) =>
+                utils.timelineMedia.mediaTaskStatus.fetch({ mediaTaskId: id }, { staleTime: 0 });
+              const first = await generateSceneAudioMut.mutateAsync(input);
+              return awaitMediaTask(first, fetchTask);
+            },
+          });
+          return { handled: true as const, reply: outcome.reply };
         }
         if (soundIntent.type === "regenerate-music" && workspace === "editing") {
           const material =

@@ -61,6 +61,8 @@ export type RenderContextPackInput = {
   mediumDirections?: string[];
   /** 生效的情绪意图快照（resolveCreationEmotion 的结果）。 */
   creationEmotion?: CreationEmotionSnapshot;
+  /** 同期时间轴全轨摘要（覆盖本镜秒段内的视频/字幕/旁白/音乐/音效）。 */
+  timelineWindow?: string;
   /** 目标媒介，决定情绪转译方式。 */
   medium?: "image" | "video" | "music" | "narration" | "text";
 };
@@ -80,6 +82,8 @@ export type RenderContextPack = {
   emotion: string;
   /** 全片位置 */
   position: string;
+  /** 同期时间轴全轨摘要 */
+  timelineWindow: string;
   /** 逐行文本，便于各入口拼进自己的提示词 */
   lines: string[];
   /** 一次性文本块 */
@@ -174,11 +178,13 @@ export function buildRenderContextPack(
   const position = positionLine(input.position);
   const previousShot = shotLine("前一镜 ", input.previousShot);
   const nextShot = shotLine("后一镜 ", input.nextShot);
+  const timelineWindow = clean(input.timelineWindow, 800);
 
   const lines = [
     dialogue ? `台词与旁白：${dialogue}` : "",
     sound ? `声音与配乐方向：${sound}` : "",
     picture ? `画面描述：${picture}` : "",
+    timelineWindow ? `同期时间轴信息：${timelineWindow}` : "",
     previousShot,
     nextShot,
     emotion ? `情绪与强度：${emotion}` : "",
@@ -193,6 +199,7 @@ export function buildRenderContextPack(
     nextShot,
     emotion,
     position,
+    timelineWindow,
     lines,
     text: lines.join("\n"),
   };
@@ -208,6 +215,7 @@ export function renderContextFromStory(input: {
   shotNo?: number | null;
   medium: "image" | "video" | "music" | "narration" | "text";
   creationEmotion?: CreationEmotionSnapshot;
+  timelineWindow?: string;
   mediumDirections?: string[];
 }): {
   pack: RenderContextPack;
@@ -236,12 +244,29 @@ export function renderContextFromStory(input: {
     if (Number.isFinite(no) && input.shotNo != null) return no === input.shotNo;
     return candidate + 1 === input.shotNo;
   });
+  const extractScriptField = (raw: unknown, prefix: string): string => {
+    if (typeof raw !== "string") return "";
+    const lines = raw
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(line => new RegExp(`^${prefix}(?:描述)?(?:[｜|][^：:]*)?[：:]`, "u").test(line))
+      .map(line => line.replace(new RegExp(`^${prefix}(?:描述)?(?:[｜|][^：:]*)?[：:]\\s*`, "u"), "").trim())
+      .filter(Boolean);
+    return lines.join("；");
+  };
   const toShotContext = (shot: Record<string, unknown>): RenderShotContext => ({
     shotNo: Number(shot.shotNo) || undefined,
-    subject: clean(shot.subject, 200),
-    action: clean(shot.action, 200),
+    subject:
+      clean(shot.subject, 200) ||
+      clean(shot.promptDraft, 260) ||
+      clean(extractScriptField(shot.scriptText, "画面"), 260),
+    action:
+      clean(shot.action, 200) ||
+      clean(shot.videoPrompt, 240) ||
+      clean(shot.cameraMove, 200) ||
+      clean(extractScriptField(shot.scriptText, "视频"), 240),
     shotType: clean(shot.shotType, 60),
-    cameraMove: clean(shot.cameraMove, 120),
+    cameraMove: clean(shot.cameraMove, 160) || clean(shot.videoPrompt, 160),
     location: clean(shot.location, 120),
     timeLight: clean(shot.timeLight, 120),
     mood: clean(shot.mood, 120),
@@ -258,8 +283,14 @@ export function renderContextFromStory(input: {
     shot
       ? {
           shotNo: Number(shot.shotNo) || undefined,
-          subject: clean(shot.subject, 160),
-          action: clean(shot.action, 120),
+          subject:
+            clean(shot.subject, 160) ||
+            clean(shot.promptDraft, 160) ||
+            clean(extractScriptField(shot.scriptText, "画面"), 160),
+          action:
+            clean(shot.action, 120) ||
+            clean(shot.videoPrompt, 140) ||
+            clean(shot.cameraMove, 120),
           emotion: clean(shot.emotion, 60),
           mood: clean(shot.mood, 60),
           transitionIn: clean(shot.transitionIn, 80),
@@ -286,6 +317,7 @@ export function renderContextFromStory(input: {
     position,
     mediumDirections: input.mediumDirections,
     creationEmotion: input.creationEmotion,
+    timelineWindow: input.timelineWindow,
     medium: input.medium,
   });
   return { pack, entry: { shotContext, previousShotContext, nextShotContext, position } };

@@ -9,13 +9,14 @@ export type SoundChatIntent =
   | { type: "edit"; commands: SoundChatCommand[] }
   | { type: "add-music-track"; label?: string }
   | { type: "regenerate-music"; scope: "story" | "shot"; shotNo?: number; intent: string }
+  | { type: "generate-sfx"; scope: "story" | "shot"; shotNo?: number; missingOnly: boolean; intent: string }
   | { type: "unsupported"; reply: string };
 const targets: Array<[AudioTrackKind, RegExp]> = [
   ["music", /背景音乐|背景配乐|配乐|音乐|\bbgm\b|\bmusic\b/i],
   ["narration", /旁白|有声书|朗读|\bnarration\b|\bvoiceover\b/i],
   ["dialogue", /台词|对白|\bdialogue\b/i],
   ["ambience", /环境声|\bambience\b/i],
-  ["sfx", /音效|\bsfx\b/i],
+  ["sfx", /音效|声效|拟音|环境音|\bsfx\b/i],
 ];
 export const SOUND_CHAT_HELP = "还未修改。现在可以直接说“背景音乐小一点”“旁白音量调到80%”“音乐淡出2秒”或“取消音乐静音”。换音乐、语速和字幕对齐需要对应的声音生成或对齐流程。";
 
@@ -64,6 +65,31 @@ export function parseSoundChat(text: string): SoundChatIntent | null {
       type: "regenerate-music",
       scope: shotNo != null ? "shot" : "story",
       ...(shotNo != null ? { shotNo } : {}),
+      intent: trimmed,
+    };
+  }
+  const hasSfxTarget = targets[4][1].test(trimmed);
+  const hasNonSfxTarget = targets.slice(0, 4).some(([, re]) => re.test(trimmed));
+  const asksGenerateSfx =
+    hasSfxTarget &&
+    !hasNonSfxTarget &&
+    !/(?:音量|淡入|淡出|静音|小一点|大一点|太响|太小|提示词|不(?:要|用)(?:生成|补|做|渲染))/.test(trimmed) &&
+    /(?:生成|补(?:齐|一下|出来|上|一段|个)?|制作|渲染|重做|重配|没渲染|没有声音|缺.{0,4}(?:音效|声音))/.test(trimmed);
+  if (asksGenerateSfx) {
+    const shotMatch = /第\s*([0-9一二两三四五六七八九十]+)\s*镜/.exec(trimmed);
+    const shotNo = shotMatch ? parseChineseShotNo(shotMatch[1]) : undefined;
+    const scope =
+      shotNo != null
+        ? "shot"
+        : /全片|全部|整片|所有|缺的|缺失|没有声音|没渲染/.test(trimmed)
+          ? "story"
+          : "shot";
+    const missingOnly = /缺|没(?:有)?(?:声音|渲染|生成|配|加)|未(?:渲染|生成)|无声|漏/.test(trimmed) || scope === "story";
+    return {
+      type: "generate-sfx",
+      scope,
+      ...(shotNo != null ? { shotNo } : {}),
+      missingOnly,
       intent: trimmed,
     };
   }

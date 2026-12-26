@@ -178,4 +178,73 @@ describe("generateStoryAudio302", () => {
       outcome: "submission_unknown",
     } satisfies Partial<StoryAudio302Error>);
   });
+
+  it("compiles Chinese SFX prompts to pure English Foley text before calling ElevenLabs", async () => {
+    const fetcher = vi.fn(
+      async (_url: string | URL | Request, _init?: RequestInit) =>
+        new Response(
+          JSON.stringify({ audio_url: "https://file.302.ai/audio/hooves.mp3" }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        )
+    );
+    const compileFoleyPrompt = vi
+      .fn()
+      .mockResolvedValue(
+        "Galloping horse hooves slowing to a halt on packed dirt, then a single heavy horse exhale."
+      );
+    await expect(
+      generateStoryAudio302({
+        kind: "sfx",
+        prompt: "蹄声由急到停。最后一蹄之后，听见马喘了一口气。",
+        durationSeconds: 10,
+        apiKey: "test-key",
+        baseUrl: "https://api.302.ai",
+        fetcher,
+        compileFoleyPrompt,
+      })
+    ).resolves.toMatchObject({
+      provider: "302-elevenlabs",
+      source: { kind: "url", url: "https://file.302.ai/audio/hooves.mp3" },
+    });
+    expect(compileFoleyPrompt).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(fetcher.mock.calls[0][1]?.body));
+    expect(body.text).toBe(
+      "Galloping horse hooves slowing to a halt on packed dirt, then a single heavy horse exhale."
+    );
+    expect(body.text).not.toMatch(/[\u3400-\u9fff]/);
+    expect(body.prompt_influence).toBe(0.6);
+  });
+
+  it("blocks paid submission when Foley compilation fails or leaves CJK characters", async () => {
+    const fetcher = vi.fn();
+    await expect(
+      generateStoryAudio302({
+        kind: "sfx",
+        prompt: "蹄声由急到停。",
+        durationSeconds: 10,
+        apiKey: "test-key",
+        baseUrl: "https://api.302.ai",
+        fetcher,
+        compileFoleyPrompt: vi.fn().mockResolvedValue(null),
+      })
+    ).rejects.toMatchObject({
+      outcome: "not_charged_failure",
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+
+    await expect(
+      generateStoryAudio302({
+        kind: "sfx",
+        prompt: "蹄声由急到停。",
+        durationSeconds: 10,
+        apiKey: "test-key",
+        baseUrl: "https://api.302.ai",
+        fetcher,
+        compileFoleyPrompt: vi.fn().mockResolvedValue("horse hooves 蹄声"),
+      })
+    ).rejects.toMatchObject({
+      outcome: "not_charged_failure",
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
 });

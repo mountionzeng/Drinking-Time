@@ -1,4 +1,5 @@
 import { applyTimelineImageReferences } from "./timelineImageReferences";
+import { notifyVideoAudioSeparation } from "./timelineMedia/videoAudioSeparationFeedback";
 export { applyTimelineImageReferences } from "./timelineImageReferences";
 import { createShotSelection } from "./shotSelectionStore";
 import { creationTimelineShotId, SHOT_STORY_IDENTITY_FIELDS } from "./timelineShotIdentity";
@@ -3494,10 +3495,8 @@ export function CreationEditorProvider({
     if (result.status !== "ok") {
       throw new Error(result.error || "视频采用失败");
     }
-    await Promise.all([
-      storyVideoAssetsQuery.refetch(),
-      storyMaterialQuery.refetch(),
-    ]);
+    const sep = "audioSeparation" in result ? result.audioSeparation : undefined; notifyVideoAudioSeparation(sep);
+    await Promise.all([storyVideoAssetsQuery.refetch(), storyMaterialQuery.refetch(), ...(sep?.status === "separated" ? [utils.timelineMedia.audioAssetLibrary.invalidate({ storyId: activeId })] : [])]);
   };
 
   const reuseVideoTakeForShot = async (input: {
@@ -3513,12 +3512,8 @@ export function CreationEditorProvider({
     if (result.status !== "ok") {
       throw new Error(result.error || "视频 Take 复用失败");
     }
-    await Promise.all([
-      storyVideoAssetsQuery.refetch(),
-      storyMaterialQuery.refetch(),
-      utils.storyAgent.storyVideoAssets.invalidate({ storyId: activeId }),
-      utils.storyAgent.storyMaterialState.invalidate({ storyId: activeId }),
-    ]);
+    const sep = "audioSeparation" in result ? result.audioSeparation : undefined; notifyVideoAudioSeparation(sep);
+    await Promise.all([storyVideoAssetsQuery.refetch(), storyMaterialQuery.refetch(), utils.storyAgent.storyVideoAssets.invalidate({ storyId: activeId }), utils.storyAgent.storyMaterialState.invalidate({ storyId: activeId }), ...(sep?.status === "separated" ? [utils.timelineMedia.audioAssetLibrary.invalidate({ storyId: activeId })] : [])]);
     return { takeId: result.take.id };
   };
 
@@ -3541,12 +3536,8 @@ export function CreationEditorProvider({
       throw new Error(result.error || "视频片段追加失败");
     }
     recordTimelineUndoSnapshot(activeId, result.beforeItems);
-    await Promise.all([
-      storyVideoAssetsQuery.refetch(),
-      storyMaterialQuery.refetch(),
-      utils.storyAgent.storyVideoAssets.invalidate({ storyId: activeId }),
-      utils.storyAgent.storyMaterialState.invalidate({ storyId: activeId }),
-    ]);
+    const sep = "audioSeparation" in result ? result.audioSeparation : undefined; notifyVideoAudioSeparation(sep);
+    await Promise.all([storyVideoAssetsQuery.refetch(), storyMaterialQuery.refetch(), utils.storyAgent.storyVideoAssets.invalidate({ storyId: activeId }), utils.storyAgent.storyMaterialState.invalidate({ storyId: activeId }), ...(sep?.status === "separated" ? [utils.timelineMedia.audioAssetLibrary.invalidate({ storyId: activeId })] : [])]);
   };
 
   const undoTimeline = useCallback(async (): Promise<boolean> => {

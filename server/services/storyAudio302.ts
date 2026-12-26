@@ -2,6 +2,7 @@ import { logMediaUnknown, startMediaDiagnostics, trackMediaResponse } from "./me
 import { guardComputeFetch, ComputeAccessError } from "./computeRequestAccess";
 import { ENV } from "../_core/env";
 import { log302FileUrl } from "./provider302FileUrlLog";
+import { compileFoleySoundPrompt, hasCjkSpeechRisk } from "./sfxPromptCompiler";
 
 export type GeneratedStoryAudioKind = "music" | "ambience" | "sfx";
 
@@ -159,9 +160,11 @@ async function checkedFetch(
   try {
     const response = await fetcher(url, init);
     if (!response.ok) {
+      const rawBody = await response.text().catch(() => "");
+      const detail = rawBody.replace(/\s+/g, " ").trim().slice(0, 240);
       throw new StoryAudio302Error(
         response.status >= 500 ? "submission_unknown" : "not_charged_failure",
-        `302 声音生成失败（HTTP ${response.status}）`
+        `302 声音生成失败（HTTP ${response.status}）${detail ? `：${detail}` : ""}`
       );
     }
     return response;
@@ -196,12 +199,14 @@ export async function generateStoryAudio302(input: {
   kind: GeneratedStoryAudioKind;
   prompt: string;
   durationSeconds: number;
+  timelineWindowSummary?: string;
   apiKey?: string;
   baseUrl?: string;
   musicModel?: string;
   soundModel?: string;
   timeoutMs?: number;
   fetcher?: AudioFetch;
+  compileFoleyPrompt?: typeof compileFoleySoundPrompt;
 }): Promise<StoryAudio302Result> {
   const prompt = input.prompt.trim();
   if (!prompt) throw new StoryAudio302Error("not_charged_failure", "声音生成提示不能为空");
@@ -286,6 +291,20 @@ export async function generateStoryAudio302(input: {
       input.soundModel ?? ENV.audio302SoundModel,
       "音效模型"
     );
+    const foleyText = await (input.compileFoleyPrompt ?? compileFoleySoundPrompt)({
+      kind: input.kind,
+      prompt,
+      durationSeconds: input.durationSeconds,
+      timelineWindowSummary: input.timelineWindowSummary,
+      apiKey,
+      baseUrl,
+    });
+    if (!foleyText || hasCjkSpeechRisk(foleyText)) {
+      throw new StoryAudio302Error(
+        "not_charged_failure",
+        "音效提示词未能转换为纯英文拟音描述，已阻止提交以免模型朗读文字"
+      );
+    }
     const response = await checkedFetch(
       `${baseUrl}/elevenlabs/sound-generation?response_format=url`,
       {
@@ -296,10 +315,10 @@ export async function generateStoryAudio302(input: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          text: prompt,
+          text: foleyText.slice(0, 440).trim(),
           loop: input.kind === "ambience",
           duration_seconds: Math.min(30, Math.max(0.5, input.durationSeconds)),
-          prompt_influence: 0.5,
+          prompt_influence: 0.6,
           model_id: model,
         }),
         signal: controller.signal,

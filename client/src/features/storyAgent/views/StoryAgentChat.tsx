@@ -7,6 +7,7 @@ import {
 } from "@shared/timelineChatIntents";
 import { detectTimelineVisualGaps } from "@shared/timelineVisualGaps";
 import { resolveVideoImageShotPlacement } from "@shared/timelineImagePlacement";
+import { getPendingSfxGenQuote, isSfxGenCancel, isSfxGenConfirm } from "@/features/creationEditor/timelineMedia/sfxRegenChatStore";
 import {
   getPendingMusicRegenQuote,
   getPendingNarrationRegenQuote,
@@ -4144,7 +4145,8 @@ export default function StoryAgentChat({
       parseGapFillIntent(text) ||
       (activeStoryId && (
         (getPendingMusicRegenQuote(activeStoryId) && (isMusicRegenConfirm(text) || isMusicRegenCancel(text))) ||
-        (getPendingNarrationRegenQuote(activeStoryId) && (isNarrationRegenConfirm(text) || isMusicRegenCancel(text)))
+        (getPendingNarrationRegenQuote(activeStoryId) && (isNarrationRegenConfirm(text) || isMusicRegenCancel(text))) ||
+        (getPendingSfxGenQuote(activeStoryId) && (isSfxGenConfirm(text) || isSfxGenCancel(text)))
       ))
     ) && !isReplying && !voice.isBusy && !isImportingMedia && !pendingMedia.length) {
       setInput("");
