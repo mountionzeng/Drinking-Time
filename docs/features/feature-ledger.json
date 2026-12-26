@@ -10883,6 +10883,12 @@
         {
           "date": "2026-12-26",
           "kind": "fix",
+          "summary": "Chrome 离线组件使用测试音，原 1–3 秒试听停在 3.16 秒。增加播放计时和重播定位后两次停在 3.007 和 3.004 秒。独立账号采用后再次保存视频并回读，音频、字幕和原作者版本未变。离线拖动只观察到开始，真实落轨待验。",
+          "evidence": ["server/routers.storyMailbox.test.ts", "client/src/features/creationEditor/views/CollaborationVideoTrackRows.test.tsx"]
+        },
+        {
+          "date": "2026-12-26",
+          "kind": "fix",
           "summary": "好友轨的声音和字幕按原帧拖入独立稿。新声音复制、共有素材匹配本地编号，保留片段裁剪、增益、淡化和静音。重叠字幕分轨，音频冲突不覆盖。服务端复核分享、来源修订及目标版本。",
           "evidence": ["server/routers.storyMailbox.test.ts", "client/src/features/creationEditor/views/CollaborationVideoTrackRows.test.tsx"]
         },

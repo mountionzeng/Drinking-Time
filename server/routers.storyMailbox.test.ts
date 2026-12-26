@@ -1309,7 +1309,12 @@ it("joins from the same WeChat identity, retains finished video, and compares in
   await saveChapterContent({ id: chapter.id, userId: 2, expectedVersion: memoryState.storyChapters.find(row => row.id === chapter.id)!.version, reason: "继续编辑",
     content: { blocks: blocks("停止分享后只保存在好友自己的版本。") } });
   const currentTimeline = memoryState.storyTimelines.find(row => row.storyId === joined.storyId)!;
+  const savedMedia = structuredClone({ audioTracks: received.audioTracks, subtitleTracks: received.subtitleTracks });
   await updateDuration(joined.storyId, 2, currentTimeline.version, 60);
+  const afterVideoSave = await getStoryTimeline(joined.storyId, 2);
+  expect(afterVideoSave?.extensions?.audioTracks).toEqual(savedMedia.audioTracks);
+  expect(afterVideoSave?.extensions?.subtitleTracks).toEqual(savedMedia.subtitleTracks);
+  expect(sender).toEqual(frozen);
   await expect(bob.adoptPeerAsset({ storyId: joined.storyId, threadId: reverseTrack.id, clipId: assets[0].id, revision: assets[0].revision,
     expectedVersion: currentTimeline.version, startFrame: 47, layer: 1 })).rejects.toMatchObject({ code: "NOT_FOUND" });
   const archive = await alice.peerVideoTracks({ storyId: id });
