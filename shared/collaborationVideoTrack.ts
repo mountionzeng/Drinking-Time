@@ -2,6 +2,8 @@ export type CollaborationVideoClip = {
   id: string;
   shotNo?: number;
   mediaKind?: "image" | "audio" | "subtitle";
+  /** Reference to an authorized new sound in this track's assets. */
+  audioAssetId?: string;
   label?: string;
   startFrame: number;
   durationFrames: number;

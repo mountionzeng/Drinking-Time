@@ -34,6 +34,18 @@ const render = (node: React.ReactElement) =>
   );
 
 describe("CollaborationVideoTrackRows", () => {
+  it("only makes live shared recordings playable and draggable on the friend's timeline", () => {
+    const asset = { id: "asset:audio:9", kind: "audio" as const, label: "旁白", revision: "a".repeat(64) };
+    const clip = { ...track.clips[0], mediaKind: "audio" as const, audioAssetId: asset.id };
+    const show = (assets: typeof asset[], syncFailed = false, removed = false) =>
+      render(<CollaborationVideoTrackRows tracks={[{ ...track, assets, clips: [removed ? { ...clip, change: "removed" } : clip] }]}
+        viewport={viewport} columnSpan={2} storyId={134} onStartCopy={() => {}} syncFailed={syncFailed} />);
+    expect(show([asset])).toMatch(/<button[^>]*拖到自己的声音轨采用完整音频[^>]*draggable="true"/);
+    expect(show([])).not.toContain("采用完整音频");
+    expect(show([asset], true)).not.toContain("采用完整音频");
+    expect(show([asset], false, true)).not.toContain("采用完整音频");
+  });
+
   it("shows the friend name, their clip block and the new material", () => {
     const markup = render(<CollaborationVideoTrackRows tracks={[track]} viewport={viewport} columnSpan={2} storyId={134} />);
     expect(markup).toContain("岱");

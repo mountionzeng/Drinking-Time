@@ -146,9 +146,9 @@ export async function mailboxPeerVideoTracks(userId: number, storyId: number) {
     peers.add(peerId);
     const video = await peerVideoData(participant, userId);
     if (!video) return null;
-    const clips = [...mailboxVideoChanges(video.baseline, video.latest, video.live), ...mailboxMediaChanges(video.baseline, video.latest)]
-      .sort((a, b) => a.startFrame - b.startFrame);
     const assets = video.live ? await peerAssetList(video.peerIsOwner ? thread.sourceStoryId : thread.copyStoryId!, peerId, video.baseline) : [];
+    const clips = [...mailboxVideoChanges(video.baseline, video.latest, video.live), ...mailboxMediaChanges(video.baseline, video.latest, assets)]
+      .sort((a, b) => a.startFrame - b.startFrame);
     if (!clips.length && !assets.length) return null;
     if (video.live && !await activeVideoShare(participant)) return null;
     const avatarUrl = await collaborationAvatarFor(collaboration.handoffId, peerId, video.peerIsOwner);

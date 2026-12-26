@@ -12,6 +12,8 @@ import { getDb, memoryState, resetMemoryStateForTesting } from "./repositories/r
 import { ENV } from "./_core/env";
 import { localVideoDir } from "./services/videoMedia";
 import { DEFAULT_TIMELINE_TRANSFORM } from "../shared/storyMaterial";
+import { mailboxMediaChanges } from "./repositories/storyMailboxVideoTracks";
+import { emptyAudioState, insertAudioClip } from "../shared/timelineAudioModel";
 
 const api = (id: number) => storyMailboxRouter.createCaller({
   user: { id, name: id === 1 ? "作者林" : "好友岱" }, req: {}, res: {},
@@ -201,4 +203,16 @@ it("adopts a peer clip into a story whose own timeline was never saved", async (
   const ownerTakes = memoryState.videoTakes.filter(t => t.storyId === storyId && t.userId === 1);
   expect(ownerTakes.map(t => t.id)).toContain(501);
   expect(ownerTakes.some(t => t.model === "collaboration" && t.provider === "local")).toBe(true);
+});
+
+it("links changed sound placements only to available shared audio, never to removed clips", () => {
+  const base = { body: {}, videos: [], selections: [], ranges: [], timeline: null };
+  const result = insertAudioClip(emptyAudioState(), { id: "voice", kind: "narration", assetId: 9, timelineStartFrame: 30, sourceOutFrame: 60 });
+  if (result.status === "error") throw new Error(result.message);
+  const placed = { ...base, timeline: { items: [], extensions: { audioTracks: result.state } } };
+  const assets = [{ id: "asset:audio:9", kind: "audio" }];
+  expect(mailboxMediaChanges(base, placed, assets)[0]).toMatchObject({ audioAssetId: assets[0].id, startFrame: 30, durationFrames: 60 });
+  expect(mailboxMediaChanges(base, placed)[0]).not.toHaveProperty("audioAssetId");
+  expect(mailboxMediaChanges(placed, base, assets)[0]).not.toHaveProperty("audioAssetId");
+  expect(mailboxMediaChanges(placed, placed, assets)).toEqual([]);
 });

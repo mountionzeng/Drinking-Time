@@ -58,6 +58,10 @@ function writeHidden(storyId: number | null | undefined, value: Record<string, b
   }
 }
 
+function assetUrl(storyId: number | null | undefined, track: string, asset: { id: string; revision: string }) {
+  return `/api/collaboration-clips/${storyId}/${track}?clip=${encodeURIComponent(asset.id)}&revision=${encodeURIComponent(asset.revision)}`;
+}
+
 function PeerTrackRow({ track, viewport, columnSpan, storyId, hidden, onToggleHidden, onPreview, onStartCopy, onEndCopy, syncFailed }: {
   track: CollaborationVideoTrack;
   viewport: TimelineViewport;
@@ -105,7 +109,7 @@ function PeerTrackRow({ track, viewport, columnSpan, storyId, hidden, onToggleHi
             <span className="text-muted-foreground">{t("新素材")}</span>
             {track.assets.map(asset => {
               const label = t(asset.kind === "image" ? "图片" : asset.kind === "video" ? "视频" : "声音") + " " + asset.label;
-              const url = `/api/collaboration-clips/${storyId}/${track.id}?clip=${encodeURIComponent(asset.id)}&revision=${asset.revision}`;
+              const url = assetUrl(storyId, track.id, asset);
               return <button key={asset.id} type="button" draggable={Boolean(onStartCopy && !syncFailed)} disabled={!storyId || syncFailed}
                 onClick={() => onPreview({ author: track.authorName, shot: label, kind: asset.kind, url })}
               className="inline-flex cursor-grab items-center gap-1 rounded border bg-background px-1.5 py-0.5"
@@ -119,21 +123,23 @@ function PeerTrackRow({ track, viewport, columnSpan, storyId, hidden, onToggleHi
             {placements.map(({ clip, lane }) => {
               const { label: action, Icon, style } = changes[clip.change];
               const media = clip.mediaKind && t(clip.mediaKind === "image" ? "图片" : clip.mediaKind === "audio" ? "声音" : "字幕");
-              const shot = media ? [media, clip.label].filter(Boolean).join(" · ") : clip.shotNo ? t("第 {0} 镜", [clip.shotNo]) : t("视频片段");
+              const sound = clip.mediaKind === "audio" && clip.change !== "removed" && !syncFailed
+                ? track.assets?.find(a => a.kind === "audio" && a.id === clip.audioAssetId) : undefined;
+              const shot = media ? [media, sound?.label ?? clip.label].filter(Boolean).join(" · ") : clip.shotNo ? t("第 {0} 镜", [clip.shotNo]) : t("视频片段");
               const status = t(action);
               const label = `${shot} · ${status}`;
               const time = `${(clip.startFrame / TIMELINE_FPS).toFixed(2)}–${((clip.startFrame + clip.durationFrames) / TIMELINE_FPS).toFixed(2)}s`;
-              const canPlay = Boolean(storyId) && !clip.mediaKind && clip.change !== "removed";
+              const canPlay = Boolean(storyId) && (!clip.mediaKind || !!sound) && clip.change !== "removed";
               const Tag = canPlay ? "button" : "span";
-              const canCopy = Boolean(canPlay && clip.revision && onStartCopy && !syncFailed);
-              return <Tag type={canPlay ? "button" : undefined} key={clip.id} title={`${label} · ${time}${canCopy ? " · " + t("拖到自己的画面轨即可采用") : ""}`} aria-label={`${label} · ${time}`}
+              const canCopy = Boolean(canPlay && (sound ?? clip).revision && onStartCopy && !syncFailed);
+              return <Tag type={canPlay ? "button" : undefined} key={clip.id} title={`${label} · ${time}${canCopy ? " · " + t(sound ? "拖到自己的声音轨采用完整音频" : "拖到自己的画面轨即可采用") : ""}`} aria-label={`${label} · ${time}`}
                 draggable={canCopy || undefined}
-                onDragStart={canCopy ? e => onStartCopy!(track.id, clip, e.dataTransfer) : undefined}
+                onDragStart={canCopy ? e => onStartCopy!(track.id, sound ?? clip, e.dataTransfer) : undefined}
                 onDragEnd={canCopy ? onEndCopy : undefined}
                 className={`absolute flex h-7 items-center gap-1 overflow-hidden rounded-sm border px-1 text-left text-[10px] ${style} ${canPlay ? "cursor-pointer hover:brightness-95 focus-visible:ring-2 focus-visible:ring-primary" : ""}`}
                 onClick={canPlay ? () => {
-                  onPreview({ author: track.authorName, shot,
-                    url: `/api/collaboration-clips/${storyId}/${track.id}?clip=${encodeURIComponent(clip.id)}` });
+                  onPreview({ author: track.authorName, shot, kind: sound?.kind,
+                    url: sound ? assetUrl(storyId, track.id, sound) : `/api/collaboration-clips/${storyId}/${track.id}?clip=${encodeURIComponent(clip.id)}` });
                 } : undefined}
                 style={{ left: frameToPx(viewport, clip.startFrame), width: Math.max(2, frameToPx(viewport, clip.durationFrames)),
                   top: 4 + lane * CLIP_ROW_HEIGHT }}>

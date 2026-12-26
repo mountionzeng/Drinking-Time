@@ -87,7 +87,8 @@ export function mailboxVideoChanges(baseline: VideoData, latest: VideoData, adop
 }
 
 /** Compare the other editorial media by their stable placement identity, in each person's own story. */
-export function mailboxMediaChanges(before: VideoData, after: VideoData): CollaborationVideoClip[] {
+export function mailboxMediaChanges(before: VideoData, after: VideoData, assets: readonly { id: string; kind: string }[] = []): CollaborationVideoClip[] {
+  const sounds = new Set(assets.filter(a => a.kind === "audio").map(a => a.id));
   function placements(data: VideoData) {
     const output = new Map<string, { clip: Omit<CollaborationVideoClip, "change">; digest: string }>();
     const put = (id: string, mediaKind: NonNullable<CollaborationVideoClip["mediaKind"]>, startFrame: number,
@@ -106,8 +107,13 @@ export function mailboxMediaChanges(before: VideoData, after: VideoData): Collab
     const extensions = data.timeline?.extensions ?? decodeStoryTimelinePayload(data.timeline?.items).extensions;
     const legacy = projectLegacyTimelineMedia(data.body);
     const audio = extensions?.audioTracks == null ? legacy.audioState : normalizeAudioState(extensions.audioTracks);
-    for (const track of audio.tracks) for (const clip of track.clips)
-      put("audio:" + clip.id, "audio", clip.timelineStartFrame, clip.durationFrames, "", [track.kind, track.muted, track.defaultGain, clip]);
+    for (const track of audio.tracks) for (const clip of track.clips) {
+      const id = "audio:" + clip.id;
+      put(id, "audio", clip.timelineStartFrame, clip.durationFrames, "", [track.kind, track.muted, track.defaultGain, clip]);
+      const asset = "asset:audio:" + clip.assetId;
+      const entry = output.get(id);
+      if (data === after && entry && sounds.has(asset)) entry.clip.audioAssetId = asset;
+    }
     const subtitles = extensions?.subtitleTracks == null ? legacy.subtitleState : normalizeSubtitleState(extensions.subtitleTracks);
     for (const track of subtitles.tracks) for (const cue of track.cues)
       put("subtitle:" + track.id + ":" + cue.id, "subtitle", cue.startFrame, cue.durationFrames, cue.text, track.placement);
