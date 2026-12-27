@@ -81,7 +81,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
-async function post(body: unknown, nonce: string, signatureBody = body) {
+async function post(body: unknown, nonce: string, signatureBody = body, signingKey=secret) {
   return fetch(base, {
     method: "POST",
     headers: {
@@ -89,7 +89,7 @@ async function post(body: unknown, nonce: string, signatureBody = body) {
       "x-shiguang-timestamp": timestamp,
       "x-shiguang-nonce": nonce,
       "x-shiguang-signature": bridgeSignature(
-        secret,
+        signingKey,
         "/mailbox",
         timestamp,
         nonce,
@@ -99,6 +99,44 @@ async function post(body: unknown, nonce: string, signatureBody = body) {
     body: JSON.stringify(body),
   });
 }
+it("微信人物只保留指定成片，重复点击不再建稿，接收方时间线可独立读取",async()=>{
+  const owner="shiguang:"+"a".repeat(64),subject="shiguang:"+"b".repeat(64),at=new Date();
+  for(const [i,key] of [owner,subject].entries()){
+    memoryState.users.push({id:i+1,name:"test"} as User);
+    memoryState.accountIdentities.push({id:i+1,userId:i+1,provider:"wechat",subject:key,verifiedAt:at,createdAt:at,updatedAt:at});
+  }
+  const {id}=await createStory({userId:1,title:"满城",body:{chatHistory:["private"],shots:[{stableShotId:"secret-shot",shotNo:1}]}});
+  const {rememberStoryFinishedFilm}=await import("../repositories/storyFinishedFilm");
+  const {webStoryRef}=await import("../services/wechatStoryRef");
+  const key="export-"+id+"-"+(+at)+".mp4";
+  await mkdir(localVideoDir(),{recursive:true});
+  execFileSync("ffmpeg",["-loglevel","error","-f","lavfi","-i","color=black:size=96x96:duration=2","-an",path.join(localVideoDir(),key)]);
+  await rememberStoryFinishedFilm(1,id,{createdAt:+at,videoUrl:"/api/videos/"+key,durationSec:2,shotRanges:[{shotNo:1,shotId:"secret-shot",startMs:0,endMs:2000}]});
+  const body={action:"keepGrantedFilm",owner,subject,storyId:webStoryRef(owner,1,id),exportedAt:+at};
+  const peopleKey=randomUUID();
+  vi.stubEnv("STORY_WEB_PEOPLE_SECRET",peopleKey);
+  const people=(data:unknown)=>post(data,randomUUID(),data,peopleKey);
+  vi.stubEnv("STORY_WEB_PEOPLE_ENABLED","false");
+  expect((await people(body)).ok).toBe(false);
+  vi.stubEnv("STORY_WEB_PEOPLE_ENABLED","true");
+  vi.stubEnv("STORY_WEB_PEOPLE_USER_IDS","1");
+  expect((await people(body)).status).toBe(403);
+  vi.stubEnv("STORY_WEB_PEOPLE_USER_IDS","1,2");
+  expect((await post(body,randomUUID())).status).toBe(401);
+  expect((await people({action:"workspace",subject,command:{op:"shelf"}})).status).toBe(401);
+  expect((await people({...body,exportedAt:+at+1})).ok).toBe(false);
+  expect((await people({...body,subject:owner})).ok).toBe(false);
+  const keep=async()=>{const response=await people(body);expect(response.status).toBe(200);return response.json() as Promise<{ref:string}>;};
+  const [a,b]=await Promise.all([keep(),keep()]);
+  expect(a).toEqual(b);
+  expect(memoryState.stories).toHaveLength(2);
+  expect(memoryState.videoTakes).toHaveLength(1);
+  expect(JSON.stringify(memoryState.stories[1].body)).not.toMatch(/private|secret-shot/);
+  expect(memoryState.stories[1].userId).toBe(2);
+  expect(memoryState.storyTimelines).toHaveLength(1);
+  const media=await (await post({subject,action:"workspace",command:{op:"media",ref:a.ref}},randomUUID())).json() as {cuts:{durationMs:number}[]};
+  expect(media.cuts).toMatchObject([{durationMs:2000}]);
+});
 it.runIf(process.env.SHIGUANG_TEST_ROOT)("满城 — one verified owner, both directions through the native bridge, stale saves and foreign story refs rejected", async () => {
   vi.stubEnv("CHAPTER_PACKAGE_ENABLED","true");
   const native=createRequire(path.join(process.env.SHIGUANG_TEST_ROOT!,"package.json"));

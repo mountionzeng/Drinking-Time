@@ -14,6 +14,8 @@
       ],
       "owners": [
         "server/services/wechatWorkspace.ts",
+        "server/repositories/keepGrantedFilm.ts",
+        "git:shiguang-jiayi-hackathon:cloudfunctions/storyBooks/webBook.js",
         "server/services/shiguangStoryAuthorityClient.ts",
         "server/services/webLogin.ts",
         "server/routers/wechatBookImport.ts",
@@ -35,6 +37,7 @@
       ],
       "evidence": [
         "server/_core/storyMailboxNative.test.ts",
+        "git:shiguang-jiayi-hackathon:tests/web-book-invites.test.js",
         "server/repositories/storyShelfUpdatedAt.test.ts",
         "server/services/shiguangStoryAuthorityClient.test.ts",
         "server/storyMailboxCollaborationFlow.test.ts",
@@ -68,12 +71,14 @@
       ],
       "replaces": [],
       "knownGaps": [
+        "网页作品的人物邀请与成片保留仅在隔离数据验证。需要 storyBooks 与测试后端配置独立 STORY_WEB_PEOPLE_SECRET 和 STORY_WEB_PEOPLE_ENABLED。撤销不收回已保存副本，已签发的成片播放链接最长仍有效 20 分钟。",
         "同账号真机双向互改待用户本人扫码体验；模拟器已通过，不等同真机验收。",
         "协作者独立版本只读核对通过（未采用时摘要不变）；主动采用与撤权需可恢复的专用测试稿，现有《满城》协作稿不用于破坏性验证。",
         "人生之书支持打开并编辑本人网页作品，不提供删除。正文与视频素材保留独立页签。",
         "本人非受限自建原稿的扫码写授权需网页、两个云函数与客户端共同支持。旧凭据不提权，独立副本不迁移。小程序原生自建故事同步单独验收。"
       ],
       "history": [
+        {"date":"2026-12-27","kind":"feature","summary":"人物按章和成片版本授权。允许保留的作者可从单版成片开始自己的时间线，按人和成片去重，不带原工程、分镜或未选素材。普通桥接签名不能创建此副本。"},
         {"date":"2026-12-27","kind":"fix","summary":"书架按故事、章节和时间线的最新时间戳在数据库排序和分页，修复跨时区偏差。已验证同账号才复用列表，切号和未确认身份不显示上次的作品。协作邀请权限与副本查询收归仓库层。"},
         {"date":"2026-12-27","kind":"feature","summary":"微信 #1 与《满城》（storyId 1）在测试站完成同账号双向文字同步。网页写入后模拟器读到，模拟器改写后网页约 15 秒内自动更新，时间线 v1 与协作者 v8 摘要不变。网页打开故事不再自动建空白章节。小程序首页与人生之书共用作品列表。真机未验。"},
         {
