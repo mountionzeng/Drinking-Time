@@ -304,12 +304,12 @@ export async function listUserStorySummariesPage(
         Object.keys(trashed).length ? notInArray(stories.id, Object.keys(trashed).map(Number)) : undefined));
     const ids = owned.map(row => row.id);
     const chapterEdits = ids.length ? await db
-      .select({ storyId: storyChapters.storyId, at: sql<Date | string | null>`max(${storyChapters.updatedAt})` })
+      .select({ storyId: storyChapters.storyId, at: sql<Date | null>`max(${storyChapters.updatedAt})`.mapWith(storyChapters.updatedAt) })
       .from(storyChapters)
       .where(and(eq(storyChapters.userId, userId), inArray(storyChapters.storyId, ids)))
       .groupBy(storyChapters.storyId) : [];
     const timelineEdits = ids.length ? await db
-      .select({ storyId: storyTimelines.storyId, at: sql<Date | string | null>`max(${storyTimelines.updatedAt})` })
+      .select({ storyId: storyTimelines.storyId, at: sql<Date | null>`max(${storyTimelines.updatedAt})`.mapWith(storyTimelines.updatedAt) })
       .from(storyTimelines)
       .where(and(eq(storyTimelines.userId, userId), inArray(storyTimelines.storyId, ids)))
       .groupBy(storyTimelines.storyId) : [];
