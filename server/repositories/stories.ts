@@ -11,6 +11,7 @@ import {
   InsertStory,
   stories,
   storyChapters,
+  storyTimelines,
   Story,
   generatedImages,
   GeneratedImage,
@@ -272,6 +273,16 @@ export async function findShiguangImportedStory(
   return rows.find(matches) ?? null;
 }
 
+/** Latest real edit of a work: its own row, any chapter, or its video timeline. */
+function latestEdit(...times: Array<Date | string | null | undefined>): Date {
+  let best = 0;
+  for (const value of times) {
+    const time = value instanceof Date ? value.getTime() : value ? Date.parse(String(value)) : 0;
+    if (Number.isFinite(time) && time > best) best = time;
+  }
+  return new Date(best);
+}
+
 export async function listUserStorySummariesPage(
   userId: number,
   offset: number,
@@ -284,27 +295,47 @@ export async function listUserStorySummariesPage(
   const start = Math.max(0, Math.trunc(offset));
   const trashed = await readTrashedStories(userId);
   const db = await getDb();
-  const rows = db
-    ? await db
-        .select({ id: stories.id, title: stories.title, updatedAt: stories.updatedAt })
-        .from(stories)
-        .where(and(eq(stories.userId, userId),
-          Object.keys(trashed).length ? notInArray(stories.id, Object.keys(trashed).map(Number)) : undefined))
-        .orderBy(desc(stories.updatedAt), desc(stories.id))
-        .limit(pageSize + 1)
-        .offset(start)
-    : memoryState.stories
-        .filter(story => story.userId === userId && !Object.hasOwn(trashed, String(story.id)))
-        .sort(
-          (left, right) =>
-            right.updatedAt.getTime() - left.updatedAt.getTime() ||
-            right.id - left.id
-        )
-        .slice(start, start + pageSize + 1)
-        .map(({ id, title, updatedAt }) => ({ id, title, updatedAt }));
-  const hasMore = rows.length > pageSize;
+  let rows: Array<Pick<Story, "id" | "title" | "updatedAt">>;
+  if (db) {
+    const owned = await db
+      .select({ id: stories.id, title: stories.title, updatedAt: stories.updatedAt })
+      .from(stories)
+      .where(and(eq(stories.userId, userId),
+        Object.keys(trashed).length ? notInArray(stories.id, Object.keys(trashed).map(Number)) : undefined));
+    const ids = owned.map(row => row.id);
+    const chapterEdits = ids.length ? await db
+      .select({ storyId: storyChapters.storyId, at: sql<Date | string | null>`max(${storyChapters.updatedAt})` })
+      .from(storyChapters)
+      .where(and(eq(storyChapters.userId, userId), inArray(storyChapters.storyId, ids)))
+      .groupBy(storyChapters.storyId) : [];
+    const timelineEdits = ids.length ? await db
+      .select({ storyId: storyTimelines.storyId, at: sql<Date | string | null>`max(${storyTimelines.updatedAt})` })
+      .from(storyTimelines)
+      .where(and(eq(storyTimelines.userId, userId), inArray(storyTimelines.storyId, ids)))
+      .groupBy(storyTimelines.storyId) : [];
+    const chapterAt = new Map(chapterEdits.map(row => [row.storyId, row.at]));
+    const timelineAt = new Map(timelineEdits.map(row => [row.storyId, row.at]));
+    rows = owned.map(row => ({
+      ...row,
+      updatedAt: latestEdit(row.updatedAt, chapterAt.get(row.id), timelineAt.get(row.id)),
+    }));
+  } else {
+    rows = memoryState.stories
+      .filter(story => story.userId === userId && !Object.hasOwn(trashed, String(story.id)))
+      .map(({ id, title, updatedAt }) => ({
+        id, title,
+        updatedAt: latestEdit(
+          updatedAt,
+          ...memoryState.storyChapters.filter(row => row.storyId === id && row.userId === userId).map(row => row.updatedAt),
+          ...memoryState.storyTimelines.filter(row => row.storyId === id && row.userId === userId).map(row => row.updatedAt)
+        ),
+      }));
+  }
+  rows.sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime() || right.id - left.id);
+  const page = rows.slice(start, start + pageSize + 1);
+  const hasMore = page.length > pageSize;
   return {
-    stories: rows.slice(0, pageSize),
+    stories: page.slice(0, pageSize),
     nextOffset: hasMore ? start + pageSize : null,
   };
 }
