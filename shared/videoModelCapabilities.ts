@@ -3,7 +3,7 @@ import type { ShotVideoRenderMode } from "./shotDirector";
 export type VideoModelCapability = {
   renderMode: ShotVideoRenderMode;
   label: string;
-  /** Maximum images one single provider API call accepts directly (start + optional end). */
+  /** Maximum images one single provider API call accepts directly (1–2 via I2V/start-end; 3..N via native multi-image R2V). */
   maxFramesPerCall: number;
   minDurationSec: number;
   maxDurationSec: number;
@@ -18,7 +18,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<ShotVideoRenderMode, VideoModelCap
   economy: {
     renderMode: "economy",
     label: "Vidu Q2 经济模式",
-    maxFramesPerCall: 2,
+    maxFramesPerCall: 7,
     minDurationSec: 2,
     maxDurationSec: 8,
     maxTotalPromptChars: 2000,
@@ -28,7 +28,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<ShotVideoRenderMode, VideoModelCap
   "wan-2.7": {
     renderMode: "wan-2.7",
     label: "Wan 2.7 720p",
-    maxFramesPerCall: 2,
+    maxFramesPerCall: 5,
     minDurationSec: 2,
     maxDurationSec: 10,
     maxTotalPromptChars: 2000,
@@ -38,7 +38,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<ShotVideoRenderMode, VideoModelCap
   "kling-4.5-480p": {
     renderMode: "kling-4.5-480p",
     label: "Kling 4.5 · 480p 草稿",
-    maxFramesPerCall: 2,
+    maxFramesPerCall: 9,
     minDurationSec: 3,
     maxDurationSec: 45,
     maxTotalPromptChars: 20000,
@@ -48,7 +48,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<ShotVideoRenderMode, VideoModelCap
   "kling-4.5-1080p": {
     renderMode: "kling-4.5-1080p",
     label: "Kling 4.5 · 1080p",
-    maxFramesPerCall: 2,
+    maxFramesPerCall: 9,
     minDurationSec: 3,
     maxDurationSec: 45,
     maxTotalPromptChars: 20000,
@@ -140,4 +140,35 @@ export function trimPromptAtSentenceBoundary(text: string, maxChars: number): st
   }
 
   return slice.trim();
+}
+
+/**
+ * Rewrite inline image references (`图1`, `Image 1`) into the target provider's
+ * native multi-image Reference-to-Video syntax.
+ * - `kling`: `@Image1`, `@Image2`, ...
+ * - `vidu`:  `@1`, `@2`, ...
+ * - `wan`:   keep `图N` / `Image N` unchanged (native DashScope wan2.7-r2v syntax).
+ * Indices outside `1..imageCount` or already preceded by `@` are left untouched.
+ */
+export function rewriteMultiRefPromptTokens(
+  prompt: string,
+  imageCount: number,
+  style: "kling" | "vidu" | "wan"
+): string {
+  if (!prompt || style === "wan" || !Number.isFinite(imageCount) || imageCount < 1) {
+    return prompt;
+  }
+  const maxIndex = Math.floor(imageCount);
+  const formatToken = (index: number) =>
+    style === "kling" ? `@Image${index}` : `@${index}`;
+
+  const replaceIfValid = (match: string, rawIndex: string) => {
+    const n = Number(rawIndex);
+    if (!Number.isInteger(n) || n < 1 || n > maxIndex) return match;
+    return formatToken(n);
+  };
+
+  return prompt
+    .replace(/(?<!@)图(\d+)/g, replaceIfValid)
+    .replace(/(?<!@)\bImage\s+(\d+)\b/gi, replaceIfValid);
 }

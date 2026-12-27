@@ -50,9 +50,11 @@ import {
   syncVisualLinkedAudio,
   type VisualAudioSplitHint,
 } from "../../shared/timelineVisualAudioSync";
+import { isBookPacingVisualClip } from "../../shared/bookVideoPacing";
 import {
   applyTimelineVideoEdit,
   splitOwnedTimelineVisualClip,
+  splitShotPrimaryIntoVisualClips,
   type TimelineVideoEditInput,
 } from "../../shared/timelineVisualClips";
 import {
@@ -91,6 +93,10 @@ import {
   rebaseLatestVisualEditUndoAfterVersions,
   recordVisualEditUndo,
 } from "./visualEditUndoJournal";
+import {
+  createVideoTakeRange,
+  getStoryVideoTakeRanges,
+} from "../repositories/videos";
 import { getStoryMaterialState, projectStoryTimelineDocument } from "./storyMaterials";
 import { normalizeLegacyOverlay } from "../../shared/legacyOverlayNormalization";
 import { getStoryRevision, prepareStoryBody } from "./storySync";
@@ -901,16 +907,168 @@ export type SplitOwnedVideoClipForStoryResult = VisualClipEditResult & {
   rightClipId?: string;
 };
 
-/** Split a canonical owned video clip; Story identity/body are never written. */
+/** Split a canonical owned video clip or turn a primary video shot into `01段`/`02段` in-place. */
 export async function splitOwnedVideoClipForStory(input: {
   storyId: number;
   userId: number;
   ownerStableShotId: string;
-  clipId: string;
+  clipId?: string;
   cutFrame: number;
   operation: VisualEditOperationRef;
 }): Promise<SplitOwnedVideoClipForStoryResult> {
-  const rightClipId = splitOwnedVideoClipRightId(input);
+  if (!input.clipId) {
+    const aggregate = await loadOwnedStoryVisualAggregate({
+      storyId: input.storyId,
+      userId: input.userId,
+      includeVideoTakes: true,
+    });
+    if (!aggregate) {
+      return { status: "error", error: "故事不存在或无权访问", errorKind: "invalid" };
+    }
+    const items = (aggregate.timeline?.items ?? []) as StoryTimelineItem[];
+    const layoutRows = buildTimelineLayout(items);
+    const ownerRow = layoutRows.find(
+      row => row.item.stableShotId === input.ownerStableShotId
+    );
+    if (!ownerRow) {
+      return { status: "error", error: "找不到要切分的镜头", errorKind: "invalid" };
+    }
+    const owner = ownerRow.item;
+    const activeClips = (owner.visualClips ?? []).filter(
+      clip => !isBookPacingVisualClip(clip)
+    );
+    if (owner.visualClipsReplacePrimary && activeClips.length > 0) {
+      const cutOffsetMs = ((input.cutFrame - ownerRow.startFrame) * 1000) / STORY_TIMELINE_FPS;
+      const containing = activeClips.find(
+        clip =>
+          cutOffsetMs > clip.offsetMs &&
+          cutOffsetMs < clip.offsetMs + clip.durationMs
+      );
+      if (!containing) {
+        return { status: "error", error: "切点不在视频片段内部", errorKind: "invalid" };
+      }
+      return splitOwnedVideoClipForStory({ ...input, clipId: containing.id });
+    }
+    const take = owner.primaryVideoEdit
+      ? aggregate.videoTakes.find(
+          candidate =>
+            candidate.id === owner.primaryVideoEdit!.takeId &&
+            Boolean(candidate.videoUrl)
+        )
+      : aggregate.videoTakes
+          .filter(
+            candidate =>
+              candidate.stableShotId === input.ownerStableShotId &&
+              candidate.status === "available" &&
+              Boolean(candidate.videoUrl)
+          )
+          .sort((a, b) => b.id - a.id)[0];
+    if (!take?.videoUrl) {
+      return { status: "error", error: "当前镜头还没有可切分的视频素材", errorKind: "invalid" };
+    }
+    const primaryStartSec = owner.primaryVideoEdit?.sourceStartSec ?? 0;
+    const primaryEndSec =
+      owner.primaryVideoEdit?.sourceEndSec ??
+      (take.durationSec && take.durationSec > 0
+        ? take.durationSec
+        : ownerRow.durationFrames / STORY_TIMELINE_FPS);
+    const storyRanges = await getStoryVideoTakeRanges(input.storyId, input.userId);
+    const existingRange = storyRanges
+      .filter(r => r.takeId === take.id)
+      .sort((a, b) => b.id - a.id)[0];
+    const resolvedRange =
+      existingRange ??
+      (await createVideoTakeRange({
+        takeId: take.id,
+        storyId: input.storyId,
+        userId: input.userId,
+        stableShotId: input.ownerStableShotId,
+        startSec: primaryStartSec,
+        endSec: Math.max(primaryStartSec + 1 / STORY_TIMELINE_FPS, primaryEndSec),
+        label: null,
+        source: "manual",
+      }));
+    const leftClipId = splitOwnedVideoClipRightId({ ...input, clipId: "primary-left" });
+    const rightClipId = splitOwnedVideoClipRightId({ ...input, clipId: "primary-right" });
+    const result = await withVisualEditDocument(
+      {
+        storyId: input.storyId,
+        userId: input.userId,
+        failureMessage: "视频片段拆分失败",
+        operation: input.operation,
+        commandPayload: {
+          kind: "splitOwnedVideoClip",
+          ownerStableShotId: input.ownerStableShotId,
+          clipId: null,
+          cutFrame: input.cutFrame,
+        },
+        normalizeLegacy: () => ({
+          kind: "sources",
+          sourceStableShotIds: [input.ownerStableShotId],
+        }),
+        splitHint: {
+          sourceStableShotId: input.ownerStableShotId,
+          rightStableShotId: input.ownerStableShotId,
+          cutFrame: input.cutFrame,
+          clipSplit: { sourceClipId: leftClipId, rightClipId },
+          bindShotToClipSplit: true,
+        },
+      },
+      document => {
+        const latestRow = buildTimelineLayout(document.items).find(
+          row => row.item.stableShotId === input.ownerStableShotId
+        );
+        if (!latestRow) return { status: "error", message: "找不到要切分的镜头" };
+        const latestOwner = latestRow.item;
+        const latestActive = (latestOwner.visualClips ?? []).filter(
+          clip => !isBookPacingVisualClip(clip)
+        );
+        if (latestOwner.visualClipsReplacePrimary && latestActive.length > 0) {
+          const cutOffsetMs = ((input.cutFrame - latestRow.startFrame) * 1000) / STORY_TIMELINE_FPS;
+          const containing = latestActive.find(
+            clip =>
+              cutOffsetMs > clip.offsetMs &&
+              cutOffsetMs < clip.offsetMs + clip.durationMs
+          );
+          if (!containing) return { status: "error", message: "切点不在视频片段内部" };
+          const segPlan = splitOwnedTimelineVisualClip({
+            items: document.items,
+            ownerStableShotId: input.ownerStableShotId,
+            clipId: containing.id,
+            cutFrame: input.cutFrame,
+            rightClipId,
+          });
+          return segPlan.status === "ok"
+            ? { status: "ok", document: { ...document, items: segPlan.items } }
+            : { status: "error", message: segPlan.message };
+        }
+        const plan = splitShotPrimaryIntoVisualClips({
+          items: document.items,
+          ownerStableShotId: input.ownerStableShotId,
+          cutFrame: input.cutFrame,
+          leftClipId,
+          rightClipId,
+          source: {
+            takeId: take.id,
+            rangeId: resolvedRange.id,
+            videoUrl: take.videoUrl!,
+            sourceStartSec: latestOwner.primaryVideoEdit?.sourceStartSec ?? 0,
+            sourceEndSec:
+              latestOwner.primaryVideoEdit?.sourceEndSec ??
+              (take.durationSec && take.durationSec > 0
+                ? take.durationSec
+                : latestRow.durationFrames / STORY_TIMELINE_FPS),
+            effects: latestOwner.primaryVideoEdit?.effects ?? DEFAULT_TIMELINE_VIDEO_EFFECTS,
+          },
+        });
+        return plan.status === "ok"
+          ? { status: "ok", document: { ...document, items: plan.items } }
+          : { status: "error", message: plan.message };
+      }
+    );
+    return result.status === "ok" ? { ...result, rightClipId } : result;
+  }
+  const rightClipId = splitOwnedVideoClipRightId({ ...input, clipId: input.clipId });
   const result = await withVisualEditDocument(
     {
       storyId: input.storyId,
@@ -938,7 +1096,7 @@ export async function splitOwnedVideoClipForStory(input: {
       const plan = splitOwnedTimelineVisualClip({
         items: document.items,
         ownerStableShotId: input.ownerStableShotId,
-        clipId: input.clipId,
+        clipId: input.clipId!,
         cutFrame: input.cutFrame,
         rightClipId,
       });

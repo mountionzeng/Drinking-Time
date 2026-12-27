@@ -3225,6 +3225,140 @@ describe("storyAgent tRPC router", () => {
     expect(imageGenMocks.generateImage).not.toHaveBeenCalled();
   });
 
+  it("remixEdit 严格只按用户点名内容改图，不注入无关角色/定妆图/台词，且 draftImageId 正确串联版本", async () => {
+    const caller = appRouter.createCaller(createAuthContext(316));
+    const story = await caller.storyAgent.storyUpsert({
+      title: "满城最小改图回归",
+      projectId: 7316,
+      body: {
+        cards: [],
+        characters: [
+          { name: "通讯员", role: "1945年冀中满城，负责向城内送通牒的通讯员", oneLiner: "灰蓝粗布短军装", confirmedAt: 1 },
+          { name: "伪军", role: "1945年冀中满城，伪警备团士兵", oneLiner: "旧卡其色立领警备团制服", confirmedAt: 1 },
+          { name: "担架员", role: "担架员", oneLiner: "灰军装" },
+        ],
+        shots: [
+          {
+            shotNo: 1,
+            stableShotId: "shot-1-remix-purity",
+            subject: "满城城门前",
+            dialogue: "一封通牒送上去，被城头挥手挡了回来。",
+            shotType: "中",
+          },
+        ],
+      },
+    });
+    const baseCost = { accepted: true as const, estimatedCny: estimateStoryboardMaskedEditCost().estimatedCny };
+
+    const first = (await caller.storyAgent.generateForMobile({
+      storyId: story!.id,
+      shotNo: 1,
+      prompt: "图1 这张图特写人物手上的信件。",
+      explicitInstruction: "图1 这张图特写人物手上的信件。",
+      remixEdit: true,
+      referenceImageUrl: "https://storage.example/frames/base.png",
+      imageProvider: "gpt-image",
+      costConfirmation: baseCost,
+    })) as { status: string; imageId: number };
+    expect(first.status).toBe("ok");
+    const firstCall = imageGenMocks.editImage.mock.calls.at(-1)!;
+    const firstPrompt = firstCall[1] as string;
+    const firstOpts = firstCall[2] as { referenceContextImageUrls?: string[] };
+    expect(firstPrompt).toContain("Do NOT add any unmentioned people");
+    expect(firstPrompt).not.toContain("Director intent:");
+    expect(firstPrompt).not.toContain("Shot type:");
+    expect(firstPrompt).not.toContain("Characters:");
+    expect(firstPrompt).not.toContain("Character bible:");
+    expect(firstPrompt).not.toContain("伪军");
+    expect(firstPrompt).not.toContain("担架员");
+    expect(firstPrompt).not.toContain("已定妆人物与衣着参考");
+    expect(firstPrompt).not.toContain("keep all of it");
+    expect(firstOpts.referenceContextImageUrls ?? []).toEqual([]);
+
+    const second = (await caller.storyAgent.generateForMobile({
+      storyId: story!.id,
+      shotNo: 1,
+      prompt: "把城头伪军帽型改回盔式帽",
+      explicitInstruction: "把城头伪军帽型改回盔式帽",
+      remixEdit: true,
+      draftImageId: first.imageId,
+      referenceImageUrl: "https://storage.example/frames/base.png",
+      imageProvider: "gpt-image",
+      costConfirmation: baseCost,
+    })) as { status: string; imageId: number };
+    expect(second.status).toBe("ok");
+    const secondPrompt = imageGenMocks.editImage.mock.calls.at(-1)![1] as string;
+    expect(secondPrompt).toContain("伪军");
+    expect(secondPrompt).not.toContain("通讯员");
+    expect(secondPrompt).not.toContain("担架员");
+
+    const materials = await caller.storyAgent.storyMaterialState({ storyId: story!.id });
+    const family = materials.keyframeFamilies?.find(f => f.versions.includes(first.imageId));
+    expect(family).toBeTruthy();
+    expect(family?.versions).toEqual([first.imageId, second.imageId]);
+    const secondStored = materials.shots[0]?.imageVersions.find(v => v.id === second.imageId);
+    expect(secondStored?.parentImageId).toBe(first.imageId);
+
+    const multiRef = (await caller.storyAgent.generateForMobile({
+      storyId: story!.id,
+      shotNo: 1,
+      prompt: "图1 我觉得这个场景不错，咱们可以把这个图片放在图2 书里面，然后镜头集中在书上的图片上",
+      explicitInstruction: "图1 我觉得这个场景不错，咱们可以把这个图片放在图2 书里面，然后镜头集中在书上的图片上",
+      remixEdit: true,
+      referenceImageUrl: "https://storage.example/frames/book-scene.png",
+      referenceContextImageUrls: ["https://storage.example/frames/photo-2707.png"],
+      imageProvider: "gpt-image",
+      costConfirmation: baseCost,
+    })) as { status: string; imageId: number };
+    expect(multiRef.status).toBe("ok");
+    const multiCall = imageGenMocks.editImage.mock.calls.at(-1)!;
+    const multiPrompt = multiCall[1] as string;
+    const multiOpts = multiCall[2] as { referenceContextImageUrls?: string[] };
+    expect(multiPrompt).toContain("Image 1 = 图1 (base image); Image 2 = 图2");
+    expect(multiPrompt).toContain("MULTI-REFERENCE FIDELITY RULE");
+    expect(multiPrompt).toContain("reframe/zoom the camera onto the exact subject or detail requested below");
+    expect(multiPrompt).not.toContain("preserve its aspect ratio, composition, lighting, background, subjects, poses, and props unchanged");
+    expect(multiPrompt).not.toContain("keep all of it");
+    expect(multiOpts.referenceContextImageUrls).toEqual(["https://storage.example/frames/photo-2707.png"]);
+
+    // Even when a character has a saved portraitImageId, remixEdit must NEVER sneak an unrequested 图3 portrait.
+    const { updateStory, createGeneratedImage } = await import("./db");
+    const portrait = await createGeneratedImage({
+      storyId: story!.id,
+      userId: 398,
+      shotIdentity: "portrait-peng",
+      imageUrl: "https://storage.example/portraits/peng.png",
+      prompt: "彭正谟定妆",
+      isCurrent: false,
+    });
+    await updateStory(story!.id, 398, {
+      body: {
+        ...(story!.body as Record<string, unknown>),
+        characters: [
+          { name: "彭正谟", role: "副攻", oneLiner: "灰军装", portraitImageId: portrait.id, confirmedAt: 1 },
+        ],
+      },
+    });
+    const noSneak = (await caller.storyAgent.generateForMobile({
+      storyId: story!.id,
+      shotNo: 1,
+      prompt: "图1 彭正谟和后面的人物的脸不要是黑色的，其余按图2偏一点",
+      explicitInstruction: "图1 彭正谟和后面的人物的脸不要是黑色的，其余按图2偏一点",
+      remixEdit: true,
+      referenceImageUrl: "https://storage.example/frames/base.png",
+      referenceContextImageUrls: ["https://storage.example/frames/style2.png"],
+      imageProvider: "gpt-image",
+      costConfirmation: baseCost,
+    })) as { status: string; imageId: number };
+    expect(noSneak.status).toBe("ok");
+    const noSneakCall = imageGenMocks.editImage.mock.calls.at(-1)!;
+    const noSneakPrompt = noSneakCall[1] as string;
+    const noSneakOpts = noSneakCall[2] as { referenceContextImageUrls?: string[] };
+    expect(noSneakPrompt).not.toContain("已定妆人物与衣着参考");
+    expect(noSneakPrompt).toContain("handheld weapons/rifles");
+    expect(noSneakOpts.referenceContextImageUrls).toEqual(["https://storage.example/frames/style2.png"]);
+  });
+
   it("generateForMobile draft 文生图走旧版 flux 草稿快轨", async () => {
     imageGenMocks.generateDraftImage.mockResolvedValueOnce({
       status: "ok",

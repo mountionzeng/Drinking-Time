@@ -22,13 +22,19 @@ import {
 } from "./klingVideo";
 import { singleVideoRefreshResult, submitViduSingleVideo, refreshViduSingleVideo, VIDU_SINGLE_MODEL, VIDU_SINGLE_PATH, VIDU_SINGLE_POLL_PATH } from "./viduSingleVideo";
 import {
+  ALIYUN_WAN_TASK_POLL_PATH,
+  ALIYUN_WAN_VIDEO_SYNTHESIS_PATH,
   VIDEO_V2_CREATE_PATH,
   VIDEO_V2_FETCH_PATH,
   WAVESPEED_VIDU_START_END_PATH,
   WAVESPEED_VIDU_I2V_PATH,
+  WAVESPEED_VIDU_REF2VIDEO_PATH,
   WAVESPEED_POLL_PATH,
   submit302V2SingleVideo,
+  submitAliyunWan27R2VVideo,
+  submitWavespeedViduReferenceVideo,
   refresh302V2Transition,
+  refreshAliyunWanVideoTask,
   refreshWavespeedViduTransition,
 } from "./videoTransition302";
 import { submitRender } from "./render/submitRender";
@@ -47,6 +53,8 @@ export type ShotVideoInput = {
   prompt: string;
   sourceImage: string;
   endImage?: string;
+  /** Ordered reference images for native multi-image Reference-to-Video (3..N images). */
+  referenceImages?: string[];
   subtitle?: string;
   durationSec?: number;
   aspectRatio?: string;
@@ -76,6 +84,9 @@ export type ShotVideoSubmitResult =
       prompt: string;
       submitUrl: string;
       submittedParameters: Record<string, unknown>;
+      submitPath?: string;
+      pollPath?: string;
+      providerModel?: string;
     }
   | {
       status: "error";
@@ -167,6 +178,7 @@ function isKnown302PollPath(path: string): boolean {
     isViduPollPath(norm) ||
     norm === VIDEO_V2_FETCH_PATH ||
     norm === WAVESPEED_POLL_PATH ||
+    norm === ALIYUN_WAN_TASK_POLL_PATH ||
     norm.startsWith("/mj-turbo/") ||
     norm.startsWith("/mj/")
   );
@@ -280,9 +292,13 @@ function defaultPollPathFor(submitPath: string): string {
   if (!submitPath) return "";
   if (isKlingSubmitPath(submitPath)) return KLING_POLL_PATH;
   if (normalizedPath(submitPath) === VIDEO_V2_CREATE_PATH) return VIDEO_V2_FETCH_PATH;
+  if (normalizedPath(submitPath) === ALIYUN_WAN_VIDEO_SYNTHESIS_PATH) {
+    return ALIYUN_WAN_TASK_POLL_PATH;
+  }
   if (
     normalizedPath(submitPath) === WAVESPEED_VIDU_START_END_PATH ||
-    normalizedPath(submitPath) === WAVESPEED_VIDU_I2V_PATH
+    normalizedPath(submitPath) === WAVESPEED_VIDU_I2V_PATH ||
+    normalizedPath(submitPath) === WAVESPEED_VIDU_REF2VIDEO_PATH
   ) {
     return WAVESPEED_POLL_PATH;
   }
@@ -602,10 +618,36 @@ export async function submitShotVideoForProfile(
   input: ShotVideoInput,
   options: { fetcher?: Fetcher } = {}
 ): Promise<ShotVideoSubmitResult> {
-  if (profileId === "video.vidu-q2-pro-fast") return submitViduSingleVideo({ ...input, durationSec: input.durationSec ?? 5 }, options);
-  if (profileId === "video.wan-2.7-i2v") return submit302V2SingleVideo({ prompt: input.prompt, sourceImage: input.sourceImage, endImage: input.endImage, durationSec: input.durationSec ?? 5 }, options);
-  if (profileId === "video.kling-4.5-preview-480p") return submitKling45Video({ prompt: input.prompt, sourceImage: input.sourceImage, endImage: input.endImage, durationSec: input.durationSec ?? 5, resolution: "480p" }, options);
-  if (profileId === "video.kling-4.5-preview-1080p") return submitKling45Video({ prompt: input.prompt, sourceImage: input.sourceImage, endImage: input.endImage, durationSec: input.durationSec ?? 5, resolution: "1080p" }, options);
+  if (profileId === "video.vidu-q2-pro-fast") {
+    if (input.referenceImages && input.referenceImages.length >= 3) {
+      return submitWavespeedViduReferenceVideo(
+        {
+          prompt: input.prompt,
+          referenceImages: input.referenceImages,
+          durationSec: input.durationSec ?? 5,
+          aspectRatio: input.aspectRatio,
+        },
+        options
+      );
+    }
+    return submitViduSingleVideo({ ...input, durationSec: input.durationSec ?? 5 }, options);
+  }
+  if (profileId === "video.wan-2.7-i2v") {
+    if (input.referenceImages && input.referenceImages.length >= 3) {
+      return submitAliyunWan27R2VVideo(
+        {
+          prompt: input.prompt,
+          referenceImages: input.referenceImages,
+          durationSec: input.durationSec ?? 5,
+          aspectRatio: input.aspectRatio,
+        },
+        options
+      );
+    }
+    return submit302V2SingleVideo({ prompt: input.prompt, sourceImage: input.sourceImage, endImage: input.endImage, durationSec: input.durationSec ?? 5 }, options);
+  }
+  if (profileId === "video.kling-4.5-preview-480p") return submitKling45Video({ prompt: input.prompt, sourceImage: input.sourceImage, endImage: input.endImage, referenceImages: input.referenceImages, aspectRatio: input.aspectRatio, durationSec: input.durationSec ?? 5, resolution: "480p" }, options);
+  if (profileId === "video.kling-4.5-preview-1080p") return submitKling45Video({ prompt: input.prompt, sourceImage: input.sourceImage, endImage: input.endImage, referenceImages: input.referenceImages, aspectRatio: input.aspectRatio, durationSec: input.durationSec ?? 5, resolution: "1080p" }, options);
   if (isBookMotionProfile(profileId)) return submitBookMotion302(profileId,input,options.fetcher);
   const providerStatus = getShotVideoProviderStatus();
   if (resolveShotVideoProfileId(input.renderMode, providerStatus.submitPath) !== profileId) {
@@ -744,6 +786,13 @@ export async function refreshShotVideoTask(
   }
   if (target.pollPath === VIDEO_V2_FETCH_PATH) {
     return singleVideoRefreshResult(await refresh302V2Transition(taskId, {
+      fetcher: options.fetcher,
+      baseUrl: target.baseUrl,
+      pollPath: target.pollPath,
+    }));
+  }
+  if (target.pollPath === ALIYUN_WAN_TASK_POLL_PATH) {
+    return singleVideoRefreshResult(await refreshAliyunWanVideoTask(taskId, {
       fetcher: options.fetcher,
       baseUrl: target.baseUrl,
       pollPath: target.pollPath,

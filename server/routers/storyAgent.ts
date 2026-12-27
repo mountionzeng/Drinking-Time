@@ -1,3 +1,4 @@
+import { planShotImageDraftsForStory } from "../services/shotImageDraftPlanner";
 import { bookReferenceSource, bookRenderReference } from "../../shared/bookRenderReference";
 import { locateBookRenderReference, resolveBookRenderReference } from "../services/bookRenderReference";
 import { bookImageRatios, bookRoundRatio, squareBookImage } from "../../shared/bookImageFrame";
@@ -2479,6 +2480,22 @@ export const storyAgentRouter = router({
         const hasRemixManifest = Boolean(
           input.remixEdit && /参考图清单|图1(?:（[^）]+）|\([^)]+\))?[＝=]|图2[＝=]/.test(input.prompt ?? "")
         );
+        const cleanUserRemixText = (raw: string | null | undefined): string => {
+          let text = (raw ?? "")
+            .trim()
+            .replace(/\n*【时间轴剧情与情绪】[\s\S]*$/, "")
+            .replace(/\n*【人-物空间关系与朝向】[\s\S]*$/, "")
+            .replace(/\n*参考图片按图1至图\d+的顺序提供[，,]?\s*仅使用描述中要求的内容[。.]?\s*$/, "")
+            .trim();
+          const roundMatch = /(?:^|\n)本轮新增修改要求(?:[（(][^）)]*[)）])?[：:]\s*\n/.exec(text);
+          if (roundMatch) {
+            text = text.slice(roundMatch.index + roundMatch[0].length).trim();
+          }
+          return text;
+        };
+        const cleanRemixInstruction = input.remixEdit
+          ? cleanUserRemixText(input.explicitInstruction ?? input.prompt)
+          : "";
         const preferExplicitInstruction =
           !input.bookChatImageIds &&
           !input.chatImageRemixQuoteId &&
@@ -2733,6 +2750,7 @@ export const storyAgentRouter = router({
         } else if (
           promptContext &&
           !input.referenceRevision &&
+          !input.remixEdit &&
           !hasSavedVisualDirection &&
           ENV.forgeApiKey &&
           !process.env.VITEST &&
@@ -2761,7 +2779,7 @@ export const storyAgentRouter = router({
               err instanceof Error ? err.message : err
             );
           }
-        } else if (promptContext) {
+        } else if (promptContext && !input.remixEdit) {
           prompt = buildUnifiedPrompt(promptContext);
         }
 
@@ -2861,25 +2879,33 @@ export const storyAgentRouter = router({
           body: storyBody,
           shot: storyShot,
           shotNo: input.shotNo,
-          promptText: prompt,
-          explicitInstruction: input.explicitInstruction,
+          promptText: input.remixEdit
+            ? (hasRemixManifest ? input.explicitInstruction : cleanRemixInstruction)
+            : prompt,
+          explicitInstruction: input.remixEdit
+            ? cleanRemixInstruction
+            : input.explicitInstruction,
           portraitDescriptions,
+          strictUserMentionsOnly: Boolean(input.remixEdit),
         });
         const baseWorldBlock = formatStoryWorldContinuityBlock(
           worldContinuity,
           "instruction"
         );
-        const shotMemoryBlock = formatShotSpatialMemoryPromptBlock(
-          findShotSpatialMemory(storyBody, {
-            stableShotId: shotIdentity ?? undefined,
-            shotNo: input.shotNo,
-          }),
-          !worldContinuity.sceneOverridden
-            ? findInheritedWorldStageMemory(storyBody, input.shotNo ?? 0, shotIdentity ?? "")
-            : null
-        );
+        const shotMemoryBlock =
+          input.remixEdit && !frameSpatialIntent.recomposeRequired
+            ? ""
+            : formatShotSpatialMemoryPromptBlock(
+                findShotSpatialMemory(storyBody, {
+                  stableShotId: shotIdentity ?? undefined,
+                  shotNo: input.shotNo,
+                }),
+                !worldContinuity.sceneOverridden
+                  ? findInheritedWorldStageMemory(storyBody, input.shotNo ?? 0, shotIdentity ?? "")
+                  : null
+              );
         const instructionWorldBlock = [baseWorldBlock, shotMemoryBlock].filter(Boolean).join("\n\n");
-        if (!confirmedFramePrompt && !lockedAssets && !input.renderReferences && !pictureHasCast)
+        if (!confirmedFramePrompt && !lockedAssets && !input.renderReferences && !pictureHasCast && !input.remixEdit)
           prompt = withCharacterContinuityPrompt(prompt, storyBody, {
             hasCharacterReference: Boolean(
               referencePlan.usesStoryboardFrames
@@ -2943,6 +2969,7 @@ export const storyAgentRouter = router({
         if (
           plannedProvider === "gpt-image" &&
           !moduleImage &&
+          !input.remixEdit &&
           !worldContinuity.charactersOverridden &&
           !input.referenceRevision &&
           !input.exactFrameEdit &&
@@ -3044,23 +3071,48 @@ export const storyAgentRouter = router({
           ]
             .filter(Boolean)
             .join("\n");
+          const totalRemixRefs = 1 + providerContextReferences.length;
+          const multiRefFidelityLines =
+            totalRemixRefs > 1
+              ? [
+                  `Attached reference images in exact upload order: ${Array.from(
+                    { length: totalRemixRefs },
+                    (_, idx) =>
+                      idx === 0 ? "Image 1 = 图1 (base image)" : `Image ${idx + 1} = 图${idx + 1}`
+                  ).join("; ")}.`,
+                  "MULTI-REFERENCE FIDELITY RULE: Whenever the user asks to place, insert, embed, or display an attached reference image (such as 图2 / Image 2) inside a book, photo, frame, screen, or scene object, faithfully reproduce that exact attached image's subjects, people count, poses, clothing, objects, and composition inside the target area — NEVER invent, swap, or substitute a different scene or picture.",
+                ]
+              : [];
+          const requestsFocusReframe =
+            /(?:镜头集中在|镜头聚焦|聚焦在|画面集中在|特写|拉近|近景聚焦|zoom\s+in|close[- ]?up)/i.test(
+              cleanRemixInstruction
+            );
           prompt = (
             frameSpatialIntent.recomposeRequired
               ? [
                   "Compose a NEW camera angle, shot scale, and spatial layout using the supplied reference image(s) for visual continuity ONLY.",
                   "图1 provides ONLY art style, color palette, costume/character design, and architectural world continuity — DO NOT copy 图1's framing, single-hero foreground layout, or old camera distance.",
                   "Strictly enforce the user's requested framing, physical elevation/distance separation, actor count, and actions below.",
+                  "CRITICAL: Include ONLY the subjects, objects, and actions explicitly requested by the user below; do NOT invent unmentioned people, gestures, or story events.",
+                  ...multiRefFidelityLines,
                   ...(remixStyleContract ? ["", remixStyleContract] : []),
                   "",
                   prompt,
+                  "",
+                  "Single continuous full-bleed film frame only; no split-screen, collage, borders, captions, readable text, or watermark.",
                 ]
               : [
-                  "Compose one new image from the supplied reference images.",
-                  "图1 is the base: its aspect ratio and overall composition carry over unless the user asks otherwise.",
-                  "Take from each reference only what the user names below; do not borrow anything else from them.",
+                  "Edit strictly from the supplied reference image(s).",
+                  requestsFocusReframe
+                    ? "图1 provides the scene environment, materials, and lighting; reframe/zoom the camera onto the exact subject or detail requested below while preserving the scene's style and faithfully reproducing every requested reference image."
+                    : "图1 is the base: preserve its aspect ratio, composition, lighting, background, subjects, poses, handheld weapons/rifles and exact carry/grip posture, uniforms, hats, and props unchanged except for the exact changes explicitly requested below.",
+                  "CRITICAL: Do NOT add any unmentioned people, gestures, props, objects, or story events that the user did not explicitly ask for. Never swap handheld weapons/rifles, carry/grip posture, uniforms, hats, or props that the user did not ask to change. Take from each additional reference only what the user explicitly names below.",
+                  ...multiRefFidelityLines,
                   ...(remixStyleContract ? ["", remixStyleContract] : []),
                   "",
                   prompt,
+                  "",
+                  "Single continuous full-bleed film frame only; no split-screen, collage, borders, captions, readable text, or watermark.",
                 ]
           ).join("\n");
         } else if (input.referenceRevision && input.imageProvider === "midjourney") {
@@ -3141,10 +3193,12 @@ export const storyAgentRouter = router({
         const autoSpatialBlock =
           !strictReferenceFidelity && !alreadyHasSpatialBlock
             ? formatSpatialRelationsBlock({
-                confirmedScene: savedShotScene,
-                sourceText: [savedShotScene, prompt, input.explicitInstruction]
-                  .filter(Boolean)
-                  .join("\n"),
+                confirmedScene: input.remixEdit ? "" : savedShotScene,
+                sourceText: input.remixEdit
+                  ? cleanRemixInstruction
+                  : [savedShotScene, prompt, input.explicitInstruction]
+                      .filter(Boolean)
+                      .join("\n"),
               })
             : "";
         if (
@@ -3555,7 +3609,7 @@ export const storyAgentRouter = router({
               inlinePoll: false,
             };
             return storyboardImage(accepted => submitRender("image.legnext-v7-fast", { prompt: renderedFinalPrompt, onAccepted: accepted, options: legnextOptions }),
-              { prompt: renderedFinalPrompt, shotNo: canonicalizeShotNo(input.shotNo)!, promptCompilationId, generationType: referencePlan.usesStoryboardFrames ? "inpaint" : "initial", ...(input.previewBatchId ? { detached: true } : {}), ...(chatBase ? { conversationRevision: true, sourceDimensions: chatBase, parentImageId: input.draftImageId, instruction: input.explicitInstruction } : {}), ...(input.conversationRevision ? { conversationRevision: true, parentImageId: input.renderReferences!.imageIds[0], instruction: input.explicitInstruction } : {}),
+              { prompt: renderedFinalPrompt, shotNo: canonicalizeShotNo(input.shotNo)!, promptCompilationId, generationType: referencePlan.usesStoryboardFrames ? "inpaint" : "initial", ...(input.previewBatchId ? { detached: true } : {}), ...(input.draftImageId && !chatBase && !input.conversationRevision ? { parentImageId: input.draftImageId } : {}), ...(chatBase ? { conversationRevision: true, sourceDimensions: chatBase, parentImageId: input.draftImageId, instruction: input.explicitInstruction } : {}), ...(input.conversationRevision ? { conversationRevision: true, parentImageId: input.renderReferences!.imageIds[0], instruction: input.explicitInstruction } : {}),
                 renderProfile: buildRenderSnapshot("image.legnext-v7-fast", { params: legnextOptions, promptChars: renderedFinalPrompt.length }) });
           }
           if (moduleImage && (input.imageProvider ?? "midjourney") === "midjourney") {
@@ -4221,6 +4275,21 @@ export const storyAgentRouter = router({
       await deleteGeneratedImage(input.imageId, ctx.user.id);
       return { status: "ok" as const, imageId: input.imageId };
     }),
+
+  planShotImageDrafts: protectedProcedure
+    .input(
+      z.object({
+        storyId: z.number().int().positive(),
+        stableShotId: z.string().optional(),
+        shotNo: z.number().int().positive().optional(),
+        userIdea: z.string().max(3000).optional(),
+        referenceImageIds: z.array(z.number().int().positive()).max(4).optional(),
+        language: z.string().optional(),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      planShotImageDraftsForStory({ ...input, userId: ctx.user.id })
+    ),
 
   extractImageText: protectedProcedure
     .input(

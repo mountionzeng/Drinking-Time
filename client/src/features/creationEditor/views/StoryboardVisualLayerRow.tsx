@@ -31,6 +31,7 @@ import { toast } from "sonner";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
 import { isBookPacingVisualClip } from "@shared/bookVideoPacing";
+import type { PlayheadVisualGap } from "@shared/timelineVisualGaps";
 import type {
   StoryTimelineItem,
   StoryTimelineOverlay,
@@ -211,6 +212,9 @@ export type StoryboardBoardTimeline = {
    * 空档右键「自动创建镜头」：用前一镜的末帧和后一镜的首帧生成过渡提案。
    * 只生成待确认卡片（注入聊天），真正调用模型和扣费仍要等用户在卡片上点确认。
    */
+  onFillGapWithShot?: (
+    gap: PlayheadVisualGap
+  ) => Promise<{ applied: boolean; reason?: string }>;
   onCreateGapTransition?: (input: {
     beforeStableShotId: string;
     afterStableShotId: string;
@@ -235,6 +239,11 @@ export type StoryboardBoardTimeline = {
   onSetVideoPlaybackRate?: (
     target: VisualObjectRef,
     playbackRate: number
+  ) => Promise<void>;
+  /** Toggle reverse playback on a video-backed shot or owned video clip. */
+  onToggleVideoReverse?: (
+    target: VisualObjectRef,
+    nextReverse: boolean
   ) => Promise<void>;
   /** Narrow U2 facade; commands without an implementation remain visibly disabled. */
   onVisualObjectCommand?: (
@@ -1579,7 +1588,13 @@ export function StoryboardShotBlock({
               testId={filmstripTestId}
             />
             {isStandaloneClip && segment.clip ? (
-              <button
+              <>
+                {segment.clip.label.trim() ? (
+                  <span className="pointer-events-none absolute left-1 top-0.5 z-20 max-w-[calc(100%-8px)] truncate rounded bg-black/65 px-1 py-px font-mono text-[8px] leading-tight text-white">
+                    {segment.clip.label.trim()}
+                  </span>
+                ) : null}
+                <button
                 type="button"
                 className={`absolute inset-0 min-w-6 rounded-[2px] outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                   clipSelected || clipBatchSelected
@@ -1697,6 +1712,7 @@ export function StoryboardShotBlock({
                   });
                 }}
               />
+              </>
             ) : null}
           </span>
         );

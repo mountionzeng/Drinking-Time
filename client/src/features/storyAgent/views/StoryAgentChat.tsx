@@ -5078,7 +5078,15 @@ export default function StoryAgentChat({
               sceneVisualHook.state &&
                 sceneVisualHook.state.stableShotId === selectedShotStableId
             )}
-            busy={sceneVisualHook.busy}
+            busy={Boolean(
+              sceneVisualHook.busy &&
+                (!sceneVisualHook.busyShotId ||
+                  sceneVisualHook.busyShotId === selectedShotStableId)
+            )}
+            planning={Boolean(
+              sceneVisualHook.planningShotId &&
+                sceneVisualHook.planningShotId === selectedShotStableId
+            )}
             onJumpToShotTime={() => creationEditor.setSelectedShotNo(selectedChatShot.shotNo)}
             onStartKeyframePlan={() => {
               const prompt =

@@ -17,6 +17,7 @@ import path from "node:path";
 import { ENV } from "../_core/env";
 import { probeVideoFileMetadata } from "./videoConform";
 import { estimateShotVideoCost } from "../../shared/shotDirector";
+import { rewriteMultiRefPromptTokens } from "../../shared/videoModelCapabilities";
 import {
   ossConfigFromEnv,
   publicReferenceKey,
@@ -42,7 +43,15 @@ export const WAVESPEED_VIDU_START_END_PATH =
   "/ws/api/v3/vidu/start-end-to-video-q2-turbo";
 export const WAVESPEED_VIDU_I2V_PATH =
   "/ws/api/v3/vidu/image-to-video-q2-turbo";
+export const WAVESPEED_VIDU_REF2VIDEO_PATH =
+  "/ws/api/v3/vidu/reference-to-video-q2";
 export const WAVESPEED_POLL_PATH = "/ws/api/v3/predictions/{taskId}/result";
+export const VIDU_Q2_MAX_REFERENCE_IMAGES = 7;
+
+export const ALIYUN_WAN_VIDEO_SYNTHESIS_PATH =
+  "/aliyun/api/v1/services/aigc/video-generation/video-synthesis";
+export const ALIYUN_WAN_TASK_POLL_PATH = "/aliyun/api/v1/tasks/{taskId}";
+export const WAN_27_MAX_REFERENCE_IMAGES = 5;
 
 export type ViduQ2Resolution = "540p" | "720p" | "1080p";
 
@@ -1496,6 +1505,93 @@ export function buildWavespeedViduSingleBody(input: {
   };
 }
 
+export function buildWavespeedViduReferenceBody(input: {
+  prompt: string;
+  imageUrls: readonly string[];
+  durationSec: number;
+  resolution: ViduQ2Resolution;
+  aspectRatio?: string;
+  movementAmplitude?: "auto" | "small" | "medium" | "large";
+}) {
+  if (input.imageUrls.length < 1) {
+    throw new Error("至少需要 1 张参考图");
+  }
+  if (input.imageUrls.length > VIDU_Q2_MAX_REFERENCE_IMAGES) {
+    throw new Error(
+      `已达到图像上限（Vidu Q2 最多支持 ${VIDU_Q2_MAX_REFERENCE_IMAGES} 张参考图，当前已选 ${input.imageUrls.length} 张）`
+    );
+  }
+  if (input.imageUrls.some(url => !url.trim())) {
+    throw new Error("Vidu 参考图 URL 不能为空");
+  }
+  const prompt = rewriteMultiRefPromptTokens(
+    input.prompt.trim(),
+    input.imageUrls.length,
+    "vidu"
+  ).slice(0, 2_000);
+  if (!prompt) {
+    throw new Error("视频提示词不能为空");
+  }
+  if (!Number.isInteger(input.durationSec) || input.durationSec < 1 || input.durationSec > 8) {
+    throw new Error("Vidu 参考生视频时长必须是 1 到 8 秒的整数");
+  }
+  return {
+    prompt,
+    images: [...input.imageUrls],
+    duration: input.durationSec,
+    resolution: input.resolution === "1080p" ? "1080p" : "720p",
+    aspect_ratio: input.aspectRatio?.trim() || "1:1",
+    movement_amplitude: input.movementAmplitude ?? "auto",
+  };
+}
+
+export function buildAliyunWan27R2VBody(input: {
+  prompt: string;
+  imageUrls: readonly string[];
+  durationSec: number;
+  resolution?: "720P" | "1080P";
+  aspectRatio?: string;
+}) {
+  if (input.imageUrls.length < 1) {
+    throw new Error("至少需要 1 张参考图");
+  }
+  if (input.imageUrls.length > WAN_27_MAX_REFERENCE_IMAGES) {
+    throw new Error(
+      `已达到图像上限（Wan 2.7 最多支持 ${WAN_27_MAX_REFERENCE_IMAGES} 张参考图，当前已选 ${input.imageUrls.length} 张）`
+    );
+  }
+  if (input.imageUrls.some(url => !url.trim())) {
+    throw new Error("Wan 2.7 参考图 URL 不能为空");
+  }
+  const prompt = rewriteMultiRefPromptTokens(
+    input.prompt.trim(),
+    input.imageUrls.length,
+    "wan"
+  );
+  if (!prompt || prompt.length > 2_000) {
+    throw new Error("Wan 2.7 视频提示词须为 1 至 2000 个字符");
+  }
+  if (!Number.isInteger(input.durationSec) || input.durationSec < 2 || input.durationSec > 10) {
+    throw new Error("Wan 2.7 参考生视频时长必须是 2 到 10 秒的整数");
+  }
+  return {
+    model: "wan2.7-r2v" as const,
+    input: {
+      prompt,
+      media: input.imageUrls.map(url => ({
+        type: "reference_image" as const,
+        url,
+      })),
+    },
+    parameters: {
+      resolution: input.resolution ?? "720P",
+      ratio: input.aspectRatio?.trim() || "1:1",
+      duration: input.durationSec,
+      watermark: false,
+    },
+  };
+}
+
 async function postWavespeedViduTask(
   submitPath: string,
   body: Record<string, unknown>,
@@ -1708,6 +1804,340 @@ export async function submitWavespeedViduSingleVideo(
       message: providerErrorMessage(error, "302 Wavespeed Vidu 提交请求失败"),
     };
   }
+}
+
+export async function submitWavespeedViduReferenceVideo(
+  input: {
+    prompt: string;
+    referenceImages: readonly string[];
+    durationSec: number;
+    resolution?: ViduQ2Resolution;
+    aspectRatio?: string;
+  },
+  options: { fetcher?: Fetcher; timeoutMs?: number } = {}
+): Promise<ShotVideoSubmitResult> {
+  if (!ENV.api302Key) {
+    return {
+      status: "error",
+      submissionState: "not_submitted",
+      message: "API302_KEY 未配置，无法调用 302 视频接口",
+    };
+  }
+  try {
+    estimateShotVideoCost({
+      durationSec: input.durationSec,
+      motion: "low",
+      priceProfile: "vidu-economy",
+    });
+    if (input.referenceImages.length < 1) {
+      throw new Error("至少需要 1 张参考图");
+    }
+    if (input.referenceImages.length > VIDU_Q2_MAX_REFERENCE_IMAGES) {
+      throw new Error(
+        `已达到图像上限（Vidu Q2 最多支持 ${VIDU_Q2_MAX_REFERENCE_IMAGES} 张参考图，当前已选 ${input.referenceImages.length} 张）`
+      );
+    }
+  } catch (error) {
+    return {
+      status: "error",
+      submissionState: "not_submitted",
+      message: error instanceof Error ? error.message : "Vidu 参考生视频参数无效",
+    };
+  }
+
+  const imageUrls: string[] = [];
+  for (let idx = 0; idx < input.referenceImages.length; idx += 1) {
+    const uploaded = await uploadDataUrlIfNeeded(
+      input.referenceImages[idx]!.trim(),
+      `shot-vidu-ref-${idx + 1}`,
+      `参考图${idx + 1}`,
+      options.fetcher
+    );
+    if (!uploaded.ok) {
+      return {
+        status: "error",
+        submissionState: "not_submitted",
+        message: uploaded.message,
+      };
+    }
+    imageUrls.push(uploaded.url);
+  }
+
+  const clampedDuration = Math.max(1, Math.min(8, Math.round(input.durationSec)));
+  try {
+    const body = buildWavespeedViduReferenceBody({
+      prompt: input.prompt,
+      imageUrls,
+      durationSec: clampedDuration,
+      resolution: input.resolution ?? "720p",
+      aspectRatio: input.aspectRatio,
+      movementAmplitude: "auto",
+    });
+    const submitted = await postWavespeedViduTask(
+      WAVESPEED_VIDU_REF2VIDEO_PATH,
+      body,
+      options
+    );
+    return {
+      status: "ok",
+      taskId: submitted.taskId,
+      prompt: input.prompt,
+      submitUrl: submitted.submitUrl,
+      submittedParameters: submitted.submittedParameters,
+      submitPath: WAVESPEED_VIDU_REF2VIDEO_PATH,
+      pollPath: WAVESPEED_POLL_PATH,
+      providerModel: "viduq2-reference",
+    };
+  } catch (error) {
+    if (error instanceof ViduSubmissionError) {
+      return {
+        status: "error",
+        submissionState: error.submissionState,
+        message: error.message,
+      };
+    }
+    return {
+      status: "error",
+      submissionState: "unknown",
+      message: providerErrorMessage(error, "302 Wavespeed Vidu 参考生视频提交失败"),
+    };
+  }
+}
+
+export async function submitAliyunWan27R2VVideo(
+  input: {
+    prompt: string;
+    referenceImages: readonly string[];
+    durationSec: number;
+    aspectRatio?: string;
+  },
+  options: { fetcher?: Fetcher; timeoutMs?: number } = {}
+): Promise<ShotVideoSubmitResult> {
+  if (!ENV.api302Key) {
+    return {
+      status: "error",
+      submissionState: "not_submitted",
+      message: "API302_KEY 未配置，无法调用 302 视频接口",
+    };
+  }
+  const prompt = input.prompt.trim();
+  try {
+    estimateShotVideoCost({
+      durationSec: input.durationSec,
+      motion: "low",
+      priceProfile: "wan-2.7",
+    });
+    if (input.referenceImages.length < 1) {
+      throw new Error("至少需要 1 张参考图");
+    }
+    if (input.referenceImages.length > WAN_27_MAX_REFERENCE_IMAGES) {
+      throw new Error(
+        `已达到图像上限（Wan 2.7 最多支持 ${WAN_27_MAX_REFERENCE_IMAGES} 张参考图，当前已选 ${input.referenceImages.length} 张）`
+      );
+    }
+    if (!prompt || prompt.length > 2_000) {
+      throw new Error("Wan 2.7 视频提示词须为 1 至 2000 个字符，请精简后提交");
+    }
+  } catch (error) {
+    return {
+      status: "error",
+      submissionState: "not_submitted",
+      message: error instanceof Error ? error.message : "Wan 2.7 参考生视频参数无效",
+    };
+  }
+
+  const imageUrls: string[] = [];
+  for (let idx = 0; idx < input.referenceImages.length; idx += 1) {
+    const uploaded = await uploadDataUrlIfNeeded(
+      input.referenceImages[idx]!.trim(),
+      `shot-wan-ref-${idx + 1}`,
+      `参考图${idx + 1}`,
+      options.fetcher
+    );
+    if (!uploaded.ok) {
+      return {
+        status: "error",
+        submissionState: "not_submitted",
+        message: uploaded.message,
+      };
+    }
+    imageUrls.push(uploaded.url);
+  }
+
+  const fetcher = guardComputeFetch(
+    (options.fetcher ?? globalThis.fetch) as Fetcher
+  );
+  const body = buildAliyunWan27R2VBody({
+    prompt,
+    imageUrls,
+    durationSec: Math.max(2, Math.min(10, Math.round(input.durationSec))),
+    resolution: "720P",
+    aspectRatio: input.aspectRatio,
+  });
+  const submitUrl = endpoint(ALIYUN_WAN_VIDEO_SYNTHESIS_PATH).toString();
+  const deadline = requestDeadline(options.timeoutMs ?? 60_000);
+  try {
+    const response = await fetcher(submitUrl, {
+      method: "POST",
+      headers: {
+        ...bearerHeaders("application/json"),
+        "X-DashScope-Async": "enable",
+      },
+      body: JSON.stringify(body),
+      signal: deadline.signal,
+    });
+    const rawText =
+      typeof response.text === "function"
+        ? await response.text()
+        : JSON.stringify((await response.json?.()) ?? {});
+    let json: unknown = {};
+    try {
+      json = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      json = {};
+    }
+    if (!response.ok) {
+      return {
+        status: "error",
+        submissionState: viduSubmissionStateForHttpStatus(response.status),
+        message: failureMessage(
+          json,
+          rawText.trim().slice(0, 120) || `Wan 2.7 参考生视频提交失败 HTTP ${response.status}`
+        ),
+      };
+    }
+    const top = jsonRecord(json);
+    const output = jsonRecord(top.output);
+    const data = jsonRecord(top.data);
+    const rawId = output.task_id ?? top.task_id ?? data.task_id;
+    const taskId =
+      typeof rawId === "string" || typeof rawId === "number"
+        ? String(rawId).trim()
+        : "";
+    if (!taskId) {
+      return {
+        status: "error",
+        submissionState: "unknown",
+        message: "Wan 2.7 参考生视频未返回 task_id，为避免重复扣费已禁止自动重提",
+      };
+    }
+    return {
+      status: "ok",
+      taskId,
+      prompt: input.prompt,
+      submitUrl,
+      submittedParameters: body as unknown as Record<string, unknown>,
+      submitPath: ALIYUN_WAN_VIDEO_SYNTHESIS_PATH,
+      pollPath: ALIYUN_WAN_TASK_POLL_PATH,
+      providerModel: "wan2.7-r2v",
+    };
+  } catch (error) {
+    return {
+      status: "error",
+      submissionState: error instanceof ComputeAccessError ? "not_submitted" : "unknown",
+      message: providerErrorMessage(error, "Wan 2.7 参考生视频提交请求失败"),
+    };
+  } finally {
+    deadline.clear();
+  }
+}
+
+export async function refreshAliyunWanVideoTask(
+  taskId: string,
+  options: { fetcher?: Fetcher; timeoutMs?: number; baseUrl?: string; pollPath?: string } = {}
+): Promise<ViduTransitionRefreshResult> {
+  requireApiKey();
+  const fetcher = guardComputeFetch(
+    (options.fetcher ?? globalThis.fetch) as Fetcher
+  );
+  const baseUrl = (options.baseUrl?.trim() || normalizedBaseUrl()).replace(/\/+$/, "");
+  const pollPath =
+    (options.pollPath?.trim() || ALIYUN_WAN_TASK_POLL_PATH).replace(/\/+$/, "") ||
+    ALIYUN_WAN_TASK_POLL_PATH;
+  const url = new URL(
+    pollPath.replace("{taskId}", encodeURIComponent(taskId)).replace(/^\/+/, ""),
+    `${baseUrl}/`
+  );
+  const deadline = requestDeadline(options.timeoutMs ?? 20_000);
+  let response: Response;
+  let json: unknown;
+  try {
+    response = await fetcher(url.toString(), {
+      method: "GET",
+      headers: bearerHeaders(),
+      signal: deadline.signal,
+    });
+    const rawText =
+      typeof response.text === "function"
+        ? await response.text()
+        : JSON.stringify((await response.json?.()) ?? {});
+    try {
+      json = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      json = {};
+    }
+  } catch (error) {
+    return {
+      status: "retryable",
+      taskId,
+      message: error instanceof Error ? error.message : "Wan 2.7 参考生视频任务查询请求失败",
+    };
+  } finally {
+    deadline.clear();
+  }
+  if (!response.ok) {
+    const retryable =
+      response.status === 408 ||
+      response.status === 429 ||
+      response.status >= 500;
+    return {
+      status: retryable ? "retryable" : "query_error",
+      taskId,
+      message: failureMessage(
+        json,
+        `Wan 2.7 参考生视频任务查询失败 HTTP ${response.status}`
+      ),
+      providerCode: providerCode(json),
+    };
+  }
+  const top = jsonRecord(json);
+  const outputRaw = jsonRecord(top.output);
+  const dataRaw = jsonRecord(top.data);
+  const output =
+    Object.keys(outputRaw).length > 0
+      ? outputRaw
+      : Object.keys(dataRaw).length > 0
+        ? dataRaw
+        : top;
+  const state = String(output.task_status ?? output.status ?? top.status ?? "").toUpperCase();
+  if (["SUCCEEDED", "SUCCESS", "COMPLETED"].includes(state)) {
+    const videoUrl =
+      typeof output.video_url === "string" && /^https?:\/\//i.test(output.video_url.trim())
+        ? output.video_url.trim()
+        : extract302V2VideoUrl(output, top);
+    if (videoUrl) {
+      return { status: "available", taskId, videoUrl };
+    }
+    return {
+      status: "query_error",
+      taskId,
+      message: "Wan 2.7 参考生视频任务显示成功，但缺少视频链接",
+      providerCode: providerCode(output) ?? providerCode(json),
+    };
+  }
+  if (["FAILED", "CANCELED", "CANCELLED", "UNKNOWN", "EXPIRED"].includes(state)) {
+    return {
+      status: "task_failed",
+      ...(/CANCEL/.test(state) ? { cancelled: true as const } : {}),
+      taskId,
+      message: failureMessage(
+        output,
+        failureMessage(json, `Wan 2.7 参考生视频失败（${state}）`)
+      ),
+      providerCode: providerCode(output) ?? providerCode(json),
+    };
+  }
+  return { status: "processing", taskId };
 }
 
 export async function refreshWavespeedViduTransition(

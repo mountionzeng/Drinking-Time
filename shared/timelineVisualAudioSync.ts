@@ -33,6 +33,7 @@ export type VisualAudioSplitHint = {
   rightStableShotId: string;
   cutFrame: number;
   clipSplit?: { sourceClipId: string; rightClipId: string };
+  bindShotToClipSplit?: boolean;
 };
 
 type Span = {
@@ -147,7 +148,10 @@ function rebindLinkedVisualIds(
   if (nextTarget.kind === "shot") {
     return { linkedShotId: nextTarget.stableShotId };
   }
-  return {};
+  return {
+    linkedVisualSourceId: `clip:${nextTarget.clipId}`,
+    ...(clip.linkedShotId ? { linkedShotId: clip.linkedShotId } : {}),
+  };
 }
 
 function clampFades(
@@ -320,12 +324,30 @@ export function syncVisualLinkedAudio(input: {
       if (split && (matchesShotSplit || matchesClipSplit)) {
         const clipStart = clip.timelineStartFrame;
         const clipEnd = audioClipEndFrame(clip);
-        const rightTarget: LinkedVisualTarget = matchesClipSplit
-          ? { kind: "clip", clipId: split.clipSplit!.rightClipId }
-          : { kind: "shot", stableShotId: split.rightStableShotId };
+        const rebindShotToClips = Boolean(
+          split.bindShotToClipSplit && split.clipSplit && matchesShotSplit
+        );
+        const leftTarget: LinkedVisualTarget | null = rebindShotToClips
+          ? { kind: "clip", clipId: split.clipSplit!.sourceClipId }
+          : null;
+        const rightTarget: LinkedVisualTarget =
+          matchesClipSplit || rebindShotToClips
+            ? { kind: "clip", clipId: split.clipSplit!.rightClipId }
+            : { kind: "shot", stableShotId: split.rightStableShotId };
 
         if (clipEnd <= split.cutFrame) {
-          nextClips.push(clip);
+          if (leftTarget) {
+            const rebound: AudioClip = {
+              ...clip,
+              ...rebindLinkedVisualIds(clip, leftTarget),
+            };
+            nextClips.push(rebound);
+            if (rebound.linkedVisualSourceId !== clip.linkedVisualSourceId) {
+              trackChanged = true;
+            }
+          } else {
+            nextClips.push(clip);
+          }
           continue;
         }
         if (clipStart >= split.cutFrame) {
@@ -351,6 +373,7 @@ export function syncVisualLinkedAudio(input: {
           sourceOutFrame: sourceCut,
           durationFrames: leftDuration,
           ...clampFades(clip.fadeInFrames, 0, leftDuration),
+          ...(leftTarget ? rebindLinkedVisualIds(clip, leftTarget) : {}),
         };
         const right: AudioClip = {
           ...clip,

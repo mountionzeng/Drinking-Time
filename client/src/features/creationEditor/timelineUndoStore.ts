@@ -47,16 +47,130 @@ export type TimelineCommandUndoEntry = {
   domain?: "visual" | "media";
 };
 
+export type PersistedRevisionUndoEntry = {
+  kind: "persisted-revision";
+};
+
 export type CreationEditorUndoEntry =
   | ({ kind: "timeline" } & TimelineUndoSnapshot)
   | TimelineCommandUndoEntry
-  | InsertedStoryShotUndoEntry;
+  | InsertedStoryShotUndoEntry
+  | PersistedRevisionUndoEntry;
 
 const undoByStory = new Map<number, CreationEditorUndoEntry[]>();
 const activeUndoEpochByStory = new Map<number, string>();
 const undoExecutorByStory = new Map<number, () => Promise<boolean>>();
 const pendingOperationsByStory = new Map<number, Set<Promise<unknown>>>();
 const undoListeners = new Set<() => void>();
+
+type PersistedUndoHistoryState = {
+  currentVersion: number;
+  revisionVersions: number[];
+  cursorVersion: number | null;
+  expectedVersionAfterUndo: number | null;
+};
+const persistedUndoHistoryByStory = new Map<number, PersistedUndoHistoryState>();
+
+function resetPersistedUndoCursor(storyId: number): void {
+  const state = persistedUndoHistoryByStory.get(storyId);
+  if (state && (state.cursorVersion !== null || state.expectedVersionAfterUndo !== null)) {
+    state.cursorVersion = null;
+    state.expectedVersionAfterUndo = null;
+  }
+}
+
+export function syncPersistedUndoHistory(
+  storyId: number,
+  currentVersion: number,
+  revisionVersions: readonly number[]
+): void {
+  const sorted = Array.from(
+    new Set(revisionVersions.filter(v => Number.isInteger(v) && v >= 0))
+  ).sort((a, b) => a - b);
+  const prev = persistedUndoHistoryByStory.get(storyId);
+  const keepCursor = prev?.expectedVersionAfterUndo === currentVersion;
+  const cursorVersion = keepCursor ? (prev?.cursorVersion ?? null) : null;
+  const expectedVersionAfterUndo = keepCursor
+    ? (prev?.expectedVersionAfterUndo ?? null)
+    : null;
+  if (
+    prev &&
+    prev.currentVersion === currentVersion &&
+    prev.cursorVersion === cursorVersion &&
+    prev.expectedVersionAfterUndo === expectedVersionAfterUndo &&
+    prev.revisionVersions.length === sorted.length &&
+    prev.revisionVersions.every((v, i) => v === sorted[i])
+  ) {
+    return;
+  }
+  persistedUndoHistoryByStory.set(storyId, {
+    currentVersion,
+    revisionVersions: sorted,
+    cursorVersion,
+    expectedVersionAfterUndo,
+  });
+  notifyTimelineUndoListeners();
+}
+
+export function nextPersistedUndoVersion(
+  storyId: number
+): { targetVersion: number; currentVersion: number } | null {
+  const state = persistedUndoHistoryByStory.get(storyId);
+  if (!state) return null;
+  const upperBound = state.cursorVersion ?? state.currentVersion;
+  for (let i = state.revisionVersions.length - 1; i >= 0; i -= 1) {
+    const version = state.revisionVersions[i]!;
+    if (version < upperBound) {
+      return { targetVersion: version, currentVersion: state.currentVersion };
+    }
+  }
+  return null;
+}
+
+export function markPersistedUndoResult(
+  storyId: number,
+  restoredFromVersion: number,
+  newCurrentVersion: number
+): void {
+  const state = persistedUndoHistoryByStory.get(storyId);
+  if (!state) return;
+  state.cursorVersion = restoredFromVersion;
+  state.expectedVersionAfterUndo = newCurrentVersion;
+  state.currentVersion = newCurrentVersion;
+  notifyTimelineUndoListeners();
+}
+
+export async function runPersistedRevisionUndo(input: {
+  storyId: number;
+  editorSessionEpoch: string;
+  restore: (args: {
+    storyId: number;
+    operation: { editorSessionEpoch: string; operationId: string };
+    version: number;
+    expectedTimelineVersion: number;
+    restoreMedia: true;
+  }) => Promise<{ status: "ok" | "error"; timelineVersion?: number; error?: string }>;
+  refresh: () => Promise<unknown>;
+}): Promise<boolean> {
+  const target = nextPersistedUndoVersion(input.storyId);
+  if (!target) return false;
+  const operationId =
+    globalThis.crypto?.randomUUID?.() ??
+    `undo-rev-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const res = await input.restore({
+    storyId: input.storyId,
+    operation: { editorSessionEpoch: input.editorSessionEpoch, operationId },
+    version: target.targetVersion,
+    expectedTimelineVersion: target.currentVersion,
+    restoreMedia: true,
+  });
+  if (res.status !== "ok") throw new Error(res.error || "撤销失败");
+  if (typeof res.timelineVersion === "number") {
+    markPersistedUndoResult(input.storyId, target.targetVersion, res.timelineVersion);
+  }
+  await input.refresh();
+  return true;
+}
 
 function notifyTimelineUndoListeners(): void {
   for (const listener of undoListeners) listener();
@@ -166,6 +280,7 @@ export function recordTimelineUndoSnapshot(
     stack.splice(0, stack.length - MAX_UNDO_STEPS);
   }
   undoByStory.set(storyId, stack);
+  resetPersistedUndoCursor(storyId);
   notifyTimelineUndoListeners();
 }
 
@@ -202,6 +317,7 @@ export function recordTimelineCommandUndo(
     stack.splice(0, stack.length - MAX_UNDO_STEPS);
   }
   undoByStory.set(storyId, stack);
+  resetPersistedUndoCursor(storyId);
   notifyTimelineUndoListeners();
 }
 
@@ -231,6 +347,18 @@ export function recordInsertedStoryShotUndo(
     stack.splice(0, stack.length - MAX_UNDO_STEPS);
   }
   undoByStory.set(storyId, stack);
+  resetPersistedUndoCursor(storyId);
+  notifyTimelineUndoListeners();
+}
+
+export function recordPersistedRevisionUndo(storyId: number): void {
+  const stack = undoByStory.get(storyId) ?? [];
+  stack.push({ kind: "persisted-revision" });
+  if (stack.length > MAX_UNDO_STEPS) {
+    stack.splice(0, stack.length - MAX_UNDO_STEPS);
+  }
+  undoByStory.set(storyId, stack);
+  resetPersistedUndoCursor(storyId);
   notifyTimelineUndoListeners();
 }
 
@@ -354,5 +482,6 @@ export function clearTimelineUndoForTesting(): void {
   activeUndoEpochByStory.clear();
   undoExecutorByStory.clear();
   pendingOperationsByStory.clear();
+  persistedUndoHistoryByStory.clear();
   notifyTimelineUndoListeners();
 }

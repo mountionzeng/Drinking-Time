@@ -244,4 +244,34 @@ describe("shotSceneDirection spatial relations & facing", () => {
       corner.promptDirectives.some(d => d.includes("3D corner & two-sided architecture (CRITICAL)"))
     ).toBe(true);
   });
+
+  it("stops exclusion extraction before positive/contrastive clauses", () => {
+    const intent = analyzeFrameSpatialIntent("先不要有战火就只有堡垒。");
+    expect(intent.exclusions).toEqual(["有战火"]);
+    expect(intent.exclusions.join(" ")).not.toContain("堡垒");
+  });
+
+  it("preserves full subject for face/background exclusions and emits face lighting override", () => {
+    const darkFace = extractSpatialRelationsGuidance(
+      "人物我都挺满意的，还有就是后面的人物的脸不要是黑色的。"
+    );
+    expect(darkFace.intent.exclusions).toContain("后面的人物的脸不要是黑色的");
+    expect(darkFace.intent.exclusions).not.toContain("是黑色的");
+    expect(
+      darkFace.promptDirectives.some(d => d.includes("FACE LIGHTING OVERRIDE"))
+    ).toBe(true);
+
+    const noWall = analyzeFrameSpatialIntent("第二张的背景不要有围墙。");
+    expect(noWall.exclusions).toContain("第二张的背景不要有围墙");
+  });
+
+  it("does not invent fighting soldiers on non-combat wide framing prompts", () => {
+    const calmWide = extractSpatialRelationsGuidance(
+      "改成美丽的广角镜头就显示山水还有天空"
+    );
+    expect(
+      calmWide.promptDirectives.some(d => d.includes("COMPOSITION REBUILD"))
+    ).toBe(true);
+    expect(calmWide.promptDirectives.join("\n")).not.toContain("actively fighting");
+  });
 });

@@ -43,6 +43,7 @@ import {
   type VisualEditDocument,
 } from "../../shared/visualClipModel";
 import { buildTimelineLayout } from "../../shared/timelineLayout";
+import { getStoryMaterialState } from "./storyMaterials";
 import { clearVisualEditUndoForTesting } from "./visualEditUndoJournal";
 import * as dbModule from "../db";
 import * as timelineRepository from "../repositories/timelines";
@@ -330,6 +331,128 @@ describe("splitOwnedVideoClipForStory", () => {
       })
     ).resolves.toMatchObject({ status: "error", errorKind: "invalid" });
     expect(await getStoryTimeline(storyId, USER_ID)).toEqual(before);
+  });
+
+  it("splits a shot's videoTake in-place into 01段/02段 when clipId is omitted and lets either segment be deleted", async () => {
+    const story = await createStory({
+      userId: USER_ID,
+      title: "同镜分段切一刀",
+      body: {
+        shots: [{ shotNo: 3, stableShotId: "sh-03" }],
+      },
+    });
+    const take = await createVideoTake({
+      storyId: story.id,
+      userId: USER_ID,
+      stableShotId: "sh-03",
+      status: "available",
+      model: "viduq2-pro-fast",
+      prompt: "shot 3",
+      durationSec: 8,
+      videoUrl: "/api/videos/take-1700.mp4",
+    });
+    await updateStoryTimeline({
+      storyId: story.id,
+      userId: USER_ID,
+      expectedVersion: 0,
+      items: [
+        {
+          stableShotId: "sh-03",
+          included: true,
+          position: 0,
+          timelineStartFrame: 300,
+          durationFrames: 240,
+          plannedDurationMs: 8_000,
+          visualLayer: 0,
+          transform: TRANSFORM,
+        },
+      ],
+    });
+    const splitOp = { editorSessionEpoch: "seg-epoch", operationId: "seg-split" };
+    const split = await splitOwnedVideoClipForStory({
+      storyId: story.id,
+      userId: USER_ID,
+      ownerStableShotId: "sh-03",
+      cutFrame: 395,
+      operation: splitOp,
+    });
+    expect(split).toMatchObject({ status: "ok", changed: true });
+    const afterSplit = await getStoryTimeline(story.id, USER_ID);
+    const items = afterSplit?.items as VisualEditDocument["items"];
+    expect(items).toHaveLength(1);
+    expect(items[0].visualClipsReplacePrimary).toBe(true);
+    expect(items[0].visualClips).toHaveLength(2);
+    const [seg1, seg2] = items[0].visualClips!;
+    expect(seg1).toMatchObject({ takeId: take.id, label: "01段", offsetMs: 0, sourceStartSec: 0 });
+    expect(seg2).toMatchObject({ takeId: take.id, label: "02段", sourceEndSec: 8 });
+    expect(seg1.rangeId).toBeGreaterThan(0);
+    expect(seg2.rangeId).toBe(seg1.rangeId);
+    expect(seg1.sourceEndSec).toBeCloseTo(seg2.sourceStartSec, 6);
+
+    // Must survive the exact frontend projection path (storyMaterials.ts filters rangeId <= 0)
+    const projectedAfterSplit = await getStoryMaterialState(story.id, USER_ID);
+    const projectedItem = projectedAfterSplit?.timeline.items.find(
+      item => item.stableShotId === "sh-03"
+    );
+    expect(projectedItem?.visualClipsReplacePrimary).toBe(true);
+    expect(projectedItem?.visualClips).toHaveLength(2);
+    expect(projectedItem?.visualClips?.[0]).toMatchObject({
+      id: seg1.id,
+      takeId: take.id,
+      rangeId: seg1.rangeId,
+      label: "01段",
+      offsetMs: 0,
+      sourceStartSec: 0,
+    });
+    expect(projectedItem?.visualClips?.[1]).toMatchObject({
+      id: seg2.id,
+      takeId: take.id,
+      rangeId: seg2.rangeId,
+      label: "02段",
+      sourceEndSec: 8,
+    });
+    expect(projectedItem?.visualClips?.[0].durationMs).toBeGreaterThan(0);
+    expect(projectedItem?.visualClips?.[1].offsetMs).toBe(
+      projectedItem?.visualClips?.[0].durationMs
+    );
+    expect(projectedItem?.visualClips?.[0].sourceEndSec).toBeCloseTo(
+      projectedItem?.visualClips?.[1].sourceStartSec ?? -1,
+      6
+    );
+
+    const del = await deleteVisualObjectForStory({
+      storyId: story.id,
+      userId: USER_ID,
+      operation: { editorSessionEpoch: "seg-epoch", operationId: "seg-del-1" },
+      object: { type: "owned-video-clip", ownerStableShotId: "sh-03", clipId: seg1.id },
+    });
+    expect(del).toMatchObject({ status: "ok", changed: true });
+    const projectedAfterDelete = await getStoryMaterialState(story.id, USER_ID);
+    const remainItem = projectedAfterDelete?.timeline.items.find(
+      item => item.stableShotId === "sh-03"
+    );
+    expect(remainItem?.visualClips).toHaveLength(1);
+    expect(remainItem?.visualClips?.[0].id).toBe(seg2.id);
+    expect(remainItem?.visualClipsReplacePrimary).toBe(true);
+
+    // Splitting again inside the remaining segment (without clipId) must also survive projection
+    const seg2CutFrame =
+      300 + Math.round(((seg2.offsetMs + seg2.durationMs / 2) * 30) / 1000);
+    const secondSplit = await splitOwnedVideoClipForStory({
+      storyId: story.id,
+      userId: USER_ID,
+      ownerStableShotId: "sh-03",
+      cutFrame: seg2CutFrame,
+      operation: { editorSessionEpoch: "seg-epoch", operationId: "seg-split-2" },
+    });
+    expect(secondSplit).toMatchObject({ status: "ok", changed: true });
+    const projectedAfterSecondSplit = await getStoryMaterialState(story.id, USER_ID);
+    const finalItem = projectedAfterSecondSplit?.timeline.items.find(
+      item => item.stableShotId === "sh-03"
+    );
+    expect(finalItem?.visualClipsReplacePrimary).toBe(true);
+    expect(finalItem?.visualClips).toHaveLength(2);
+    expect(finalItem?.visualClips?.every(c => c.rangeId > 0 && c.takeId === take.id)).toBe(true);
   });
 });
 

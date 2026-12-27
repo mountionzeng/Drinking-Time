@@ -7,9 +7,11 @@ import {
 import type { StoryboardEditShot } from "./views/StoryboardVisualLayerRow";
 import {
   applyVisualObjectPlaybackRate,
+  applyVisualObjectReverse,
   clampVideoPlaybackRate,
   formatVideoSpeedButtonLabel,
   resolveSelectedVideoPlaybackRate,
+  resolveSelectedVideoReverse,
   stepVideoPlaybackRate,
 } from "./timelineVideoSpeed";
 
@@ -258,6 +260,60 @@ describe("timelineVideoSpeed", () => {
           ...DEFAULT_TIMELINE_TRANSFORM,
           zoom: 1.2,
         },
+      })
+    );
+  });
+
+  it("resolves and toggles reverse playback while preserving playbackRate and transform", async () => {
+    const updateTimelineVideoEdit = vi.fn().mockResolvedValue(undefined);
+    const items: StoryTimelineItem[] = [
+      {
+        stableShotId: "sh-16",
+        position: 0,
+        timelineStartFrame: 0,
+        durationFrames: 150,
+        included: true,
+        plannedDurationMs: 5000,
+        transform: DEFAULT_TIMELINE_TRANSFORM,
+        primaryVideoEdit: {
+          takeId: 1786,
+          sourceStartSec: 0,
+          sourceEndSec: 5,
+          effects: { ...DEFAULT_TIMELINE_VIDEO_EFFECTS, playbackRate: 1.5, reverse: false },
+        },
+      },
+    ];
+    const shot = makeShot({ stableShotId: "sh-16", shotNo: 16, timelineItem: items[0] });
+    expect(
+      resolveSelectedVideoReverse({
+        shots: [shot],
+        selectedVisualObject: null,
+        targetedShot: shot,
+      })
+    ).toEqual({
+      target: { type: "story-shot", stableShotId: "sh-16", shotNo: 16 },
+      reversed: false,
+    });
+    expect(
+      resolveSelectedVideoReverse({
+        shots: [shot],
+        selectedVisualObject: { type: "image-clip", clipId: "img-1", ownerStableShotId: "sh-16" },
+        targetedShot: shot,
+      })
+    ).toBeNull();
+
+    await applyVisualObjectReverse({
+      target: { type: "story-shot", stableShotId: "sh-16", shotNo: 16 },
+      nextReverse: true,
+      shots: [],
+      timelineItems: items,
+      updateTimelineVideoEdit,
+    });
+    expect(updateTimelineVideoEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stableShotId: "sh-16",
+        takeId: 1786,
+        effects: expect.objectContaining({ playbackRate: 1.5, reverse: true }),
       })
     );
   });

@@ -426,4 +426,83 @@ describe("timelineVisualAudioSync", () => {
     // Narration stays put
     expect(synced.state.tracks.find(t => t.kind === "narration")!.clips[0].timelineStartFrame).toBe(15);
   });
+
+  it("splits shot-linked SFX into clip-bound halves on bindShotToClipSplit so deleting 01段 removes only the left half", () => {
+    const before = [shot("sh-03", 300, 240)];
+    let audio = emptyAudioState();
+    audio = addClip(audio, {
+      id: "sfx-80",
+      kind: "sfx",
+      assetId: 80,
+      timelineStartFrame: 300,
+      sourceOutFrame: 240,
+      linkedShotId: "sh-03",
+    });
+    const afterSplit = [
+      shot("sh-03", 300, 240, {
+        visualClipsReplacePrimary: true,
+        visualClips: [
+          {
+            id: "seg-1",
+            takeId: 1707,
+            rangeId: 0,
+            sourceStableShotId: "sh-03",
+            videoUrl: "/v.mp4",
+            visualLayer: 0,
+            label: "01段",
+            sourceStartSec: 0,
+            sourceEndSec: 95 / 30,
+            offsetMs: 0,
+            durationMs: Math.round((95 / 30) * 1000),
+          },
+          {
+            id: "seg-2",
+            takeId: 1707,
+            rangeId: 0,
+            sourceStableShotId: "sh-03",
+            videoUrl: "/v.mp4",
+            visualLayer: 0,
+            label: "02段",
+            sourceStartSec: 95 / 30,
+            sourceEndSec: 8,
+            offsetMs: Math.round((95 / 30) * 1000),
+            durationMs: Math.round((145 / 30) * 1000),
+          },
+        ],
+      }),
+    ];
+    const split = syncVisualLinkedAudio({
+      beforeItems: before,
+      afterItems: afterSplit,
+      audioState: audio,
+      splitHint: {
+        sourceStableShotId: "sh-03",
+        rightStableShotId: "sh-03",
+        cutFrame: 395,
+        clipSplit: { sourceClipId: "seg-1", rightClipId: "seg-2" },
+        bindShotToClipSplit: true,
+      },
+      nextClipId: () => "sfx-80-r",
+    });
+    const splitSfx = split.state.tracks.find(t => t.kind === "sfx")!.clips;
+    expect(splitSfx).toMatchObject([
+      { id: "sfx-80", timelineStartFrame: 300, durationFrames: 95, linkedVisualSourceId: "clip:seg-1", linkedShotId: "sh-03" },
+      { id: "sfx-80-r", timelineStartFrame: 395, durationFrames: 145, linkedVisualSourceId: "clip:seg-2", linkedShotId: "sh-03" },
+    ]);
+
+    const afterDeleteLeft = [
+      {
+        ...afterSplit[0],
+        visualClips: [afterSplit[0].visualClips![1]],
+      },
+    ];
+    const deleted = syncVisualLinkedAudio({
+      beforeItems: afterSplit,
+      afterItems: afterDeleteLeft,
+      audioState: split.state,
+    });
+    expect(deleted.state.tracks.find(t => t.kind === "sfx")!.clips).toMatchObject([
+      { id: "sfx-80-r", timelineStartFrame: 395, durationFrames: 145, linkedVisualSourceId: "clip:seg-2" },
+    ]);
+  });
 });

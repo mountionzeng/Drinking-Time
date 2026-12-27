@@ -91,6 +91,54 @@ describe("klingVideo helpers", () => {
     expect("aspect_ratio" in req.body.settings).toBe(false);
   });
 
+  it("builds Kling 4.5 multi-image reference payload without first_frame/last_frame", () => {
+    const req = buildKlingI2VRequest({
+      baseUrl: "https://api-beijing.klingai.com",
+      prompt: "图1走向图2，和 Image 3 交换武器。",
+      sourceImage: "https://cdn.example/ignored-when-multiref.jpg",
+      endImage: "https://cdn.example/ignored-end.jpg",
+      referenceImages: [
+        "data:image/png;base64,ONE",
+        "https://cdn.example/two.jpg",
+        "https://cdn.example/three.jpg",
+      ],
+      aspectRatio: "16:9",
+      durationSec: 8,
+      resolution: "1080p",
+    });
+    expect(req.url).toBe(`https://api-beijing.klingai.com${KLING_45_I2V_PATH}`);
+    expect(req.body).toEqual({
+      contents: [
+        { type: "prompt", text: "@Image1走向@Image2，和 @Image3 交换武器。" },
+        { type: "refer_image", url: "ONE", id: "Image1" },
+        { type: "refer_image", url: "https://cdn.example/two.jpg", id: "Image2" },
+        { type: "refer_image", url: "https://cdn.example/three.jpg", id: "Image3" },
+      ],
+      settings: { duration: 8, resolution: "1080p", aspect_ratio: "16:9" },
+      options: { watermark_info: { enabled: false } },
+    });
+  });
+
+  it("rejects more than 9 reference images before fetch", async () => {
+    const fetcher = vi.fn();
+    const res = await submitKling45Video(
+      {
+        prompt: "多图测试",
+        sourceImage: "https://cdn.example/1.png",
+        referenceImages: Array.from({ length: 10 }, (_, i) => `https://cdn.example/${i + 1}.png`),
+        durationSec: 5,
+        resolution: "480p",
+      },
+      { fetcher }
+    );
+    expect(res).toMatchObject({ status: "error", submissionState: "not_submitted" });
+    if (res.status === "error") {
+      expect(res.message).toContain("已达到图像上限");
+      expect(res.message).toContain("9 张");
+    }
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it("maps Kling takes to the sfx lane during audio separation", () => {
     expect(
       resolveSeparatedAudioTrackKind({

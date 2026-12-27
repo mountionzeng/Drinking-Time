@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useImperativeHandle, forwardRef } from 'react'
 import { useDialogComposition } from '@/components/ui/dialog';
 import { promptParts, readImagePrompt, type ComposerImage } from './imageGenerationDraft';
 
-export type InlineImagePromptHandle = { insert: (image: ComposerImage) => void; read: () => string; focus: () => void };
+export type InlineImagePromptHandle = { insert: (image: ComposerImage) => void; remove: (key: string) => void; setContent: (text: string) => void; read: () => string; focus: () => void };
 function imageChip(image: ComposerImage): HTMLElement {
   const chip = document.createElement('span');
   chip.dataset.refKey = image.key;
@@ -80,6 +80,32 @@ export const InlineImagePrompt = forwardRef<InlineImagePromptHandle, {
         inserted.scrollIntoView?.({ block: 'nearest' });
       }
       changed();
+    },
+    remove: key => {
+      if (composing.current || !editor.current) return;
+      const matches = Array.from(editor.current.querySelectorAll<HTMLElement>('[data-ref-key]')).filter(
+        el => el.dataset.refKey === key
+      );
+      if (!matches.length) return;
+      for (const el of matches) {
+        const next = el.nextSibling;
+        if (next?.nodeType === 3 && next.textContent?.startsWith('\u00a0')) {
+          next.textContent = next.textContent.slice(1);
+        }
+        el.remove();
+      }
+      changed();
+      onPreview(null);
+    },
+    setContent: text => {
+      const root = editor.current;
+      if (!root) return;
+      root.replaceChildren(...promptParts(text).map(part => {
+        const image = images.find(img => img.key === part.key);
+        return image ? imageChip(image) : document.createTextNode(part.text);
+      }));
+      onChange(readImagePrompt(root));
+      onPreview(null);
     },
   }));
   const preview = (target: EventTarget | null) => {

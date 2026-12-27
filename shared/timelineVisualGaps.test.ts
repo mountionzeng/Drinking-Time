@@ -3,6 +3,8 @@ import type { StoryTimelineItem } from "./storyMaterial";
 import {
   detectTimelineVisualGaps,
   findTrailingVisualGapForShot,
+  findVisualGapAtPlayhead,
+  summarizeUncoveredSubtitlesInRange,
 } from "./timelineVisualGaps";
 
 const T = {
@@ -162,5 +164,75 @@ describe("timelineVisualGaps", () => {
       item("s3", 2, 250, 100, { visualLayer: 0 }),
     ];
     expect(detectTimelineVisualGaps({ items, minGapFrames: 30 })).toEqual([]);
+  });
+
+  it("finds leading, between, and tail visual gaps at the playhead", () => {
+    const timings = [
+      { stableShotId: "s1", startMs: 3300, endMs: 10000, startFrame: 99, durationFrames: 201 },
+      { stableShotId: "s2", startMs: 12000, endMs: 16000, startFrame: 360, durationFrames: 120 },
+    ];
+    // Leading gap at 0ms and mid-gap
+    expect(findVisualGapAtPlayhead({ timings, playheadMs: 0, totalMs: 20000 })).toEqual({
+      kind: "leading",
+      startFrame: 0,
+      endFrame: 99,
+      durationFrames: 99,
+      beforeStableShotId: null,
+      afterStableShotId: "s1",
+    });
+    expect(findVisualGapAtPlayhead({ timings, playheadMs: 1500, totalMs: 20000 })?.kind).toBe("leading");
+    // Between gap
+    expect(findVisualGapAtPlayhead({ timings, playheadMs: 11000, totalMs: 20000 })).toEqual({
+      kind: "between",
+      startFrame: 300,
+      endFrame: 360,
+      durationFrames: 60,
+      beforeStableShotId: "s1",
+      afterStableShotId: "s2",
+    });
+    // Tail gap
+    expect(findVisualGapAtPlayhead({ timings, playheadMs: 18000, totalMs: 20000 })).toEqual({
+      kind: "tail",
+      startFrame: 480,
+      endFrame: 600,
+      durationFrames: 120,
+      beforeStableShotId: "s2",
+      afterStableShotId: null,
+    });
+    // Inside shot returns null
+    expect(findVisualGapAtPlayhead({ timings, playheadMs: 5000, totalMs: 20000 })).toBeNull();
+    // V2 overlap covers between gap -> returns null
+    const overlapped = [
+      ...timings,
+      { stableShotId: "s1b", startMs: 9500, endMs: 12500, startFrame: 285, durationFrames: 90 },
+    ];
+    expect(findVisualGapAtPlayhead({ timings: overlapped, playheadMs: 11000, totalMs: 20000 })).toBeNull();
+    // Gap smaller than minGapFrames is ignored
+    expect(
+      findVisualGapAtPlayhead({
+        timings: [{ stableShotId: "s1", startMs: 300, endMs: 2000, startFrame: 9, durationFrames: 51 }],
+        playheadMs: 100,
+      })
+    ).toBeNull();
+  });
+
+  it("summarizes uncovered subtitles in a frame range", () => {
+    const summary = summarizeUncoveredSubtitlesInRange(
+      {
+        tracks: [
+          {
+            id: "c1",
+            cues: [
+              { id: "c-1", startFrame: 10, durationFrames: 40, text: "片头第一句。", provenance: { kind: "manual" }, sourceTextRevision: 1, textEdited: false, timingEdited: false, textRevision: 1 },
+              { id: "c-2", startFrame: 60, durationFrames: 40, text: "片头第二句。", provenance: { kind: "manual" }, sourceTextRevision: 1, textEdited: false, timingEdited: false, textRevision: 1 },
+              { id: "c-3", startFrame: 120, durationFrames: 40, text: "不在范围内。", provenance: { kind: "manual" }, sourceTextRevision: 1, textEdited: false, timingEdited: false, textRevision: 1 },
+            ],
+          },
+        ],
+      },
+      0,
+      99
+    );
+    expect(summary).toBe("片头第一句。 片头第二句。");
   });
 });

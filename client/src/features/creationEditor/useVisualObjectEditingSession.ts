@@ -10,6 +10,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 
+import { isBookPacingVisualClip } from "@shared/bookVideoPacing";
 import {
   timelineFramesToMs,
   timelineOffsetMsToFrames,
@@ -155,17 +156,12 @@ export function useVisualObjectEditingSession(input: {
   const committedEditingStorySessionTokenRef = useRef(
     renderedEditingStorySessionToken
   );
-  const committedUndoStoryIdRef = useRef<number | null>(null);
   useLayoutEffect(() => {
     committedEditingStorySessionTokenRef.current =
       renderedEditingStorySessionToken;
-    if (
-      activeStoryId != null &&
-      committedUndoStoryIdRef.current !== activeStoryId
-    ) {
+    if (activeStoryId != null) {
       activateTimelineUndoSession(activeStoryId, editorSessionEpoch);
     }
-    committedUndoStoryIdRef.current = activeStoryId;
   }, [activeStoryId, editorSessionEpoch, renderedEditingStorySessionToken]);
   const editingStorySessionKey = visualEditingSessionIdentity(
     activeStoryId,
@@ -226,6 +222,35 @@ export function useVisualObjectEditingSession(input: {
         const operation =
           visualSplitIntentRef.current.get(intentKey) ?? newVisualOperation();
         visualSplitIntentRef.current.set(intentKey, operation);
+        const targetShot = shots.find(
+          s => creationTimelineShotId(s) === selectedStableShotId
+        );
+        const targetItem = timelineItems.find(
+          item => item.stableShotId === selectedStableShotId
+        );
+        const hasVideo = Boolean(
+          targetItem?.primaryVideoEdit ||
+            (targetItem?.visualClips ?? []).some(
+              c => !isBookPacingVisualClip(c)
+            ) ||
+            targetShot?.videoTakes?.some(
+              t => t.status === "available" && Boolean(t.videoUrl)
+            ) ||
+            resolveVideoSource(playheadMs)?.stableShotId === selectedStableShotId
+        );
+        if (hasVideo) {
+          await splitOwnedVideoClip({
+            ownerStableShotId: selectedStableShotId,
+            cutFrame,
+            operation,
+          });
+          clearVisualIntentIfCurrent(
+            visualSplitIntentRef.current,
+            intentKey,
+            operation
+          );
+          return;
+        }
         const rightStableShotId = await splitTimelineVideoClip({
           stableShotId: selectedStableShotId,
           cutFrame,
@@ -260,13 +285,21 @@ export function useVisualObjectEditingSession(input: {
       const operation =
         visualSplitIntentRef.current.get(intentKey) ?? newVisualOperation();
       visualSplitIntentRef.current.set(intentKey, operation);
-      await splitTimelineVideoClip({
-        stableShotId: source.stableShotId,
-        cutFrame,
-        operation,
-        videoUrl: source.videoUrl,
-        overlayId: source.overlayId,
-      });
+      if (!source.overlayId) {
+        await splitOwnedVideoClip({
+          ownerStableShotId: source.stableShotId,
+          cutFrame,
+          operation,
+        });
+      } else {
+        await splitTimelineVideoClip({
+          stableShotId: source.stableShotId,
+          cutFrame,
+          operation,
+          videoUrl: source.videoUrl,
+          overlayId: source.overlayId,
+        });
+      }
       clearVisualIntentIfCurrent(
         visualSplitIntentRef.current,
         intentKey,
@@ -278,8 +311,11 @@ export function useVisualObjectEditingSession(input: {
       isEditingStorySessionCurrent,
       newVisualOperation,
       setActiveSelection,
+      shots,
+      splitOwnedVideoClip,
       splitTimelineVideoClip,
       resolveVideoSource,
+      timelineItems,
       timings,
     ]
   );

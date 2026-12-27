@@ -183,6 +183,7 @@ export function useShotImageRender(
         selection: ShotImageRenderSettings["references"];
         referenceRevision?: boolean;
         conversationRevision?: boolean;
+        parentImageId?: number;
         imageUrl?: string;
         contextImageUrls?: string[];
       };
@@ -357,10 +358,16 @@ export function useShotImageRender(
     }
     input.start();
     try {
-      const multiFrames = edited?.frames && edited.frames.length > 1 ? edited.frames : null;
+      const shotMat = material?.shots.find(s => s.stableShotId === shot.stableShotId);
+      const shotOwnedImageIds = new Set<number>([
+        ...(shotMat?.imageVersions ?? []).map(img => img.id),
+        ...(shotMat?.currentImage ? [shotMat.currentImage.id] : []),
+      ]);
+      const multiFrames = edited?.frames && edited.frames.length >= 1 ? edited.frames : null;
       if (multiFrames) {
         const unitCost = +((edited?.estimatedCny ?? estimatedCny) / multiFrames.length).toFixed(2);
         const activeProvider = edited?.imageProvider ?? provider;
+        const frame0BaseId = multiFrames[0]?.references.imageIds[0];
         const settled = await Promise.allSettled(
           multiFrames.map(async frame => {
             if (scope !== imageBatchScope.current) {
@@ -368,6 +375,15 @@ export function useShotImageRender(
             }
             const isFrameGpt = activeProvider === "gpt-image";
             const frameRefUrls = (frame.referenceUrls ?? []).filter(Boolean);
+            const frameBaseId = frame.references.imageIds[0];
+            const frameParentImageId =
+              typeof frame.parentImageId === "number" && shotOwnedImageIds.has(frame.parentImageId)
+                ? frame.parentImageId
+                : typeof frameBaseId === "number" &&
+                    shotOwnedImageIds.has(frameBaseId) &&
+                    (frame.index === 1 || frameBaseId !== frame0BaseId)
+                  ? frameBaseId
+                  : undefined;
             const result = await input.generate({
               shotNo: shot.shotNo,
               rows,
@@ -379,6 +395,7 @@ export function useShotImageRender(
               multiFrameSlot: frame.index,
               reference: {
                 selection: frame.references,
+                ...(frameParentImageId ? { parentImageId: frameParentImageId } : {}),
                 ...(isFrameGpt && frameRefUrls.length
                   ? {
                       imageUrl: frameRefUrls[0],
@@ -441,6 +458,14 @@ export function useShotImageRender(
           candidateCount: isRevision || isGptRevision || isSingleGpt ? undefined : 4,
           reference: {
             selection: references,
+            ...(!isRevision
+              ? typeof edited?.parentImageId === "number" && shotOwnedImageIds.has(edited.parentImageId)
+                ? { parentImageId: edited.parentImageId }
+                : typeof references.imageIds[0] === "number" &&
+                    shotOwnedImageIds.has(references.imageIds[0])
+                  ? { parentImageId: references.imageIds[0] }
+                  : {}
+              : {}),
             ...(isSingleGpt && singleRefUrls.length
               ? {
                   imageUrl: singleRefUrls[0],

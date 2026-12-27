@@ -6,8 +6,10 @@ import type { TimelineSubtitleState } from "@shared/timelineSubtitleModel";
 import type { AudioClip, AudioTrack } from "@shared/timelineAudioModel";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { clearContextBarActionRankingForTesting } from "../contextBarActionRanking";
 import {
+  findTimelineContextGap,
   renderTimelineContextActionBar,
   resolveTimelineContextBarDomain,
   type TimelineContextActionBarProps,
@@ -168,6 +170,10 @@ describe("resolveTimelineContextBarDomain", () => {
 });
 
 describe("renderTimelineContextActionBar", () => {
+  beforeEach(() => {
+    clearContextBarActionRankingForTesting();
+  });
+
   it("prefers gap over the active shot when the playhead sits in a blank area", () => {
     expect(
       resolveTimelineContextBarDomain({
@@ -181,6 +187,73 @@ describe("renderTimelineContextActionBar", () => {
         hasGapAtPlayhead: true,
       })
     ).toBe("gap");
+
+    expect(
+      resolveTimelineContextBarDomain({
+        multiSelect: false,
+        isReadOnlyEdition: false,
+        lastSelectedDomain: "visual",
+        selectedVisualObject: { type: "story-shot", stableShotId: "shot-1", shotNo: 1 },
+        selectedShotContainsPlayhead: false,
+        hasActiveShot: true,
+        hasSelectedSubtitle: false,
+        hasSelectedAudio: false,
+        hasGapAtPlayhead: true,
+      })
+    ).toBe("gap");
+  });
+
+  it("detects leading, between, and tail gaps via findTimelineContextGap", () => {
+    const timings = [
+      { stableShotId: "s1", startMs: 3300, endMs: 10000, startFrame: 99, durationFrames: 201 },
+      { stableShotId: "s2", startMs: 12000, endMs: 16000, startFrame: 360, durationFrames: 120 },
+    ];
+    expect(findTimelineContextGap(timings, 1200, true, 20000)?.kind).toBe("leading");
+    expect(findTimelineContextGap(timings, 11000, true, 20000)?.kind).toBe("between");
+    expect(findTimelineContextGap(timings, 18000, true, 20000)?.kind).toBe("tail");
+    expect(findTimelineContextGap(timings, 5000, true, 20000)).toBeNull();
+  });
+
+  it("shows only 新建镜头 on leading/tail gaps and calls onFillGapWithShot", () => {
+    const onFillGapWithShot = vi.fn();
+    const onCreateGapTransition = vi.fn();
+    const tree = renderTimelineContextActionBar(
+      baseProps({
+        selectedVisualObject: { type: "story-shot", stableShotId: "shot-1", shotNo: 1 },
+        selectedVisualShot: {
+          ...shot1,
+          timing: { ...shot1.timing, startMs: 3300, endMs: 10000, startFrame: 99, durationFrames: 201 },
+        },
+        playheadMs: 1500,
+        playheadFrame: 45,
+        gapAtPlayhead: {
+          kind: "leading",
+          startFrame: 0,
+          endFrame: 99,
+          durationFrames: 99,
+          beforeStableShotId: null,
+          afterStableShotId: "shot-1",
+        },
+        onFillGapWithShot,
+        onCreateGapTransition,
+      })
+    );
+    const html = renderToStaticMarkup(tree as React.ReactElement);
+    expect(html).toContain("空白处 · 3.3s");
+    expect(html).toContain("新建镜头");
+    expect(html).not.toContain("空白补齐");
+    collectNodes(tree)
+      .filter(n => n.type === "button")
+      .find(b => b.props["data-testid"] === "context-bar-gap-new-shot")!
+      .props.onClick();
+    expect(onFillGapWithShot).toHaveBeenCalledWith({
+      kind: "leading",
+      startFrame: 0,
+      endFrame: 99,
+      durationFrames: 99,
+      beforeStableShotId: null,
+      afterStableShotId: "shot-1",
+    });
   });
 
   it("hides unusable shot buttons and removes layer-nudge and anchor controls", () => {
@@ -591,21 +664,105 @@ describe("renderTimelineContextActionBar", () => {
     ).toBeUndefined();
   });
 
-  it("renders 返回 undo button before domain controls when editable and hides it in read-only/multi-select modes", () => {
+  it("renders 倒放 right after 倍速 for video shots, toggles active state, and hides it for image clips", () => {
+    const onSetVideoPlaybackRate = vi.fn();
+    const onToggleVideoReverse = vi.fn();
+    const videoShot: StoryboardEditShot = {
+      ...shot1,
+      timelineItem: {
+        stableShotId: "shot-1",
+        position: 0,
+        timelineStartFrame: 0,
+        durationFrames: 120,
+        included: true,
+        plannedDurationMs: 4000,
+        transform: DEFAULT_TIMELINE_TRANSFORM,
+        primaryVideoEdit: {
+          takeId: 77,
+          sourceStartSec: 0,
+          sourceEndSec: 4,
+          effects: { ...DEFAULT_TIMELINE_VIDEO_EFFECTS, playbackRate: 1, reverse: false },
+        },
+      },
+    };
+    const tree = renderTimelineContextActionBar(
+      baseProps({
+        shots: [videoShot],
+        activeShot: videoShot,
+        selectedVisualShot: videoShot,
+        onSetVideoPlaybackRate,
+        onToggleVideoReverse,
+      })
+    );
+    const allNodes = collectNodes(tree);
+    const speedIdx = allNodes.findIndex(n => n.props?.playbackRate === 1);
+    const reverseIdx = allNodes.findIndex(
+      n => n.type === "button" && n.props?.["data-testid"] === "context-bar-shot-reverse"
+    );
+    expect(speedIdx).toBeGreaterThan(-1);
+    expect(reverseIdx).toBeGreaterThan(speedIdx);
+    const reverseBtn = allNodes[reverseIdx]!;
+    expect(reverseBtn.props["aria-pressed"]).toBe(false);
+    expect(reverseBtn.props.children).toBe("倒放");
+    reverseBtn.props.onClick();
+    expect(onToggleVideoReverse).toHaveBeenCalledWith(
+      { type: "story-shot", stableShotId: "shot-1", shotNo: 1 },
+      true
+    );
+
+    const reversedShot: StoryboardEditShot = {
+      ...videoShot,
+      timelineItem: {
+        ...videoShot.timelineItem!,
+        primaryVideoEdit: {
+          ...videoShot.timelineItem!.primaryVideoEdit!,
+          effects: { ...DEFAULT_TIMELINE_VIDEO_EFFECTS, playbackRate: 1, reverse: true },
+        },
+      },
+    };
+    const reversedTree = renderTimelineContextActionBar(
+      baseProps({
+        shots: [reversedShot],
+        activeShot: reversedShot,
+        selectedVisualShot: reversedShot,
+        onSetVideoPlaybackRate,
+        onToggleVideoReverse,
+      })
+    );
+    const reversedBtn = collectNodes(reversedTree).find(
+      n => n.type === "button" && n.props?.["data-testid"] === "context-bar-shot-reverse"
+    )!;
+    expect(reversedBtn.props["aria-pressed"]).toBe(true);
+    expect(reversedBtn.props.children).toBe("已倒放");
+
+    const imageClipTree = renderTimelineContextActionBar(
+      baseProps({
+        shots: [videoShot],
+        selectedVisualObject: {
+          type: "image-clip",
+          clipId: "img-1",
+          ownerStableShotId: "shot-1",
+        },
+        selectedSingleLayer: 1,
+        onSetVideoPlaybackRate,
+        onToggleVideoReverse,
+      })
+    );
+    expect(
+      collectNodes(imageClipTree).find(
+        n => n.props?.["data-testid"] === "context-bar-visual-reverse"
+      )
+    ).toBeUndefined();
+  });
+
+  it("hides 撤销 when nothing was modified, shows it before domain controls once modified, and hides it in read-only/multi-select modes", () => {
     const onUndo = vi.fn();
 
-    const disabledTree = renderTimelineContextActionBar(
+    const cleanTree = renderTimelineContextActionBar(
       baseProps({ canUndo: false, onUndo })
     );
-    const disabledBtn = collectNodes(disabledTree).find(
-      n => n.type === "button" && n.props["data-testid"] === "context-bar-undo"
-    )!;
-    expect(disabledBtn).toBeDefined();
-    expect(disabledBtn.props.disabled).toBe(true);
-    const disabledHtml = renderToStaticMarkup(disabledTree as React.ReactElement);
-    expect(disabledHtml).toContain("返回");
-    expect(disabledHtml.indexOf("context-bar-undo")).toBeLessThan(
-      disabledHtml.indexOf("context-bar-target-badge")
+    expect(renderToStaticMarkup(cleanTree as React.ReactElement)).not.toContain(
+      "context-bar-undo"
     );
 
     const enabledTree = renderTimelineContextActionBar(
@@ -614,7 +771,13 @@ describe("renderTimelineContextActionBar", () => {
     const enabledBtn = collectNodes(enabledTree).find(
       n => n.type === "button" && n.props["data-testid"] === "context-bar-undo"
     )!;
+    expect(enabledBtn).toBeDefined();
     expect(enabledBtn.props.disabled).toBe(false);
+    const enabledHtml = renderToStaticMarkup(enabledTree as React.ReactElement);
+    expect(enabledHtml).toContain("撤销");
+    expect(enabledHtml.indexOf("context-bar-undo")).toBeLessThan(
+      enabledHtml.indexOf("context-bar-target-badge")
+    );
     enabledBtn.props.onClick();
     expect(onUndo).toHaveBeenCalledTimes(1);
 
@@ -630,6 +793,181 @@ describe("renderTimelineContextActionBar", () => {
     );
     expect(renderToStaticMarkup(multiTree as React.ReactElement)).not.toContain(
       "context-bar-undo"
+    );
+  });
+
+  it("hides unavailable subtitle, audio, and visual-clip buttons instead of rendering disabled controls", () => {
+    const subtitleState: TimelineSubtitleState = {
+      tracks: [
+        {
+          id: "subtitle",
+          cues: [
+            {
+              id: "cue-only",
+              startFrame: 0,
+              durationFrames: 30,
+              text: "唯一字幕",
+              provenance: { kind: "manual" },
+              textRevision: 1,
+              sourceTextRevision: 1,
+              textEdited: false,
+              timingEdited: false,
+            },
+          ],
+        },
+      ],
+    };
+    const subHtml = renderToStaticMarkup(
+      renderTimelineContextActionBar(
+        baseProps({
+          lastSelectedDomain: "subtitle",
+          subtitleState,
+          selectedSubtitleCue: subtitleState.tracks[0].cues[0],
+          playheadFrame: 0, // outside split range
+          onSplitSubtitle: vi.fn(),
+          onMergeSubtitle: vi.fn(),
+          onDeleteSubtitle: vi.fn(),
+        })
+      ) as React.ReactElement
+    );
+    expect(subHtml).not.toContain("context-bar-subtitle-split");
+    expect(subHtml).not.toContain("context-bar-subtitle-merge-prev");
+    expect(subHtml).not.toContain("context-bar-subtitle-merge-next");
+    expect(subHtml).toContain("context-bar-subtitle-delete");
+
+    const clip: AudioClip = {
+      id: "aud-max",
+      assetId: 51,
+      timelineStartFrame: 10,
+      sourceInFrame: 0,
+      sourceOutFrame: 120,
+      durationFrames: 120,
+      gain: 2,
+      muted: false,
+      fadeInFrames: 0,
+      fadeOutFrames: 0,
+    };
+    const track: AudioTrack = {
+      id: "sfx",
+      label: "音效",
+      kind: "sfx",
+      muted: false,
+      defaultGain: 1,
+      clips: [clip],
+    };
+    const audHtml = renderToStaticMarkup(
+      renderTimelineContextActionBar(
+        baseProps({
+          lastSelectedDomain: "audio",
+          selectedAudio: { track, clip },
+          playheadFrame: 10, // at clip start -> cannot split
+          onSplitAudio: vi.fn(),
+          onSetAudioMuted: vi.fn(),
+          onSetAudioGain: vi.fn(),
+          onDeleteAudio: vi.fn(),
+        })
+      ) as React.ReactElement
+    );
+    expect(audHtml).not.toContain("context-bar-audio-split");
+    expect(audHtml).not.toContain("context-bar-audio-gain-up");
+    expect(audHtml).toContain("context-bar-audio-gain-down");
+    expect(audHtml).toContain("context-bar-audio-mute");
+
+    const clipHtml = renderToStaticMarkup(
+      renderTimelineContextActionBar(
+        baseProps({
+          selectedVisualObject: {
+            type: "owned-video-clip",
+            clipId: "vid-1",
+            ownerStableShotId: "shot-1",
+          },
+          selectedSingleLayer: 0,
+          onRunVisualCommand: vi.fn(),
+          isVisualCommandAvailable: (_obj, cmd) => cmd === "copy",
+          canDeleteSelectedVisualObjects: true,
+        })
+      ) as React.ReactElement
+    );
+    expect(clipHtml).not.toContain("context-bar-visual-split");
+    expect(clipHtml).not.toContain("context-bar-visual-extract");
+    expect(clipHtml).not.toContain("context-bar-visual-chat");
+    expect(clipHtml).toContain("context-bar-visual-copy");
+  });
+
+  it("floats the user's most frequently used shot buttons to the front", () => {
+    const props = baseProps({
+      onRunShotAction: vi.fn(),
+      onRunVisualCommand: vi.fn(),
+      isVisualCommandAvailable: () => true,
+      canSplitAt: () => true,
+      canExtractAt: () => true,
+      canInsertShot: true,
+      canDeleteShot: true,
+    });
+    const clickButton = (testId: string) => {
+      const tree = renderTimelineContextActionBar(props);
+      collectNodes(tree)
+        .find(n => n.type === "button" && n.props["data-testid"] === testId)!
+        .props.onClick();
+    };
+    clickButton("context-bar-shot-delete");
+    clickButton("context-bar-shot-copy");
+    clickButton("context-bar-shot-delete");
+
+    const rankedHtml = renderToStaticMarkup(
+      renderTimelineContextActionBar(props) as React.ReactElement
+    );
+    const deleteIdx = rankedHtml.indexOf("context-bar-shot-delete");
+    const copyIdx = rankedHtml.indexOf("context-bar-shot-copy");
+    const splitIdx = rankedHtml.indexOf("context-bar-shot-split");
+    const extractIdx = rankedHtml.indexOf("context-bar-shot-extract");
+    expect(deleteIdx).toBeGreaterThan(-1);
+    expect(deleteIdx).toBeLessThan(copyIdx);
+    expect(copyIdx).toBeLessThan(splitIdx);
+    expect(splitIdx).toBeLessThan(extractIdx);
+  });
+
+  it("renders 第 XX 镜 · 01段 · V1 badge for owned video segment clips", () => {
+    const segShot: StoryboardEditShot = {
+      ...shot1,
+      shotNo: 3,
+      shotLabel: "03",
+      stableShotId: "sh-03",
+      timelineItem: {
+        ...shot1.timelineItem!,
+        stableShotId: "sh-03",
+        visualClipsReplacePrimary: true,
+        visualClips: [
+          {
+            id: "seg-1",
+            takeId: 1707,
+            rangeId: 0,
+            sourceStableShotId: "sh-03",
+            videoUrl: "/api/videos/take-1700.mp4",
+            visualLayer: 0,
+            label: "01段",
+            sourceStartSec: 0,
+            sourceEndSec: 3.167,
+            offsetMs: 0,
+            durationMs: 3167,
+          },
+        ],
+      },
+    };
+    const tree = renderTimelineContextActionBar(
+      baseProps({
+        shots: [segShot],
+        activeShot: segShot,
+        selectedVisualObject: {
+          type: "owned-video-clip",
+          clipId: "seg-1",
+          ownerStableShotId: "sh-03",
+        },
+        selectedSingleLayer: 0,
+      })
+    );
+    expect(renderToStaticMarkup(tree as React.ReactElement)).toContain(
+      "第 03 镜 · 01段 · V1"
     );
   });
 });

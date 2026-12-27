@@ -471,7 +471,7 @@ export function useTimelineCommands(deps: TimelineCommandDeps) {
     async (input: {
       operation: VisualEditOperationRef;
       ownerStableShotId: string;
-      clipId: string;
+      clipId?: string;
       cutFrame: number;
     }) => {
       const outcome = await run(

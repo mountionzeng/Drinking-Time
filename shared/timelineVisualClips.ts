@@ -8,11 +8,37 @@ import {
   type TimelineTransform,
   type TimelineVideoEffects,
 } from "./storyMaterial";
+import { isBookPacingVisualClip } from "./bookVideoPacing";
 import { buildTimelineLayout } from "./timelineLayout";
 
 export type SplitOwnedVideoClipResult =
   | { status: "ok"; items: StoryTimelineItem[]; rightClipId: string }
   | { status: "error"; message: string };
+
+const SEQUENTIAL_SEGMENT_LABEL_RE = /^(?:\d{1,2}段|段\d+)$/;
+
+function relabelSequentialSegments(
+  clips: StoryTimelineVisualClip[]
+): StoryTimelineVisualClip[] {
+  const realClips = clips.filter(c => !isBookPacingVisualClip(c));
+  if (
+    !realClips.every(
+      c => c.label.trim() === "" || SEQUENTIAL_SEGMENT_LABEL_RE.test(c.label.trim())
+    )
+  ) {
+    return clips;
+  }
+  const orderedIds = [...realClips]
+    .sort((a, b) => a.offsetMs - b.offsetMs || a.id.localeCompare(b.id))
+    .map(c => c.id);
+  const labelById = new Map(
+    orderedIds.map((id, idx) => [id, `${String(idx + 1).padStart(2, "0")}段`])
+  );
+  return clips.map(c => {
+    const nextLabel = labelById.get(c.id);
+    return nextLabel ? { ...c, label: nextLabel } : c;
+  });
+}
 
 function cloneVisualClip(
   clip: StoryTimelineVisualClip
@@ -99,17 +125,134 @@ export function splitOwnedTimelineVisualClip(input: {
   right.sourceStartSec = reverse ? clip.sourceStartSec : boundarySec;
   right.sourceEndSec = reverse ? boundarySec : clip.sourceEndSec;
 
+  const shouldRelabel =
+    clip.label.trim() === "" || SEQUENTIAL_SEGMENT_LABEL_RE.test(clip.label.trim());
+
   return {
     status: "ok",
+    rightClipId: input.rightClipId,
+    items: input.items.map(item => {
+      if (item.stableShotId !== input.ownerStableShotId) return item;
+      const splitClips = (item.visualClips ?? []).flatMap(entry =>
+        entry.id === input.clipId ? [left, right] : entry
+      );
+      return {
+        ...item,
+        visualClips: shouldRelabel ? relabelSequentialSegments(splitClips) : splitClips,
+      };
+    }),
+  };
+}
+
+/**
+ * Convert a single video-backed shot into two sequential owned video segments
+ * (`01段` and `02段`) in-place without spawning a second Story shot.
+ */
+export function splitShotPrimaryIntoVisualClips(input: {
+  items: readonly StoryTimelineItem[];
+  ownerStableShotId: string;
+  cutFrame: number;
+  leftClipId: string;
+  rightClipId: string;
+  source: {
+    takeId: number;
+    rangeId: number;
+    videoUrl: string;
+    sourceStartSec: number;
+    sourceEndSec: number;
+    effects?: TimelineVideoEffects;
+  };
+}): SplitOwnedVideoClipResult & { leftClipId?: string } {
+  if (!Number.isInteger(input.cutFrame)) {
+    return { status: "error", message: "切点必须落在 30fps 的完整帧上" };
+  }
+  const owner = input.items.find(
+    item => item.stableShotId === input.ownerStableShotId
+  );
+  if (!owner) return { status: "error", message: "找不到要切分的镜头" };
+  if (
+    !input.leftClipId ||
+    !input.rightClipId ||
+    input.leftClipId === input.rightClipId ||
+    input.items.some(item =>
+      item.visualClips?.some(
+        entry => entry.id === input.leftClipId || entry.id === input.rightClipId
+      )
+    )
+  ) {
+    return { status: "error", message: "新片段身份已被占用" };
+  }
+  const row = buildTimelineLayout(input.items).find(
+    candidate => candidate.item.stableShotId === input.ownerStableShotId
+  );
+  if (!row) return { status: "error", message: "无法解析镜头位置" };
+  const leftFrames = input.cutFrame - row.startFrame;
+  const rightFrames = row.durationFrames - leftFrames;
+  if (leftFrames < 1 || rightFrames < 1) {
+    return { status: "error", message: "切点两侧都必须至少保留一帧" };
+  }
+  const { sourceStartSec, sourceEndSec } = input.source;
+  if (!(sourceEndSec > sourceStartSec)) {
+    return { status: "error", message: "视频片段的源范围无效" };
+  }
+  const spanSec = sourceEndSec - sourceStartSec;
+  const reverse = Boolean(input.source.effects?.reverse);
+  const boundarySec = reverse
+    ? sourceEndSec - (spanSec * leftFrames) / row.durationFrames
+    : sourceStartSec + (spanSec * leftFrames) / row.durationFrames;
+  const leftDurationMs = timelineFramesToMs(leftFrames);
+  const rightDurationMs = timelineFramesToMs(rightFrames);
+  const visualLayer = Math.max(0, owner.visualLayer ?? 0);
+  const cloneEffects = () =>
+    input.source.effects
+      ? {
+          ...input.source.effects,
+          motionPreset: input.source.effects.motionPreset
+            ? { ...input.source.effects.motionPreset }
+            : null,
+        }
+      : undefined;
+  const left: StoryTimelineVisualClip = {
+    id: input.leftClipId,
+    takeId: input.source.takeId,
+    rangeId: input.source.rangeId,
+    sourceStableShotId: input.ownerStableShotId,
+    videoUrl: input.source.videoUrl,
+    visualLayer,
+    label: "01段",
+    sourceStartSec: reverse ? boundarySec : sourceStartSec,
+    sourceEndSec: reverse ? sourceEndSec : boundarySec,
+    offsetMs: 0,
+    durationMs: leftDurationMs,
+    ...(input.source.effects ? { effects: cloneEffects() } : {}),
+    transform: { ...owner.transform },
+  };
+  const right: StoryTimelineVisualClip = {
+    id: input.rightClipId,
+    takeId: input.source.takeId,
+    rangeId: input.source.rangeId,
+    sourceStableShotId: input.ownerStableShotId,
+    videoUrl: input.source.videoUrl,
+    visualLayer,
+    label: "02段",
+    sourceStartSec: reverse ? sourceStartSec : boundarySec,
+    sourceEndSec: reverse ? boundarySec : sourceEndSec,
+    offsetMs: leftDurationMs,
+    durationMs: rightDurationMs,
+    ...(input.source.effects ? { effects: cloneEffects() } : {}),
+    transform: { ...owner.transform },
+  };
+  return {
+    status: "ok",
+    leftClipId: input.leftClipId,
     rightClipId: input.rightClipId,
     items: input.items.map(item =>
       item.stableShotId !== input.ownerStableShotId
         ? item
         : {
             ...item,
-            visualClips: (item.visualClips ?? []).flatMap(entry =>
-              entry.id === input.clipId ? [left, right] : entry
-            ),
+            visualClips: [left, right],
+            visualClipsReplacePrimary: true,
           }
     ),
   };

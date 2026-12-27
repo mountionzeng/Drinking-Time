@@ -131,14 +131,11 @@ import {
 } from "@/features/publishingDraft/publishingVideoHandoff";
 import { resolveScopedPublishingHandoff } from "./publishingHandoffScope";
 import { videoTakeIdsToRefresh } from "./videoAssetViewModel";
+import { readVideoEditHistory } from "@shared/videoEditHistory";
 import {
-  recordInsertedStoryShotUndo,
-  recordTimelineCommandUndo,
-  recordTimelineUndoSnapshot,
-  registerTimelineUndoExecutor,
-  takeCreationEditorUndoEntry,
-  trackCreationEditorOperation,
-  waitForCreationEditorOperations,
+  recordInsertedStoryShotUndo, recordPersistedRevisionUndo, recordTimelineCommandUndo, recordTimelineUndoSnapshot,
+  registerTimelineUndoExecutor, runPersistedRevisionUndo, syncPersistedUndoHistory,
+  takeCreationEditorUndoEntry, trackCreationEditorOperation, waitForCreationEditorOperations,
 } from "./timelineUndoStore";
 import { addShotToRenderSlots, removeShotFromRenderSlots } from "./renderSlots";
 import { findTimelineImageClipLocation } from "./timelineImageClipLocation";
@@ -526,7 +523,7 @@ type CreationEditorContextValue = {
   splitOwnedVideoClip: (input: {
     operation: VisualEditOperationRef;
     ownerStableShotId: string;
-    clipId: string;
+    clipId?: string;
     cutFrame: number;
   }) => Promise<void>;
   addTimelineImageClip: (input: {
@@ -2568,6 +2565,7 @@ export function CreationEditorProvider({
     if (!insertedStableShotId) {
       throw new Error("新镜头已创建，但无法确认它的稳定身份");
     }
+    recordInsertedStoryShotUndo(activeId, insertedStableShotId);
     return {
       shotNo: result.insertedShotNo,
       stableShotId: insertedStableShotId,
@@ -3501,6 +3499,7 @@ export function CreationEditorProvider({
     if (result.status !== "ok") {
       throw new Error(result.error || "视频采用失败");
     }
+    recordPersistedRevisionUndo(activeId);
     const sep = "audioSeparation" in result ? result.audioSeparation : undefined; notifyVideoAudioSeparation(sep);
     await Promise.all([storyVideoAssetsQuery.refetch(), storyMaterialQuery.refetch(), ...(sep?.status === "separated" ? [utils.timelineMedia.audioAssetLibrary.invalidate({ storyId: activeId })] : [])]);
   };
@@ -3518,6 +3517,7 @@ export function CreationEditorProvider({
     if (result.status !== "ok") {
       throw new Error(result.error || "视频 Take 复用失败");
     }
+    recordPersistedRevisionUndo(activeId);
     const sep = "audioSeparation" in result ? result.audioSeparation : undefined; notifyVideoAudioSeparation(sep);
     await Promise.all([storyVideoAssetsQuery.refetch(), storyMaterialQuery.refetch(), utils.storyAgent.storyVideoAssets.invalidate({ storyId: activeId }), utils.storyAgent.storyMaterialState.invalidate({ storyId: activeId }), ...(sep?.status === "separated" ? [utils.timelineMedia.audioAssetLibrary.invalidate({ storyId: activeId })] : [])]);
     return { takeId: result.take.id };
@@ -3555,74 +3555,42 @@ export function CreationEditorProvider({
       async () => {
         await waitForCreationEditorOperations(activeId);
         const entry = takeCreationEditorUndoEntry(activeId);
-        if (!entry) return { applied: true, undone: false };
+        const undoFromHistory = () => runPersistedRevisionUndo({ storyId: activeId, editorSessionEpoch, restore: args => restoreVisualRevisionMut.mutateAsync(args), refresh: () => refreshAggregateStory(activeId) });
+        if (!entry) return { applied: true, undone: await undoFromHistory() };
         try {
           if (entry.kind === "timeline-command") {
-            // 回退由服务端完成：客户端这一格只是占位，用来保住撤销顺序。
-            // 字幕/音轨命令走各自的媒体撤销日志，视觉命令走视觉日志。
-            const undoMutation =
-              entry.domain === "media"
-                ? undoMediaEditMut
-                : undoVisualEditReceiptMut;
+            const undoMutation = entry.domain === "media" ? undoMediaEditMut : undoVisualEditReceiptMut;
             const ok = entry.receipt
-              ? (
-                  await undoMutation.mutateAsync({
-                    storyId: activeId,
-                    operation: {
-                      editorSessionEpoch: entry.receipt.editorSessionEpoch,
-                      operationId: entry.receipt.operationId,
-                    },
-                  })
-                ).status === "ok"
+              ? (await undoMutation.mutateAsync({ storyId: activeId, operation: { editorSessionEpoch: entry.receipt.editorSessionEpoch, operationId: entry.receipt.operationId } })).status === "ok"
               : await undoVisualEdit(activeId);
-            if (!ok) throw new Error("撤销失败，剪辑已保留在撤销栈中");
-            if (entry.receipt?.kind === "aggregate") {
-              await refreshAggregateStory(activeId);
-            } else if (entry.receipt) {
-              await storyMaterialQuery.refetch();
-            }
+            if (!ok) { if (await undoFromHistory()) return { applied: true, undone: true }; throw new Error("撤销失败，剪辑已保留在撤销栈中"); }
+            if (entry.receipt?.kind === "aggregate") await refreshAggregateStory(activeId);
+            else if (entry.receipt) await storyMaterialQuery.refetch();
           } else if (entry.kind === "timeline") {
-            await saveTimelineItems(entry.items, {
-              throwOnError: true,
-              recordUndo: false,
-              ...(entry.visualLayerState === undefined
-                ? {}
-                : { visualLayerState: entry.visualLayerState }),
-              ...(entry.overlays === undefined
-                ? {}
-                : { overlays: entry.overlays }),
-            });
+            await saveTimelineItems(entry.items, { throwOnError: true, recordUndo: false, ...(entry.visualLayerState === undefined ? {} : { visualLayerState: entry.visualLayerState }), ...(entry.overlays === undefined ? {} : { overlays: entry.overlays }) });
           } else if (entry.kind === "inserted-story-shot") {
             await discardPersistedShotUnlocked(entry.insertedStableShotId);
+          } else if (entry.kind === "persisted-revision") {
+            if (!(await undoFromHistory())) throw new Error("撤销失败");
           }
           return { applied: true, undone: true };
         } catch (error) {
-          if (entry.kind === "timeline-command") {
-            // 服务端那一格在写入失败时自己放回去了，这里只补回客户端的占位。
-            recordTimelineCommandUndo(activeId, entry.receipt);
-          } else if (entry.kind === "timeline") {
-            recordTimelineUndoSnapshot(activeId, entry.items);
-          } else if (entry.kind === "inserted-story-shot") {
-            recordInsertedStoryShotUndo(activeId, entry.insertedStableShotId);
-          }
+          if (entry.kind === "timeline-command") recordTimelineCommandUndo(activeId, entry.receipt, entry.domain);
+          else if (entry.kind === "timeline") recordTimelineUndoSnapshot(activeId, entry.items);
+          else if (entry.kind === "inserted-story-shot") recordInsertedStoryShotUndo(activeId, entry.insertedStableShotId);
+          else if (entry.kind === "persisted-revision") recordPersistedRevisionUndo(activeId);
           throw error;
         }
       },
       { applied: false, reason: "另一个剪辑操作仍在保存", undone: false }
     );
     return outcome.applied && outcome.undone;
-  }, [
-    activeId,
-    undoVisualEditReceiptMut,
-    undoMediaEditMut,
-    undoVisualEdit,
-    saveTimelineItems,
-    storyMaterialQuery,
-    storyQuery,
-    utils.storyAgent.storyGet,
-    utils.storyAgent.storyList,
-    utils.storyAgent.storyMaterialState,
-  ]);
+  }, [activeId, editorSessionEpoch, restoreVisualRevisionMut, undoVisualEditReceiptMut, undoMediaEditMut, undoVisualEdit, saveTimelineItems, storyMaterialQuery, storyQuery, utils.storyAgent.storyGet, utils.storyAgent.storyList, utils.storyAgent.storyMaterialState]);
+
+  useEffect(() => {
+    const tl = storyMaterialQuery.data?.timeline;
+    if (activeId != null && tl) syncPersistedUndoHistory(activeId, tl.version, readVideoEditHistory(tl.extensions?.videoEditHistory).map(r => r.version));
+  }, [activeId, storyMaterialQuery.data?.timeline]);
 
   useEffect(() => {
     if (activeId == null) return;

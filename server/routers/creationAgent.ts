@@ -1225,6 +1225,7 @@ export const creationAgentRouter = router({
         storyStyleReferenceImageUrl: z.string().trim().min(1).optional(),
         previousReferenceImageId: z.number().optional(),
         nextReferenceImageId: z.number().optional(),
+        referenceImageIds: z.array(z.number().int().positive()).min(1).max(9).optional(),
         prompt: z.string().min(1),
         subtitle: z.string().optional(),
         durationSec: z.number().min(1).max(45).optional(),
@@ -1243,6 +1244,15 @@ export const creationAgentRouter = router({
       const providerStatus = getShotVideoProviderStatus(input.renderMode);
       const motion = input.motion ?? providerStatus.motion;
       const modelCap = getVideoModelCapability(input.renderMode);
+      const dedupedRefs = input.referenceImageIds
+        ? [...new Set(input.referenceImageIds)]
+        : undefined;
+      if (dedupedRefs && dedupedRefs.length > modelCap.maxFramesPerCall) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `已达到图像上限（${modelCap.label} 最多支持 ${modelCap.maxFramesPerCall} 张参考图，当前已选 ${dedupedRefs.length} 张）`,
+        });
+      }
       if (input.renderMode === "kling-4.5-480p" || input.renderMode === "kling-4.5-1080p") {
         if (!Number.isInteger(durationSec) || durationSec < modelCap.minDurationSec || durationSec > modelCap.maxDurationSec) {
           throw new TRPCError({ code: "BAD_REQUEST", message: `Kling 4.5 视频时长须为 ${modelCap.minDurationSec}–${modelCap.maxDurationSec} 秒整数` });
@@ -1290,6 +1300,7 @@ export const creationAgentRouter = router({
           storyStyleReferenceImageUrl: input.storyStyleReferenceImageUrl,
           previousReferenceImageId: input.previousReferenceImageId,
           nextReferenceImageId: input.nextReferenceImageId,
+          ...(dedupedRefs ? { referenceImageIds: dedupedRefs } : {}),
           prompt: input.prompt,
           subtitle: input.subtitle,
           durationSec,
@@ -2688,6 +2699,7 @@ export const creationAgentRouter = router({
       operation: visualEditOperationSchema,
       version: z.number().int().min(0),
       expectedTimelineVersion: z.number().int().min(0),
+      restoreMedia: z.boolean().optional(),
     }).strict())
     .mutation(({ ctx, input }) => restoreVisualRevision({ ...input, userId: ctx.user.id })),
 
@@ -2712,7 +2724,7 @@ export const creationAgentRouter = router({
           storyId: z.number().int().positive(),
           operation: visualEditOperationSchema,
           ownerStableShotId: z.string().min(1).max(240),
-          clipId: z.string().min(1).max(240),
+          clipId: z.string().min(1).max(240).optional(),
           cutFrame: z.number().int().min(0),
         })
         .strict()

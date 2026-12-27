@@ -359,6 +359,37 @@ describe("GPT Image direct & remix input shaping", () => {
     expect(input.remixEdit).toBe(true);
     expect(input.renderReferences).toBeUndefined();
     expect(input.referenceImageUrl).toBe("/api/images/2577.png");
+    expect(input.draftImageId).toBeUndefined();
+
+    const withParent = createGenerateForMobileInput({
+      storyId: 1226,
+      shot,
+      rows: [row({ value: "旧配方" })],
+      imageProvider: "gpt-image",
+      remixEdit: true,
+      explicitInstruction: instruction,
+      reference: {
+        selection: { imageIds: [2577], assets: {} },
+        parentImageId: 2577,
+        imageUrl: "/api/images/2577.png",
+      },
+    });
+    expect(withParent.draftImageId).toBe(2577);
+
+    const revInput = createGenerateForMobileInput({
+      storyId: 1226,
+      shot,
+      rows: [],
+      imageProvider: "gpt-image",
+      explicitInstruction: instruction,
+      reference: {
+        selection: { imageIds: [2577], assets: {} },
+        referenceRevision: true,
+        parentImageId: 2577,
+        imageUrl: "/api/images/2577.png",
+      },
+    });
+    expect(revInput.draftImageId).toBeUndefined();
   });
 
   it("uses explicitInstruction and preserves empty renderReferences for 0-ref gpt-image generation", () => {

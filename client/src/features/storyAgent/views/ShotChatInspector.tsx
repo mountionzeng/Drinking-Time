@@ -4,19 +4,10 @@ import {
   ChevronRight,
   Circle,
   Clock,
-  Film,
-  Image as ImageIcon,
   Loader2,
   X,
 } from "lucide-react";
-import { shotConversationImages } from "../shotConversation";
-import {
-  openShotWarehouse,
-  UNASSIGNED_MEDIA,
-} from "@/features/creationEditor/warehouseShotMedia";
-import { trpc } from "@/lib/trpc";
 import { useUiText } from "@/features/uiLanguage/UiLanguage";
-import { shotChangeHistory, type ShotChange } from "@shared/shotChangeHistory";
 import { displayShotCode } from "@shared/shotIdentity";
 import type { StoryboardFieldVersions } from "@shared/storyboardFieldVersions";
 import type { ShotProgressSummary } from "../shotProgressSummary";
@@ -37,26 +28,18 @@ type Shot = {
   videoTakes?: VideoTakeAsset[];
 };
 
-/** The existing composer is the edit box; this supplies its target and saved history. */
+/** The existing composer is the edit box; this supplies its target and compact action entry. */
 export function ShotChatInspector({
-  storyId,
   shot,
-  fields,
-  videoHistory,
-  messages,
   imageUrl,
-  onSelectImage,
   onClose,
-  selectedImageId,
-  archiveImages = [],
-  relatedImageIds = [],
   progress,
   hasActiveTodo,
   busy = false,
+  planning,
   onJumpToShotTime,
   onStartKeyframePlan,
   onOpenImageProducer,
-  onPlaceImageOnTimeline,
   onStartVideoBridge,
   onContinueTrailingGap,
   onPrefillChatPrompt,
@@ -87,6 +70,7 @@ export function ShotChatInspector({
   progress?: ShotProgressSummary | null;
   hasActiveTodo?: boolean;
   busy?: boolean;
+  planning?: boolean;
   onJumpToShotTime?: () => void;
   onStartKeyframePlan?: () => void;
   onOpenImageProducer?: (refImage?: { imageId: number; imageUrl: string }) => void;
@@ -97,120 +81,7 @@ export function ShotChatInspector({
 }) {
   const [showAudioTools, setShowAudioTools] = useState(false);
   const ui = useUiText();
-  const revisions = trpc.storyAgent.chatImageRevisions.useQuery(
-    { storyId },
-    { refetchInterval: 5000 }
-  );
-  const stableShotId = shot.stableShotId ?? shot.shotIdentity ?? "";
-  const history = shotChangeHistory({
-    storyId,
-    stableShotId,
-    fields,
-    videoHistory,
-    messages,
-    images: revisions.data,
-    takes: shot.videoTakes,
-  });
   const label = displayShotCode(shot);
-  const images = shotConversationImages(
-    archiveImages,
-    stableShotId,
-    relatedImageIds
-  );
-  const allImages = new Map(
-    images.map(image => [
-      image.id,
-      { imageId: image.id, imageUrl: image.imageUrl },
-    ])
-  );
-  for (const revision of revisions.data ?? [])
-    if (revision.stableShotId === stableShotId)
-      for (const image of revision.candidates)
-        allImages.set(image.imageId, image);
-  const unassigned = archiveImages.filter(
-    image => image.assignment === "unassigned" && !image.libraryShotIds?.length && !allImages.has(image.id)
-  );
-  const renderImage = (image: { imageId: number; imageUrl: string }) => (
-    <figure key={image.imageId}>
-      <button
-        type="button"
-        aria-pressed={selectedImageId === image.imageId}
-        aria-label={ui("选择图片 #{0}", [image.imageId])}
-        className="block w-full rounded focus-visible:outline focus-visible:outline-2 aria-pressed:ring-2 aria-pressed:ring-[var(--nayin-accent)]"
-        onClick={() =>
-          onSelectImage?.({ ...image, stableShotId, shotNo: shot.shotNo })
-        }
-      >
-        <img
-          src={image.imageUrl}
-          alt={ui("图片 #{0}", [image.imageId])}
-          loading="lazy"
-          className="h-28 w-full rounded object-contain"
-        />
-      </button>
-      <figcaption className="text-[10px] text-muted-foreground">
-        #{image.imageId}
-      </figcaption>
-    </figure>
-  );
-  const renderChange = (change: ShotChange) => (
-    <details key={change.id} className="border-t border-border/50 py-1.5">
-      <summary className="cursor-pointer text-[11px] leading-5">
-        {ui(change.title)}
-        {change.revision ? ` · V${change.revision}` : ""}
-        {change.snapshot && <span> · {ui("剪辑快照")}</span>}
-        <span className="ml-1 text-[9px] text-muted-foreground">
-          {change.at ? new Date(change.at).toLocaleString() : ui("时间未记录")}
-        </span>
-      </summary>
-      <div className="space-y-1.5 pt-1.5 text-[11px] leading-5 whitespace-pre-wrap break-words">
-        <p className="text-[10px] text-muted-foreground">
-          {change.editorUserId
-            ? ui("编辑者：用户 #{0}", [change.editorUserId])
-            : ui("此记录未保存编辑者")}
-        </p>
-        {change.instruction && <p>{change.instruction}</p>}
-        {change.before !== undefined && (
-          <div>
-            <span className="text-muted-foreground">{ui("修改前")}</span>
-            <p className="opacity-60">{change.before || ui("空内容")}</p>
-          </div>
-        )}
-        {change.after !== undefined && (
-          <div>
-            <span className="text-muted-foreground">
-              {ui(change.before === undefined ? "保留的内容" : "修改后")}
-            </span>
-            <p>{change.after || ui("空内容")}</p>
-          </div>
-        )}
-        {change.images && (
-          <div className="grid grid-cols-2 gap-2">
-            {change.images.map(renderImage)}
-          </div>
-        )}
-        {change.video && (
-          <figure>
-            <video
-              src={change.video.url}
-              controls
-              preload="none"
-              className="max-h-40 w-full rounded"
-              aria-label={ui("视频 Take {0}", [change.video.takeId])}
-            />
-            <figcaption>
-              {ui(
-                change.video.selected
-                  ? "视频 Take {0} · 当前已采用"
-                  : "视频 Take {0} · 可回复“采用 Take {0}”放入本镜",
-                [change.video.takeId]
-              )}
-            </figcaption>
-          </figure>
-        )}
-      </div>
-    </details>
-  );
   return (
     <section
       aria-label={ui("第 {0} 镜 · 修改与历史", [label])}
@@ -371,6 +242,13 @@ export function ShotChatInspector({
                 progress.keyframes.plannedCount > 0 ||
                 progress.keyframes.placedCount > 0 ||
                 Boolean(hasActiveTodo);
+              const isInProduction =
+                done ||
+                progress.video.status === "rendering" ||
+                progress.video.status === "candidates_ready";
+              const showPlanningSpinner =
+                !isInProduction &&
+                (planning !== undefined ? planning : Boolean(busy));
               return (
                 <button
                   type="button"
@@ -404,7 +282,7 @@ export function ShotChatInspector({
                     </div>
                   </div>
                   <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-[var(--nayin-accent)]">
-                    {busy ? (
+                    {showPlanningSpinner ? (
                       <>
                         <Loader2 className="h-3 w-3 animate-spin" />
                         规划中…
@@ -618,204 +496,9 @@ export function ShotChatInspector({
               );
             })()}
           </div>
-
-          {/* Actionable Inline Warehouse Strip */}
-          {progress.warehouseMedia.length > 0 && (
-            <div
-              data-testid="shot-inline-warehouse"
-              className="space-y-1.5 border-t border-border/50 pt-1.5"
-            >
-              <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                <span>
-                  本镜仓库素材（{progress.totalWarehouseCount} 项 · 点图引用）
-                </span>
-                <button
-                  type="button"
-                  disabled={!stableShotId}
-                  onClick={() => openShotWarehouse(storyId, stableShotId)}
-                  className="shrink-0 font-medium text-[var(--nayin-accent)] underline underline-offset-2 hover:brightness-95 disabled:opacity-40"
-                >
-                  在仓库展开全部
-                </button>
-              </div>
-              <div className="flex gap-1.5 overflow-x-auto pb-0.5">
-                {progress.warehouseMedia.map(item => (
-                  <div
-                    key={item.key}
-                    className={`flex shrink-0 flex-col gap-1 rounded border bg-background p-1 ${
-                      item.inUse
-                        ? "border-emerald-500 ring-1 ring-emerald-500/40"
-                        : "border-border"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      disabled={!stableShotId}
-                      onClick={() => {
-                        if (item.kind === "image" && onSelectImage) {
-                          onSelectImage({
-                            imageId: item.id,
-                            imageUrl: item.url,
-                            stableShotId,
-                            shotNo: shot.shotNo,
-                          });
-                        } else if (stableShotId) {
-                          openShotWarehouse(storyId, stableShotId);
-                        }
-                      }}
-                      title={
-                        item.kind === "image"
-                          ? `点击将 ${item.label} 引入对话框参考`
-                          : `点击在仓库查看 ${item.label}`
-                      }
-                      className="group relative block overflow-hidden rounded-sm text-left disabled:opacity-60"
-                    >
-                      {item.kind === "image" ? (
-                        <img
-                          src={item.url}
-                          alt={item.label}
-                          loading="lazy"
-                          className="h-12 w-12 rounded-sm object-cover"
-                        />
-                      ) : (
-                        <div className="flex h-12 w-12 flex-col items-center justify-center rounded-sm bg-muted/70 text-[9px] text-foreground">
-                          <Film className="h-3.5 w-3.5 text-muted-foreground" />
-                          <span>#{item.id}</span>
-                        </div>
-                      )}
-                      {item.inUse ? (
-                        <span className="pointer-events-none absolute left-0.5 top-0.5 rounded bg-emerald-600 px-1 text-[9px] font-medium text-white">
-                          使用中
-                        </span>
-                      ) : (
-                        <span className="pointer-events-none absolute bottom-0.5 right-0.5 rounded bg-black/60 px-1 text-[9px] text-white">
-                          {item.kind === "image" ? (
-                            <ImageIcon className="inline h-2.5 w-2.5" />
-                          ) : (
-                            "视频"
-                          )}
-                        </span>
-                      )}
-                    </button>
-                    {item.kind === "image" ? (
-                      <div className="flex items-center gap-0.5 text-[9px]">
-                        {onOpenImageProducer && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              onOpenImageProducer({
-                                imageId: item.id,
-                                imageUrl: item.url,
-                              })
-                            }
-                            className="flex-1 rounded border border-border px-1 py-0.5 text-foreground hover:bg-muted disabled:opacity-40"
-                          >
-                            改图
-                          </button>
-                        )}
-                        {onPlaceImageOnTimeline && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              onPlaceImageOnTimeline({
-                                imageId: item.id,
-                                imageUrl: item.url,
-                              })
-                            }
-                            className="flex-1 rounded bg-[var(--nayin-accent)] px-1 py-0.5 font-medium text-primary-foreground hover:brightness-95 disabled:opacity-40"
-                          >
-                            上轨
-                          </button>
-                        )}
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={!stableShotId}
-                        onClick={() => openShotWarehouse(storyId, stableShotId)}
-                        className="rounded border border-border px-1 py-0.5 text-[9px] text-muted-foreground hover:bg-muted disabled:opacity-40"
-                      >
-                        在仓库查看
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
         );
       })()}
-      {!progress && (
-        <div className="mt-2 flex flex-col items-start gap-1 text-xs">
-          <button
-            type="button"
-            disabled={!stableShotId}
-            className="py-1 text-left underline underline-offset-4 focus-visible:outline focus-visible:outline-2 disabled:opacity-50"
-            onClick={() => openShotWarehouse(storyId, stableShotId)}
-          >
-            {ui("在仓库查看本镜图片 · {0} 张 / Warehouse", [allImages.size])}
-          </button>
-          {unassigned.length > 0 && (
-            <button
-              type="button"
-              className="py-1 text-left text-muted-foreground underline underline-offset-4 focus-visible:outline focus-visible:outline-2"
-              onClick={() => openShotWarehouse(storyId, UNASSIGNED_MEDIA)}
-            >
-              {ui("在仓库查看未归类图片 · {0} 张 / Warehouse", [unassigned.length])}
-            </button>
-          )}
-        </div>
-      )}
-      <div className="mt-2">
-        <details className="text-[11px]">
-          <summary className="cursor-pointer py-1">
-            {ui("当前镜头内容")}
-          </summary>
-          {(
-            [
-              ["剧本", shot.scriptText],
-              ["图片要求", shot.promptDraft],
-              ["视频要求", shot.videoPrompt],
-              ["台词", shot.dialogue],
-              ["声音", shot.sound],
-            ] as const
-          )
-            .filter(([, text]) => text)
-            .map(([title, text]) => (
-              <div key={title} className="py-1">
-                <span className="text-muted-foreground">{ui(title)}</span>
-                <p className="whitespace-pre-wrap break-words leading-5">
-                  {text}
-                </p>
-              </div>
-            ))}
-        </details>
-        <p className="py-1 text-[10px] text-muted-foreground">
-          {ui("修改历史 · {0} 条", [history.length])}
-        </p>
-        {history.slice(0, 3).map(renderChange)}
-        {history.length > 3 && (
-          <details>
-            <summary className="cursor-pointer py-1 text-[11px]">
-              {ui("更早的修改 · {0} 条", [history.length - 3])}
-            </summary>
-            {history.slice(3).map(renderChange)}
-          </details>
-        )}
-        {!history.length && (
-          <p className="text-[10px] text-muted-foreground">
-            {ui("还没有这个镜头的修改记录。")}
-          </p>
-        )}
-        {revisions.error && (
-          <p role="status" className="text-[10px]">
-            {ui("图片历史暂未读到，文字历史仍可查看。")}
-          </p>
-        )}
-      </div>
     </section>
   );
 }

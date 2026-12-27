@@ -5,6 +5,7 @@ import { isWarehouseVideoSequence, refreshWarehouseVideoSequence } from "./wareh
 import { directionFromTimeline, readVideoTimelineCues, type VideoTimelineCue } from "./videoTimelineCues";
 import { hasUnreviewedFrameRefinement } from "../../shared/chatImageRevision";
 import { isKlingVideoRenderMode, shotVideoPriceProfile, shotVideoPriceProfileForMode, type ShotVideoRenderMode } from "../../shared/shotDirector";
+import { getVideoModelCapability } from "../../shared/videoModelCapabilities";
 import { bookMediaTargetIsCurrent } from "./bookMediaTarget";
 import { VIDEO_TASK_POLL_WINDOW_MS } from "../../shared/mediaTask";
 import {
@@ -125,12 +126,46 @@ function hashParts(
   return hash.digest("hex").slice(0, 32);
 }
 
+function safeParameterValue(key: string, value: unknown): unknown {
+  if (typeof value === "string") {
+    if (/^data:image\//i.test(value)) return "[source-image]";
+    if (/image|url/i.test(key)) return "[source-image]";
+    if (value.length > 200 && /^[A-Za-z0-9+/=]+$/.test(value)) return "[base64]";
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(item => {
+      if (typeof item === "string") {
+        return /^data:image\//i.test(item) || /image|url/i.test(key) || (item.length > 200 && /^[A-Za-z0-9+/=]+$/.test(item))
+          ? "[source-image]"
+          : item;
+      }
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        const out: Record<string, unknown> = {};
+        for (const [subKey, subVal] of Object.entries(item as Record<string, unknown>)) {
+          out[subKey] = safeParameterValue(subKey, subVal);
+        }
+        return out;
+      }
+      return item;
+    });
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [subKey, subVal] of Object.entries(value as Record<string, unknown>)) {
+      out[subKey] = safeParameterValue(subKey, subVal);
+    }
+    return out;
+  }
+  return value;
+}
+
 function safeSubmittedParameters(
   parameters: Record<string, unknown>
 ): Record<string, unknown> {
   const safe: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(parameters)) {
-    safe[key] = /image|url/i.test(key) ? "[source-image]" : value;
+    safe[key] = safeParameterValue(key, value);
   }
   return safe;
 }
@@ -501,6 +536,8 @@ export type StartShotVideoJobInput = {
   storyStyleReferenceImageUrl?: string;
   previousReferenceImageId?: number | null;
   nextReferenceImageId?: number | null;
+  /** Ordered image asset IDs for native multi-image Reference-to-Video (3..N images). */
+  referenceImageIds?: number[];
   prompt: string;
   subtitle?: string;
   durationSec?: number;
@@ -720,6 +757,19 @@ export async function startShotVideoJob(
         "editor-approved"
       )
     : baseEngineering;
+  const resolvedReferenceIds = Array.isArray(input.referenceImageIds)
+    ? [...new Set(input.referenceImageIds.filter(id => Number.isSafeInteger(id) && id > 0))]
+    : [];
+  const isMultiRefMode = resolvedReferenceIds.length >= 3;
+  if (isMultiRefMode) {
+    const modelCap = getVideoModelCapability(input.renderMode);
+    if (resolvedReferenceIds.length > modelCap.maxFramesPerCall) {
+      return {
+        status: "error",
+        error: `已达到图像上限（${modelCap.label} 最多支持 ${modelCap.maxFramesPerCall} 张参考图，当前已选 ${resolvedReferenceIds.length} 张）`,
+      };
+    }
+  }
   const idempotencyKey = input.reviewedRetry?.key ?? input.reviewedOpening?.key ?? hashParts(
     input.storyId,
     stableShotId,
@@ -738,6 +788,7 @@ export async function startShotVideoJob(
     ENV.videoPrompt302Model,
     previousReference?.id,
     nextReference?.id,
+    resolvedReferenceIds.join(","),
     input.characterReferenceImageUrl,
     input.storyStyleReferenceImageUrl,
     input.rerenderRequestId
@@ -761,6 +812,37 @@ export async function startShotVideoJob(
     sourceFrameReading = await inspectSourceFrame(sourceImage,userId);
   } catch {
     return {status:"error",error:"无法读取本镜首帧，本次未提交视频生成。"};
+  }
+  let referenceImages: string[] | undefined;
+  if (isMultiRefMode) {
+    const materialized: string[] = [];
+    for (const refId of resolvedReferenceIds) {
+      const refAsset = assets.find(
+        candidate =>
+          candidate.id === refId &&
+          candidate.availability !== "missing" &&
+          candidate.status !== "rejected"
+      );
+      if (!refAsset) {
+        return {
+          status: "error",
+          error: `参考图 #${refId} 不存在或不可用，本次未提交视频生成。`,
+        };
+      }
+      try {
+        materialized.push(
+          refId === input.imageId
+            ? sourceImage
+            : await materializeImageInput(refAsset.imageUrl, userId)
+        );
+      } catch {
+        return {
+          status: "error",
+          error: `无法读取参考图 #${refId}，本次未提交视频生成。`,
+        };
+      }
+    }
+    referenceImages = materialized;
   }
   const isKlingMode = isKlingVideoRenderMode(input.renderMode);
   const [timelineCue] = input.reviewedOpening ? [input.reviewedOpening.timelineCue] : isOwnedBookImage ? [null] : await readVideoTimelineCues(input.storyId,userId,stableShotId,[durationSec]);
@@ -910,6 +992,7 @@ export async function startShotVideoJob(
         renderMode: input.renderMode,
         computeOperationId,
         sourceImageId: input.imageId,
+        ...(resolvedReferenceIds.length ? { referenceImageIds: resolvedReferenceIds } : {}),
         previousReference,
         nextReference,
         characterReferenceImageUrl: input.characterReferenceImageUrl,
@@ -932,6 +1015,7 @@ export async function startShotVideoJob(
     providerStarted = true;
     let endImage: string | undefined;
     const explicitEndAsset =
+      !referenceImages &&
       (input.renderMode === "wan-2.7" || input.renderMode === "economy" || isKlingVideoRenderMode(input.renderMode)) &&
       input.nextReferenceImageId &&
       input.nextReferenceImageId !== input.imageId
@@ -958,7 +1042,7 @@ export async function startShotVideoJob(
       renderMode: input.renderMode,
       prompt: videoPrompt,
       sourceImage,
-      ...(endImage ? { endImage } : {}),
+      ...(referenceImages ? { referenceImages } : endImage ? { endImage } : {}),
       subtitle: input.subtitle,
       durationSec,
       aspectRatio,
@@ -1044,21 +1128,30 @@ export async function startShotVideoJob(
       if (submitted.videoUrl)
         await finishVideoBilling(take, { videoUrl: submitted.videoUrl });
     }
+    const effectiveRoute =
+      fallbackRoute ??
+      (submitted.submitPath && submitted.pollPath
+        ? {
+            submitPath: submitted.submitPath,
+            pollPath: submitted.pollPath,
+            model: submitted.providerModel ?? providerStatus.model,
+          }
+        : null);
     // Persist the task before downloading; a failed download cannot lose its receipt.
     await updateVideoTake(take.id, userId, {
       taskId: submitted.taskId ?? null,
       status: "processing",
-      ...(fallbackRoute ? { model: fallbackRoute.model } : {}),
-      ...(submitted.submitUrl || fallbackRoute
+      ...(effectiveRoute ? { model: effectiveRoute.model } : {}),
+      ...(submitted.submitUrl || effectiveRoute
         ? {
             parameterSnapshot: {
               ...parameterSnapshotRecord(take.parameterSnapshot),
               ...(submitted.submitUrl ? { submitUrl: submitted.submitUrl } : {}),
-              ...(fallbackRoute
+              ...(effectiveRoute
                 ? {
-                    submitPath: fallbackRoute.submitPath,
-                    pollPath: fallbackRoute.pollPath,
-                    model: fallbackRoute.model,
+                    submitPath: effectiveRoute.submitPath,
+                    pollPath: effectiveRoute.pollPath,
+                    model: effectiveRoute.model,
                   }
                 : {}),
             },
@@ -1088,7 +1181,7 @@ export async function startShotVideoJob(
         : videoPrompt;
     const updated = await updateVideoTake(take.id, userId, {
       status: submitted.videoUrl ? "available" : "processing",
-      ...(fallbackRoute ? { model: fallbackRoute.model } : {}),
+      ...(effectiveRoute ? { model: effectiveRoute.model } : {}),
       prompt: submittedPrompt,
       taskId: submitted.taskId ?? null,
       videoUrl:
@@ -1110,6 +1203,7 @@ export async function startShotVideoJob(
           submitUrl: submitted.submitUrl,
           submittedParameters: submitted.submittedParameters,
           sourceImageId: input.imageId,
+          ...(resolvedReferenceIds.length ? { referenceImageIds: resolvedReferenceIds } : {}),
           previousReference,
           nextReference,
           characterReferenceImageUrl: input.characterReferenceImageUrl,
@@ -1122,11 +1216,11 @@ export async function startShotVideoJob(
           renderProfile,
           ...(artRecipe?.system ? { artSystem: { version: artRecipe.version, name: artRecipe.system.name, confirmedImageId: artRecipe.system.confirmedImageId, rules: artBrief } } : {}),
         }),
-        ...(fallbackRoute
+        ...(effectiveRoute
           ? {
-              submitPath: fallbackRoute.submitPath,
-              pollPath: fallbackRoute.pollPath,
-              model: fallbackRoute.model,
+              submitPath: effectiveRoute.submitPath,
+              pollPath: effectiveRoute.pollPath,
+              model: effectiveRoute.model,
             }
           : {}),
       },

@@ -277,29 +277,32 @@ export function resolveStoryWorldContinuity(params: {
   promptText?: string;
   explicitInstruction?: string;
   portraitDescriptions?: Record<number, string>;
+  strictUserMentionsOnly?: boolean;
 }): StoryWorldContinuity {
   const body = record(params.body);
   const shot = params.shot ?? {};
-  const currentText = [
-    params.explicitInstruction,
-    params.promptText,
-    shot.subject,
-    shot.scriptText,
-    shot.dialogue,
-    shot.action,
-    shot.location,
-    shot.sceneReference,
-  ]
+  const userText = [params.explicitInstruction, params.promptText]
     .map(clean)
     .filter(Boolean)
     .join("\n");
+  const currentText = params.strictUserMentionsOnly
+    ? userText
+    : [
+        params.explicitInstruction,
+        params.promptText,
+        shot.subject,
+        shot.scriptText,
+        shot.dialogue,
+        shot.action,
+        shot.location,
+        shot.sceneReference,
+      ]
+        .map(clean)
+        .filter(Boolean)
+        .join("\n");
 
-  const sceneOverridden = SCENE_OVERRIDE_RE.test(
-    [params.explicitInstruction, params.promptText].map(clean).join("\n")
-  );
-  const charactersOverridden = CHARACTER_OVERRIDE_RE.test(
-    [params.explicitInstruction, params.promptText].map(clean).join("\n")
-  );
+  const sceneOverridden = SCENE_OVERRIDE_RE.test(userText);
+  const charactersOverridden = CHARACTER_OVERRIDE_RE.test(userText);
 
   const allCharacters = storyCharacters(body, 8, params.portraitDescriptions);
   let characters: StoryCharacter[] = [];
@@ -307,19 +310,23 @@ export function resolveStoryWorldContinuity(params: {
     const matched = allCharacters
       .filter(c => characterMatchesText(c, currentText))
       .map(c => ({ ...c, matchedInShot: true }));
-    const confirmedWithLook = allCharacters.filter(
-      c => c.hasVisualRef || c.fixedFactsSummary || (c.confirmed && c.oneLiner)
-    );
-    const merged: StoryCharacter[] = [];
-    const seen = new Set<string>();
-    const maxChars = Math.max(4, Math.min(5, matched.length + 1));
-    for (const c of [...matched, ...confirmedWithLook, ...allCharacters]) {
-      if (seen.has(c.name)) continue;
-      seen.add(c.name);
-      merged.push(c);
-      if (merged.length >= maxChars) break;
+    if (params.strictUserMentionsOnly) {
+      characters = matched;
+    } else {
+      const confirmedWithLook = allCharacters.filter(
+        c => c.hasVisualRef || c.fixedFactsSummary || (c.confirmed && c.oneLiner)
+      );
+      const merged: StoryCharacter[] = [];
+      const seen = new Set<string>();
+      const maxChars = Math.max(4, Math.min(5, matched.length + 1));
+      for (const c of [...matched, ...confirmedWithLook, ...allCharacters]) {
+        if (seen.has(c.name)) continue;
+        seen.add(c.name);
+        merged.push(c);
+        if (merged.length >= maxChars) break;
+      }
+      characters = merged;
     }
-    characters = merged;
   }
 
   const settingTokens = new Set<string>();
@@ -328,7 +335,7 @@ export function resolveStoryWorldContinuity(params: {
     if (s) settingTokens.add(s);
   };
 
-  if (!sceneOverridden) {
+  if (!sceneOverridden && !params.strictUserMentionsOnly) {
     addSetting(shot.location);
     addSetting(shot.sceneReference);
     if (Object.keys(shot).length > 0) {
@@ -379,8 +386,11 @@ export function resolveStoryWorldContinuity(params: {
     }
   }
 
-  const eraAndSetting = Array.from(settingTokens).slice(0, 6);
+  const eraAndSetting = params.strictUserMentionsOnly
+    ? []
+    : Array.from(settingTokens).slice(0, 6);
   const historicalEra =
+    !params.strictUserMentionsOnly &&
     !sceneOverridden &&
     (eraAndSetting.some(t => HISTORICAL_ERA_RE.test(t)) ||
       allCharacters.some(c => HISTORICAL_ERA_RE.test(c.role)));

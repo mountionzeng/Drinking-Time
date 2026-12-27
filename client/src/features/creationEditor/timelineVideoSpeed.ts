@@ -35,11 +35,11 @@ export function formatVideoSpeedButtonLabel(rate: number): string {
   return `倍速 ${Number(normalized.toFixed(2))}x`;
 }
 
-export function resolveSelectedVideoPlaybackRate(input: {
+function resolveSelectedVideoEffects(input: {
   shots: readonly StoryboardEditShot[];
   selectedVisualObject: VisualObjectRef | null;
   targetedShot: StoryboardEditShot | null;
-}): { target: VisualObjectRef; playbackRate: number } | null {
+}): { target: VisualObjectRef; effects: Partial<TimelineVideoEffects> } | null {
   const { shots, selectedVisualObject, targetedShot } = input;
   if (selectedVisualObject?.type === "image-clip") return null;
 
@@ -51,10 +51,7 @@ export function resolveSelectedVideoPlaybackRate(input: {
       candidate => candidate.id === selectedVisualObject.clipId
     );
     if (!clip) return null;
-    return {
-      target: selectedVisualObject,
-      playbackRate: clampVideoPlaybackRate(clip.effects?.playbackRate ?? 1),
-    };
+    return { target: selectedVisualObject, effects: clip.effects ?? {} };
   }
 
   if (!targetedShot) return null;
@@ -65,30 +62,45 @@ export function resolveSelectedVideoPlaybackRate(input: {
     shotNo: targetedShot.shotNo,
   };
   if (item?.visualClips?.length) {
-    return {
-      target,
-      playbackRate: clampVideoPlaybackRate(
-        item.visualClips[0].effects?.playbackRate ?? 1
-      ),
-    };
+    return { target, effects: item.visualClips[0].effects ?? {} };
   }
   if (item?.primaryVideoEdit) {
-    return {
-      target,
-      playbackRate: clampVideoPlaybackRate(
-        item.primaryVideoEdit.effects?.playbackRate ?? 1
-      ),
-    };
+    return { target, effects: item.primaryVideoEdit.effects ?? {} };
   }
   if (targetedShot.primaryFrameSource?.takeId) {
-    return { target, playbackRate: 1 };
+    return { target, effects: {} };
   }
   return null;
 }
 
-export async function applyVisualObjectPlaybackRate(input: {
+export function resolveSelectedVideoPlaybackRate(input: {
+  shots: readonly StoryboardEditShot[];
+  selectedVisualObject: VisualObjectRef | null;
+  targetedShot: StoryboardEditShot | null;
+}): { target: VisualObjectRef; playbackRate: number } | null {
+  const resolved = resolveSelectedVideoEffects(input);
+  if (!resolved) return null;
+  return {
+    target: resolved.target,
+    playbackRate: clampVideoPlaybackRate(resolved.effects.playbackRate ?? 1),
+  };
+}
+
+export function resolveSelectedVideoReverse(input: {
+  shots: readonly StoryboardEditShot[];
+  selectedVisualObject: VisualObjectRef | null;
+  targetedShot: StoryboardEditShot | null;
+}): { target: VisualObjectRef; reversed: boolean } | null {
+  const resolved = resolveSelectedVideoEffects(input);
+  if (!resolved) return null;
+  return {
+    target: resolved.target,
+    reversed: Boolean(resolved.effects.reverse),
+  };
+}
+
+type VideoEffectEditInput = {
   target: VisualObjectRef;
-  nextRate: number;
   shots: readonly CreationEditorShot[];
   timelineItems: readonly StoryTimelineItem[];
   updateTimelineVideoEdit: (edit: {
@@ -100,8 +112,13 @@ export async function applyVisualObjectPlaybackRate(input: {
     effects: TimelineVideoEffects;
     transform: TimelineTransform;
   }) => Promise<void>;
-}): Promise<void> {
-  const playbackRate = clampVideoPlaybackRate(input.nextRate);
+};
+
+async function applyVisualObjectVideoEffectPatch(
+  input: VideoEffectEditInput,
+  patch: Partial<TimelineVideoEffects>,
+  missingLabel: string
+): Promise<void> {
   const { target, shots, timelineItems, updateTimelineVideoEdit } = input;
   if (target.type === "image-clip") return;
 
@@ -121,7 +138,7 @@ export async function applyVisualObjectPlaybackRate(input: {
     const clip = item?.visualClips?.find(
       candidate => candidate.id === target.clipId
     );
-    if (!clip) throw new Error("找不到要调速的视频片段");
+    if (!clip) throw new Error(`找不到要${missingLabel}的视频片段`);
     await updateTimelineVideoEdit({
       stableShotId,
       takeId: clip.takeId,
@@ -131,7 +148,7 @@ export async function applyVisualObjectPlaybackRate(input: {
       effects: {
         ...DEFAULT_TIMELINE_VIDEO_EFFECTS,
         ...clip.effects,
-        playbackRate,
+        ...patch,
       },
       transform: { ...defaultTransform, ...(clip.transform ?? {}) },
     });
@@ -149,7 +166,7 @@ export async function applyVisualObjectPlaybackRate(input: {
         effects: {
           ...DEFAULT_TIMELINE_VIDEO_EFFECTS,
           ...clip.effects,
-          playbackRate,
+          ...patch,
         },
         transform: { ...defaultTransform, ...(clip.transform ?? {}) },
       });
@@ -168,7 +185,7 @@ export async function applyVisualObjectPlaybackRate(input: {
       effects: {
         ...DEFAULT_TIMELINE_VIDEO_EFFECTS,
         ...primary.effects,
-        playbackRate,
+        ...patch,
       },
       transform: defaultTransform,
     });
@@ -183,7 +200,7 @@ export async function applyVisualObjectPlaybackRate(input: {
   );
   const primarySource = shot ? storyboardPrimaryFrameSource(shot) : null;
   if (!primarySource?.takeId) {
-    throw new Error("当前镜头没有可调速的视频");
+    throw new Error(`当前镜头没有可${missingLabel}的视频`);
   }
   await updateTimelineVideoEdit({
     stableShotId,
@@ -193,8 +210,28 @@ export async function applyVisualObjectPlaybackRate(input: {
     sourceEndSec: primarySource.sourceEndSec,
     effects: {
       ...DEFAULT_TIMELINE_VIDEO_EFFECTS,
-      playbackRate,
+      ...patch,
     },
     transform: defaultTransform,
   });
+}
+
+export async function applyVisualObjectPlaybackRate(
+  input: VideoEffectEditInput & { nextRate: number }
+): Promise<void> {
+  return applyVisualObjectVideoEffectPatch(
+    input,
+    { playbackRate: clampVideoPlaybackRate(input.nextRate) },
+    "调速"
+  );
+}
+
+export async function applyVisualObjectReverse(
+  input: VideoEffectEditInput & { nextReverse: boolean }
+): Promise<void> {
+  return applyVisualObjectVideoEffectPatch(
+    input,
+    { reverse: Boolean(input.nextReverse) },
+    "倒放"
+  );
 }

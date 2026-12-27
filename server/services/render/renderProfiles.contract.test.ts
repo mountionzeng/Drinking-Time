@@ -21,7 +21,7 @@ import { estimateShotVideoCost } from "@shared/shotDirector";
 import { estimateViduQ2TransitionCny } from "@shared/videoRenderCost";
 import { compositionQuote } from "@shared/bookImageComposition";
 import { editImage, generateDraftImage, generateImage, resetCircuitBreaker } from "../imageGen";
-import { submitShotVideo } from "../videoGen";
+import { refreshShotVideoTask, submitShotVideo } from "../videoGen";
 import { submitRender } from "./submitRender";
 import { VIDEO_ELEMENT_RULE } from "@shared/videoMotionPolicy";
 import { buildRenderSnapshot } from "./snapshot";
@@ -320,6 +320,162 @@ describe("render profile contracts (mock fetch, request body snapshot)", () => {
       ],
       settings: { duration: 12, resolution: "1080p" },
       options: { watermark_info: { enabled: false } },
+    });
+  });
+
+  it("video.vidu-q2-pro-fast native multi-image reference (3 images)", async () => {
+    const { calls, fetcher } = capturingFetch();
+    const result = await submitShotVideo(
+      {
+        prompt: "图1走进图2，与 Image 3 互动",
+        sourceImage: "https://cdn.example/1.png",
+        referenceImages: [
+          "https://cdn.example/1.png",
+          "https://cdn.example/2.png",
+          "https://cdn.example/3.png",
+        ],
+        durationSec: 5,
+        renderMode: "economy",
+      },
+      { fetcher }
+    );
+    expect(result.status).toBe("error");
+    const submit = providerCalls(calls);
+    expect(submit).toHaveLength(1);
+    expect(submit[0].url).toBe(`${BASE}/ws/api/v3/vidu/reference-to-video-q2`);
+    expect(submit[0].body).toEqual({
+      prompt: `${VIDEO_ELEMENT_RULE} @1走进@2，与 @3 互动`,
+      images: [
+        "https://cdn.example/1.png",
+        "https://cdn.example/2.png",
+        "https://cdn.example/3.png",
+      ],
+      duration: 5,
+      resolution: "720p",
+      aspect_ratio: "1:1",
+      movement_amplitude: "auto",
+    });
+  });
+
+  it("video.wan-2.7-i2v native multi-image reference (wan2.7-r2v, 3 images)", async () => {
+    const { calls, fetcher } = capturingFetch();
+    const result = await submitShotVideo(
+      {
+        prompt: "图1走进图2，看向 Image 3",
+        sourceImage: "https://cdn.example/1.png",
+        referenceImages: [
+          "https://cdn.example/1.png",
+          "https://cdn.example/2.png",
+          "https://cdn.example/3.png",
+        ],
+        durationSec: 5,
+        renderMode: "wan-2.7",
+      },
+      { fetcher }
+    );
+    expect(result.status).toBe("error");
+    const submit = providerCalls(calls);
+    expect(submit).toHaveLength(1);
+    expect(submit[0].url).toBe(`${BASE}/aliyun/api/v1/services/aigc/video-generation/video-synthesis`);
+    expect((fetcher.mock.calls[0]?.[1]?.headers as Record<string, string>)?.["X-DashScope-Async"]).toBe("enable");
+    expect(submit[0].body).toEqual({
+      model: "wan2.7-r2v",
+      input: {
+        prompt: `${VIDEO_ELEMENT_RULE} 图1走进图2，看向 Image 3`,
+        media: [
+          { type: "reference_image", url: "https://cdn.example/1.png" },
+          { type: "reference_image", url: "https://cdn.example/2.png" },
+          { type: "reference_image", url: "https://cdn.example/3.png" },
+        ],
+      },
+      parameters: {
+        resolution: "720P",
+        ratio: "1:1",
+        duration: 5,
+        watermark: false,
+      },
+    });
+  });
+
+  it("video.kling-4.5-preview-480p native multi-image reference (3 images)", async () => {
+    const { calls, fetcher } = capturingFetch();
+    const result = await submitShotVideo(
+      {
+        prompt: "图1与图2走向图3",
+        sourceImage: "https://cdn.example/1.png",
+        referenceImages: [
+          "https://cdn.example/1.png",
+          "https://cdn.example/2.png",
+          "https://cdn.example/3.png",
+        ],
+        durationSec: 6,
+        renderMode: "kling-4.5-480p",
+      },
+      { fetcher }
+    );
+    expect(result.status).toBe("error");
+    const submit = providerCalls(calls);
+    expect(submit).toHaveLength(1);
+    expect(submit[0].url).toBe("https://api.kling.test/image-to-video/kling-4.5-preview");
+    expect(submit[0].body).toEqual({
+      contents: [
+        { type: "prompt", text: `${VIDEO_ELEMENT_RULE} @Image1与@Image2走向@Image3` },
+        { type: "refer_image", url: "https://cdn.example/1.png", id: "Image1" },
+        { type: "refer_image", url: "https://cdn.example/2.png", id: "Image2" },
+        { type: "refer_image", url: "https://cdn.example/3.png", id: "Image3" },
+      ],
+      settings: { duration: 6, resolution: "480p", aspect_ratio: "1:1" },
+      options: { watermark_info: { enabled: false } },
+    });
+  });
+
+  it("polls Aliyun Wan 2.7 R2V and Wavespeed Vidu R2V tasks via snapshot pollPath", async () => {
+    const wanFetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        output: {
+          task_id: "wan-task-1",
+          task_status: "SUCCEEDED",
+          video_url: "https://cdn.example/wan-r2v.mp4",
+        },
+      })
+    );
+    const wanRef = await refreshShotVideoTask("wan-task-1", {
+      fetcher: wanFetcher,
+      snapshot: {
+        submitPath: "/aliyun/api/v1/services/aigc/video-generation/video-synthesis",
+        submitUrl: `${BASE}/aliyun/api/v1/services/aigc/video-generation/video-synthesis`,
+        pollPath: "/aliyun/api/v1/tasks/{taskId}",
+      },
+    });
+    expect(wanFetcher.mock.calls[0]?.[0]).toBe(`${BASE}/aliyun/api/v1/tasks/wan-task-1`);
+    expect(wanRef).toEqual({
+      status: "available",
+      taskId: "wan-task-1",
+      videoUrl: "https://cdn.example/wan-r2v.mp4",
+    });
+
+    const viduFetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        data: {
+          id: "ws-vidu-1",
+          status: "completed",
+          outputs: ["https://cdn.example/vidu-r2v.mp4"],
+        },
+      })
+    );
+    const viduRef = await refreshShotVideoTask("ws-vidu-1", {
+      fetcher: viduFetcher,
+      snapshot: {
+        submitPath: "/ws/api/v3/vidu/reference-to-video-q2",
+        submitUrl: `${BASE}/ws/api/v3/vidu/reference-to-video-q2`,
+        pollPath: "/ws/api/v3/predictions/{taskId}/result",
+      },
+    });
+    expect(viduFetcher.mock.calls[0]?.[0]).toBe(`${BASE}/ws/api/v3/predictions/ws-vidu-1/result`);
+    expect(viduRef).toEqual({
+      status: "available",
+      taskId: "ws-vidu-1",
+      videoUrl: "https://cdn.example/vidu-r2v.mp4",
     });
   });
 

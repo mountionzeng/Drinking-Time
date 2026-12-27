@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   getVideoModelCapability,
+  rewriteMultiRefPromptTokens,
   stripImageGenOnlyDirectives,
   trimPromptAtSentenceBoundary,
 } from "./videoModelCapabilities";
@@ -9,7 +10,7 @@ describe("videoModelCapabilities", () => {
   it("exposes accurate frame, duration, and prompt limits per render mode", () => {
     const vidu = getVideoModelCapability("economy");
     expect(vidu).toMatchObject({
-      maxFramesPerCall: 2,
+      maxFramesPerCall: 7,
       minDurationSec: 2,
       maxDurationSec: 8,
       maxTotalPromptChars: 2000,
@@ -17,14 +18,14 @@ describe("videoModelCapabilities", () => {
     });
     const wan = getVideoModelCapability("wan-2.7");
     expect(wan).toMatchObject({
-      maxFramesPerCall: 2,
+      maxFramesPerCall: 5,
       maxDurationSec: 10,
       maxTotalPromptChars: 2000,
       supportsEndFrame: true,
     });
     const kling480 = getVideoModelCapability("kling-4.5-480p");
     expect(kling480).toMatchObject({
-      maxFramesPerCall: 2,
+      maxFramesPerCall: 9,
       minDurationSec: 3,
       maxDurationSec: 45,
       maxTotalPromptChars: 20000,
@@ -32,7 +33,7 @@ describe("videoModelCapabilities", () => {
     });
     const kling1080 = getVideoModelCapability("kling-4.5-1080p");
     expect(kling1080).toMatchObject({
-      maxFramesPerCall: 2,
+      maxFramesPerCall: 9,
       minDurationSec: 3,
       maxDurationSec: 45,
       maxTotalPromptChars: 20000,
@@ -75,5 +76,21 @@ describe("videoModelCapabilities", () => {
     expect(trimmed.endsWith("fighti")).toBe(false);
     // Ends on a clean word or sentence boundary
     expect(/[.!?]$|\b(the|soldier|toward|steadily|forward|battlefield)$/.test(trimmed)).toBe(true);
+  });
+
+  it("rewrites multi-image reference tokens per provider style safely and idempotently", () => {
+    const source = "图1走向图2，和 Image 3 挥手；忽略图10与已有的 @Image1、@2。";
+    expect(rewriteMultiRefPromptTokens(source, 3, "kling")).toBe(
+      "@Image1走向@Image2，和 @Image3 挥手；忽略图10与已有的 @Image1、@2。"
+    );
+    expect(rewriteMultiRefPromptTokens(source, 3, "vidu")).toBe(
+      "@1走向@2，和 @3 挥手；忽略图10与已有的 @Image1、@2。"
+    );
+    expect(rewriteMultiRefPromptTokens(source, 3, "wan")).toBe(source);
+    // Double-running is idempotent for kling and vidu
+    const klingOnce = rewriteMultiRefPromptTokens("图1和图2及Image 3", 3, "kling");
+    expect(rewriteMultiRefPromptTokens(klingOnce, 3, "kling")).toBe(klingOnce);
+    const viduOnce = rewriteMultiRefPromptTokens("图1和图2及Image 3", 3, "vidu");
+    expect(rewriteMultiRefPromptTokens(viduOnce, 3, "vidu")).toBe(viduOnce);
   });
 });

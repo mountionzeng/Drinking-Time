@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { StoryMaterialState } from "@shared/storyMaterial";
 import {
+  buildInitialVideoPromptDoc,
   collectShotVideoImages,
   collectShotVideoTakes,
   estimateShotVideoComposerCost,
+  extractVideoPromptReferences,
+  getVideoModelFrameLimitState,
   loadShotVideoDraft,
   saveShotVideoDraft,
   videoComposerDraftStorageKey,
@@ -31,7 +34,8 @@ describe("shotVideoDraft helpers", () => {
       {
         startImageId: 2755,
         endImageId: 2754,
-        middleImageIds: [2750, 2750, 2751],
+        middleImageIds: [2750, 2750, 2751, 2752, 2753],
+        referenceImageIds: [2755, 2750, 2751, 2752, 2753, 2754, 2755],
         userContent: "从全景缓慢推进至城头俯视喊话",
         prompt: "Slow push-in from wide battle shot to parapet shout.",
         cameraPlan: {
@@ -75,7 +79,8 @@ describe("shotVideoDraft helpers", () => {
     const restored = loadShotVideoDraft(key, storage);
     expect(restored?.startImageId).toBe(2755);
     expect(restored?.endImageId).toBe(2754);
-    expect(restored?.middleImageIds).toEqual([2750, 2751]);
+    expect(restored?.middleImageIds).toEqual([2750, 2751, 2752, 2753]);
+    expect(restored?.referenceImageIds).toEqual([2755, 2750, 2751, 2752, 2753, 2754]);
     expect(restored?.userContent).toBe("从全景缓慢推进至城头俯视喊话");
     expect(restored?.prompt).toBe("Slow push-in from wide battle shot to parapet shout.");
     expect(restored?.cameraPlan?.segments).toHaveLength(2);
@@ -182,5 +187,42 @@ describe("shotVideoDraft helpers", () => {
       renderMode: "kling-4.5-480p",
       durationSec: 30,
     });
+  });
+
+  it("builds inline video reference docs, deduplicates refs in order, and enforces model image limits", () => {
+    const doc = buildInitialVideoPromptDoc({
+      summary: "相机慢慢推远",
+      imageIds: [2818, 2819, 2818],
+    });
+    expect(doc).toContain("[[ref:image%3A2818]]");
+    expect(doc).toContain("[[ref:image%3A2819]]");
+    expect(doc).toContain("相机慢慢推远");
+
+    const parsed = extractVideoPromptReferences(
+      `${doc} 再回到 [[ref:image%3A2818]]`,
+      new Set([2818, 2819])
+    );
+    expect(parsed.imageIds).toEqual([2818, 2819]);
+    expect(parsed.plainText).toBe("图1 图2 相机慢慢推远 再回到 图1");
+
+    const okWan5 = getVideoModelFrameLimitState("wan-2.7", 5);
+    expect(okWan5.exceeded).toBe(false);
+    const overWan6 = getVideoModelFrameLimitState("wan-2.7", 6);
+    expect(overWan6.exceeded).toBe(true);
+    expect(overWan6.limitMessage).toContain("已达到图像上限");
+    expect(overWan6.limitMessage).toContain("最多支持 5 张");
+
+    const okVidu7 = getVideoModelFrameLimitState("economy", 7);
+    expect(okVidu7.exceeded).toBe(false);
+    const overVidu8 = getVideoModelFrameLimitState("economy", 8);
+    expect(overVidu8.exceeded).toBe(true);
+    expect(overVidu8.limitMessage).toContain("最多支持 7 张");
+
+    const okKling9 = getVideoModelFrameLimitState("kling-4.5-480p", 9);
+    expect(okKling9.exceeded).toBe(false);
+    const overKling10 = getVideoModelFrameLimitState("kling-4.5-480p", 10);
+    expect(overKling10.exceeded).toBe(true);
+    expect(overKling10.limitMessage).toContain("已达到图像上限");
+    expect(overKling10.limitMessage).toContain("最多支持 9 张");
   });
 });

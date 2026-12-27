@@ -204,4 +204,36 @@ describe("characterContinuity", () => {
     expect(block).toContain("软布短檐帽");
     expect(block).toContain("角色身份与空间分区定位");
   });
+
+  it("restricts character matching to explicit user mentions in strictUserMentionsOnly mode", () => {
+    const body = {
+      characters: [
+        { name: "通讯员", role: "1945年冀中满城，负责向城内送通牒的通讯员", oneLiner: "灰蓝粗布短军装", portraitImageId: 2430, confirmedAt: 1 },
+        { name: "伪军", role: "1945年冀中满城，伪警备团士兵", oneLiner: "旧卡其色立领警备团制服", identityImageId: 2431, confirmedAt: 1 },
+        { name: "担架员", role: "担架员", oneLiner: "灰军装" },
+      ],
+      shots: [{ shotNo: 1, dialogue: "一封通牒送上去，被城头挥手挡了回来。" }],
+    };
+
+    const unmentioned = resolveStoryWorldContinuity({
+      body,
+      shotNo: 1,
+      shot: body.shots[0],
+      explicitInstruction: "图1 这张图特写人物手上的信件。",
+      strictUserMentionsOnly: true,
+    });
+    expect(unmentioned.characters).toEqual([]);
+    expect(unmentioned.eraAndSetting).toEqual([]);
+    expect(formatStoryWorldContinuityBlock(unmentioned, "instruction")).toBe("");
+
+    const mentioned = resolveStoryWorldContinuity({
+      body,
+      shotNo: 1,
+      shot: body.shots[0],
+      explicitInstruction: "把城头伪军帽型改回盔式帽",
+      strictUserMentionsOnly: true,
+    });
+    expect(mentioned.characters.map(c => c.name)).toEqual(["伪军"]);
+    expect(mentioned.eraAndSetting).toEqual([]);
+  });
 });

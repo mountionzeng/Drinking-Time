@@ -34,6 +34,7 @@ export type StoryTimelineCommandPlan<T> =
       storyBody: Record<string, unknown>;
       document: VisualEditDocument;
       changed?: boolean;
+      extensions?: Record<string, unknown>;
     }
   | { status: "error"; message: string };
 
@@ -214,8 +215,9 @@ export async function runStoryTimelineCommand<T>(
       story.body
     );
     const nextDocument = cloneDocument(plan.document);
+    const hasExplicitExtensions = plan.extensions !== undefined;
     const syncedAudio =
-      rawAudioTracks !== undefined
+      !hasExplicitExtensions && rawAudioTracks !== undefined
         ? await (async () => {
             const audioState = normalizeAudioState(rawAudioTracks);
             const assetDurationFramesById = await loadVisualSyncedAudioAssetDurations(
@@ -232,6 +234,11 @@ export async function runStoryTimelineCommand<T>(
             });
           })()
         : null;
+    const nextExtensions = hasExplicitExtensions
+      ? plan.extensions
+      : syncedAudio?.changed
+        ? { audioTracks: syncedAudio.state }
+        : undefined;
     const saved = await saveStoryVisualAggregateCas({
       storyId: input.storyId,
       userId: input.userId,
@@ -247,20 +254,22 @@ export async function runStoryTimelineCommand<T>(
           ? {}
           : { visualLayerState: nextDocument.visualLayerState }),
       },
-      ...(syncedAudio?.changed
-        ? { extensions: { audioTracks: syncedAudio.state } }
-        : {}),
+      ...(nextExtensions ? { extensions: nextExtensions } : {}),
     });
+    const afterAudioTracks =
+      hasExplicitExtensions && plan.extensions && "audioTracks" in plan.extensions
+        ? plan.extensions.audioTracks
+        : syncedAudio?.changed
+          ? syncedAudio.state
+          : rawAudioTracks;
     const after: StoryTimelineCommandFacts = {
       storyBody: structuredClone(record(saved.story.body)),
       storyRevision: getStoryRevision(saved.story.body),
       timelineVersion: saved.timeline.version,
       document: nextDocument,
-      ...(syncedAudio?.changed
-        ? { audioTracks: structuredClone(syncedAudio.state) }
-        : rawAudioTracks !== undefined
-          ? { audioTracks: structuredClone(rawAudioTracks) }
-          : {}),
+      ...(afterAudioTracks !== undefined
+        ? { audioTracks: structuredClone(afterAudioTracks) }
+        : {}),
     };
     return {
       status: "ok",

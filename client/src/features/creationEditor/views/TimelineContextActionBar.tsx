@@ -19,10 +19,24 @@ import {
 import type { VisualObjectCommand } from "@shared/visualObjectCapabilities";
 import type { VisualObjectRef } from "@shared/visualObject";
 import { effectiveItemVisualLayer } from "@shared/timelineLayout";
-import { resolveSelectedVideoPlaybackRate } from "../timelineVideoSpeed";
+import {
+  findVisualGapAtPlayhead,
+  type PlayheadVisualGap,
+  type TimelineVisualGapKind,
+} from "@shared/timelineVisualGaps";
+import {
+  resolveSelectedVideoPlaybackRate,
+  resolveSelectedVideoReverse,
+} from "../timelineVideoSpeed";
 import { TimelineVideoSpeedControl } from "./TimelineVideoSpeedControl";
 import { timelineMediaKindProfile } from "../timelineMedia/timelineMediaCapabilities";
 import { sendPlayheadFrameToChat } from "../frameNavigation";
+import {
+  getContextBarActionRankingVersion,
+  orderContextBarActions,
+  recordContextBarActionUsage,
+  subscribeContextBarActionRanking,
+} from "../contextBarActionRanking";
 import {
   executeTimelineUndo,
   hasTimelineUndo,
@@ -49,8 +63,12 @@ export type TimelineContextSelectedAudio = {
 };
 
 export type TimelineContextGap = {
-  beforeStableShotId: string;
-  afterStableShotId: string;
+  kind?: TimelineVisualGapKind;
+  startFrame?: number;
+  endFrame?: number;
+  durationFrames?: number;
+  beforeStableShotId: string | null;
+  afterStableShotId: string | null;
 };
 
 export function findTimelineContextAudio(
@@ -66,27 +84,19 @@ export function findTimelineContextAudio(
 }
 
 export function findTimelineContextGap(
-  timings: ReadonlyArray<{ stableShotId: string; startMs: number; endMs: number }>,
+  timings: ReadonlyArray<{
+    stableShotId: string;
+    startMs: number;
+    endMs: number;
+    startFrame?: number;
+    durationFrames?: number;
+  }>,
   playheadMs: number,
-  enabled: boolean
+  enabled: boolean,
+  totalMs?: number | null
 ): TimelineContextGap | null {
   if (!enabled) return null;
-  const sorted = [...timings].sort((a, b) => a.startMs - b.startMs);
-  const before = [...sorted].reverse().find(t => t.endMs <= playheadMs);
-  const after = sorted.find(t => t.startMs >= playheadMs);
-  if (
-    before &&
-    after &&
-    before.endMs < after.startMs &&
-    playheadMs > before.endMs &&
-    playheadMs < after.startMs
-  ) {
-    return {
-      beforeStableShotId: before.stableShotId,
-      afterStableShotId: after.stableShotId,
-    };
-  }
-  return null;
+  return findVisualGapAtPlayhead({ timings, playheadMs, totalMs });
 }
 
 export function resolveTimelineContextBarDomain(input: {
@@ -94,6 +104,7 @@ export function resolveTimelineContextBarDomain(input: {
   isReadOnlyEdition: boolean;
   lastSelectedDomain: TimelineContextBarSelectionDomain;
   selectedVisualObject: VisualObjectRef | null;
+  selectedShotContainsPlayhead?: boolean;
   hasActiveShot: boolean;
   hasSelectedSubtitle: boolean;
   hasSelectedAudio: boolean;
@@ -113,12 +124,14 @@ export function resolveTimelineContextBarDomain(input: {
   ) {
     return "visual-clip";
   }
-  if (!input.selectedVisualObject && input.hasGapAtPlayhead) {
-    return "gap";
-  }
-  // 空白区域优先于「激活镜头」：镜头常是默认激活的，而播放头落在没有画面的
-  // 空白处时，用户真正需要的是补齐空白，而不是对镜头做切割。
-  if (input.hasGapAtPlayhead && !input.selectedVisualObject) {
+  // 空白区域优先于「激活镜头」或已不在播放头上的旧选中镜头：用户此时需要填满空白。
+  const shotSelectionBlocksGap =
+    input.selectedVisualObject != null &&
+    !(
+      input.selectedVisualObject.type === "story-shot" &&
+      input.selectedShotContainsPlayhead === false
+    );
+  if (input.hasGapAtPlayhead && !shotSelectionBlocksGap) {
     return "gap";
   }
   if (input.selectedVisualObject?.type === "story-shot" || input.hasActiveShot) {
@@ -169,6 +182,10 @@ export type TimelineContextActionBarProps = {
     target: VisualObjectRef,
     playbackRate: number
   ) => Promise<void> | void;
+  onToggleVideoReverse?: (
+    target: VisualObjectRef,
+    nextReverse: boolean
+  ) => Promise<void> | void;
   onRunVisualCommand?: (
     object: VisualObjectRef,
     command: VisualObjectCommand,
@@ -213,6 +230,7 @@ export type TimelineContextActionBarProps = {
   onDeleteAudio?: (clipId: string) => void;
 
   gapAtPlayhead: TimelineContextGap | null;
+  onFillGapWithShot?: (gap: PlayheadVisualGap) => void;
   onCreateGapTransition?: (gap: TimelineContextGap) => void;
 
   canPasteVisualObject?: boolean;
@@ -233,17 +251,22 @@ export function useTimelineUndoAction(
     () => (enabled ? hasTimelineUndo(storyId) : false),
     () => false
   );
+  useSyncExternalStore(
+    subscribeContextBarActionRanking,
+    getContextBarActionRankingVersion,
+    () => 0
+  );
   const [undoPending, setUndoPending] = useState(false);
   const handleUndo = useCallback(() => {
     if (storyId == null || undoPending) return;
     setUndoPending(true);
     void executeTimelineUndo(storyId)
       .then(result => {
-        if (result === "undone") toast.success("已返回上一步剪辑");
-        else if (result === "empty") toast.info("当前没有可返回的剪辑");
+        if (result === "undone") toast.success("已撤销上一步");
+        else if (result === "empty") toast.info("当前没有可撤销的操作");
       })
       .catch(error => {
-        toast.error(error instanceof Error ? error.message : "返回失败");
+        toast.error(error instanceof Error ? error.message : "撤销失败");
       })
       .finally(() => {
         setUndoPending(false);
@@ -260,6 +283,8 @@ export function useTimelineUndoAction(
 // 边框 --panel-border、文字 --nayin-accent，随五行风格切换。
 const BTN_CLASS =
   "shrink-0 whitespace-nowrap rounded-full border border-[var(--panel-border)] bg-background px-2 py-0.5 text-[11px] font-medium text-[var(--nayin-accent)] transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--nayin-accent)] disabled:cursor-not-allowed disabled:opacity-40";
+const BTN_ACTIVE_CLASS =
+  "shrink-0 whitespace-nowrap rounded-full border border-[var(--nayin-accent)] bg-[var(--nayin-accent)]/12 px-2 py-0.5 text-[11px] font-medium text-[var(--nayin-accent)] transition-colors hover:bg-[var(--nayin-accent)]/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--nayin-accent)] disabled:cursor-not-allowed disabled:opacity-40";
 const BTN_DANGER_CLASS =
   "shrink-0 whitespace-nowrap rounded-full border border-[var(--panel-border)] bg-background px-2 py-0.5 text-[11px] font-medium text-destructive transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive disabled:cursor-not-allowed disabled:opacity-40";
 
@@ -296,22 +321,41 @@ export function renderTimelineContextActionBar(
       ? (props.selectedVisualShot ?? props.activeShot)
       : props.activeShot;
   const isReadOnlyEdition = Boolean(props.onOpenInCurrentCut);
+  const selectedShotContainsPlayhead =
+    props.selectedVisualObject?.type === "story-shot" &&
+    props.selectedVisualShot != null
+      ? props.playheadMs >= props.selectedVisualShot.timing.startMs &&
+        props.playheadMs <= props.selectedVisualShot.timing.endMs
+      : true;
+  const canFillWithShot = Boolean(
+    props.onFillGapWithShot &&
+      props.gapAtPlayhead?.startFrame != null &&
+      props.gapAtPlayhead?.durationFrames != null
+  );
+  const canBridgeGap = Boolean(
+    props.onCreateGapTransition &&
+      props.gapAtPlayhead?.beforeStableShotId &&
+      props.gapAtPlayhead?.afterStableShotId
+  );
   const domain = resolveTimelineContextBarDomain({
     multiSelect: props.multiSelect,
     isReadOnlyEdition,
     lastSelectedDomain: props.lastSelectedDomain,
     selectedVisualObject: props.selectedVisualObject,
+    selectedShotContainsPlayhead,
     hasActiveShot: Boolean(targetedShot),
     hasSelectedSubtitle: Boolean(props.selectedSubtitleCue && props.subtitleState),
     hasSelectedAudio: Boolean(props.selectedAudio),
-    hasGapAtPlayhead: Boolean(props.gapAtPlayhead && props.onCreateGapTransition),
+    hasGapAtPlayhead: Boolean(
+      props.gapAtPlayhead && (canFillWithShot || canBridgeGap)
+    ),
   });
 
   if (
     domain === "idle" &&
     !props.canPasteVisualObject &&
     !props.canAddMusicTrack &&
-    !props.onUndo
+    !(props.onUndo && props.canUndo)
   ) {
     return null;
   }
@@ -449,82 +493,105 @@ export function renderTimelineContextActionBar(
       cueId: cue.id,
       direction: "next",
     });
-    domainControls = (
-      <>
-        {badge(
-          ui("字幕 · 「{0}」", [snippetText(cue.text) || ui("空白字幕")])
-        )}
-        {props.onSplitSubtitle ? (
+    const subtitleActions: Array<{ id: string; node: ReactNode }> = [];
+    if (props.onSplitSubtitle && split.enabled) {
+      subtitleActions.push({
+        id: "split",
+        node: (
           <button
+            key="split"
             type="button"
             data-testid="context-bar-subtitle-split"
             className={BTN_CLASS}
-            disabled={busy || !split.enabled}
-            title={
-              (split.enabled ? ui("在播放头处拆分成两条字幕") : split.reason) ??
-              undefined
-            }
-            onClick={() =>
+            disabled={busy}
+            title={ui("在播放头处拆分成两条字幕")}
+            onClick={() => {
+              recordContextBarActionUsage("subtitle", "split");
               props.onSplitSubtitle?.({
                 cueId: cue.id,
                 splitFrame: props.playheadFrame,
                 caretIndex,
                 expectedTextRevision: cue.textRevision,
-              })
-            }
+              });
+            }}
           >
             {ui("拆分")}
           </button>
-        ) : null}
-        {props.onMergeSubtitle ? (
-          <>
-            <button
-              type="button"
-              data-testid="context-bar-subtitle-merge-prev"
-              className={BTN_CLASS}
-              disabled={busy || !mergePrev.enabled}
-              title={
-                mergePrev.enabled ? undefined : (mergePrev.reason ?? undefined)
-              }
-              onClick={() =>
-                props.onMergeSubtitle?.({
-                  cueId: cue.id,
-                  direction: "previous",
-                })
-              }
-            >
-              {ui("合并上一条")}
-            </button>
-            <button
-              type="button"
-              data-testid="context-bar-subtitle-merge-next"
-              className={BTN_CLASS}
-              disabled={busy || !mergeNext.enabled}
-              title={
-                mergeNext.enabled ? undefined : (mergeNext.reason ?? undefined)
-              }
-              onClick={() =>
-                props.onMergeSubtitle?.({
-                  cueId: cue.id,
-                  direction: "next",
-                })
-              }
-            >
-              {ui("合并下一条")}
-            </button>
-          </>
-        ) : null}
-        {props.onDeleteSubtitle ? (
+        ),
+      });
+    }
+    if (props.onMergeSubtitle && mergePrev.enabled) {
+      subtitleActions.push({
+        id: "merge-prev",
+        node: (
           <button
+            key="merge-prev"
+            type="button"
+            data-testid="context-bar-subtitle-merge-prev"
+            className={BTN_CLASS}
+            disabled={busy}
+            onClick={() => {
+              recordContextBarActionUsage("subtitle", "merge-prev");
+              props.onMergeSubtitle?.({
+                cueId: cue.id,
+                direction: "previous",
+              });
+            }}
+          >
+            {ui("合并上一条")}
+          </button>
+        ),
+      });
+    }
+    if (props.onMergeSubtitle && mergeNext.enabled) {
+      subtitleActions.push({
+        id: "merge-next",
+        node: (
+          <button
+            key="merge-next"
+            type="button"
+            data-testid="context-bar-subtitle-merge-next"
+            className={BTN_CLASS}
+            disabled={busy}
+            onClick={() => {
+              recordContextBarActionUsage("subtitle", "merge-next");
+              props.onMergeSubtitle?.({
+                cueId: cue.id,
+                direction: "next",
+              });
+            }}
+          >
+            {ui("合并下一条")}
+          </button>
+        ),
+      });
+    }
+    if (props.onDeleteSubtitle) {
+      subtitleActions.push({
+        id: "delete",
+        node: (
+          <button
+            key="delete"
             type="button"
             data-testid="context-bar-subtitle-delete"
             className={BTN_DANGER_CLASS}
             disabled={busy}
-            onClick={() => props.onDeleteSubtitle?.(cue.id)}
+            onClick={() => {
+              recordContextBarActionUsage("subtitle", "delete");
+              props.onDeleteSubtitle?.(cue.id);
+            }}
           >
             {ui("删除字幕")}
           </button>
-        ) : null}
+        ),
+      });
+    }
+    domainControls = (
+      <>
+        {badge(
+          ui("字幕 · 「{0}」", [snippetText(cue.text) || ui("空白字幕")])
+        )}
+        {orderContextBarActions("subtitle", subtitleActions).map(item => item.node)}
         {props.onClearSubtitleSelection ? (
           <button
             type="button"
@@ -547,89 +614,126 @@ export function renderTimelineContextActionBar(
       props.playheadFrame < clipEndFrame;
     const label = formatAudioTrackLabel(track);
     const gainPct = Math.round(clip.gain * 100);
+    const audioActions: Array<{ id: string; node: ReactNode }> = [];
+    if (props.onSplitAudio && canSplitAudio) {
+      audioActions.push({
+        id: "split",
+        node: (
+          <button
+            key="split"
+            type="button"
+            data-testid="context-bar-audio-split"
+            className={BTN_CLASS}
+            disabled={busy}
+            title={ui("在播放头处切开音频")}
+            onClick={() => {
+              recordContextBarActionUsage("audio", "split");
+              props.onSplitAudio?.({
+                clipId: clip.id,
+                atFrame: props.playheadFrame,
+              });
+            }}
+          >
+            {ui("切开")}
+          </button>
+        ),
+      });
+    }
+    if (props.onSetAudioMuted) {
+      audioActions.push({
+        id: "mute",
+        node: (
+          <button
+            key="mute"
+            type="button"
+            data-testid="context-bar-audio-mute"
+            className={BTN_CLASS}
+            disabled={busy}
+            onClick={() => {
+              recordContextBarActionUsage("audio", "mute");
+              props.onSetAudioMuted?.({
+                clipId: clip.id,
+                muted: !clip.muted,
+              });
+            }}
+          >
+            {clip.muted ? ui("取消静音") : ui("静音")}
+          </button>
+        ),
+      });
+    }
+    if (props.onSetAudioGain && clip.gain > 0) {
+      audioActions.push({
+        id: "gain-down",
+        node: (
+          <button
+            key="gain-down"
+            type="button"
+            data-testid="context-bar-audio-gain-down"
+            className={BTN_CLASS}
+            disabled={busy}
+            onClick={() => {
+              recordContextBarActionUsage("audio", "gain-down");
+              props.onSetAudioGain?.({
+                clipId: clip.id,
+                gain: Math.max(0, Math.round((clip.gain - 0.1) * 100) / 100),
+              });
+            }}
+          >
+            {ui("音量 -")}
+          </button>
+        ),
+      });
+    }
+    if (props.onSetAudioGain && clip.gain < 2) {
+      audioActions.push({
+        id: "gain-up",
+        node: (
+          <button
+            key="gain-up"
+            type="button"
+            data-testid="context-bar-audio-gain-up"
+            className={BTN_CLASS}
+            disabled={busy}
+            onClick={() => {
+              recordContextBarActionUsage("audio", "gain-up");
+              props.onSetAudioGain?.({
+                clipId: clip.id,
+                gain: Math.min(2, Math.round((clip.gain + 0.1) * 100) / 100),
+              });
+            }}
+          >
+            {ui("音量 +")}
+          </button>
+        ),
+      });
+    }
+    if (props.onDeleteAudio) {
+      audioActions.push({
+        id: "delete",
+        node: (
+          <button
+            key="delete"
+            type="button"
+            data-testid="context-bar-audio-delete"
+            className={BTN_DANGER_CLASS}
+            disabled={busy}
+            onClick={() => {
+              recordContextBarActionUsage("audio", "delete");
+              props.onDeleteAudio?.(clip.id);
+            }}
+          >
+            {ui("删除音频")}
+          </button>
+        ),
+      });
+    }
     domainControls = (
       <>
         {badge(
           clip.muted ? `${label} · ${ui("已静音")}` : `${label} · ${gainPct}%`
         )}
-        {props.onSplitAudio ? (
-          <button
-            type="button"
-            data-testid="context-bar-audio-split"
-            className={BTN_CLASS}
-            disabled={busy || !canSplitAudio}
-            title={
-              canSplitAudio ? ui("在播放头处切开音频") : ui("请将播放头移到音频片段内部")
-            }
-            onClick={() =>
-              props.onSplitAudio?.({
-                clipId: clip.id,
-                atFrame: props.playheadFrame,
-              })
-            }
-          >
-            {ui("切开")}
-          </button>
-        ) : null}
-        {props.onSetAudioMuted ? (
-          <button
-            type="button"
-            data-testid="context-bar-audio-mute"
-            className={BTN_CLASS}
-            disabled={busy}
-            onClick={() =>
-              props.onSetAudioMuted?.({
-                clipId: clip.id,
-                muted: !clip.muted,
-              })
-            }
-          >
-            {clip.muted ? ui("取消静音") : ui("静音")}
-          </button>
-        ) : null}
-        {props.onSetAudioGain ? (
-          <>
-            <button
-              type="button"
-              data-testid="context-bar-audio-gain-down"
-              className={BTN_CLASS}
-              disabled={busy || clip.gain <= 0}
-              onClick={() =>
-                props.onSetAudioGain?.({
-                  clipId: clip.id,
-                  gain: Math.max(0, Math.round((clip.gain - 0.1) * 100) / 100),
-                })
-              }
-            >
-              {ui("音量 -")}
-            </button>
-            <button
-              type="button"
-              data-testid="context-bar-audio-gain-up"
-              className={BTN_CLASS}
-              disabled={busy || clip.gain >= 2}
-              onClick={() =>
-                props.onSetAudioGain?.({
-                  clipId: clip.id,
-                  gain: Math.min(2, Math.round((clip.gain + 0.1) * 100) / 100),
-                })
-              }
-            >
-              {ui("音量 +")}
-            </button>
-          </>
-        ) : null}
-        {props.onDeleteAudio ? (
-          <button
-            type="button"
-            data-testid="context-bar-audio-delete"
-            className={BTN_DANGER_CLASS}
-            disabled={busy}
-            onClick={() => props.onDeleteAudio?.(clip.id)}
-          >
-            {ui("删除音频")}
-          </button>
-        ) : null}
+        {orderContextBarActions("audio", audioActions).map(item => item.node)}
         {props.onClearAudioSelection ? (
           <button
             type="button"
@@ -664,85 +768,194 @@ export function renderTimelineContextActionBar(
             targetedShot: null,
           })
         : null;
+    const clipReverse =
+      obj.type === "owned-video-clip" && props.onToggleVideoReverse
+        ? resolveSelectedVideoReverse({
+            shots: props.shots ?? [],
+            selectedVisualObject: obj,
+            targetedShot: null,
+          })
+        : null;
 
-    domainControls = (
-      <>
-        {badge(
-          `V${layer + 1} · ${obj.type === "image-clip" ? ui("图片") : ui("视频片段")}`
-        )}
-        {obj.type === "owned-video-clip" && props.onRunVisualCommand ? (
+    const clipOwnerShot =
+      obj.type === "owned-video-clip"
+        ? props.shots?.find(s => s.stableShotId === obj.ownerStableShotId)
+        : undefined;
+    const ownedClip = clipOwnerShot?.timelineItem?.visualClips?.find(
+      c => c.id === obj.clipId
+    );
+    const clipBadgeLabel =
+      clipOwnerShot && ownedClip?.label?.trim()
+        ? ui("第 {0} 镜 · {1} · V{2}", [
+            clipOwnerShot.shotLabel,
+            ownedClip.label.trim(),
+            layer + 1,
+          ])
+        : `V${layer + 1} · ${obj.type === "image-clip" ? ui("图片") : ui("视频片段")}`;
+
+    const visualClipActions: Array<{ id: string; node: ReactNode }> = [];
+    if (obj.type === "owned-video-clip" && props.onRunVisualCommand && can("split")) {
+      visualClipActions.push({
+        id: "split",
+        node: (
           <button
+            key="split"
             type="button"
             data-testid="context-bar-visual-split"
             className={BTN_CLASS}
-            disabled={busy || !can("split")}
-            onClick={() => props.onRunVisualCommand?.(obj, "split", ctx)}
+            disabled={busy}
+            onClick={() => {
+              recordContextBarActionUsage("visual-clip", "split");
+              props.onRunVisualCommand?.(obj, "split", ctx);
+            }}
           >
             {ui("切一刀")}
           </button>
-        ) : null}
-        {props.onRunVisualCommand ? (
-          <>
-            <button
-              type="button"
-              data-testid="context-bar-visual-extract"
-              className={BTN_CLASS}
-              disabled={busy || !can("extract-frame")}
-              onClick={() =>
-                props.onRunVisualCommand?.(obj, "extract-frame", ctx)
-              }
-            >
-              {ui("抽帧")}
-            </button>
-            <button
-              type="button"
-              data-testid="context-bar-visual-chat"
-              className={BTN_CLASS}
-              disabled={busy || !can("chat")}
-              title={ui("把播放头这一帧放进对话框，接着说想怎么改")}
-              onClick={() => {
-                // 和输入框里的「播放头」按钮是同一件事：把这一帧引进对话框。
-                // 对话框没接住（比如没暂停、没打开对话）时，退回原来的选中逻辑。
-                if (sendPlayheadFrameToChat()) return;
-                props.onRunVisualCommand?.(obj, "chat", ctx);
-              }}
-            >
-              {ui("引用到对话")}
-            </button>
-            {can("copy") ? (
-              <button
-                type="button"
-                data-testid="context-bar-visual-copy"
-                className={BTN_CLASS}
-                disabled={busy}
-                onClick={() => props.onRunVisualCommand?.(obj, "copy", ctx)}
-              >
-                {ui("复制")}
-              </button>
-            ) : null}
-          </>
-        ) : null}
-        {clipSpeed && props.onSetVideoPlaybackRate ? (
+        ),
+      });
+    }
+    if (props.onRunVisualCommand && can("extract-frame")) {
+      visualClipActions.push({
+        id: "extract",
+        node: (
+          <button
+            key="extract"
+            type="button"
+            data-testid="context-bar-visual-extract"
+            className={BTN_CLASS}
+            disabled={busy}
+            onClick={() => {
+              recordContextBarActionUsage("visual-clip", "extract");
+              props.onRunVisualCommand?.(obj, "extract-frame", ctx);
+            }}
+          >
+            {ui("抽帧")}
+          </button>
+        ),
+      });
+    }
+    if (props.onRunVisualCommand && can("chat")) {
+      visualClipActions.push({
+        id: "chat",
+        node: (
+          <button
+            key="chat"
+            type="button"
+            data-testid="context-bar-visual-chat"
+            className={BTN_CLASS}
+            disabled={busy}
+            title={ui("把播放头这一帧放进对话框，接着说想怎么改")}
+            onClick={() => {
+              recordContextBarActionUsage("visual-clip", "chat");
+              // 和输入框里的「播放头」按钮是同一件事：把这一帧引进对话框。
+              // 对话框没接住（比如没暂停、没打开对话）时，退回原来的选中逻辑。
+              if (sendPlayheadFrameToChat()) return;
+              props.onRunVisualCommand?.(obj, "chat", ctx);
+            }}
+          >
+            {ui("引用到对话")}
+          </button>
+        ),
+      });
+    }
+    if (props.onRunVisualCommand && can("copy")) {
+      visualClipActions.push({
+        id: "copy",
+        node: (
+          <button
+            key="copy"
+            type="button"
+            data-testid="context-bar-visual-copy"
+            className={BTN_CLASS}
+            disabled={busy}
+            onClick={() => {
+              recordContextBarActionUsage("visual-clip", "copy");
+              props.onRunVisualCommand?.(obj, "copy", ctx);
+            }}
+          >
+            {ui("复制")}
+          </button>
+        ),
+      });
+    }
+    if (clipSpeed && props.onSetVideoPlaybackRate) {
+      visualClipActions.push({
+        id: "speed",
+        node: (
           <TimelineVideoSpeedControl
+            key="speed"
             target={clipSpeed.target}
             playbackRate={clipSpeed.playbackRate}
             disabled={busy}
             buttonClassName={BTN_CLASS}
-            onChangeRate={props.onSetVideoPlaybackRate}
+            onChangeRate={(target, nextRate) => {
+              recordContextBarActionUsage("visual-clip", "speed");
+              return props.onSetVideoPlaybackRate?.(target, nextRate);
+            }}
           />
-        ) : null}
-        {props.canDeleteSelectedVisualObjects ? (
+        ),
+      });
+    }
+    if (clipReverse && props.onToggleVideoReverse) {
+      visualClipActions.push({
+        id: "reverse",
+        node: (
           <button
+            key="reverse"
+            type="button"
+            data-testid="context-bar-visual-reverse"
+            aria-pressed={clipReverse.reversed}
+            title={
+              clipReverse.reversed
+                ? ui("当前为倒放，点击恢复正放")
+                : ui("将当前视频设为倒放")
+            }
+            className={clipReverse.reversed ? BTN_ACTIVE_CLASS : BTN_CLASS}
+            disabled={busy}
+            onClick={() => {
+              recordContextBarActionUsage("visual-clip", "reverse");
+              void Promise.resolve(
+                props.onToggleVideoReverse?.(
+                  clipReverse.target,
+                  !clipReverse.reversed
+                )
+              ).catch(error => {
+                toast.error(
+                  error instanceof Error ? error.message : ui("切换倒放失败")
+                );
+              });
+            }}
+          >
+            {clipReverse.reversed ? ui("已倒放") : ui("倒放")}
+          </button>
+        ),
+      });
+    }
+    if (props.canDeleteSelectedVisualObjects) {
+      visualClipActions.push({
+        id: "delete",
+        node: (
+          <button
+            key="delete"
             type="button"
             data-testid="delete-selected-visual-object"
             title={ui("删除 V{0} 所选片段", [layer + 1])}
             className={BTN_DANGER_CLASS}
             disabled={props.batchPending || props.writePending}
-            onClick={() => props.onRequestSingleDelete?.(obj)}
+            onClick={() => {
+              recordContextBarActionUsage("visual-clip", "delete");
+              props.onRequestSingleDelete?.(obj);
+            }}
           >
             {ui("删除")}
           </button>
-        ) : null}
+        ),
+      });
+    }
+    domainControls = (
+      <>
+        {badge(clipBadgeLabel)}
+        {orderContextBarActions("visual-clip", visualClipActions).map(item => item.node)}
         {props.onClearVisualSelection ? (
           <button
             type="button"
@@ -759,19 +972,64 @@ export function renderTimelineContextActionBar(
     );
   } else if (domain === "gap" && props.gapAtPlayhead) {
     const gap = props.gapAtPlayhead;
+    const gapActions: Array<{ id: string; node: ReactNode }> = [];
+    if (canFillWithShot) {
+      gapActions.push({
+        id: "new-shot",
+        node: (
+          <button
+            key="new-shot"
+            type="button"
+            data-testid="context-bar-gap-new-shot"
+            title={ui("新建一个镜头填满这段空白区域")}
+            className="shrink-0 whitespace-nowrap rounded border border-primary/50 bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-40"
+            disabled={busy}
+            onClick={() => {
+              recordContextBarActionUsage("gap", "new-shot");
+              props.onFillGapWithShot?.({
+                kind: gap.kind ?? "between",
+                startFrame: gap.startFrame!,
+                endFrame: gap.endFrame ?? gap.startFrame! + gap.durationFrames!,
+                durationFrames: gap.durationFrames!,
+                beforeStableShotId: gap.beforeStableShotId,
+                afterStableShotId: gap.afterStableShotId,
+              });
+            }}
+          >
+            {ui("新建镜头")}
+          </button>
+        ),
+      });
+    }
+    if (canBridgeGap) {
+      gapActions.push({
+        id: "bridge",
+        node: (
+          <button
+            key="bridge"
+            type="button"
+            data-testid="context-bar-gap-fill"
+            title={ui("生成衔接过渡方案")}
+            className={BTN_CLASS}
+            disabled={busy}
+            onClick={() => {
+              recordContextBarActionUsage("gap", "bridge");
+              props.onCreateGapTransition?.(gap);
+            }}
+          >
+            {ui("空白补齐")}
+          </button>
+        ),
+      });
+    }
     domainControls = (
       <>
-        {badge(ui("空白处"))}
-        <button
-          type="button"
-          data-testid="context-bar-gap-fill"
-          title={ui("生成衔接过渡方案")}
-          className="shrink-0 whitespace-nowrap rounded border border-primary/50 bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-40"
-          disabled={busy || !props.onCreateGapTransition}
-          onClick={() => props.onCreateGapTransition?.(gap)}
-        >
-          {ui("空白补齐")}
-        </button>
+        {badge(
+          gap.durationFrames != null
+            ? ui("空白处 · {0}s", [(gap.durationFrames / 30).toFixed(1)])
+            : ui("空白处")
+        )}
+        {orderContextBarActions("gap", gapActions).map(item => item.node)}
       </>
     );
   } else if (domain === "shot" && targetedShot) {
@@ -784,6 +1042,13 @@ export function renderTimelineContextActionBar(
     );
     const shotSpeed = props.onSetVideoPlaybackRate
       ? resolveSelectedVideoPlaybackRate({
+          shots: props.shots ?? [shot],
+          selectedVisualObject: props.selectedVisualObject,
+          targetedShot: shot,
+        })
+      : null;
+    const shotReverse = props.onToggleVideoReverse
+      ? resolveSelectedVideoReverse({
           shots: props.shots ?? [shot],
           selectedVisualObject: props.selectedVisualObject,
           targetedShot: shot,
@@ -819,98 +1084,190 @@ export function renderTimelineContextActionBar(
       (!props.isVisualCommandAvailable ||
         props.isVisualCommandAvailable(shotObj, "copy", shotCtx));
 
-    domainControls = (
-      <>
-        {badge(ui("第 {0} 镜 · V{1}", [shot.shotLabel, shotLayer + 1]))}
-        {props.onRunShotAction ? (
-          <>
-            {splitReady ? (
-              <button
-                type="button"
-                data-testid="context-bar-shot-split"
-                className={BTN_CLASS}
-                disabled={busy}
-                title={ui("在播放头处切开这一镜")}
-                onClick={() =>
-                  props.onRunShotAction?.("split", shot, props.playheadMs)
-                }
-              >
-                {ui("切一刀")}
-              </button>
-            ) : null}
-            {extractReady ? (
-              <button
-                type="button"
-                data-testid="context-bar-shot-extract"
-                className={BTN_CLASS}
-                disabled={busy}
-                title={ui("抽取当前帧画面")}
-                onClick={() => props.onRunShotAction?.("extract", shot, actionMs)}
-              >
-                {ui("抽帧")}
-              </button>
-            ) : null}
-            <button
-              type="button"
-              data-testid="context-bar-shot-chat"
-              className={BTN_CLASS}
-              disabled={busy}
-              title={ui("把播放头这一帧放进对话框，接着说想怎么改")}
-              onClick={() => {
-                if (sendPlayheadFrameToChat()) return;
-                props.onRunShotAction?.("selectShot", shot, actionMs);
-              }}
-            >
-              {ui("引用到对话")}
-            </button>
-          </>
-        ) : null}
-        {canCopyShot ? (
+    const shotActions: Array<{ id: string; node: ReactNode }> = [];
+    if (props.onRunShotAction && splitReady) {
+      shotActions.push({
+        id: "split",
+        node: (
           <button
+            key="split"
+            type="button"
+            data-testid="context-bar-shot-split"
+            className={BTN_CLASS}
+            disabled={busy}
+            title={ui("在播放头处切开这一镜")}
+            onClick={() => {
+              recordContextBarActionUsage("shot", "split");
+              props.onRunShotAction?.("split", shot, props.playheadMs);
+            }}
+          >
+            {ui("切一刀")}
+          </button>
+        ),
+      });
+    }
+    if (props.onRunShotAction && extractReady) {
+      shotActions.push({
+        id: "extract",
+        node: (
+          <button
+            key="extract"
+            type="button"
+            data-testid="context-bar-shot-extract"
+            className={BTN_CLASS}
+            disabled={busy}
+            title={ui("抽取当前帧画面")}
+            onClick={() => {
+              recordContextBarActionUsage("shot", "extract");
+              props.onRunShotAction?.("extract", shot, actionMs);
+            }}
+          >
+            {ui("抽帧")}
+          </button>
+        ),
+      });
+    }
+    if (props.onRunShotAction) {
+      shotActions.push({
+        id: "chat",
+        node: (
+          <button
+            key="chat"
+            type="button"
+            data-testid="context-bar-shot-chat"
+            className={BTN_CLASS}
+            disabled={busy}
+            title={ui("把播放头这一帧放进对话框，接着说想怎么改")}
+            onClick={() => {
+              recordContextBarActionUsage("shot", "chat");
+              if (sendPlayheadFrameToChat()) return;
+              props.onRunShotAction?.("selectShot", shot, actionMs);
+            }}
+          >
+            {ui("引用到对话")}
+          </button>
+        ),
+      });
+    }
+    if (canCopyShot) {
+      shotActions.push({
+        id: "copy",
+        node: (
+          <button
+            key="copy"
             type="button"
             data-testid="context-bar-shot-copy"
             className={BTN_CLASS}
             disabled={busy}
-            onClick={() => props.onRunVisualCommand?.(shotObj, "copy", shotCtx)}
+            onClick={() => {
+              recordContextBarActionUsage("shot", "copy");
+              props.onRunVisualCommand?.(shotObj, "copy", shotCtx);
+            }}
           >
             {ui("复制")}
           </button>
-        ) : null}
-        {shotSpeed && props.onSetVideoPlaybackRate ? (
+        ),
+      });
+    }
+    if (shotSpeed && props.onSetVideoPlaybackRate) {
+      shotActions.push({
+        id: "speed",
+        node: (
           <TimelineVideoSpeedControl
+            key="speed"
             target={shotSpeed.target}
             playbackRate={shotSpeed.playbackRate}
             disabled={busy}
             buttonClassName={BTN_CLASS}
-            onChangeRate={props.onSetVideoPlaybackRate}
+            onChangeRate={(target, nextRate) => {
+              recordContextBarActionUsage("shot", "speed");
+              return props.onSetVideoPlaybackRate?.(target, nextRate);
+            }}
           />
-        ) : null}
-        {props.onRunShotAction && props.canInsertShot ? (
+        ),
+      });
+    }
+    if (shotReverse && props.onToggleVideoReverse) {
+      shotActions.push({
+        id: "reverse",
+        node: (
           <button
+            key="reverse"
+            type="button"
+            data-testid="context-bar-shot-reverse"
+            aria-pressed={shotReverse.reversed}
+            title={
+              shotReverse.reversed
+                ? ui("当前为倒放，点击恢复正放")
+                : ui("将当前视频设为倒放")
+            }
+            className={shotReverse.reversed ? BTN_ACTIVE_CLASS : BTN_CLASS}
+            disabled={busy}
+            onClick={() => {
+              recordContextBarActionUsage("shot", "reverse");
+              void Promise.resolve(
+                props.onToggleVideoReverse?.(
+                  shotReverse.target,
+                  !shotReverse.reversed
+                )
+              ).catch(error => {
+                toast.error(
+                  error instanceof Error ? error.message : ui("切换倒放失败")
+                );
+              });
+            }}
+          >
+            {shotReverse.reversed ? ui("已倒放") : ui("倒放")}
+          </button>
+        ),
+      });
+    }
+    if (props.onRunShotAction && props.canInsertShot) {
+      shotActions.push({
+        id: "insert-after",
+        node: (
+          <button
+            key="insert-after"
             type="button"
             data-testid="context-bar-shot-insert-after"
             title={ui("在后面插入一镜")}
             className={BTN_CLASS}
             disabled={busy}
-            onClick={() =>
-              props.onRunShotAction?.("insertAfter", shot, actionMs)
-            }
+            onClick={() => {
+              recordContextBarActionUsage("shot", "insert-after");
+              props.onRunShotAction?.("insertAfter", shot, actionMs);
+            }}
           >
             {ui("加镜")}
           </button>
-        ) : null}
-        {props.onRunShotAction && props.canDeleteShot ? (
+        ),
+      });
+    }
+    if (props.onRunShotAction && props.canDeleteShot) {
+      shotActions.push({
+        id: "delete",
+        node: (
           <button
+            key="delete"
             type="button"
             data-testid="context-bar-shot-delete"
             title={ui("删除这一镜")}
             className={BTN_DANGER_CLASS}
             disabled={busy}
-            onClick={() => props.onRunShotAction?.("delete", shot, actionMs)}
+            onClick={() => {
+              recordContextBarActionUsage("shot", "delete");
+              props.onRunShotAction?.("delete", shot, actionMs);
+            }}
           >
             {ui("删除")}
           </button>
-        ) : null}
+        ),
+      });
+    }
+    domainControls = (
+      <>
+        {badge(ui("第 {0} 镜 · V{1}", [shot.shotLabel, shotLayer + 1]))}
+        {orderContextBarActions("shot", shotActions).map(item => item.node)}
       </>
     );
   } else {
@@ -936,16 +1293,16 @@ export function renderTimelineContextActionBar(
         data-own-horizontal-scroll=""
         className="sticky left-0 flex min-h-7 w-[100cqw] flex-nowrap items-center gap-1 overflow-x-auto overscroll-x-contain px-2 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        {showTrailingActions && props.onUndo ? (
+        {showTrailingActions && props.onUndo && props.canUndo ? (
           <button
             type="button"
             data-testid="context-bar-undo"
-            title={ui("返回上一步（⌘Z）")}
+            title={ui("撤销上一步（⌘Z）")}
             className={BTN_CLASS}
-            disabled={busy || !props.canUndo}
+            disabled={busy}
             onClick={() => props.onUndo?.()}
           >
-            {ui("返回")}
+            {ui("撤销")}
           </button>
         ) : null}
         {domainControls}

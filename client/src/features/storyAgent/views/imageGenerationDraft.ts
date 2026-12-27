@@ -1,4 +1,4 @@
-import { formatHumanFrameLabel, keyframesByImage } from "@shared/storyKeyframes";
+import { formatHumanFrameLabel, keyframesByImage, type ShotKeyframe } from "@shared/storyKeyframes";
 import {
   STORY_CONTEXT_MARKER,
   defaultFrameRoleLabel,
@@ -24,11 +24,13 @@ export type ImageGenerationFrameDraft = {
   instruction: string;
   references: ShotRenderReferences;
   referenceUrls?: string[];
+  parentImageId?: number;
 };
 export type ImageGenerationDraft = {
   instruction: string;
   references: ShotRenderReferences;
   referenceUrls?: string[];
+  parentImageId?: number;
   imageProvider?: "midjourney" | "gpt-image";
   gptImageQuality?: "medium" | "high";
   estimatedCny?: number;
@@ -36,6 +38,61 @@ export type ImageGenerationDraft = {
   rawFrameDocs?: string[];
   frameCount?: 1 | 2 | 3 | 4;
 };
+
+/**
+ * Returns a shot's keyframe version families ordered by slot index (图1, 图2, ...).
+ */
+export function shotKeyframeFamiliesForShot(
+  material: StoryMaterialState | null | undefined,
+  stableShotId?: string | null
+): ShotKeyframe[] {
+  if (!material || !stableShotId) return [];
+  const parseSlot = (code: string) => {
+    const match = /^\d{2}(\d{2})$/.exec(code.trim());
+    return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
+  };
+  return (material.keyframeFamilies ?? [])
+    .filter(frame => frame.stableShotId === stableShotId && frame.versions.length > 0)
+    .slice()
+    .sort((a, b) => parseSlot(a.code) - parseSlot(b.code) || a.rootId - b.rootId);
+}
+
+/**
+ * Switches a prompt doc's reference token for a given version family to `nextImageId`
+ * without disturbing other unrelated reference tokens or user prose.
+ */
+export function replaceLeadReferenceInDoc(
+  doc: string,
+  nextImageId: number,
+  familyVersionIds: readonly number[]
+): string {
+  const nextToken = referenceToken(`image:${nextImageId}`);
+  const familySet = new Set(familyVersionIds);
+  const parts = promptParts(doc);
+  let replaced = false;
+  let foundTarget = false;
+  const out = parts
+    .map(part => {
+      if (!part.key?.startsWith("image:")) return part.text;
+      const id = Number(part.key.slice(6));
+      if (id === nextImageId) {
+        if (foundTarget) return "";
+        foundTarget = true;
+        replaced = true;
+        return nextToken;
+      }
+      if (familySet.has(id)) {
+        if (replaced) return "";
+        replaced = true;
+        return nextToken;
+      }
+      return part.text;
+    })
+    .join("");
+  if (replaced) return out.replace(/[ \t]{2,}/g, " ").trim();
+  const trimmed = doc.trimStart();
+  return trimmed ? `${nextToken} ${trimmed}` : nextToken;
+}
 export const referenceToken = (key: string) => `[[ref:${encodeURIComponent(key)}]]`;
 export function promptParts(text: string): Array<{ text: string; key?: string }> {
   return text.split(/(\[\[ref:[^\]\n]+\]\])/g).filter(Boolean).map(part => {
@@ -70,20 +127,72 @@ export function composerImages(material: StoryMaterialState, language: string): 
     return source + ' · #' + image.id;
   }
   return [
-    ...shotRenderReferenceOptions(material).filter(option => option.kind),
     ...Array.from(images.values()).sort((a, b) => b.id - a.id).map(image => ({
       key: `image:${image.id}`, imageId: image.id, imageUrl: image.imageUrl, image,
       label: label(image),
     })),
+    ...shotRenderReferenceOptions(material).filter(option => option.kind),
   ];
 }
 export function initialImagePrompt(instruction: string, refs: ShotRenderReferences): string {
   const tokens = selectedReferenceKeys(refs).map(referenceToken).join(' ');
   return [instruction.trim(), tokens].filter(Boolean).join('\n\n');
 }
+/**
+ * Drops stale auto-seeded trailing reference chips (e.g. shot N-1's image
+ * appended below the fold) once the user explicitly embeds inline image chips
+ * in their sentence. Preserves trailing chips when no inline image chip exists
+ * or when a trailing chip was newly added by the user.
+ */
+export function stripOrphanInitialTrailingChips(
+  document: string,
+  initialImageIds: readonly number[]
+): string {
+  if (!initialImageIds.length) return document;
+  const initialSet = new Set(initialImageIds);
+  const lines = document.split('\n');
+  const isProseLine = (line: string) =>
+    promptParts(line).some(part => part.key === undefined && part.text.trim().length > 0);
+  const inlineImageIds = new Set<number>();
+  for (const line of lines) {
+    if (!isProseLine(line)) continue;
+    for (const part of promptParts(line)) {
+      if (part.key?.startsWith('image:')) {
+        const id = Number(part.key.slice(6));
+        if (Number.isInteger(id) && id > 0) inlineImageIds.add(id);
+      }
+    }
+  }
+  if (inlineImageIds.size === 0) return document;
+
+  let end = lines.length;
+  while (end > 0) {
+    const line = lines[end - 1]!;
+    if (!line.trim()) {
+      end -= 1;
+      continue;
+    }
+    if (isProseLine(line)) break;
+    const chipParts = promptParts(line).filter(part => part.key !== undefined);
+    const allOrphanInitial =
+      chipParts.length > 0 &&
+      chipParts.every(part => {
+        if (!part.key?.startsWith('image:')) return false;
+        const id = Number(part.key.slice(6));
+        return Number.isInteger(id) && initialSet.has(id) && !inlineImageIds.has(id);
+      });
+    if (!allOrphanInitial) break;
+    end -= 1;
+  }
+  if (end === lines.length) return document;
+  while (end > 0 && !lines[end - 1]!.trim()) end -= 1;
+  return lines.slice(0, end).join('\n');
+}
+
 /** The editor's atoms are the complete selection. Deleting a final occurrence removes the reference. */
 export function compileImageDraft(document: string, options: ComposerImage[], initial: ShotRenderReferences): ImageGenerationDraft {
-  const parts = promptParts(document);
+  const effectiveDoc = stripOrphanInitialTrailingChips(document, initial.imageIds);
+  const parts = promptParts(effectiveDoc);
   const keys = [...new Set(parts.filter(part => part.key !== undefined).map(part => part.key!))];
   const selected = keys.map(key => {
     const option = options.find(item => item.key === key);
@@ -335,6 +444,9 @@ export function compileMultiFrameImageDraft(input: {
     const withStoryContext = input.storyContextBlock
       ? appendStoryContextToInstruction(withCarryover, input.storyContextBlock)
       : withCarryover;
+    const hasFrameRefImages = compiled.references.imageIds.length > 0;
+    const anyPriorFrameHasRefs = frames.some(prev => prev.references.imageIds.length > 0);
+    const suppressDialogueInjection = hasFrameRefImages || (i > 0 && anyPriorFrameHasRefs);
     const frameSpatialBlock =
       input.spatialRelationsBlock !== undefined
         ? input.spatialRelationsBlock
@@ -342,7 +454,7 @@ export function compileMultiFrameImageDraft(input: {
           ? formatSpatialRelationsBlock({
               confirmedScene: input.confirmedScene,
               userSpatialNote: input.userSpatialNote,
-              sourceText: [input.storyDialogue, userDescription].filter(Boolean).join("\n"),
+              sourceText: [suppressDialogueInjection ? undefined : input.storyDialogue, userDescription].filter(Boolean).join("\n"),
             })
           : "";
     const finalInstruction = frameSpatialBlock
@@ -577,4 +689,110 @@ export function saveImageComposerDraft(
   } catch {
     return null;
   }
+}
+
+const RECENT_WAREHOUSE_LIMIT = 24;
+
+export function recentWarehouseStorageKey(storyId: number | null | undefined): string | null {
+  if (!storyId || storyId <= 0) return null;
+  return `dt.imageComposer.recentWarehouse.v1:${storyId}`;
+}
+
+export function loadRecentWarehouseKeys(
+  storyId: number | null | undefined,
+  storage?: Pick<Storage, "getItem">
+): string[] {
+  const key = recentWarehouseStorageKey(storyId);
+  if (!key) return [];
+  const target = storage ?? defaultStorage();
+  if (!target) return [];
+  try {
+    const raw = target.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(parsed.filter((item): item is string => typeof item === "string" && item.length > 0))
+    ).slice(0, RECENT_WAREHOUSE_LIMIT);
+  } catch {
+    return [];
+  }
+}
+
+export function recordRecentWarehouseKeys(
+  storyId: number | null | undefined,
+  keys: readonly string[],
+  storage?: Pick<Storage, "getItem" | "setItem">
+): string[] {
+  const storageKey = recentWarehouseStorageKey(storyId);
+  const existing = loadRecentWarehouseKeys(storyId, storage);
+  const incoming = keys.filter(k => typeof k === "string" && k.length > 0);
+  const merged = Array.from(new Set([...incoming, ...existing])).slice(0, RECENT_WAREHOUSE_LIMIT);
+  if (storageKey) {
+    const target = storage ?? defaultStorage();
+    try {
+      target?.setItem(storageKey, JSON.stringify(merged));
+    } catch {
+      // Ignore quota / unavailable storage.
+    }
+  }
+  return merged;
+}
+
+function extractWarehouseImageId(item: { key: string; imageId?: number }): number {
+  if (typeof item.imageId === "number" && Number.isFinite(item.imageId) && item.imageId > 0) {
+    return item.imageId;
+  }
+  const match = /^image:(\d+)$/.exec(item.key);
+  return match ? Number(match[1]) : 0;
+}
+
+export function sortWarehouseImagesForComposer<
+  T extends { key: string; imageId?: number; kind?: string }
+>(
+  images: readonly T[],
+  input: {
+    referencedOrderByKey: ReadonlyMap<string, number>;
+    recentKeys: readonly string[];
+    freshImageIds?: ReadonlySet<number>;
+  }
+): T[] {
+  const recentRank = new Map<string, number>();
+  let maxRecentImageId = 0;
+  input.recentKeys.forEach((key, idx) => {
+    if (!recentRank.has(key)) recentRank.set(key, idx);
+    const id = extractWarehouseImageId({ key });
+    if (id > maxRecentImageId) maxRecentImageId = id;
+  });
+  return images
+    .map((item, originalIndex) => {
+      const refOrder = input.referencedOrderByKey.get(item.key);
+      const recentIdx = recentRank.get(item.key);
+      const imageId = extractWarehouseImageId(item);
+      const isFresh =
+        Boolean(imageId > 0 && input.freshImageIds?.has(imageId)) ||
+        Boolean(maxRecentImageId > 0 && imageId > maxRecentImageId);
+      const isStaticAsset = Boolean(item.kind);
+      const tier =
+        refOrder !== undefined
+          ? 0
+          : isFresh
+            ? 1
+            : recentIdx !== undefined
+              ? 2
+              : !isStaticAsset
+                ? 3
+                : 4;
+      const rank =
+        tier === 0
+          ? refOrder!
+          : tier === 1 || tier === 3
+            ? -imageId
+            : tier === 2
+              ? recentIdx!
+              : originalIndex;
+      return { item, tier, rank, originalIndex };
+    })
+    .sort((a, b) => a.tier - b.tier || a.rank - b.rank || a.originalIndex - b.originalIndex)
+    .map(entry => entry.item);
 }

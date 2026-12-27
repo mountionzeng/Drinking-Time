@@ -11,7 +11,7 @@ vi.mock("@/lib/trpc", () => ({
 import { ShotChatInspector } from "./ShotChatInspector";
 import type { ShotProgressSummary } from "../shotProgressSummary";
 afterEach(() => vi.unstubAllGlobals());
-it("shows the selected shot and bound history in English, using the existing composer", () => {
+it("renders compact shot header without inline warehouse strip, content foldout, or change history", () => {
   vi.stubGlobal("React", React);
   const html = renderToStaticMarkup(
     <UiLanguageContext.Provider
@@ -24,42 +24,21 @@ it("shows the selected shot and bound history in English, using the existing com
         imageUrl="/current.png"
         archiveImages={[
           { id: 1, imageUrl: "/original.png", shotIdentity: "a" },
-          { id: 2, imageUrl: "/rejected.png", parentImageId: 1 },
           { id: 3, imageUrl: "/unassigned.png", assignment: "unassigned" },
-          { id: 4, imageUrl: "/other.png", shotIdentity: "b" },
-        ]}
-        messages={[
-          {
-            id: "m",
-            role: "user",
-            content: "brighten the face",
-            timestamp: 42,
-            selectionQuote: {
-              sourceType: "shot",
-              sourceId: "a",
-              selectedText: "a",
-              storyId: 1,
-              stableShotId: "a",
-            },
-          },
         ]}
       />
     </UiLanguageContext.Provider>
   );
   expect(html).toContain("Shot 02 · History");
   expect(html).toContain('src="/current.png"');
-  expect(html).toContain("brighten the face");
-  expect(html).toContain("Chat request");
-  expect(html).toContain("History · 1 records");
-  expect(html).not.toMatch(/第|修改|图片|历史/);
-  expect(html).not.toContain("max-h-52"); // History uses the conversation scroll surface, not the composer.
   expect(html).not.toContain("textarea");
+  expect(html).not.toContain('data-testid="shot-inline-warehouse"');
+  expect(html).not.toContain("View this shot&#x27;s images in Warehouse");
+  expect(html).not.toContain("View unassigned images in Warehouse");
+  expect(html).not.toContain("History ·");
+  expect(html).not.toContain("colorful pixels");
   expect(html).not.toContain("/original.png");
-  expect(html).not.toContain("/rejected.png");
-  expect(html).toContain("View this shot&#x27;s images in Warehouse · 2");
-  expect(html).toContain("View unassigned images in Warehouse · 1");
   expect(html).not.toContain("/unassigned.png");
-  expect(html).not.toContain("/other.png");
 });
 
 it("renders a collapse button when onClose is provided", () => {
@@ -77,7 +56,7 @@ it("renders a collapse button when onClose is provided", () => {
   expect(html).toContain(">收起<");
 });
 
-it("renders live shot progress and inline warehouse strip with active badge", () => {
+it("renders live shot progress without pushing inline warehouse or change history into chat", () => {
   vi.stubGlobal("React", React);
   const progress: ShotProgressSummary = {
     stableShotId: "shot-3",
@@ -162,11 +141,11 @@ it("renders live shot progress and inline warehouse strip with active badge", ()
   expect(html).toContain("剪辑栏已放 1/2 张关键帧");
   expect(html).toContain("成片已上轨 · Take #1761");
   expect(html).toContain("✓ 台词 · ✓ 旁白 · 缺配乐");
-  expect(html).toContain('data-testid="shot-inline-warehouse"');
-  expect(html).toContain("使用中");
-  expect(html).toContain("改图");
-  expect(html).toContain("上轨");
-  expect(html).toContain("在仓库展开全部");
+  expect(html).not.toContain('data-testid="shot-inline-warehouse"');
+  expect(html).not.toContain("本镜仓库素材");
+  expect(html).not.toContain("在仓库展开全部");
+  expect(html).not.toContain("当前镜头内容");
+  expect(html).not.toContain("修改历史");
 });
 
 it("highlights step 3 with 当前一步 and 进入视频方案 when shot frames are ready", () => {
@@ -286,4 +265,53 @@ it("shows inline busy feedback on step 1 while planning", () => {
   );
   expect(html).toContain("规划中…");
   expect(html).not.toContain(">进入规划");
+
+  // When producing (not planning), an empty shot must not show 规划中…
+  const producingEmptyHtml = renderToStaticMarkup(
+    <ShotChatInspector
+      storyId={1226}
+      shot={{ shotNo: 10, stableShotId: "shot-10", subject: "白旗举起" }}
+      fields={emptyStoryboardFieldVersions()}
+      progress={progress}
+      busy={true}
+      planning={false}
+      onStartKeyframePlan={() => {}}
+      onOpenImageProducer={() => {}}
+      onStartVideoBridge={() => {}}
+    />
+  );
+  expect(producingEmptyHtml).not.toContain("规划中…");
+
+  // Shot 05 already has confirmed image #2813 (in production) -> NEVER show 规划中…
+  const inProductionProgress: ShotProgressSummary = {
+    ...progress,
+    stableShotId: "shot-5",
+    displayCode: "05",
+    keyframes: {
+      plannedCount: 1,
+      placedCount: 1,
+      bridgeableGapCount: 0,
+      readyFrames: [
+        { role: "first", roleLabel: "首帧", imageId: 2813, imageUrl: "/2813.png" },
+      ],
+      firstFrameImageId: 2813,
+      lastFrameImageId: null,
+      referenceFrameImageIds: [2813],
+    },
+  };
+  const shot5Html = renderToStaticMarkup(
+    <ShotChatInspector
+      storyId={1226}
+      shot={{ shotNo: 5, stableShotId: "shot-5", subject: "劝降不成" }}
+      fields={emptyStoryboardFieldVersions()}
+      progress={inProductionProgress}
+      busy={true}
+      planning={false}
+      onStartKeyframePlan={() => {}}
+      onOpenImageProducer={() => {}}
+      onStartVideoBridge={() => {}}
+    />
+  );
+  expect(shot5Html).not.toContain("规划中…");
+  expect(shot5Html).toContain("重新规划");
 });

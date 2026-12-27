@@ -1,6 +1,7 @@
 import { isBookPacingVisualClip } from "./bookVideoPacing";
 import {
   STORY_TIMELINE_FPS,
+  timelineFramesToMs,
   timelineMsToFrames,
   type StoryTimelineItem,
 } from "./storyMaterial";
@@ -109,6 +110,141 @@ function mergeSpans(spans: readonly FrameSpan[]): MergedSpan[] {
   return merged;
 }
 
+export type PlayheadVisualGap = {
+  kind: TimelineVisualGapKind;
+  startFrame: number;
+  endFrame: number;
+  durationFrames: number;
+  beforeStableShotId: string | null;
+  afterStableShotId: string | null;
+};
+
+function collectSubtitleTextsInRange(
+  subtitleTracks: unknown,
+  startFrame: number,
+  endFrame: number
+): string[] {
+  if (!subtitleTracks) return [];
+  const cues = normalizeSubtitleState(subtitleTracks).tracks.flatMap(t => t.cues);
+  const overlapping = cues
+    .filter(cue => {
+      const cs = cue.startFrame ?? 0;
+      const ce = cs + Math.max(0, cue.durationFrames ?? 0);
+      return ce > startFrame && cs < endFrame && Boolean(cue.text?.trim());
+    })
+    .sort((a, b) => (a.startFrame ?? 0) - (b.startFrame ?? 0))
+    .map(cue => cue.text.trim());
+  return Array.from(new Set(overlapping));
+}
+
+export function summarizeUncoveredSubtitlesInRange(
+  subtitleTracks: unknown,
+  startFrame: number,
+  endFrame: number
+): string {
+  return collectSubtitleTextsInRange(subtitleTracks, startFrame, endFrame)
+    .join(" ")
+    .slice(0, 240);
+}
+
+/**
+ * Finds the leading, between-shot, or tail visual blank gap containing `playheadMs`.
+ */
+export function findVisualGapAtPlayhead(input: {
+  timings: ReadonlyArray<{
+    stableShotId: string;
+    startMs: number;
+    endMs: number;
+    startFrame?: number;
+    durationFrames?: number;
+  }>;
+  playheadMs: number;
+  totalMs?: number | null;
+  minGapFrames?: number;
+}): PlayheadVisualGap | null {
+  if (!input.timings.length || input.playheadMs < 0) return null;
+  const minGapFrames = Math.max(1, Math.round(input.minGapFrames ?? 15));
+  const rawSpans: FrameSpan[] = input.timings
+    .map(timing => {
+      const startFrame =
+        timing.startFrame != null
+          ? Math.max(0, Math.round(timing.startFrame))
+          : Math.max(0, Math.round((timing.startMs * STORY_TIMELINE_FPS) / 1000));
+      const endFrame =
+        timing.startFrame != null && timing.durationFrames != null
+          ? startFrame + Math.max(1, Math.round(timing.durationFrames))
+          : Math.max(
+              startFrame + 1,
+              Math.round((timing.endMs * STORY_TIMELINE_FPS) / 1000)
+            );
+      return { startFrame, endFrame, stableShotId: timing.stableShotId };
+    })
+    .sort((a, b) => a.startFrame - b.startFrame || a.endFrame - b.endFrame);
+  const merged = mergeSpans(rawSpans);
+  const playheadFrame = Math.max(
+    0,
+    Math.round((input.playheadMs * STORY_TIMELINE_FPS) / 1000)
+  );
+
+  if (
+    merged[0].startFrame >= minGapFrames &&
+    playheadFrame < merged[0].startFrame &&
+    input.playheadMs < timelineFramesToMs(merged[0].startFrame)
+  ) {
+    return {
+      kind: "leading",
+      startFrame: 0,
+      endFrame: merged[0].startFrame,
+      durationFrames: merged[0].startFrame,
+      beforeStableShotId: null,
+      afterStableShotId: merged[0].prevStableShotId,
+    };
+  }
+
+  for (let i = 0; i < merged.length - 1; i++) {
+    const left = merged[i];
+    const right = merged[i + 1];
+    const dur = right.startFrame - left.endFrame;
+    if (
+      dur >= minGapFrames &&
+      input.playheadMs > timelineFramesToMs(left.endFrame) &&
+      input.playheadMs < timelineFramesToMs(right.startFrame)
+    ) {
+      return {
+        kind: "between",
+        startFrame: left.endFrame,
+        endFrame: right.startFrame,
+        durationFrames: dur,
+        beforeStableShotId: left.nextStableShotId,
+        afterStableShotId: right.prevStableShotId,
+      };
+    }
+  }
+
+  if (input.totalMs != null) {
+    const totalFrames = Math.round(
+      (input.totalMs * STORY_TIMELINE_FPS) / 1000
+    );
+    const visualEnd = merged[merged.length - 1].endFrame;
+    if (
+      totalFrames - visualEnd >= Math.max(minGapFrames, STORY_TIMELINE_FPS) &&
+      input.playheadMs > timelineFramesToMs(visualEnd) &&
+      input.playheadMs <= input.totalMs
+    ) {
+      return {
+        kind: "tail",
+        startFrame: visualEnd,
+        endFrame: totalFrames,
+        durationFrames: totalFrames - visualEnd,
+        beforeStableShotId: merged[merged.length - 1].nextStableShotId,
+        afterStableShotId: null,
+      };
+    }
+  }
+
+  return null;
+}
+
 /**
  * Computes true visual blank gaps across all included V-layers (V1/V2/segments),
  * attaching uncovered C1 subtitle lines and A1 narration presence inside each gap.
@@ -156,15 +292,11 @@ export function detectTimelineVisualGaps(input: {
     prevStableShotId: string | null,
     nextStableShotId: string | null
   ): TimelineVisualGap => {
-    const overlappingSubs = subtitleCues
-      .filter(cue => {
-        const cs = cue.startFrame ?? 0;
-        const ce = cs + Math.max(0, cue.durationFrames ?? 0);
-        return ce > startFrame && cs < endFrame && Boolean(cue.text?.trim());
-      })
-      .sort((a, b) => (a.startFrame ?? 0) - (b.startFrame ?? 0))
-      .map(cue => cue.text.trim());
-    const uncoveredSubtitles = Array.from(new Set(overlappingSubs));
+    const uncoveredSubtitles = collectSubtitleTextsInRange(
+      input.subtitleTracks,
+      startFrame,
+      endFrame
+    );
     const hasUncoveredNarration = narrationClips.some(clip => {
       const cs = clip.timelineStartFrame ?? 0;
       const ce = cs + Math.max(0, clip.durationFrames ?? 0);

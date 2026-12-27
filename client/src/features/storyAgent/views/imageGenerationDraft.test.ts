@@ -12,9 +12,15 @@ import {
   formatParallelFrameProgress,
   initialImagePrompt,
   loadImageComposerDraft,
+  loadRecentWarehouseKeys,
+  recordRecentWarehouseKeys,
   referenceToken,
+  replaceLeadReferenceInDoc,
   sanitizeEditablePromptSeed,
   saveImageComposerDraft,
+  shotKeyframeFamiliesForShot,
+  sortWarehouseImagesForComposer,
+  stripOrphanInitialTrailingChips,
 } from './imageGenerationDraft';
 import type { StoryMaterialState } from '@shared/storyMaterial';
 const options = [1, 2, 3, 4, 5].map(id => ({ key: `image:${id}`, imageId: id, imageUrl: `/image/${id}`, label: `Image ${id}` }));
@@ -333,6 +339,21 @@ it('isolates per-frame spatial blocking rules without cross-frame leakage and st
   expect(f1.length).toBeLessThanOrEqual(2000);
   expect(f2.length).toBeLessThanOrEqual(2000);
 
+  // When a frame has reference images, storyDialogue must not inject unrequested 定向动作 rules.
+  const refEditResult = compileMultiFrameImageDraft({
+    documents: [`${token(1)} 这张图特写人物手上的信件。`],
+    options,
+    initial: { imageIds: [1], assets: {}, filmStyleVersion: 4 },
+    includeSpatialGuidance: true,
+    storyDialogue: '一封通牒朝城内送上去，被城头挥手挡了回来。',
+    language: 'zh-CN',
+  });
+  expect(refEditResult.ok).toBe(true);
+  if (refEditResult.ok) {
+    expect(refEditResult.frames[0]!.instruction).not.toContain('定向动作');
+    expect(refEditResult.frames[0]!.instruction).not.toContain('Spatial orientation constraint');
+  }
+
   const recomposeCarried = composeInstructionWithCarryover(
     '图1 把场景拉的更广一点，不要显示一个人的动作要显示大家都在战斗的动作',
     [{ imageId: 2750, versionLabel: '第 09 镜 · 图2 · V01', feedback: '旧单人前景描述' }],
@@ -360,4 +381,102 @@ it('ignores system-generated image metadata when extracting prior user revision 
   expect(extractCleanUserFeedback('本地只调亮度（中档）：AI 新图 #2742')).toBe('');
   expect(extractCleanUserFeedback('本地画风匹配：按图片 #2577 的色调')).toBe('');
   expect(extractCleanUserFeedback('外部导入：photo.png')).toBe('');
+});
+
+it('strips stale auto-seeded trailing initial chips once user embeds inline image chips', () => {
+  const shot15Options = [2707, 2708, 2809].map(id => ({
+    key: `image:${id}`,
+    imageId: id,
+    imageUrl: `/image/${id}`,
+    label: `Image ${id}`,
+  }));
+  const docWithGhost = `${token(2809)} 我觉得这个场景不错，咱们可以把这个图片放在${token(2707)} 书里面，然后镜头集中在书上的图片上\n\n${token(2708)}`;
+  const compiled = compileImageDraft(docWithGhost, shot15Options, {
+    imageIds: [2708],
+    assets: {},
+    filmStyleVersion: 4,
+  });
+  expect(compiled.references.imageIds).toEqual([2809, 2707]);
+  expect(compiled.instruction).toContain('图1');
+  expect(compiled.instruction).toContain('图2');
+  expect(compiled.instruction).not.toContain('图3');
+  expect(compiled.instruction).toContain('图1至图2');
+
+  // Plain prose with no inline chips keeps the initial trailing reference chip.
+  const plainDoc = `老人在窗边看书\n\n${token(2708)}`;
+  expect(stripOrphanInitialTrailingChips(plainDoc, [2708])).toBe(plainDoc);
+  expect(
+    compileImageDraft(plainDoc, shot15Options, { imageIds: [2708], assets: {}, filmStyleVersion: 4 })
+      .references.imageIds
+  ).toEqual([2708]);
+
+  // A newly added trailing chip NOT in initialImageIds is preserved.
+  const withNewTrailing = `${token(2809)} 把新图放进书里\n\n${token(2707)}`;
+  expect(stripOrphanInitialTrailingChips(withNewTrailing, [2708])).toBe(withNewTrailing);
+  expect(
+    compileImageDraft(withNewTrailing, shot15Options, { imageIds: [2708], assets: {}, filmStyleVersion: 4 })
+      .references.imageIds
+  ).toEqual([2809, 2707]);
+});
+
+it('sorts shot keyframe families by slot and switches version tokens in-place', () => {
+  const mat = {
+    storyId: 1226,
+    shots: [],
+    keyframeFamilies: [
+      { rootId: 2, stableShotId: 'shot-15', code: '1502', label: '图2', versions: [201, 202], latestImageId: 202 },
+      { rootId: 1, stableShotId: 'shot-15', code: '1501', label: '图1', versions: [101, 102], latestImageId: 102 },
+      { rootId: 3, stableShotId: 'shot-14', code: '1401', label: '图1', versions: [99], latestImageId: 99 },
+    ],
+  } as unknown as StoryMaterialState;
+  expect(shotKeyframeFamiliesForShot(mat, 'shot-15').map(f => f.code)).toEqual(['1501', '1502']);
+
+  // Switching V02 -> V01 replaces in-place without touching unrelated token 2707.
+  const swapped = replaceLeadReferenceInDoc(
+    `${token(102)} 把${token(2707)}放进书里`,
+    101,
+    [101, 102]
+  );
+  expect(swapped).toBe(`${token(101)} 把${token(2707)}放进书里`);
+
+  // When doc had no token from this family yet, prepend the chosen version.
+  expect(replaceLeadReferenceInDoc('窗边特写', 101, [101, 102])).toBe(`${token(101)} 窗边特写`);
+});
+
+it('prioritizes currently referenced and recently selected warehouse images at the front', () => {
+  const mem = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => { mem.set(k, v); },
+  };
+  recordRecentWarehouseKeys(1226, ['image:2', 'image:4'], storage);
+  recordRecentWarehouseKeys(1226, ['image:4', 'image:3'], storage);
+  expect(loadRecentWarehouseKeys(1226, storage)).toEqual(['image:4', 'image:3', 'image:2']);
+
+  const warehouse = [
+    { key: 'style:1', kind: 'style' },
+    { key: 'image:6', imageId: 6 },
+    { key: 'image:5', imageId: 5 },
+    { key: 'image:4', imageId: 4 },
+    { key: 'image:3', imageId: 3 },
+    { key: 'image:2', imageId: 2 },
+    { key: 'image:1', imageId: 1 },
+  ];
+  const refOrder = new Map<string, number>([
+    ['image:1', 1],
+    ['image:5', 2],
+  ]);
+  const sorted = sortWarehouseImagesForComposer(warehouse, {
+    referencedOrderByKey: refOrder,
+    recentKeys: loadRecentWarehouseKeys(1226, storage),
+  });
+  expect(sorted.map(i => i.key)).toEqual([
+    'image:1',
+    'image:5',
+    'image:6',
+    'image:4',
+    'image:3',
+    'image:2',
+    'style:1',
+  ]);
 });

@@ -9,6 +9,7 @@ import {
 import {
   insertTimelineVisualClip,
   splitOwnedTimelineVisualClip,
+  splitShotPrimaryIntoVisualClips,
 } from "./timelineVisualClips";
 
 function item(): StoryTimelineItem {
@@ -277,5 +278,59 @@ describe("splitOwnedTimelineVisualClip", () => {
       timelineMsToFrames(left.durationMs) + timelineMsToFrames(right.durationMs)
     ).toBe(30);
     expect(45 + timelineOffsetMsToFrames(right.offsetMs)).toBe(60);
+  });
+});
+
+describe("splitShotPrimaryIntoVisualClips", () => {
+  it("converts a primary video shot into 01段/02段 in-place and relabels further splits to 01段/02段/03段", () => {
+    const items: StoryTimelineItem[] = [
+      {
+        ...item(),
+        stableShotId: "sh-03",
+        timelineStartFrame: 300,
+        durationFrames: 240,
+        plannedDurationMs: 8_000,
+      },
+    ];
+    const first = splitShotPrimaryIntoVisualClips({
+      items,
+      ownerStableShotId: "sh-03",
+      cutFrame: 395,
+      leftClipId: "seg-left",
+      rightClipId: "seg-right",
+      source: {
+        takeId: 1707,
+        rangeId: 0,
+        videoUrl: "/api/videos/take-1700.mp4",
+        sourceStartSec: 0,
+        sourceEndSec: 8,
+      },
+    });
+    expect(first.status).toBe("ok");
+    if (first.status !== "ok") return;
+    expect(first.items).toHaveLength(1);
+    expect(first.items[0].visualClipsReplacePrimary).toBe(true);
+    expect(first.items[0].visualClips).toMatchObject([
+      { id: "seg-left", label: "01段", offsetMs: 0, sourceStartSec: 0 },
+      { id: "seg-right", label: "02段", sourceEndSec: 8 },
+    ]);
+    const [seg1, seg2] = first.items[0].visualClips!;
+    expect(seg1.sourceEndSec).toBeCloseTo(seg2.sourceStartSec, 6);
+    expect(seg2.offsetMs).toBe(seg1.durationMs);
+
+    const second = splitOwnedTimelineVisualClip({
+      items: first.items,
+      ownerStableShotId: "sh-03",
+      clipId: "seg-right",
+      cutFrame: 460,
+      rightClipId: "seg-third",
+    });
+    expect(second.status).toBe("ok");
+    if (second.status !== "ok") return;
+    expect(second.items[0].visualClips?.map(c => c.label)).toEqual([
+      "01段",
+      "02段",
+      "03段",
+    ]);
   });
 });

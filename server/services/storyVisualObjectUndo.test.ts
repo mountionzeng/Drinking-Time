@@ -9,7 +9,7 @@ import {
 } from "../db";
 import { clearVisualEditUndoForTesting, findVisualEditUndo, visualEditUndoDepth } from "./visualEditUndoJournal";
 import { activateVisualEditSession, clearVisualEditSessionsForTesting } from "./visualEditSessionRegistry";
-import { copyStoryVisualObject, deleteStoryVisualShot, pasteStoryVisualObject, splitStoryVisualShot } from "./storyVisualObjectEditing";
+import { copyStoryVisualObject, deleteStoryVisualShot, pasteStoryVisualObject, restoreVisualRevision, splitStoryVisualShot } from "./storyVisualObjectEditing";
 import { undoVisualEditForStory } from "./visualClipEditing";
 
 const transform = {
@@ -230,6 +230,70 @@ describe("aggregate visual edit undo", () => {
     const operationC = { editorSessionEpoch: "epoch-c", operationId: "delete-c" };
     expect((await deleteStoryVisualShot({ storyId: story.id, userId: 1, operation: operationC, stableShotId: "shot-c" })).status).toBe("ok");
     await expect(undoVisualEditForStory({ storyId: story.id, userId: 1, operation: operationC })).resolves.toMatchObject({ status: "ok" });
+  });
+
+  it("restoreVisualRevision preserves current media by default and restores audio/subtitles when restoreMedia is true", async () => {
+    const story = await createStory({
+      userId: 1,
+      title: "restore media flag",
+      body: { shots: [{ stableShotId: "shot-a", shotNo: 1, subject: "v1" }] },
+    });
+    const audioBefore = {
+      tracks: [{ id: "sfx-1", kind: "sfx", name: "SFX", muted: false, volume: 1, clips: [] }],
+    };
+    const subsBefore = {
+      tracks: [{ id: "sub-1", name: "字幕", cues: [{ id: "c1", text: "旧字幕", startFrame: 0, endFrame: 30 }] }],
+    };
+    const audioAfter = {
+      tracks: [{ id: "sfx-1", kind: "sfx", name: "SFX", muted: true, volume: 0.5, clips: [] }],
+    };
+    const subsAfter = {
+      tracks: [{ id: "sub-1", name: "字幕", cues: [{ id: "c1", text: "新字幕", startFrame: 0, endFrame: 30 }] }],
+    };
+    await updateStoryTimeline({
+      storyId: story.id,
+      userId: 1,
+      expectedVersion: 0,
+      items: [{ stableShotId: "shot-a", included: true, position: 0, plannedDurationMs: 1000, durationFrames: 30, timelineStartFrame: 0, visualLayer: 0, transform }],
+      extensions: { audioTracks: audioBefore, subtitleTracks: subsBefore },
+    });
+    await updateStoryTimeline({
+      storyId: story.id,
+      userId: 1,
+      expectedVersion: 1,
+      items: [{ stableShotId: "shot-a", included: true, position: 0, plannedDurationMs: 2000, durationFrames: 60, timelineStartFrame: 0, visualLayer: 0, transform }],
+      extensions: { audioTracks: audioAfter, subtitleTracks: subsAfter },
+      recordVideoRevision: true,
+    });
+
+    // Default (restoreMedia omitted): visual reverts, audio & subtitles stay at v2
+    const visualOnly = await restoreVisualRevision({
+      storyId: story.id,
+      userId: 1,
+      operation: { editorSessionEpoch: "rev-test", operationId: "restore-visual-only" },
+      version: 1,
+      expectedTimelineVersion: 2,
+    });
+    expect(visualOnly).toMatchObject({ status: "ok", changed: true });
+    const afterVisualOnly = await getStoryTimeline(story.id, 1);
+    expect((afterVisualOnly!.items as any[])[0].durationFrames).toBe(30);
+    expect(afterVisualOnly!.extensions?.audioTracks).toEqual(audioAfter);
+    expect(afterVisualOnly!.extensions?.subtitleTracks).toEqual(subsAfter);
+
+    // Explicit restoreMedia: true -> visual, audio & subtitles all revert to v1
+    const withMedia = await restoreVisualRevision({
+      storyId: story.id,
+      userId: 1,
+      operation: { editorSessionEpoch: "rev-test", operationId: "restore-with-media" },
+      version: 1,
+      expectedTimelineVersion: afterVisualOnly!.version,
+      restoreMedia: true,
+    });
+    expect(withMedia).toMatchObject({ status: "ok", changed: true });
+    const afterWithMedia = await getStoryTimeline(story.id, 1);
+    expect((afterWithMedia!.items as any[])[0].durationFrames).toBe(30);
+    expect(afterWithMedia!.extensions?.audioTracks).toEqual(audioBefore);
+    expect(afterWithMedia!.extensions?.subtitleTracks).toEqual(subsBefore);
   });
 });
 

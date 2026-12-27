@@ -14,6 +14,7 @@ export type RerenderReference = {
   selection?: ShotRenderReferences;
   referenceRevision?: boolean;
   conversationRevision?: boolean;
+  parentImageId?: number;
   /** Full frame sent to FLUX Kontext as the visual/style reference. */
   imageUrl?: string;
   /** Cropped face/lower-face anchor used only for identity analysis. */
@@ -37,6 +38,7 @@ export type GenerateForMobileInput = {
   gptImageModel?: "gpt-image-2";
   gptImageQuality?: "medium" | "high";
   remixEdit?: boolean;
+  draftImageId?: number;
   explicitInstruction?: string;
   exactFrameEdit?: boolean;
   costConfirmation?: {
@@ -154,6 +156,9 @@ export function createGenerateForMobileInput(params: {
       : {
           renderReferences: params.reference?.selection,
         }),
+    ...(params.reference?.parentImageId && !params.reference?.referenceRevision
+      ? { draftImageId: params.reference.parentImageId }
+      : {}),
     referenceRevision: params.reference?.referenceRevision,
     conversationRevision: params.reference?.conversationRevision,
     storyId: params.storyId,

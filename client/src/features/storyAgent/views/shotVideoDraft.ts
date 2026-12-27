@@ -7,13 +7,25 @@ import type { ImageAsset } from "@shared/imageAsset";
 import type { ShotVideoCameraPlan } from "@shared/shotVideoCameraPlan";
 import type { StoryMaterialState } from "@shared/storyMaterial";
 import { displayShotCode } from "@shared/shotIdentity";
+import { promptParts, referenceToken } from "./imageGenerationDraft";
 
 export type ShotVideoRenderMode =
   | "wan-2.7"
   | "economy"
   | "kling-4.5-480p"
   | "kling-4.5-1080p";
-export type ShotVideoGapModel = "wan-2.7" | "seedance-2.0" | "vidu-q2-v2";
+
+export type ShotVideoSubmitPayload = {
+  startImageId: number;
+  endImageId: number | null;
+  middleReferenceFrames: Array<{ imageId: number; imageUrl: string }>;
+  /** Full deduplicated reference image order (`图1..图N`) for native multi-image R2V. */
+  referenceImageIds?: number[];
+  prompt: string;
+  cameraPlan?: ShotVideoCameraPlan;
+  durationSec: number;
+  renderMode: ShotVideoRenderMode;
+};
 
 export function isShotVideoComposerRenderMode(
   value: unknown
@@ -50,6 +62,7 @@ export type SavedShotVideoDraft = {
   startImageId?: number | null;
   endImageId?: number | null;
   middleImageIds?: number[];
+  referenceImageIds?: number[];
   userContent?: string;
   prompt?: string;
   cameraPlan?: ShotVideoCameraPlan;
@@ -117,7 +130,16 @@ export function loadShotVideoDraft(
               (id): id is number => typeof id === "number" && id > 0
             )
           ),
-        ].slice(0, 2)
+        ].slice(0, 8)
+      : [];
+    const referenceImageIds = Array.isArray(parsed.referenceImageIds)
+      ? [
+          ...new Set(
+            parsed.referenceImageIds.filter(
+              (id): id is number => typeof id === "number" && id > 0
+            )
+          ),
+        ].slice(0, 9)
       : [];
     const userContent =
       typeof parsed.userContent === "string" ? parsed.userContent : undefined;
@@ -133,6 +155,7 @@ export function loadShotVideoDraft(
       Boolean(startImageId) ||
       Boolean(endImageId) ||
       middleImageIds.length > 0 ||
+      referenceImageIds.length > 0 ||
       Boolean(userContent && userContent.trim().length > 0) ||
       Boolean(prompt && prompt.trim().length > 0) ||
       Boolean(cameraPlan);
@@ -143,6 +166,7 @@ export function loadShotVideoDraft(
       ...(startImageId !== null ? { startImageId } : {}),
       ...(endImageId !== null ? { endImageId } : {}),
       ...(middleImageIds.length ? { middleImageIds } : {}),
+      ...(referenceImageIds.length ? { referenceImageIds } : {}),
       ...(userContent !== undefined ? { userContent } : {}),
       ...(prompt !== undefined ? { prompt } : {}),
       ...(cameraPlan ? { cameraPlan } : {}),
@@ -186,7 +210,16 @@ export function saveShotVideoDraft(
             (id): id is number => typeof id === "number" && id > 0
           )
         ),
-      ].slice(0, 2)
+      ].slice(0, 8)
+    : [];
+  const referenceImageIds = Array.isArray(draft.referenceImageIds)
+    ? [
+        ...new Set(
+          draft.referenceImageIds.filter(
+            (id): id is number => typeof id === "number" && id > 0
+          )
+        ),
+      ].slice(0, 9)
     : [];
   const userContent =
     typeof draft.userContent === "string" ? draft.userContent : undefined;
@@ -201,6 +234,7 @@ export function saveShotVideoDraft(
     Boolean(startImageId) ||
     Boolean(endImageId) ||
     middleImageIds.length > 0 ||
+    referenceImageIds.length > 0 ||
     Boolean(userContent && userContent.trim().length > 0) ||
     Boolean(prompt && prompt.trim().length > 0) ||
     Boolean(cameraPlan);
@@ -211,6 +245,7 @@ export function saveShotVideoDraft(
     ...(startImageId !== null ? { startImageId } : {}),
     ...(endImageId !== null ? { endImageId } : {}),
     ...(middleImageIds.length ? { middleImageIds } : {}),
+    ...(referenceImageIds.length ? { referenceImageIds } : {}),
     ...(userContent !== undefined ? { userContent } : {}),
     ...(prompt !== undefined ? { prompt } : {}),
     ...(cameraPlan ? { cameraPlan } : {}),
@@ -356,4 +391,73 @@ export function estimateShotVideoComposerCost(input: {
     estimatedCny: estimate.estimatedCny,
     label: formatComputeQuote(estimate.estimatedCny),
   };
+}
+
+export function buildInitialVideoPromptDoc(input: {
+  summary?: string;
+  imageIds: readonly number[];
+}): string {
+  const summary = input.summary?.trim() ?? "";
+  if (summary && promptParts(summary).some(part => part.key?.startsWith("image:"))) {
+    return summary;
+  }
+  const uniqueIds = [
+    ...new Set(input.imageIds.filter(id => Number.isFinite(id) && id > 0).map(Math.round)),
+  ];
+  const leadTokens = uniqueIds.map(id => referenceToken(`image:${id}`)).join(" ");
+  if (leadTokens && summary) return `${leadTokens} ${summary}`;
+  return leadTokens || summary;
+}
+
+export function extractVideoPromptReferences(
+  doc: string,
+  availableImageIds?: ReadonlySet<number>
+): { imageIds: number[]; plainText: string } {
+  const imageIds: number[] = [];
+  const orderById = new Map<number, number>();
+  const chunks: string[] = [];
+
+  for (const part of promptParts(doc)) {
+    if (part.key === undefined) {
+      chunks.push(part.text);
+      continue;
+    }
+    const match = /^image:(\d+)$/.exec(part.key);
+    if (!match) continue;
+    const id = Number(match[1]);
+    if (!Number.isSafeInteger(id) || id <= 0) continue;
+    if (availableImageIds && !availableImageIds.has(id)) continue;
+    let order = orderById.get(id);
+    if (order === undefined) {
+      imageIds.push(id);
+      order = imageIds.length;
+      orderById.set(id, order);
+    }
+    chunks.push(`图${order}`);
+  }
+
+  return {
+    imageIds,
+    plainText: chunks
+      .join("")
+      .replace(/\u00a0/g, " ")
+      .replace(/[ \t]{2,}/g, " ")
+      .trim(),
+  };
+}
+
+export function getVideoModelFrameLimitState(
+  renderMode: ShotVideoRenderMode,
+  refCount: number
+): { maxFrames: number; exceeded: boolean; limitMessage: string | null } {
+  const cap = getVideoModelCapability(renderMode);
+  const maxFrames = cap.maxFramesPerCall;
+  if (refCount > maxFrames) {
+    return {
+      maxFrames,
+      exceeded: true,
+      limitMessage: `已达到图像上限（${cap.label} 最多支持 ${maxFrames} 张参考图，当前已选 ${refCount} 张）`,
+    };
+  }
+  return { maxFrames, exceeded: false, limitMessage: null };
 }

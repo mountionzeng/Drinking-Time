@@ -53,6 +53,11 @@ vi.mock("@/lib/trpc", () => ({
         useMutation: () => ({ isPending: false, mutateAsync: vi.fn() }),
       },
     },
+    storyAgent: {
+      planShotImageDrafts: {
+        useMutation: () => ({ isPending: false, mutateAsync: vi.fn() }),
+      },
+    },
   },
 }));
 
@@ -201,5 +206,103 @@ describe("ImageGenerationComposer layout & reference highlights", () => {
 
     expect(btn102Match![0]).toContain('aria-pressed="false"');
     expect(btn102Match![0]).not.toContain(">图2<");
+  });
+
+  it("renders keyframe version pills, AI draft button, and multi-frame checkboxes", () => {
+    const mat = makeMaterial();
+    mat.keyframeFamilies = [
+      {
+        rootId: 101,
+        stableShotId: "shot-1",
+        code: "0101",
+        label: "起势",
+        versions: [101, 102],
+        latestImageId: 102,
+      },
+    ];
+    const html = renderToStaticMarkup(
+      React.createElement(ImageGenerationComposer, {
+        request: {
+          label: "第 01 镜 · 马停了",
+          instruction: "城门清晨远景",
+          initialFrameDescriptions: ["起势画面", "落点画面"],
+          references: { imageIds: [102], assets: {} },
+          material: mat,
+          estimatedCny: 0.86,
+          language: "zh-CN",
+          allowProviderSwitch: true,
+          spatialBlocking: { storyId: 1226, stableShotId: "shot-1" },
+        },
+        onResolve: () => {},
+      })
+    );
+    expect(html).toContain('data-testid="composer-ai-plan-drafts"');
+    expect(html).toContain("AI 拆图起草");
+    expect(html).toContain('data-testid="composer-version-pills-0"');
+    expect(html).toContain(">V01<");
+    expect(html).toContain(">V02<");
+    expect(html).toContain("新版 V03");
+    expect(html).toContain('data-testid="composer-frame-check-0"');
+    expect(html).toContain('data-testid="composer-frame-check-1"');
+    // Slot 0 already has rendered versions -> full-area clickable image preview by default.
+    expect(html).toContain('data-testid="composer-frame-image-preview-0"');
+    expect(html).toContain("点击画面开始新版修改");
+    // Slot 1 has no rendered versions yet -> inline prompt directly.
+    expect(html).not.toContain('data-testid="composer-frame-image-preview-1"');
+    expect(html).toContain('data-testid="mock-inline-prompt"');
+    // Referenced image (#102) floats ahead of unreferenced image (#101) in warehouse grid.
+    const pos102 = html.indexOf('aria-label="插入 第 01 镜 · 图1 · V02"');
+    const pos101 = html.indexOf('aria-label="插入 第 01 镜 · 图1 · V01"');
+    expect(pos102).toBeGreaterThan(-1);
+    expect(pos101).toBeGreaterThan(-1);
+    expect(pos102).toBeLessThan(pos101);
+  });
+
+  it("places currently referenced warehouse image ahead of higher-ID unreferenced images", () => {
+    const html = renderComposer();
+    const pos101 = html.indexOf('aria-label="插入 镜头 01 · #101"');
+    const pos102 = html.indexOf('aria-label="插入 镜头 01 · #102"');
+    expect(pos101).toBeGreaterThan(-1);
+    expect(pos102).toBeGreaterThan(-1);
+    expect(pos101).toBeLessThan(pos102);
+    expect(html).not.toContain("支持把外部图片直接拖进此窗口或粘贴");
+    expect(html).not.toContain("点击图片，插入到描述的光标位置");
+    expect(html).not.toContain('<span class="block truncate px-2 py-1.5 text-[11px]">镜头 01 · #101</span>');
+  });
+
+  it("stacks previous step card above and next step card below the image composer card", () => {
+    const mat = makeMaterial();
+    const html = renderToStaticMarkup(
+      React.createElement(ImageGenerationComposer, {
+        request: {
+          label: "第 01 镜 · 马停了",
+          instruction: "城门清晨远景",
+          references: { imageIds: [101], assets: {} },
+          material: mat,
+          estimatedCny: 0.86,
+          language: "zh-CN",
+        },
+        studioSteps: [
+          { id: "plan_image", order: 1, title: "1. 画面规划", status: "done", summary: "已完成" },
+          { id: "render_image", order: 2, title: "2. 生成图片", status: "done", summary: "已有 2 张" },
+          { id: "plan_video", order: 3, title: "3. 生成视频", status: "pending", summary: "选图并生成" },
+          { id: "render_video", order: 4, title: "4. 成片上轨", status: "pending", summary: "预览与上轨" },
+        ],
+        activeStudioStep: "render_image",
+        onSwitchStudioStep: () => {},
+        onResolve: () => {},
+      })
+    );
+    const prevIdx = html.indexOf('data-testid="studio-prev-step-card"');
+    const mainIdx = html.indexOf('data-testid="image-composer-main-card"');
+    const nextIdx = html.indexOf('data-testid="studio-next-step-card"');
+    expect(prevIdx).toBeGreaterThan(-1);
+    expect(mainIdx).toBeGreaterThan(prevIdx);
+    expect(nextIdx).toBeGreaterThan(mainIdx);
+    expect(html).toContain('data-step-id="plan_image"');
+    expect(html).toContain('data-step-id="plan_video"');
+    expect(html).toContain("1. 画面规划");
+    expect(html).toContain("3. 生成视频");
+    expect(html).not.toContain('data-testid="studio-step-cards"');
   });
 });

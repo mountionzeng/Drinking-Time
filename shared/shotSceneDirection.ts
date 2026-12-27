@@ -151,8 +151,12 @@ const CORNER_OR_MULTI_WALL_RE =
 const CLOSE_UP_RE = /(?:特写|近景|近拍)/u;
 const EXPLICIT_DISTANCE_RE =
   /(?:距离|隔着|不要太近|不可能这么近|保持距离|远一点|几[十百]米|高差|落差)/u;
+const FACE_NOT_DARK_RE =
+  /(?:脸|面部|五官)[^，,。；;\n]{0,8}(?:不要|不能|别)[^，,。；;\n]{0,6}(?:黑|暗|阴影|看不清)|(?:不要|不能|别)[^，,。；;\n]{0,4}(?:黑脸|暗脸)/u;
+const LEADING_CONNECTIVE_RE =
+  /^(?:还有(?:就是)?|另外|而且|并且|但是|不过|其实|就是|注意|尤其|先|请|再|也|都|就|那|那么|这个)+/u;
 const EXCLUSION_CLAUSE_RE =
-  /(?:不要|不能|别画|别拍|去掉|移除)([^，,。；;！!？?\n]{2,24}?)(?=(?:[，,。；;！!？?\n]|要(?:显示|画|拍|表现|体现|保持)|而是|改[为成]|$))/gu;
+  /([^，,。；;！!？?\n]{0,18}?)(不要|不能|别画|别拍|去掉|移除)([^，,。；;！!？?\n]{2,24}?)(?=(?:[，,。；;！!？?\n]|就只[有要留]|只(?:保留|[有要留需])|仅(?:保留|[有要留需])|保留|保持|换[为成]|但(?:是)?|而(?:是)?|改[为成]|要(?:显示|画|拍|表现|体现|保持)|$))/gu;
 
 export function analyzeFrameSpatialIntent(text: string): FrameSpatialIntent {
   const source = text.trim();
@@ -185,7 +189,19 @@ export function analyzeFrameSpatialIntent(text: string): FrameSpatialIntent {
     (!keepPerspective && (highAngleDownward || perspectiveChange));
   const exclusions: string[] = [];
   for (const match of source.matchAll(EXCLUSION_CLAUSE_RE)) {
-    const item = (match[1] ?? "").trim();
+    const rawSubject = (match[1] ?? "").trim().replace(LEADING_CONNECTIVE_RE, "").trim();
+    const negWord = (match[2] ?? "").trim();
+    const rawTail = (match[3] ?? "").trim();
+    if (!rawTail) continue;
+    const isCopulaPredicate = /^是/.test(rawTail);
+    const meaningfulSubject =
+      rawSubject.length >= 2 && !/^(?:这里|那里|这个|那个|这样|那样|然后|同时)$/.test(rawSubject)
+        ? rawSubject
+        : "";
+    const item =
+      meaningfulSubject && (isCopulaPredicate || /(?:背景|脸|面部|五官|人物|墙|围墙|城墙|衣服|枪|武器|道具|画面|前景|后景)/.test(meaningfulSubject))
+        ? `${meaningfulSubject}${negWord}${rawTail}`
+        : rawTail;
     if (!item || exclusions.includes(item)) continue;
     exclusions.push(item);
     if (exclusions.length >= 3) break;
@@ -236,12 +252,25 @@ export function extractSpatialRelationsGuidance(text: string): {
     intent.forbidSingleForegroundHero || intent.ensembleAction || intent.widerFraming;
 
   if (isEnsembleWide) {
-    summaryLines.push(
-      "主体与构图覆写：解除底图单人前景构图，拉远为宽广群像视野；多名人物同时呈现各自战斗动作，严禁单个放大前景主角占据画面。"
-    );
-    promptDirectives.push(
-      "COMPOSITION REBUILD (OVERRIDES 图1 LAYOUT): Do NOT copy 图1's single oversized foreground figure or medium framing. Pull back into a wide ensemble view; scale all soldiers to full-body/mid-distant proportions actively fighting across the scene, with no dominant foreground hero."
-    );
+    const hasCombatCue =
+      intent.ensembleAction ||
+      (intent.forbidSingleForegroundHero &&
+        /(?:战斗|打|进攻|射击|冲锋|士兵|战士)/.test(source));
+    if (hasCombatCue) {
+      summaryLines.push(
+        "主体与构图覆写：解除底图单人前景构图，拉远为宽广群像视野；多名人物同时呈现各自战斗动作，严禁单个放大前景主角占据画面。"
+      );
+      promptDirectives.push(
+        "COMPOSITION REBUILD (OVERRIDES 图1 LAYOUT): Do NOT copy 图1's single oversized foreground figure or medium framing. Pull back into a wide ensemble view; scale all soldiers to full-body/mid-distant proportions actively fighting across the scene, with no dominant foreground hero."
+      );
+    } else {
+      summaryLines.push(
+        "构图拉远覆写：解除底图近景/中景构图，拉远为宽广全景视野，按用户描述展示环境与主体，不要编造额外战斗动作。"
+      );
+      promptDirectives.push(
+        "COMPOSITION REBUILD (OVERRIDES 图1 LAYOUT): Do NOT copy 图1's tight medium framing. Pull back into a wide establishing shot showing only the requested environment, landscape, and subjects — do NOT invent combat or unrequested action."
+      );
+    }
   }
 
   if (intent.highAngleDownward) {
@@ -290,6 +319,15 @@ export function extractSpatialRelationsGuidance(text: string): {
     );
     promptDirectives.push(
       "Camera rebuild: construct the requested camera vantage from scratch; inherit only art style, costumes, and location from 图1, not its original layout."
+    );
+  }
+
+  if (FACE_NOT_DARK_RE.test(source)) {
+    summaryLines.push(
+      "面部光线锁定：画面中所有人物（包括前景和后排人物）的脸部都必须有自然清晰的暖色受光与可读五官，严禁画成黑脸、暗影剪影脸或墨色糊脸。"
+    );
+    promptDirectives.push(
+      "FACE LIGHTING OVERRIDE (HIGHEST PRIORITY): Every visible person — BOTH foreground AND all background figures — MUST have clearly lit, readable faces with natural warm skin tones and distinct facial features; NEVER render blackened, dark-shadowed, ink-smudged, or silhouetted faces (this overrides dark ink shadow defaults)."
     );
   }
 

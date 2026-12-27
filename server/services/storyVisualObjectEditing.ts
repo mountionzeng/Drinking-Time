@@ -520,22 +520,29 @@ export async function deleteSelectedVisualObjects(input: {
   });
 }
 
-/** Restore visual editing only; current chat, text, audio and subtitles survive. */
+/** Restore visual editing only by default; pass restoreMedia to also restore audio and subtitles. */
 export async function restoreVisualRevision(input: {
   storyId: number;
   userId: number;
   operation: VisualEditOperationRef;
   version: number;
   expectedTimelineVersion: number;
+  restoreMedia?: boolean;
 }): Promise<StoryVisualObjectEditResult> {
   return withVisualEditServiceLock(input.storyId, input.userId, async () => {
     const aggregate = await loadOwnedStoryVisualAggregate(input);
     if (!aggregate) return { status: "error", error: "故事不存在或无权访问", errorKind: "invalid" };
     const revision = readVideoEditHistory(aggregate.timeline?.extensions?.videoEditHistory)
       .find(revision => revision.version === input.version);
+    const restoreMedia = input.restoreMedia === true;
     return runAggregateCommand({
       ...input, lockHeld: true,
-      payload: { kind: "restore-visual-revision", version: input.version, expectedTimelineVersion: input.expectedTimelineVersion },
+      payload: {
+        kind: "restore-visual-revision",
+        version: input.version,
+        expectedTimelineVersion: input.expectedTimelineVersion,
+        restoreMedia,
+      },
       failureMessage: "画面修订恢复失败",
       planner: context => {
         if (context.timelineVersion !== input.expectedTimelineVersion)
@@ -550,7 +557,25 @@ export async function restoreVisualRevision(input: {
           ...currentShots.get(shotIdentityFromShot(shot, index)),
           shotNo: index + 1,
         }));
-        return { status: "ok", value: {}, storyBody: { ...context.storyBody, shots }, document };
+        const revExtensions = revision.timeline.extensions;
+        const extensions =
+          restoreMedia && revExtensions
+            ? {
+                ...(revExtensions.audioTracks !== undefined
+                  ? { audioTracks: structuredClone(revExtensions.audioTracks) }
+                  : {}),
+                ...(revExtensions.subtitleTracks !== undefined
+                  ? { subtitleTracks: structuredClone(revExtensions.subtitleTracks) }
+                  : {}),
+              }
+            : undefined;
+        return {
+          status: "ok",
+          value: {},
+          storyBody: { ...context.storyBody, shots },
+          document,
+          ...(extensions && Object.keys(extensions).length > 0 ? { extensions } : {}),
+        };
       },
     });
   });

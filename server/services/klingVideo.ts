@@ -1,5 +1,6 @@
 import { ENV } from "../_core/env";
 import { estimateShotVideoCost } from "../../shared/shotDirector";
+import { rewriteMultiRefPromptTokens } from "../../shared/videoModelCapabilities";
 import { ComputeAccessError, guardComputeFetch } from "./computeRequestAccess";
 import { providerErrorFromBody } from "./providerError";
 import type { ShotVideoSubmitResult, ShotVideoTaskRefreshResult } from "./videoGen";
@@ -9,19 +10,22 @@ export const KLING_45_MODEL = "kling-4.5-preview";
 export const KLING_45_I2V_PATH = "/image-to-video/kling-4.5-preview";
 export const KLING_POLL_PATH = "/tasks?task_ids={taskId}";
 export const KLING_MAX_PROMPT_CHARS = 20000;
+export const KLING_45_MAX_REFERENCE_IMAGES = 9;
 
 export type KlingResolution = "480p" | "1080p";
 
 type KlingContentItem =
   | { type: "prompt"; text: string }
   | { type: "first_frame"; url: string }
-  | { type: "last_frame"; url: string };
+  | { type: "last_frame"; url: string }
+  | { type: "refer_image"; url: string; id: string };
 
 type KlingSubmitBody = {
   contents: KlingContentItem[];
   settings: {
     duration: number;
     resolution: KlingResolution;
+    aspect_ratio?: string;
   };
   options: {
     watermark_info: { enabled: false };
@@ -98,20 +102,63 @@ export function isKlingPollPath(path: string): boolean {
 }
 
 /**
- * Build the official Kling 4.5 Preview image-to-video request.
+ * Build the official Kling 4.5 Preview image-to-video / multi-image reference request.
  * IMPORTANT:
  * - Do NOT send `settings.audio` (4.5-preview has no `audio` field; native audio is ON by default).
- * - Do NOT send `settings.aspect_ratio` in first/last frame mode (unsupported/ignored there).
+ * - First/last frame mode (1–2 images): NEVER send `settings.aspect_ratio`.
+ * - Multi-image reference mode (3–9 images): NEVER mix `first_frame`/`last_frame`; use `refer_image`
+ *   with `id: "Image1".."ImageN"`, rewrite `图N`/`Image N` to `@ImageN`, and include `settings.aspect_ratio`.
  */
 export function buildKlingI2VRequest(input: {
   baseUrl?: string | null;
   prompt: string;
   sourceImage: string;
   endImage?: string | null;
+  referenceImages?: readonly string[];
+  aspectRatio?: string | null;
   durationSec: number;
   resolution: KlingResolution;
 }): { url: string; body: KlingSubmitBody } {
   const base = normalizeKlingBaseUrl(input.baseUrl);
+  const rawRefs = input.referenceImages ?? [];
+  if (rawRefs.length >= 3) {
+    if (rawRefs.length > KLING_45_MAX_REFERENCE_IMAGES) {
+      throw new Error(
+        `已达到图像上限（Kling 4.5 最多支持 ${KLING_45_MAX_REFERENCE_IMAGES} 张参考图，当前已选 ${rawRefs.length} 张）`
+      );
+    }
+    const normalizedRefs = rawRefs.map(normalizeKlingImageInput);
+    if (normalizedRefs.some(url => !url)) {
+      throw new Error("Kling 多图参考存在空图片输入，本次未提交");
+    }
+    const rewrittenPrompt = rewriteMultiRefPromptTokens(
+      input.prompt,
+      normalizedRefs.length,
+      "kling"
+    );
+    const contents: KlingContentItem[] = [
+      { type: "prompt", text: rewrittenPrompt },
+      ...normalizedRefs.map((url, idx) => ({
+        type: "refer_image" as const,
+        url,
+        id: `Image${idx + 1}`,
+      })),
+    ];
+    return {
+      url: `${base}${KLING_45_I2V_PATH}`,
+      body: {
+        contents,
+        settings: {
+          duration: input.durationSec,
+          resolution: input.resolution,
+          aspect_ratio: input.aspectRatio?.trim() || "1:1",
+        },
+        options: {
+          watermark_info: { enabled: false },
+        },
+      },
+    };
+  }
   const firstFrame = normalizeKlingImageInput(input.sourceImage);
   const lastFrame = input.endImage ? normalizeKlingImageInput(input.endImage) : "";
   const contents: KlingContentItem[] = [
@@ -229,11 +276,14 @@ export async function submitKling45Video(
     prompt: string;
     sourceImage: string;
     endImage?: string;
+    referenceImages?: readonly string[];
+    aspectRatio?: string;
     durationSec: number;
     resolution: KlingResolution;
   },
   options: { fetcher?: typeof fetch } = {}
 ): Promise<ShotVideoSubmitResult> {
+  const hasMultiRef = Boolean(input.referenceImages && input.referenceImages.length >= 3);
   try {
     estimateShotVideoCost({
       durationSec: input.durationSec,
@@ -245,7 +295,17 @@ export async function submitKling45Video(
         "KLING_API_KEY 未配置，无法调用 Kling 4.5 Preview，本次未提交付费任务且未切换其他模型。"
       );
     }
-    if (!input.sourceImage.trim()) {
+    if (hasMultiRef) {
+      const refs = input.referenceImages!;
+      if (refs.length > KLING_45_MAX_REFERENCE_IMAGES) {
+        throw new Error(
+          `已达到图像上限（Kling 4.5 最多支持 ${KLING_45_MAX_REFERENCE_IMAGES} 张参考图，当前已选 ${refs.length} 张）`
+        );
+      }
+      if (refs.some(img => !img.trim())) {
+        throw new Error("Kling 多图参考存在空图片输入，本次未提交");
+      }
+    } else if (!input.sourceImage.trim()) {
       throw new Error("请先选择当前镜头首帧图片");
     }
     if (!input.prompt.trim() || input.prompt.length > KLING_MAX_PROMPT_CHARS) {
@@ -266,6 +326,8 @@ export async function submitKling45Video(
     prompt: input.prompt,
     sourceImage: input.sourceImage,
     endImage: input.endImage,
+    referenceImages: input.referenceImages,
+    aspectRatio: input.aspectRatio,
     durationSec: input.durationSec,
     resolution: input.resolution,
   });

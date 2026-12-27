@@ -119,7 +119,7 @@ import {
 import ImageClipEditorPanel from "./ImageClipEditorPanel";
 import VideoClipEditorPanel from "./VideoClipEditorPanel";
 import type { StoryboardBoardTimeline } from "./StoryboardEditRow";
-import { applyVisualObjectPlaybackRate } from "../timelineVideoSpeed";
+import { applyVisualObjectPlaybackRate, applyVisualObjectReverse } from "../timelineVideoSpeed";
 import ExtractedFrameTransitionRequirementsDialog from "./ExtractedFrameTransitionRequirementsDialog";
 import ShotPreview from "./ShotPreview";
 import { nextPreviewVideo, previewVideoBoundaries, previewVideoKey } from "../previewVideoHandoff";
@@ -138,6 +138,7 @@ import {
   type StoryboardEditRange,
 } from "../storyboardEditRow";
 import { shouldHandleCreationEditorUndoShortcut } from "../timelineUndoStore";
+import { useFillTimelineGapShot } from "../useFillTimelineGapShot";
 const DEFAULT_STORYBOARD_PANEL_SIZE = 50;
 const DEFAULT_PREVIEW_PANEL_SIZE = 50;
 
@@ -1471,6 +1472,7 @@ export default function EditingNleWorkspace({
     seekTimeline: playbackClock.seek,
     resolveVideoSource: resolveActiveVideoSource,
   });
+  const fillGapWithShot = useFillTimelineGapShot({ storyId: activeStoryId, shots, subtitleTracks: creationEditor.materialState?.timeline.extensions?.subtitleTracks, commitInsertedTimelineShotUndo, setSelectedShotNo, onSeek: playbackClock.seek, isEditingStorySessionCurrent });
 
   useEffect(() => {
     setAudioCreationRequest(null);
@@ -2311,6 +2313,7 @@ export default function EditingNleWorkspace({
       onManageVisualLayer: manageTimelineVisualLayer,
       onMoveVisualClip: moveVisualClip,
       onSetVideoPlaybackRate: (target, nextRate) => applyVisualObjectPlaybackRate({ target, nextRate, shots, timelineItems, updateTimelineVideoEdit }),
+      onToggleVideoReverse: (target, nextReverse) => applyVisualObjectReverse({ target, nextReverse, shots, timelineItems, updateTimelineVideoEdit }),
       canPasteVisualObject: hasVisualClipboard && visualEditSessionReady,
       onPasteVisualObject: pasteVisualObject,
       isVisualObjectCommandAvailable,
@@ -2353,36 +2356,19 @@ export default function EditingNleWorkspace({
       },
       onAddAnchor: async timelineFrame => {
         const result = await addTimelineAnchorAtFrame(timelineFrame);
-        if (!isEditingStorySessionCurrent()) return result;
-        if (result.applied) toast.success("已钉下位置锚点");
-        else if (result.reason) toast.error(result.reason);
+        if (isEditingStorySessionCurrent()) { if (result.applied) toast.success("已钉下位置锚点"); else if (result.reason) toast.error(result.reason); }
         return result;
       },
       onRemoveAnchor: async ({ stableShotId, anchorId }) => {
         const result = await removeTimelineAnchor(stableShotId, anchorId);
-        if (!isEditingStorySessionCurrent()) return result;
-        if (result.applied) toast.success("已取消位置锚点");
-        else if (result.reason) toast.error(result.reason);
+        if (isEditingStorySessionCurrent()) { if (result.applied) toast.success("已取消位置锚点"); else if (result.reason) toast.error(result.reason); }
         return result;
       },
-      onCreateGapTransition: async ({
-        beforeStableShotId,
-        afterStableShotId,
-      }) => {
-        if (activeStoryId == null) {
-          return { applied: false, reason: "故事未加载" };
-        }
-        const result = await proposeGapTransitionCard({
-          storyId: activeStoryId,
-          beforeStableShotId,
-          afterStableShotId,
-        });
-        if (!isEditingStorySessionCurrent()) return result;
-        if (result.applied) {
-          toast.success("已在聊天里生成待确认的过渡镜头卡片");
-        } else if (result.reason) {
-          toast.error(result.reason);
-        }
+      onFillGapWithShot: fillGapWithShot,
+      onCreateGapTransition: async ({ beforeStableShotId, afterStableShotId }) => {
+        if (activeStoryId == null) return { applied: false, reason: "故事未加载" };
+        const result = await proposeGapTransitionCard({ storyId: activeStoryId, beforeStableShotId, afterStableShotId });
+        if (isEditingStorySessionCurrent()) { if (result.applied) toast.success("已在聊天里生成待确认的过渡镜头卡片"); else if (result.reason) toast.error(result.reason); }
         return result;
       },
       onCreateExtractedFrameTransition: async ({
@@ -2663,6 +2649,7 @@ export default function EditingNleWorkspace({
       timelineItems,
       timelineVisualLayerState,
       timelineShotIds,
+      fillGapWithShot,
       proposeGapTransitionCard,
       proposeExtractedFrameTransitionCard,
       timelineWritePending,

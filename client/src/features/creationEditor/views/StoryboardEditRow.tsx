@@ -36,6 +36,7 @@ import {
   visibleSubtitleTracks,
 } from "@shared/timelineSubtitleModel";
 import { isBookPacingVisualClip } from "@shared/bookVideoPacing";
+import type { PlayheadVisualGap } from "@shared/timelineVisualGaps";
 import { timelineImageClipStartFrame } from "@shared/storyMaterial";
 import { imageClipId, shotClipId, videoClipId, projectVisualClips, parseVisualTrackId } from "@shared/visualClipModel";
 import { visualObjectRefKey, visualObjectRefFromClip, type VisualObjectRef } from "@shared/visualObject";
@@ -231,21 +232,24 @@ type GapMenuState = {
   atMs: number;
   clientX: number;
   clientY: number;
-  before: StoryboardTimingRow;
-  after: StoryboardTimingRow;
+  gap: PlayheadVisualGap;
+  before: StoryboardTimingRow | null;
+  after: StoryboardTimingRow | null;
 };
 
-/** 空档右键菜单：眼下只有一件事可做，所以不复用镜头那套多项菜单。 */
+/** 空档右键菜单：支持直接新建空白镜头，前后相邻时也支持生成过渡提案。 */
 function StoryboardEditGapMenu({
   menu,
   pending,
+  onFillShot,
   onCreate,
   onClose,
   onPaste,
 }: {
   menu: GapMenuState;
   pending: boolean;
-  onCreate: () => void;
+  onFillShot?: () => void;
+  onCreate?: () => void;
   onClose: () => void;
   onPaste?: () => void;
 }) {
@@ -278,25 +282,22 @@ function StoryboardEditGapMenu({
       <div className="border-b border-border/60 px-3 pb-1 text-[9px] text-muted-foreground">
         {_ui("空档 ·")}{" "}{formatStoryboardTimestamp(menu.atMs)}
       </div>
-      <button
-        type="button"
-        role="menuitem"
-        disabled={pending}
-        onClick={onCreate}
-        data-testid="storyboard-edit-gap-menu-createGapTransition"
-        className="flex w-full items-center gap-1.5 px-3 py-1 text-left text-[11px] text-foreground transition disabled:cursor-not-allowed disabled:opacity-40 enabled:hover:bg-muted"
-      >
-        {pending ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : null}
-        {_ui("自动创建镜头（用前后帧生成过渡）")}</button>
+      {onFillShot ? (
+        <button type="button" role="menuitem" disabled={pending} onClick={onFillShot} data-testid="storyboard-edit-gap-menu-fillShot" className="flex w-full items-center gap-1.5 px-3 py-1 text-left text-[11px] font-medium text-primary transition disabled:cursor-not-allowed disabled:opacity-40 enabled:hover:bg-muted">
+          {pending ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : null}
+          {_ui("新建镜头填满空白（{0}s）", [(menu.gap.durationFrames / 30).toFixed(1)])}
+        </button>
+      ) : null}
+      {onCreate ? (
+        <button type="button" role="menuitem" disabled={pending} onClick={onCreate} data-testid="storyboard-edit-gap-menu-createGapTransition" className="flex w-full items-center gap-1.5 px-3 py-1 text-left text-[11px] text-foreground transition disabled:cursor-not-allowed disabled:opacity-40 enabled:hover:bg-muted">
+          {pending ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : null}
+          {_ui("自动创建镜头（用前后帧生成过渡）")}
+        </button>
+      ) : null}
       {onPaste ? (
-        <button
-          type="button"
-          role="menuitem"
-          disabled={pending}
-          onClick={onPaste}
-          className="flex w-full items-center px-3 py-1 text-left text-[11px] hover:bg-muted disabled:opacity-40"
-        >
-          {_ui("粘贴到这里")}</button>
+        <button type="button" role="menuitem" disabled={pending} onClick={onPaste} className="flex w-full items-center px-3 py-1 text-left text-[11px] hover:bg-muted disabled:opacity-40">
+          {_ui("粘贴到这里")}
+        </button>
       ) : null}
     </div>,
     document.body,
@@ -581,6 +582,7 @@ function StoryboardEditTrack({
   viewport,
   shots,
   onSelectShot,
+  onClearSelection,
   onOpenMenu,
   onOpenGapMenu,
   trackRef,
@@ -605,6 +607,7 @@ function StoryboardEditTrack({
   viewport: TimelineViewport;
   shots: readonly StoryboardEditShot[];
   onSelectShot: (shotNo: number) => void;
+  onClearSelection?: () => void;
   onOpenMenu: (menu: MenuState) => void;
   onOpenGapMenu: (menu: GapMenuState) => void;
   trackRef: React.MutableRefObject<HTMLDivElement | null>;
@@ -850,6 +853,7 @@ function StoryboardEditTrack({
     setDraftRange(null);
     const timing = storyboardEditTimingAt(timings, anchorMs);
     if (timing) onSelectShot(timing.shotNo);
+    else onClearSelection?.();
   };
 
   const moveRangeDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1411,22 +1415,16 @@ function StoryboardEditTrack({
           // 冒泡到这里的只会是真正的空档。
           const atMs = trackMsFromPointer(event.clientX);
           if (storyboardEditTimingAt(timings, atMs)) return;
-          const sorted = [...timings].sort((a, b) => a.startMs - b.startMs);
-          const before = [...sorted].reverse().find(t => t.endMs <= atMs);
-          const after = sorted.find(t => t.startMs >= atMs);
-          if (timeline.onCreateGapTransition && before && after) {
-            event.preventDefault();
-            event.stopPropagation();
-            trackRef.current?.focus({ preventScroll: true });
-            timeline.onTogglePlay(false);
-            onOpenGapMenu({
-              atMs,
-              before,
-              after,
-              clientX: event.clientX,
-              clientY: event.clientY,
-            });
-            return;
+          const gap = findTimelineContextGap(timings, atMs, Boolean(timeline.onFillGapWithShot || timeline.onCreateGapTransition), viewport.totalMs);
+          if (gap && gap.startFrame != null && gap.durationFrames != null) {
+            const before = gap.beforeStableShotId ? timings.find(t => t.stableShotId === gap.beforeStableShotId) ?? null : null;
+            const after = gap.afterStableShotId ? timings.find(t => t.stableShotId === gap.afterStableShotId) ?? null : null;
+            if (timeline.onFillGapWithShot || (timeline.onCreateGapTransition && before && after)) {
+              event.preventDefault(); event.stopPropagation();
+              trackRef.current?.focus({ preventScroll: true }); timeline.onTogglePlay(false);
+              onOpenGapMenu({ atMs, gap: { kind: gap.kind ?? "between", startFrame: gap.startFrame, endFrame: gap.endFrame ?? gap.startFrame + gap.durationFrames, durationFrames: gap.durationFrames, beforeStableShotId: gap.beforeStableShotId, afterStableShotId: gap.afterStableShotId }, before, after, clientX: event.clientX, clientY: event.clientY });
+              return;
+            }
           }
           if (timeline.canPasteVisualObject) {
             event.preventDefault();
@@ -2765,29 +2763,20 @@ export function StoryboardEditRow({
     [runVisualObjectCommand, selectedVisualObject]
   );
 
-  const createGapTransition = (target: GapMenuState) => {
-    if (!timeline.onCreateGapTransition || gapTransitionPending) return;
-    closeGapMenu();
-    setGapTransitionPending(true);
+  const runGapTask = (task: Promise<{ applied: boolean; reason?: string }>, okText: string, failText: string) => {
+    closeGapMenu(); setGapTransitionPending(true);
     const sessionToken = renderedStorySessionToken;
-    void Promise.resolve(
-      timeline.onCreateGapTransition({
-        beforeStableShotId: target.before.stableShotId,
-        afterStableShotId: target.after.stableShotId,
-      })
-    )
-      .then(result => {
-        if (!isStorySessionTokenCurrent(sessionToken)) return;
-        setStatusMessage(
-          result?.applied
-            ? "已在聊天里生成待确认的过渡镜头卡片"
-            : (result?.reason ?? "创建过渡镜头失败")
-        );
-      })
-      .finally(() => {
-        if (isStorySessionTokenCurrent(sessionToken))
-          setGapTransitionPending(false);
-      });
+    void task.then(result => {
+      if (isStorySessionTokenCurrent(sessionToken)) setStatusMessage(result?.applied ? okText : (result?.reason ?? failText));
+    }).finally(() => { if (isStorySessionTokenCurrent(sessionToken)) setGapTransitionPending(false); });
+  };
+  const fillGapWithShot = (gap: PlayheadVisualGap) => {
+    if (!timeline.onFillGapWithShot || gapTransitionPending) return;
+    runGapTask(Promise.resolve(timeline.onFillGapWithShot(gap)), "已新建镜头填满空白", "新建空白镜头失败");
+  };
+  const createGapTransition = (target: GapMenuState) => {
+    if (!timeline.onCreateGapTransition || gapTransitionPending || !target.before || !target.after) return;
+    runGapTask(Promise.resolve(timeline.onCreateGapTransition({ beforeStableShotId: target.before.stableShotId, afterStableShotId: target.after.stableShotId })), "已在聊天里生成待确认的过渡镜头卡片", "创建过渡镜头失败");
   };
 
   // onSeek 要过一轮 state 才落到 timeline.playheadMs 上，所以连着敲
@@ -3253,8 +3242,14 @@ export function StoryboardEditRow({
   const gapAtPlayhead = findTimelineContextGap(
     timings,
     timeline.playheadMs,
-    Boolean(timeline.onCreateGapTransition)
+    Boolean(timeline.onFillGapWithShot || timeline.onCreateGapTransition),
+    viewport.totalMs
   );
+  const clearVisualSelection = () => {
+    if (controlledSelectedVisualObject === undefined) setLocalSelectedVisualObject(null);
+    onSelectVisualObject?.(null);
+    onSelectShot(null);
+  };
   const canEditVisuals = Boolean(
     timeline.onMoveTimelineShot ||
       timeline.onMoveVisualClip ||
@@ -3427,6 +3422,7 @@ export function StoryboardEditRow({
         selectedSingleLayer,
         shots,
         onSetVideoPlaybackRate: timeline.onSetVideoPlaybackRate,
+        onToggleVideoReverse: timeline.onToggleVideoReverse,
         activeShot,
         selectedVisualShot:
           selectedVisualObject?.type === "story-shot"
@@ -3438,13 +3434,7 @@ export function StoryboardEditRow({
         onRequestSingleDelete: object => {
           requestSingleDelete(object);
         },
-        onClearVisualSelection: () => {
-          if (controlledSelectedVisualObject === undefined) {
-            setLocalSelectedVisualObject(null);
-          }
-          onSelectVisualObject?.(null);
-          onSelectShot(null);
-        },
+        onClearVisualSelection: clearVisualSelection,
         canEditVisuals,
         onOpenInCurrentCut: timeline.onOpenInCurrentCut,
         onRunVisualCommand: timeline.onVisualObjectCommand
@@ -3495,15 +3485,14 @@ export function StoryboardEditRow({
           ? clipId => void timeline.audio?.onDelete(clipId)
           : undefined,
         gapAtPlayhead,
+        onFillGapWithShot: timeline.onFillGapWithShot ? fillGapWithShot : undefined,
         onCreateGapTransition: timeline.onCreateGapTransition
-          ? gap =>
-              createGapTransition({
-                atMs: timeline.playheadMs,
-                before: timings.find(t => t.stableShotId === gap.beforeStableShotId)!,
-                after: timings.find(t => t.stableShotId === gap.afterStableShotId)!,
-                clientX: 0,
-                clientY: 0,
-              })
+          ? gap => {
+              const before = gap.beforeStableShotId ? timings.find(t => t.stableShotId === gap.beforeStableShotId) ?? null : null;
+              const after = gap.afterStableShotId ? timings.find(t => t.stableShotId === gap.afterStableShotId) ?? null : null;
+              if (!before || !after) return;
+              createGapTransition({ atMs: timeline.playheadMs, gap: { kind: gap.kind ?? "between", startFrame: gap.startFrame ?? frameAt(timeline.playheadMs), endFrame: gap.endFrame ?? frameAt(timeline.playheadMs), durationFrames: gap.durationFrames ?? 0, beforeStableShotId: gap.beforeStableShotId, afterStableShotId: gap.afterStableShotId }, before, after, clientX: 0, clientY: 0 });
+            }
           : undefined,
         canPasteVisualObject: timeline.canPasteVisualObject,
         onPasteAtPlayhead: timeline.onPasteVisualObject
@@ -3646,6 +3635,7 @@ export function StoryboardEditRow({
             viewport={viewport}
             shots={shots}
             onSelectShot={onSelectShot}
+            onClearSelection={clearVisualSelection}
             onOpenMenu={setMenu}
             onOpenGapMenu={setGapMenu}
             trackRef={trackRef}
@@ -3858,7 +3848,8 @@ export function StoryboardEditRow({
         <StoryboardEditGapMenu
           menu={gapMenu}
           pending={gapTransitionPending}
-          onCreate={() => createGapTransition(gapMenu)}
+          onFillShot={timeline.onFillGapWithShot ? () => fillGapWithShot(gapMenu.gap) : undefined}
+          onCreate={timeline.onCreateGapTransition && gapMenu.before && gapMenu.after ? () => createGapTransition(gapMenu) : undefined}
           onClose={closeGapMenu}
           onPaste={
             timeline.canPasteVisualObject

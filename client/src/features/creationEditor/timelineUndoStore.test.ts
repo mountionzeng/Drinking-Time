@@ -9,12 +9,17 @@ import {
   clearTimelineUndoForStory,
   executeTimelineUndo,
   hasTimelineUndo,
+  markPersistedUndoResult,
+  nextPersistedUndoVersion,
   recordInsertedStoryShotUndo,
+  recordPersistedRevisionUndo,
   recordTimelineCommandUndo,
   recordTimelineUndoSnapshot,
   registerTimelineUndoExecutor,
+  runPersistedRevisionUndo,
   shouldHandleCreationEditorUndoShortcut,
   subscribeTimelineUndo,
+  syncPersistedUndoHistory,
   takeCreationEditorUndoEntry,
   takeTimelineUndoSnapshot,
   trackCreationEditorOperation,
@@ -463,6 +468,72 @@ describe("图层状态进同一条撤销记录", () => {
       expect(notifications).toBe(countAfterUnregister);
     } finally {
       unsubscribe();
+    }
+  });
+
+  it("keeps hasTimelineUndo false for untouched persisted history, enables it on recordPersistedRevisionUndo, and steps back cleanly across multiple undos", async () => {
+    const unregister = registerTimelineUndoExecutor(11, async () => true);
+    try {
+      expect(hasTimelineUndo(11)).toBe(false);
+      // Syncing persisted history alone must NOT show the undo button on a clean load.
+      syncPersistedUndoHistory(11, 492, [490, 491, 492, 491]);
+      expect(hasTimelineUndo(11)).toBe(false);
+      expect(nextPersistedUndoVersion(11)).toEqual({
+        targetVersion: 491,
+        currentVersion: 492,
+      });
+
+      // Recording an edit (e.g. adopt/reuse video take) enables undo until taken.
+      recordPersistedRevisionUndo(11);
+      expect(hasTimelineUndo(11)).toBe(true);
+      expect(takeCreationEditorUndoEntry(11)).toEqual({ kind: "persisted-revision" });
+      expect(hasTimelineUndo(11)).toBe(false);
+
+      const restoredVersions: Array<{ version: number; expectedTimelineVersion: number; restoreMedia: true }> = [];
+      let refreshed = 0;
+      const first = await runPersistedRevisionUndo({
+        storyId: 11,
+        editorSessionEpoch: "ep-1",
+        restore: async args => {
+          restoredVersions.push({
+            version: args.version,
+            expectedTimelineVersion: args.expectedTimelineVersion,
+            restoreMedia: args.restoreMedia,
+          });
+          return { status: "ok", timelineVersion: 493 };
+        },
+        refresh: async () => {
+          refreshed += 1;
+        },
+      });
+      expect(first).toBe(true);
+      expect(refreshed).toBe(1);
+      expect(restoredVersions).toEqual([
+        { version: 491, expectedTimelineVersion: 492, restoreMedia: true },
+      ]);
+
+      // Simulate query refresh returning the newly created version (493) + revisions
+      syncPersistedUndoHistory(11, 493, [490, 491, 492, 493]);
+      // Must step back to 490, NOT ping-pong back to 492!
+      expect(nextPersistedUndoVersion(11)).toEqual({
+        targetVersion: 490,
+        currentVersion: 493,
+      });
+
+      markPersistedUndoResult(11, 490, 494);
+      syncPersistedUndoHistory(11, 494, [490, 491, 492, 493, 494]);
+      expect(nextPersistedUndoVersion(11)).toBeNull();
+      expect(hasTimelineUndo(11)).toBe(false);
+
+      // A new edit resets the cursor so undo walks back from the newest version again
+      recordTimelineUndoSnapshot(11, timeline(1_500));
+      takeCreationEditorUndoEntry(11);
+      expect(nextPersistedUndoVersion(11)).toEqual({
+        targetVersion: 493,
+        currentVersion: 494,
+      });
+    } finally {
+      unregister();
     }
   });
 });
