@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
 import mysql from "mysql2/promise";
-import { describe, it, expect, vi } from "vitest";
+import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import { STORY_TIMELINE_FPS } from "../../shared/storyMaterial";
 import {
   withMysqlTestDatabase,
@@ -13,6 +13,12 @@ const describeMysql = process.env.TEST_MYSQL_DATABASE_URL
   ? describe
   : describe.skip;
 describeMysql("story mailbox MySQL transactions", () => {
+  beforeEach(()=>{
+    vi.stubEnv("WECHAT_MAILBOX_ENABLED","true");
+    vi.stubEnv("JWT_SECRET",randomUUID());
+  });
+  afterEach(()=>{vi.unstubAllEnvs();});
+
   it("publishes immutable Markdown updates and links them to the receiving author's existing story", async () => {
     await withMysqlTestDatabase(async ({ databaseUrl }) => {
       const db = await mysql.createConnection(databaseUrl);
@@ -65,8 +71,6 @@ describeMysql("story mailbox MySQL transactions", () => {
     await withMysqlTestDatabase(async ({ databaseUrl }) => {
       const db = await mysql.createConnection(databaseUrl);
       vi.stubEnv("LOCAL_IMAGE_DIR", path.join(path.dirname(process.env.LOCAL_IMAGE_DIR!), channel, "images"));
-      vi.stubEnv("WECHAT_MAILBOX_ENABLED", "true");
-      vi.stubEnv("JWT_SECRET", "synthetic-for-isolated-mysql-collaboration");
       try {
         const [users] = await db.execute<mysql.ResultSetHeader>(
           "INSERT INTO users (openId,name) VALUES ('wx-collab-a','作者'),('wx-collab-b','好友')"
@@ -76,7 +80,8 @@ describeMysql("story mailbox MySQL transactions", () => {
         await db.execute("INSERT INTO account_identities (userId,provider,subject,verifiedAt) VALUES (?, 'wechat', ?, NOW())", [b, friendSubject]);
         const [story] = await db.execute<mysql.ResultSetHeader>(
           "INSERT INTO stories (userId,title,body) VALUES (?, '合成纸飞机', ?)",
-          [a, JSON.stringify({ shots: [{ stableShotId: "paper", shotNo: 1, subject: "纸飞机" }] })]
+          [a, JSON.stringify({ shots: [{ stableShotId: "paper", shotNo: 1, subject: "纸飞机",
+            action: channel === "qr" ? "飞".repeat(350000) : "飞" }] })]
         );
         const storyId = story.insertId;
         const plan = (durationFrames: number) => JSON.stringify([
@@ -131,8 +136,33 @@ describeMysql("story mailbox MySQL transactions", () => {
           expect(await run("nativeList", b, { subject: friendSubject })).toMatchObject([{ id }]);
           expect(await run("nativeDocument", b, { subject: friendSubject, id })).toMatchObject({ document: { title: "合成纸飞机", mine: false } });
         }
-        await db.execute("UPDATE story_chapters SET blocks = ?, version = version + 1 WHERE storyId = ? AND userId = ?",
-          [JSON.stringify({ ...content, body: "从门口飞回来" }), joins[0].storyId, b]);
+        if(channel==="qr"){
+          vi.stubEnv("CHAPTER_PACKAGE_ENABLED","true");
+          const phone=(command:Record<string,unknown>)=>run("workspace",b,{subject:friendSubject,command});
+          const {books}=await phone({op:"shelf"});
+          expect(books).toHaveLength(1);
+          const {ref}=books[0];
+          // Compare absolute instants even with a non-UTC database and a UTC worker.
+          const epoch = 1798362751;
+          await db.execute("UPDATE story_timelines SET updatedAt=FROM_UNIXTIME(?) WHERE storyId=? AND userId=?", [epoch - 30, joins[0].storyId, b]);
+          await db.execute("UPDATE stories SET updatedAt=FROM_UNIXTIME(?) WHERE id=? AND userId=?", [epoch - 60, joins[0].storyId, b]);
+          await db.execute("UPDATE story_chapters SET updatedAt=FROM_UNIXTIME(?) WHERE storyId=? AND userId=?", [epoch, joins[0].storyId, b]);
+          expect((await phone({op:"shelf"})).books[0]).toMatchObject({
+            ref, updatedAt: new Date(epoch * 1000).toISOString(),
+          });
+          const {chapters:[chapter]}=await phone({op:"read",ref});
+          const {preferences:[{threadId}]}=await phone({op:"updates",ref});
+          expect(await phone({op:"prefs",ref,threadId,field:"push",enabled:false})).toMatchObject({status:"ok"});
+          expect(await run("collaborationPreferences",b,{storyId:joins[0].storyId})).toMatchObject([{push:false,receive:true}]);
+          const write={op:"write",ref,chapterId:chapter.id,version:chapter.version,text:"从门口飞回来"};
+          expect(await phone(write)).toMatchObject({status:"ok",version:chapter.version+1});
+          expect(await phone({...write,text:"过期稿"})).toMatchObject({status:"conflict"});
+          expect(await run("refreshCollaborations",a)).toEqual([]);
+          expect(await run("changeCollaborationPreference",b,{storyId:joins[0].storyId,threadId,field:"push",enabled:true})).toMatchObject({push:true});
+        } else {
+          await db.execute("UPDATE story_chapters SET blocks = ?, version = version + 1 WHERE storyId = ? AND userId = ?",
+            [JSON.stringify({ ...content, body: "从门口飞回来" }), joins[0].storyId, b]);
+        }
         const [update] = await run("refreshCollaborations", a);
         expect(update).toMatchObject({ authorName: "好友", joined: false });
         expect(await run("reviewCollaboration", a, { entryId: update.entryId })).toMatchObject({
@@ -181,7 +211,6 @@ describeMysql("story mailbox MySQL transactions", () => {
         const archived = await run("refreshPeerVideoTracks", a);
         expect(archived.tracks[0].clips[0]).toEqual({ id: "primary:paper", shotNo: 1, startFrame: 30, durationFrames: 120, change: "updated" });
       } finally {
-        vi.unstubAllEnvs();
         await db.end();
       }
     });

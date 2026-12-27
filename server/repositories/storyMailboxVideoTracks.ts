@@ -24,7 +24,7 @@ export function mailboxTimelineItems(pkg: Pick<VideoData, "timeline">): StoryTim
 
 type VideoSource = { takeId: number; startSec?: number; endSec?: number; effects?: TimelineVideoEffects; transform?: TimelineTransform };
 
-function placedVideos(pkg: VideoData) {
+export function placedVideos(pkg: VideoData) {
   const rows = buildTimelineLayout(mailboxTimelineItems(pkg).filter(item => item.included !== false));
   const takes = new Set(pkg.videos.map(take => take.id));
   const selected = new Map(pkg.selections.map(selection => [selection.stableShotId, selection]));
@@ -87,7 +87,9 @@ export function mailboxVideoChanges(baseline: VideoData, latest: VideoData, adop
 }
 
 /** Compare the other editorial media by their stable placement identity, in each person's own story. */
-export function mailboxMediaChanges(before: VideoData, after: VideoData): CollaborationVideoClip[] {
+export function mailboxMediaChanges(before: VideoData, after: VideoData, assets: readonly { id: string; kind: string; revision?: string }[] = [],
+  live = false, common?: ReadonlyMap<number, number>): CollaborationVideoClip[] {
+  const sounds = new Map(assets.filter(a => a.kind === "audio").map(a => [a.id, a]));
   function placements(data: VideoData) {
     const output = new Map<string, { clip: Omit<CollaborationVideoClip, "change">; digest: string }>();
     const put = (id: string, mediaKind: NonNullable<CollaborationVideoClip["mediaKind"]>, startFrame: number,
@@ -106,8 +108,21 @@ export function mailboxMediaChanges(before: VideoData, after: VideoData): Collab
     const extensions = data.timeline?.extensions ?? decodeStoryTimelinePayload(data.timeline?.items).extensions;
     const legacy = projectLegacyTimelineMedia(data.body);
     const audio = extensions?.audioTracks == null ? legacy.audioState : normalizeAudioState(extensions.audioTracks);
-    for (const track of audio.tracks) for (const clip of track.clips)
-      put("audio:" + clip.id, "audio", clip.timelineStartFrame, clip.durationFrames, "", [track.kind, track.muted, track.defaultGain, clip]);
+    for (const track of audio.tracks) for (const clip of track.clips) {
+      const id = "audio:" + clip.id;
+      put(id, "audio", clip.timelineStartFrame, clip.durationFrames, "", [track.kind, track.muted, track.defaultGain, clip]);
+      const asset = "asset:audio:" + clip.assetId;
+      const entry = output.get(id);
+      const sound = sounds.get(asset);
+      const own = common?.get(clip.assetId);
+      if (data === after && entry && (sound || own)) {
+        const { sourceInFrame, sourceOutFrame, gain, muted, fadeInFrames, fadeOutFrames } = clip;
+        if (own) entry.clip.ownAudioId = own;
+        else entry.clip.audioAssetId = asset;
+        entry.clip.audioEdit = { kind: track.kind, sourceInFrame, sourceOutFrame, gain, muted, fadeInFrames, fadeOutFrames };
+        entry.clip.revision = mailboxDigest([entry.digest, own, sound?.id, sound?.revision]);
+      }
+    }
     const subtitles = extensions?.subtitleTracks == null ? legacy.subtitleState : normalizeSubtitleState(extensions.subtitleTracks);
     for (const track of subtitles.tracks) for (const cue of track.cues)
       put("subtitle:" + track.id + ":" + cue.id, "subtitle", cue.startFrame, cue.durationFrames, cue.text, track.placement);
@@ -115,8 +130,10 @@ export function mailboxMediaChanges(before: VideoData, after: VideoData): Collab
   }
   const a = placements(before), b = placements(after);
   const changes: CollaborationVideoClip[] = [];
-  for (const [id, entry] of b) if (a.get(id)?.digest !== entry.digest)
+  for (const [id, entry] of b) if (a.get(id)?.digest !== entry.digest) {
+    if (entry.clip.mediaKind === "subtitle" && live) entry.clip.revision = entry.digest;
     changes.push({ ...entry.clip, change: a.has(id) ? "updated" : "added" });
+  }
   for (const [id, entry] of a) if (!b.has(id)) changes.push({ ...entry.clip, change: "removed" });
   return changes;
 }

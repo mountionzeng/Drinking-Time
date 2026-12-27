@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  createFrameQueue,
   transitionVideoFrameTime,
   transitionVideoWindow,
   transitionFrameFilter,
@@ -63,4 +64,23 @@ describe("transition video endpoint window", () => {
     expect(transitionVideoFrameTime(window, "start")).toBe(4);
     expect(transitionVideoFrameTime(window, "end")).toBeCloseTo(6.466667, 5);
   });
+});
+
+it("coalesces identical frames and limits concurrent decoders even when a job fails", async () => {
+  const schedule = createFrameQueue();
+  let running = 0, peak = 0, calls = 0;
+  const jobs = Array.from({ length: 60 }, (_, index) =>
+    schedule(String(index % 10), async () => {
+      calls++;
+      peak = Math.max(peak, ++running);
+      await new Promise(resolve => setTimeout(resolve, 2));
+      running--;
+      if (index === 0) throw new Error("decode");
+    })
+  );
+  const results = await Promise.allSettled(jobs);
+  expect(results.filter(result => result.status === "rejected")).toHaveLength(6);
+  expect(calls).toBe(10);
+  expect(peak).toBe(2);
+  await expect(schedule("0", async () => {})).resolves.toBeUndefined();
 });

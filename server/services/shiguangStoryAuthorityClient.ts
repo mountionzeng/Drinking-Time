@@ -86,7 +86,14 @@ export async function authorityRequest(path:string,body:Record<string,unknown>,o
   if(!/^application\/json\b/i.test(response.headers.get("content-type")||"")){try{await response.body?.cancel();}catch{}throw new Error("story_authority_unavailable");}
   const raw=await boundedText(response,options.maxResponseBytes??600000);
   let value:unknown;try{value=JSON.parse(raw);}catch{throw new Error("story_authority_response_invalid");}
-  if(!response.ok){if(response.status===404)throw new Error("story_access_revoked");if(response.status===409)throw new Error("story_version_conflict");throw new Error("story_authority_unavailable");}
+  if (!response.ok) {
+    // Only the authority can revoke a binding. Missing gateway routes also return 404.
+    const code = value && typeof value === "object" && "error" in value ? value.error : undefined;
+    if (response.status === 404 && (code === "story_access_revoked" || code === "STORY_FORBIDDEN"))
+      throw new Error("story_access_revoked");
+    if (response.status === 409) throw new Error("story_version_conflict");
+    throw new Error("story_authority_unavailable");
+  }
   return value;
 }
 

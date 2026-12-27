@@ -84,15 +84,20 @@ async function sourceData(owner: number) {
   } else {
     let after = 0;
     while (true) {
-      const page = await db
-        .select()
+      // Sort only IDs. MySQL filesort can run out of memory on a single large story body.
+      const ids = await db
+        .select({ id: stories.id })
         .from(stories)
         .where(and(eq(stories.userId, owner), gt(stories.id, after)))
         .orderBy(asc(stories.id))
         .limit(100);
-      rows.push(...page.filter(row => !Object.hasOwn(trashed, String(row.id))));
-      if (page.length < 100) break;
-      after = page[page.length - 1].id;
+      const visible = ids.map(row => row.id).filter(id => !Object.hasOwn(trashed, String(id)));
+      if (visible.length) {
+        rows.push(...await db.select().from(stories)
+          .where(and(eq(stories.userId, owner), inArray(stories.id, visible))));
+      }
+      if (ids.length < 100) break;
+      after = ids[ids.length - 1].id;
     }
     for (const table of [storyContextShares, artworkShares]) {
       const receipts = await db
@@ -263,6 +268,28 @@ async function editSpace<T>(
     }
     return { result: next.result, revision };
   });
+}
+
+/** Already joined web collaborations have always shared saved changes in both
+ * directions. These switches never grant access or touch native invitations. */
+export async function collaborationSettings(owner:number,threadId:string,db:Pick<NonNullable<Awaited<ReturnType<typeof getDb>>>,"select"> | null) {
+  const row = db ? (await db.select({state:accountMemorySpaces.state}).from(accountMemorySpaces)
+    .where(eq(accountMemorySpaces.userId, owner)).limit(1))[0] : memoryState.accountMemorySpaces.find(s=>s.userId===owner);
+  return row?.state.collaborationPrefs?.[threadId] ?? {push:true,receive:true};
+}
+
+export async function canDeliverUpdate(threadId:string,sender:number,recipient:number,db:Parameters<typeof collaborationSettings>[2]){
+  const from=await collaborationSettings(sender,threadId,db);
+  return from.push && (await collaborationSettings(recipient,threadId,db)).receive;
+}
+
+export async function setCollaborationSetting(owner:number,threadId:string,field:"push"|"receive",enabled:boolean){
+  return (await editSpace(owner,state=>{
+    const prefs=state.collaborationPrefs??={};
+    const current=prefs[threadId]??{push:true,receive:true};
+    prefs[threadId]={...current,[field]:enabled};
+    return prefs[threadId];
+  },false)).result;
 }
 
 export function applyMemoryOperation(

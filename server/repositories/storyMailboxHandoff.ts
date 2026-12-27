@@ -11,6 +11,7 @@ import {
 } from "./runtime";
 import {
   captureMailboxPackage,
+  WEB_MAILBOX_MAX_BYTES,
   mailboxDigest,
   type MailboxSql,
 } from "./storyMailboxPackage";
@@ -166,7 +167,10 @@ export async function storyFriendInvites(userId: number, storyId: number) {
     title: sql<string>`JSON_UNQUOTE(JSON_EXTRACT(${table.snapshot}, '$.title'))`,
     mode: sql<FriendInviteMode>`IF(JSON_EXTRACT(${table.snapshot}, '$.shareCollaboration') = true, 'edit', 'view')`,
   }).from(table).where(and(eq(table.userId, userId), eq(table.sourceStoryId, storyId), isNotNull(table.shareHash),
-    sql`JSON_EXTRACT(${table.snapshot}, '$.webFriendInvite') = true`)).orderBy(desc(table.createdAt));
+    sql`JSON_EXTRACT(${table.snapshot}, '$.webFriendInvite') = true`));
+  // At most 200 invitations per owner. Sorting the projection here avoids
+  // MySQL filesort carrying the multi-MiB snapshot into its sort buffer.
+  rows.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   return rows.map(row => ({ id: row.id, title: row.title, mode: row.mode, createdAt: row.createdAt.toISOString(),
     path: `/collaborate/${row.id}/${webFriendProof(row)}` }));
 }
@@ -233,11 +237,15 @@ async function storeHandoff(
         input.selection
       );
       if (pkg.fingerprint !== input.fingerprint) throw conflict();
-      if (Buffer.byteLength(JSON.stringify(pkg)) > 900 * 1024)
+      // A web invitation shares storage with native receipts, but never sends
+      // the editor snapshot through the mini-program receipt channel.
+      const maxBytes = friendInvite ? WEB_MAILBOX_MAX_BYTES : 900 * 1024;
+      if (Buffer.byteLength(JSON.stringify(pkg)) > maxBytes)
         throw new TRPCError({
           code: "PAYLOAD_TOO_LARGE",
-          message:
-            "本次小程序来稿过大，请选择更少内容 / Select fewer parts for this mini-program receipt",
+          message: friendInvite
+            ? "网页邀请内容超过 12 MiB，请选择更少内容"
+            : "本次小程序来稿过大，请选择更少内容 / Select fewer parts for this mini-program receipt",
         });
       validateMailboxReferences(pkg);
       const snapshot = await retainMailboxVideos(

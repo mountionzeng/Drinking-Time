@@ -1,6 +1,109 @@
 {
   "features": [
     {
+      "id": "wechat-story-workspace",
+      "name": "同一微信账号的网页稿跨端编辑与独立共创",
+      "status": "observing",
+      "userValue": "手机从书架打开本人网页稿，接着写正文、试听素材、修改字幕或查看好友版本。扫码明确授权后，网页可直接编辑本人非受限小程序原稿。",
+      "entryPoints": [
+        "client/src/features/memorySpace/MemorySpace.tsx",
+        "client/src/features/storyMailbox/MailboxCollaborationHistory.tsx",
+        "server/_core/storyMailboxNative.ts",
+        "git:shiguang-jiayi-hackathon:miniprogram/pages/index/index.ts",
+        "git:shiguang-jiayi-hackathon:miniprogram/packages/web-mailbox/pages/workspace/index.ts"
+      ],
+      "owners": [
+        "server/services/wechatWorkspace.ts",
+        "server/repositories/keepGrantedFilm.ts",
+        "git:shiguang-jiayi-hackathon:cloudfunctions/storyBooks/webBook.js",
+        "server/services/shiguangStoryAuthorityClient.ts",
+        "server/services/webLogin.ts",
+        "server/routers/wechatBookImport.ts",
+        "git:shiguang-jiayi-hackathon:cloudfunctions/drinkingTimeBridge/egress.js",
+        "git:shiguang-jiayi-hackathon:cloudfunctions/storyDesktopAccess/modules/storyDesktopAccess/webImport.js",
+        "server/services/wechatStoryRef.ts",
+        "server/services/wechatWorkspaceMedia.ts",
+        "server/services/workspaceChapter.ts",
+        "server/services/workspacePublishing.ts",
+        "server/repositories/storyMailboxCollaborationReview.ts",
+        "server/repositories/chapters.ts",
+        "server/services/wechatBookImport.ts",
+        "client/src/features/memorySpace/WechatOriginals.tsx",
+        "client/src/features/publishingAlbum/useChapters.ts",
+        "client/src/features/publishingDraft/PublishingDraftWorkspace.tsx",
+        "client/src/features/creationEditor/timelineMedia/SubtitleTrackRow.tsx",
+        "git:shiguang-jiayi-hackathon:cloudfunctions/drinkingTimeBridge/mailbox.js",
+        "git:shiguang-jiayi-hackathon:cloudfunctions/storyDesktopAccess/modules/storyDesktopAccess/core.js"
+      ],
+      "evidence": [
+        "server/_core/storyMailboxNative.test.ts",
+        "git:shiguang-jiayi-hackathon:tests/web-book-invites.test.js",
+        "server/repositories/storyShelfUpdatedAt.test.ts",
+        "server/services/shiguangStoryAuthorityClient.test.ts",
+        "server/storyMailboxCollaborationFlow.test.ts",
+        "server/integration/storyMailbox.mysql.test.ts",
+        "server/integration/wechatBookImport.mysql.test.ts",
+        "server/services/webLogin.test.ts",
+        "git:shiguang-jiayi-hackathon:tests/web-book-import.test.js",
+        "server/routers.chapters.test.ts",
+        "server/services/wechatBookImport.test.ts",
+        "client/src/features/publishingAlbum/chapterTabSync.test.ts",
+        "git:shiguang-jiayi-hackathon:tests/web-workspace.test.ts",
+        "git:shiguang-jiayi-hackathon:tests/page-handlers.test.ts",
+        "git:shiguang-jiayi-hackathon:tests/story-desktop-access.test.js",
+        "docs/handoff/2026-12-26-wechat-story-sync.md",
+        "client/src/features/publishingAlbum/ChapterWorkspace.test.tsx",
+        "git:shiguang-jiayi-hackathon:tests/web-shelf.test.ts"
+      ],
+      "invariants": [
+        "仅由签名云上下文和已验证微信身份解析当前账号。不得按标题、微信名或邮箱猜测归属。",
+        "同一账号按本人的故事与版本局部写入。干净编辑器读取新版，未保存输入保留，冲突须重新核对。",
+        "协作者各自保留独立版本。推送与接收分别生效，未经主动采用不能改写另一人的稿件。",
+        "保留分镜、图像布局、音轨、剪辑及来源约束。读取小程序原稿不触发导入，不提升登录或只读授权。"
+      ],
+      "dependencies": [
+        "story-ownership",
+        "wechat-web-code-login",
+        "wechat-web-book-import",
+        "wechat-desktop-story-entry",
+        "story-mailbox",
+        "wechat-mailbox-private-handoff"
+      ],
+      "replaces": [],
+      "knownGaps": [
+        "网页作品的人物邀请与成片保留仅在隔离数据验证。需要 storyBooks 与测试后端配置独立 STORY_WEB_PEOPLE_SECRET 和 STORY_WEB_PEOPLE_ENABLED。撤销不收回已保存副本，已签发的成片播放链接最长仍有效 20 分钟。",
+        "同账号真机双向互改待用户本人扫码体验；模拟器已通过，不等同真机验收。",
+        "协作者独立版本只读核对通过（未采用时摘要不变）；主动采用与撤权需可恢复的专用测试稿，现有《满城》协作稿不用于破坏性验证。",
+        "人生之书支持打开并编辑本人网页作品，不提供删除。正文与视频素材保留独立页签。",
+        "本人非受限自建原稿的扫码写授权需网页、两个云函数与客户端共同支持。旧凭据不提权，独立副本不迁移。小程序原生自建故事同步单独验收。"
+      ],
+      "history": [
+        {"date":"2026-12-27","kind":"feature","summary":"人物按章和成片版本授权。允许保留的作者可从单版成片开始自己的时间线，按人和成片去重，不带原工程、分镜或未选素材。普通桥接签名不能创建此副本。"},
+        {"date":"2026-12-27","kind":"fix","summary":"书架按故事、章节和时间线的最新时间戳在数据库排序和分页，修复跨时区偏差。已验证同账号才复用列表，切号和未确认身份不显示上次的作品。协作邀请权限与副本查询收归仓库层。"},
+        {"date":"2026-12-27","kind":"feature","summary":"微信 #1 与《满城》（storyId 1）在测试站完成同账号双向文字同步。网页写入后模拟器读到，模拟器改写后网页约 15 秒内自动更新，时间线 v1 与协作者 v8 摘要不变。网页打开故事不再自动建空白章节。小程序首页与人生之书共用作品列表。真机未验。"},
+        {
+          "date": "2026-12-27",
+          "kind": "fix",
+          "summary": "原稿接口网关未配置或函数未开放时保留有效绑定，仅在云端明确返回权限失效时撤销。91 项专项通过，修复待测试站部署。"
+        },
+        {
+          "date": "2026-12-27",
+          "kind": "feature",
+          "summary": "测试站 9ff6826b 对接第二测试云，开发者工具打开原稿两镜，好友来信自动显示网页协作者修改及恢复后的字幕。作者时间线和协作者视频轨校验值不变。"
+        },
+        {
+          "date": "2026-12-27",
+          "kind": "feature",
+          "summary": "按用户确认接入扫码一次授权本人非受限原稿，授权绑定本次登录。新增多本写回、历史副本隔离、过期、撤销和会话回归。"
+        },
+        {
+          "date": "2026-12-26",
+          "kind": "feature",
+          "summary": "接入本人网页稿和授权云稿，复用协作邀请与局部保存。新增版本冲突、跨端已读、双向设置、撤权及独立稿回归。"
+        }
+      ]
+    },
+    {
       "id": "per-story-memory-document",
       "name": "每个故事的 Markdown 创作笔记",
       "status": "working",
@@ -8730,6 +8833,11 @@
       ],
       "history": [
         {
+          "date": "2026-12-26",
+          "kind": "feature",
+          "summary": "已授权单本故事从回忆书架直达电脑编辑器。聚焦复查版本，保留未保存文字。原生本人稿由网页写回后继续保留本人稿格式。"
+        },
+        {
           "date": "2026-10-26",
           "kind": "fix",
           "summary": "修复 /login 重复微信入口：删除旧占位标签及邮箱唯一提示；开启网页和小程序确认登录开关。Chrome 生成码→真实微信会话确认→网页自动登录通过；16项入口测试通过。按线上5cc9f0cf基线仅发布登录页前端差异，无迁移/账号合并。证据 docs/qa/2026-10-26-wechat-login-repair.md。手机浏览器微信OAuth不在本轮范围。"
@@ -10836,6 +10944,11 @@
         "client/src/features/mobileWorkspace/MobileStoriesPage.tsx",
         "client/src/features/mobileWorkspace/MobileMePage.tsx",
         "server/repositories/storyMailboxVideoTracks.ts",
+        "shared/collaborationVideoTrack.ts",
+        "server/repositories/storyMailboxAdoptAsset.ts",
+        "client/src/features/storyMailbox/useCollaborationVideoTracks.ts",
+        "client/src/features/creationEditor/views/StoryboardEditRow.tsx",
+        "client/src/features/creationEditor/timelineMedia/SubtitleTrackRow.tsx",
         "client/src/features/creationEditor/views/CollaborationVideoTrackRows.tsx",
         "shared/storyTextDiff.ts",
         "client/src/features/storyMailbox/CollaborationUpdateNotice.tsx",
@@ -10887,6 +11000,7 @@
       ],
       "replaces": [],
       "knownGaps": [
+        "好友声音和字幕保时拖入待浏览器双账号验收。试听按源裁剪区间播放，未模拟整轨混音。仅可采用已共享录音或已授权的新声音，音轨冲突需换轨。",
         "正式站双账号文字分享/候选提交/作者采用/独立承接已验收；图文分享/p跨账号完整操作及真机浏览器仍待进一步验收。",
         "权限对所有链接持有人生效，暂无指定收件人、逐条撤销或到期时间。",
         "桌面快捷历史与文风说明沿用通用文案，完整历史已正确展示贡献者；部分公网操作等待较长，需继续观察。",
@@ -10901,6 +11015,18 @@
         "2026-12-09 正式站只读核对：正式站仍是 12-05 构建（发布号 d363b154），顶部提示、按句高亮与逐章采用都还不在线上；另发现小程序故事导入接口 /v1/web-import 在正式站返回 503（桥接 12 秒超时），所以「把小程序故事带过来」目前导不进来。"
       ],
       "history": [
+        {
+          "date": "2026-12-26",
+          "kind": "fix",
+          "summary": "Chrome 离线组件使用测试音，原 1–3 秒试听停在 3.16 秒。增加播放计时和重播定位后两次停在 3.007 和 3.004 秒。独立账号采用后再次保存视频并回读，音频、字幕和原作者版本未变。离线拖动只观察到开始，真实落轨待验。",
+          "evidence": ["server/routers.storyMailbox.test.ts", "client/src/features/creationEditor/views/CollaborationVideoTrackRows.test.tsx"]
+        },
+        {
+          "date": "2026-12-26",
+          "kind": "fix",
+          "summary": "好友轨的声音和字幕按原帧拖入独立稿。新声音复制、共有素材匹配本地编号，保留片段裁剪、增益、淡化和静音。重叠字幕分轨，音频冲突不覆盖。服务端复核分享、来源修订及目标版本。",
+          "evidence": ["server/routers.storyMailbox.test.ts", "client/src/features/creationEditor/views/CollaborationVideoTrackRows.test.tsx"]
+        },
         {
           "date": "2026-12-09",
           "kind": "fix",
@@ -11684,6 +11810,11 @@
         "活跃时长按前台交互窗口计量，历史未记录；断网/强退可能少记。好友展示已分享的最大累计快照，字数为正文/提交长度，不是净新增字数。"
       ],
       "history": [
+        {
+          "date": "2026-12-26",
+          "kind": "feature",
+          "summary": "书架展示授权的小程序原稿。仅允许单本编辑授权进入写入页，原生稿不参与网页拖动和回收。"
+        },
         {
           "date": "2026-10-21",
           "kind": "decision",
@@ -13765,6 +13896,11 @@
         "2026-11-02已发布wechat-import-20261102，真实微信开发工具身份→正常网页→有故事才询问→跳过→稍后列表→虚构故事文字迁移打开通过。真机/全新微信账号、云图片迁移尚未真实验收；用户已确认将测试网页副本#115清理；浏览器连接未恢复，尚未独立复核回收状态。源小程序故事未改。"
       ],
       "history": [
+        {
+          "date": "2026-12-26",
+          "kind": "feature",
+          "summary": "回忆书架按原权限读取云稿与照片。正文与图片在点开后读取，不触发导入或生成回执。"
+        },
         {
           "date": "2026-11-02",
           "kind": "feature",
@@ -16656,6 +16792,8 @@
         "停留帧改图（框选/配色）提示词已带信息包；区域识别仍只有 forest/plane/cloud/city 四类，城墙/人物/灯/天空需要扩展或改走视觉模型框选并在预览确认。"
       ],
       "history": [
+        {"date":"2026-12-25","kind":"fix","summary":"抽帧先精确定位后解码，降低无损 PNG 压缩开销。30fps H.264 测试片 7 个采样点解码像素校验一致。","evidence":["server/services/videoEndpointFrames.test.ts"]},
+        {"date":"2026-12-25","kind":"fix","summary":"抽帧鉴权后按输出路径合并重复任务，每个网页进程最多并行两次抽帧，限制解码线程，失败后允许重试。","evidence":["server/services/videoEndpointFrames.test.ts"]},
         {
           "date": "2026-12-10",
           "kind": "fix",
@@ -17113,6 +17251,19 @@
       ],
       "history": [
         {
+          "date": "2026-12-26",
+          "kind": "feature",
+          "summary": "网页和微信工作页按同一协作关系保存推送、接收与已读状态。采用正文会检查当前章节或发布稿版本，已有剪辑继续独立。"
+        },
+        {"date":"2026-12-26","kind":"fix","summary":"好友时间线的声音块可试听并拖入已授权的新音频，复用新素材权限及版本校验。采用完整音频，未复制源裁剪和混音，待双账号浏览器验证。","evidence":["server/storyMailboxCollaborationFlow.test.ts","client/src/features/creationEditor/views/CollaborationVideoTrackRows.test.tsx"]},
+        {"date":"2026-12-25","kind":"fix","summary":"章节采用时按邀请与接收快照中的共同音频键还原本地编号。长素材链接不再挤出采用按钮。","evidence":["server/routers.storyMailbox.test.ts"]},
+        {"date":"2026-12-24","kind":"fix","summary":"双方查看已保存的修改并按章节采用。空列表继续轮询，回到前台刷新，关闭对照后再标记已读。","evidence":["server/routers.storyMailbox.test.ts"]},
+        {"date":"2026-12-24","kind":"fix","summary":"邀请页集中呈现故事名、扫码登录与加入操作，编辑邀请的长篇预览默认收起，只读作品仍直接显示。","evidence":["client/src/pages/MailboxCollaborationPage.test.tsx"]},
+        {"date":"2026-12-24","kind":"fix","summary":"手机邀请可登录并进入自己的故事，保留电脑接力。作者可返回原稿，重复加入打开已有副本。","evidence":["client/src/pages/MailboxCollaborationPage.test.tsx"]},
+        {"date":"2026-12-24","kind":"fix","summary":"网页邀请列表只按返回的摘要时间排序，避免大故事快照导致查看和停止分享入口消失。MySQL 用超过 900 KiB 的作品验证邀请、列表与加入。","evidence":["server/integration/storyMailbox.mysql.test.ts"]},
+        {"date":"2026-12-24","kind":"fix","summary":"网页好友邀请使用网页故事快照的 12 MiB 限额，原生小程序收件仍限制为 900 KiB。","evidence":["server/repositories/storyMailboxHandoff.test.ts"]},
+        {"date":"2026-12-24","kind":"fix","summary":"联系人分页只排序故事编号，再按账号读取正文，避免大故事排序内存不足。整篇邀请只从历史候选中排除没有产物的失败渲染，实际引用失效仍拒绝，保留作者原稿和好友轨。","evidence":["server/routers.storyMailbox.test.ts","server/integration/memorySpace.mysql.test.ts","server/integration/storyMailbox.mysql.test.ts"]},
+        {
           "date": "2026-12-16",
           "kind": "verification",
           "summary": "2026-12-16 随 film-update 版本（5fc5ac48）上线：版本作者与父版本元数据、小程序视频意图（bookVideo.videoIntent/consumeVideoIntent）、画风与画幅随每次发送携带；重绘主图与对白语音重生成为付费调用，未做真实出图/语音验收，登录后入口尚未人工验收，状态不变。",
@@ -17264,11 +17415,16 @@
       "knownGaps": [
         "正式后端158f1c04已上线，创建仅限两个授权测试账号；本人扫码文字接收/重开/独立副本/分享撤销通过。获准无损压缩8张上传副本PNG后，d034707的0.1.1113m已成功上传，主包2096871字节；1906项及界面通过。用户已确认后台体验版为0.1.1113m（非本会话直接读取），真实好友/手机媒体未验收。",
         "小程序入口为“我的→网页寄来的故事”的只读来稿。成片保留发出时版本，完整协作另显示双方保存的视频改动；两份真实微信身份及真机待验。",
-        "每网页账号最多200份来稿（含过期请求）、单包900KiB；尚无删除来稿/解除绑定入口，超限明确失败。",
+        "每网页账号最多200份来稿（含过期请求），小程序单包900KiB，网页好友邀请按网页快照12MiB限制；尚无删除来稿/解除绑定入口，超限明确失败。",
         "受管音视频独立留存，媒体能力20分钟过期且撤销失效；远端媒体可失效、非HTTPS图片不展示，合法媒体域名须真实配置核验。",
         "好友链接可转发；撤销不能收回已看见、已下载或截图的内容。"
       ],
       "history": [
+        {
+          "date": "2026-12-26",
+          "kind": "feature",
+          "summary": "签名桥以已验证微信身份读取本人书架、片段与素材，临时地址重验授权。未开放新的转发权限。"
+        },
         {
           "date": "2026-11-29",
           "kind": "feature",
@@ -17658,5 +17814,5 @@
     }
   ],
   "schemaVersion": 1,
-  "updatedAt": "2026-12-26"
+  "updatedAt": "2026-12-28"
 }

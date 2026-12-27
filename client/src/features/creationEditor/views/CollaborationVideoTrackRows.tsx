@@ -1,9 +1,50 @@
 import { Eye, EyeOff, ImageOff, Minus, Pencil, Play, Plus } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { CollaborationVideoClip, CollaborationVideoTrack } from "@shared/collaborationVideoTrack";
 import { TIMELINE_FPS, frameToPx, type TimelineViewport } from "@shared/timelineViewport";
 import { useUiText } from "@/features/uiLanguage/UiLanguage";
+import { timelineMediaKindProfile } from "../timelineMedia/timelineMediaCapabilities";
+
+type PeerPreview = {
+  author: string;
+  shot: string;
+  url: string;
+  kind?: "image" | "audio" | "video";
+  cut?: CollaborationVideoClip["audioEdit"];
+};
+
+function PeerAudioPreview({ preview, onError }: { preview: PeerPreview; onError(): void }) {
+  const timer = useRef<number | undefined>(undefined);
+  const cancel = () => window.clearTimeout(timer.current);
+  useEffect(() => cancel, []);
+  const { cut, url } = preview;
+  if (!cut) return <audio controls autoPlay src={url} className="w-full" onError={onError} />;
+  const start = cut.sourceInFrame / TIMELINE_FPS;
+  const end = cut.sourceOutFrame / TIMELINE_FPS;
+  // Chrome's fragment end is polled too coarsely for adjacent lines of speech.
+  function schedule(audio: HTMLAudioElement) {
+    cancel();
+    if (audio.paused || audio.seeking) return;
+    const remaining = end - audio.currentTime;
+    if (remaining <= 0.002) {
+      audio.pause();
+      return;
+    }
+    timer.current = window.setTimeout(() => schedule(audio), Math.max(4, remaining * 1000 / audio.playbackRate));
+  }
+  return <audio controls autoPlay src={`${url}#t=${start},${end}`} className="w-full" onError={onError}
+    onPlay={({ currentTarget: audio }) => {
+      if (audio.readyState && (audio.currentTime < start || audio.currentTime >= end - 0.002)) audio.currentTime = start;
+    }}
+    onSeeking={({ currentTarget: audio }) => {
+      cancel();
+      if (audio.currentTime < start) audio.currentTime = start;
+      if (audio.currentTime >= end) audio.pause();
+    }}
+    onPlaying={e => schedule(e.currentTarget)} onSeeked={e => schedule(e.currentTarget)}
+    onRateChange={e => schedule(e.currentTarget)} onPause={cancel} onWaiting={cancel} />;
+}
 
 function placeClips(clips: readonly CollaborationVideoClip[]) {
   const laneEnds: number[] = [];
@@ -58,6 +99,10 @@ function writeHidden(storyId: number | null | undefined, value: Record<string, b
   }
 }
 
+function assetUrl(storyId: number | null | undefined, track: string, asset: { id: string; revision: string }) {
+  return `/api/collaboration-clips/${storyId}/${track}?clip=${encodeURIComponent(asset.id)}&revision=${encodeURIComponent(asset.revision)}`;
+}
+
 function PeerTrackRow({ track, viewport, columnSpan, storyId, hidden, onToggleHidden, onPreview, onStartCopy, onEndCopy, syncFailed }: {
   track: CollaborationVideoTrack;
   viewport: TimelineViewport;
@@ -65,7 +110,7 @@ function PeerTrackRow({ track, viewport, columnSpan, storyId, hidden, onToggleHi
   storyId?: number | null;
   hidden: boolean;
   onToggleHidden(): void;
-  onPreview(preview: { author: string; shot: string; url: string; kind?: "image" | "audio" | "video" }): void;
+  onPreview(preview: PeerPreview): void;
   onStartCopy?: (trackId: string, clip: Pick<CollaborationVideoClip, "id" | "revision">, transfer: DataTransfer) => void;
   onEndCopy?: () => void;
   syncFailed?: boolean;
@@ -105,7 +150,7 @@ function PeerTrackRow({ track, viewport, columnSpan, storyId, hidden, onToggleHi
             <span className="text-muted-foreground">{t("新素材")}</span>
             {track.assets.map(asset => {
               const label = t(asset.kind === "image" ? "图片" : asset.kind === "video" ? "视频" : "声音") + " " + asset.label;
-              const url = `/api/collaboration-clips/${storyId}/${track.id}?clip=${encodeURIComponent(asset.id)}&revision=${asset.revision}`;
+              const url = assetUrl(storyId, track.id, asset);
               return <button key={asset.id} type="button" draggable={Boolean(onStartCopy && !syncFailed)} disabled={!storyId || syncFailed}
                 onClick={() => onPreview({ author: track.authorName, shot: label, kind: asset.kind, url })}
               className="inline-flex cursor-grab items-center gap-1 rounded border bg-background px-1.5 py-0.5"
@@ -118,22 +163,29 @@ function PeerTrackRow({ track, viewport, columnSpan, storyId, hidden, onToggleHi
             style={{ width: frameToPx(viewport, endFrame), height: laneCount * CLIP_ROW_HEIGHT + 4 }}>
             {placements.map(({ clip, lane }) => {
               const { label: action, Icon, style } = changes[clip.change];
-              const media = clip.mediaKind && t(clip.mediaKind === "image" ? "图片" : clip.mediaKind === "audio" ? "声音" : "字幕");
-              const shot = media ? [media, clip.label].filter(Boolean).join(" · ") : clip.shotNo ? t("第 {0} 镜", [clip.shotNo]) : t("视频片段");
+              const media = clip.audioEdit ? t(timelineMediaKindProfile(clip.audioEdit.kind).label)
+                : clip.mediaKind && t(clip.mediaKind === "image" ? "图片" : clip.mediaKind === "audio" ? "声音" : "字幕");
+              const sound = clip.mediaKind === "audio" && clip.change !== "removed" && !syncFailed
+                ? track.assets?.find(a => a.kind === "audio" && a.id === clip.audioAssetId) : undefined;
+              const shot = media ? [media, sound?.label ?? clip.label].filter(Boolean).join(" · ") : clip.shotNo ? t("第 {0} 镜", [clip.shotNo]) : t("视频片段");
               const status = t(action);
               const label = `${shot} · ${status}`;
               const time = `${(clip.startFrame / TIMELINE_FPS).toFixed(2)}–${((clip.startFrame + clip.durationFrames) / TIMELINE_FPS).toFixed(2)}s`;
-              const canPlay = Boolean(storyId) && !clip.mediaKind && clip.change !== "removed";
+              const localSound = clip.mediaKind === "audio" && !syncFailed && clip.ownAudioId;
+              const canPlay = Boolean(storyId) && (!clip.mediaKind || !!sound || !!localSound) && clip.change !== "removed";
               const Tag = canPlay ? "button" : "span";
-              const canCopy = Boolean(canPlay && clip.revision && onStartCopy && !syncFailed);
-              return <Tag type={canPlay ? "button" : undefined} key={clip.id} title={`${label} · ${time}${canCopy ? " · " + t("拖到自己的画面轨即可采用") : ""}`} aria-label={`${label} · ${time}`}
+              const subtitle = clip.mediaKind === "subtitle" && clip.change !== "removed";
+              const canCopy = Boolean(storyId && (canPlay || subtitle) && clip.revision && onStartCopy && !syncFailed);
+              const hint = t(subtitle ? "拖到字幕轨，保留原时间" : clip.mediaKind === "audio" ? "拖到声音轨，保留原时间和裁剪" : "拖到自己的画面轨即可采用");
+              return <Tag type={canPlay ? "button" : undefined} key={clip.id} title={`${label} · ${time}${canCopy ? " · " + hint : ""}`} aria-label={`${label} · ${time}`}
                 draggable={canCopy || undefined}
                 onDragStart={canCopy ? e => onStartCopy!(track.id, clip, e.dataTransfer) : undefined}
                 onDragEnd={canCopy ? onEndCopy : undefined}
-                className={`absolute flex h-7 items-center gap-1 overflow-hidden rounded-sm border px-1 text-left text-[10px] ${style} ${canPlay ? "cursor-pointer hover:brightness-95 focus-visible:ring-2 focus-visible:ring-primary" : ""}`}
+                className={`absolute flex h-7 items-center gap-1 overflow-hidden rounded-sm border px-1 text-left text-[10px] ${style} ${canCopy ? "cursor-grab active:cursor-grabbing" : canPlay ? "cursor-pointer" : ""} ${canPlay ? "hover:brightness-95 focus-visible:ring-2 focus-visible:ring-primary" : ""}`}
                 onClick={canPlay ? () => {
-                  onPreview({ author: track.authorName, shot,
-                    url: `/api/collaboration-clips/${storyId}/${track.id}?clip=${encodeURIComponent(clip.id)}` });
+                  const audioUrl = localSound ? `/api/story-audio-asset/${storyId}/${localSound}` : sound && assetUrl(storyId, track.id, sound);
+                  onPreview({ author: track.authorName, shot, kind: audioUrl ? "audio" : "video", cut: clip.audioEdit,
+                    url: audioUrl || `/api/collaboration-clips/${storyId}/${track.id}?clip=${encodeURIComponent(clip.id)}` });
                 } : undefined}
                 style={{ left: frameToPx(viewport, clip.startFrame), width: Math.max(2, frameToPx(viewport, clip.durationFrames)),
                   top: 4 + lane * CLIP_ROW_HEIGHT }}>
@@ -159,7 +211,7 @@ export function CollaborationVideoTrackRows({ tracks, viewport, columnSpan, sync
   copyDisabledHint?: string;
 }) {
   const t = useUiText();
-  const [preview, setPreview] = useState<{ author: string; shot: string; url: string; kind?: "image" | "audio" | "video" } | null>(null);
+  const [preview, setPreview] = useState<PeerPreview | null>(null);
   const [failed, setFailed] = useState(false);
   const [hidden, setHidden] = useState<Record<string, boolean>>(() => readHidden(storyId));
   const toggleHidden = (trackId: string) => {
@@ -178,7 +230,7 @@ export function CollaborationVideoTrackRows({ tracks, viewport, columnSpan, sync
         </DialogHeader>
         {failed ? <p className="text-sm text-destructive" role="alert">{t("暂时无法预览，请稍后再试。")}</p>
           : preview.kind === "image" ? <img src={preview.url} alt={preview.shot} className="max-h-[65vh] w-full object-contain" onError={() => setFailed(true)} />
-          : preview.kind === "audio" ? <audio controls autoPlay src={preview.url} className="w-full" onError={() => setFailed(true)} />
+          : preview.kind === "audio" ? <PeerAudioPreview preview={preview} onError={() => setFailed(true)} />
           : <video key={preview.url} src={preview.url} controls autoPlay playsInline className="max-h-[65vh] w-full bg-black" onError={() => setFailed(true)} />}
       </DialogContent>}
     </Dialog>

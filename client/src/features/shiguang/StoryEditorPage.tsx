@@ -86,7 +86,7 @@ function StoryPhoto({accessId,revisionId,chapterId,photoId}:{accessId:number;rev
   return <div ref={host}><StoryPhotoView url={media.data?.url} loading={visible&&media.isLoading} failed={failed||media.isError} onError={()=>setFailed(true)}/></div>;
 }
 export default function StoryEditorPage({accessId}:{accessId?:number}){
-  const [,navigate]=useLocation(),list=trpc.shiguangStoryAccess.list.useQuery(),read=trpc.shiguangStoryAccess.read.useQuery({accessId:accessId||1},{enabled:Boolean(accessId),retry:false});
+  const [,navigate]=useLocation(),list=trpc.shiguangStoryAccess.list.useQuery(),read=trpc.shiguangStoryAccess.read.useQuery({accessId:accessId||1},{enabled:Boolean(accessId),retry:false,refetchInterval:15_000,refetchOnWindowFocus:"always"});
   const write=trpc.shiguangStoryAccess.write.useMutation();
   const [base,setBase]=useState<StoryDocument|undefined>(undefined),[draft,setDraft]=useState<StoryEditorDraft|undefined>(undefined);
   const [loadedAccessId,setLoadedAccessId]=useState<number|undefined>(undefined);
@@ -98,6 +98,10 @@ export default function StoryEditorPage({accessId}:{accessId?:number}){
   useEffect(()=>()=>{accessEpoch.current.generation++;},[]);
   const currentBase=loadedAccessId===accessId?base:undefined,currentDraft=loadedAccessId===accessId?draft:undefined;
   const dirty=Boolean(currentBase&&currentDraft&&draftHasChanges(currentBase,currentDraft));
+  useEffect(()=>{
+    if(dirty && currentBase && read.data?.storyId===currentBase.storyId && read.data.version>currentBase.version)
+      setConflict(read.data);
+  },[currentBase,dirty,read.data]);
   useEffect(()=>{setLoadedAccessId(undefined);setBase(undefined);setDraft(undefined);setConflict(undefined);setNotice(undefined);setError(undefined);pendingRequest.current=undefined;},[accessId]);
   useEffect(()=>{const value=read.data as StoryDocument|undefined;if(!value)return;if(!base||base.storyId!==value.storyId||(!dirty&&base.revisionId!==value.revisionId)){
     let recovery:ReturnType<typeof readStoryDraftRecovery>=null;if(accessId)try{recovery=readStoryDraftRecovery(sessionStorage,accessId);}catch{}

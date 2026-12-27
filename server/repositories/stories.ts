@@ -1,4 +1,6 @@
 import { readStoryTags } from "../../shared/storyTags";
+import { TRPCError } from "@trpc/server";
+import { manuscriptRows } from "./bookWorkflow";
 /** Persistence operations for stories. Local and MySQL behavior share this boundary. */
 import { eq, and, desc, inArray, notInArray, sql } from "drizzle-orm";
 import {
@@ -8,6 +10,8 @@ import {
 import {
   InsertStory,
   stories,
+  storyChapters,
+  storyTimelines,
   Story,
   generatedImages,
   GeneratedImage,
@@ -269,39 +273,65 @@ export async function findShiguangImportedStory(
   return rows.find(matches) ?? null;
 }
 
+/** Latest real edit of a work: its own row, any chapter, or its video timeline. */
+function latestEdit(...times: Array<Date | string | null | undefined>): Date {
+  let best = 0;
+  for (const value of times) {
+    const time = value instanceof Date ? value.getTime() : value ? Date.parse(String(value)) : 0;
+    if (Number.isFinite(time) && time > best) best = time;
+  }
+  return new Date(best);
+}
+
 export async function listUserStorySummariesPage(
   userId: number,
   offset: number,
   limit: number
 ): Promise<{
-  stories: Array<Pick<Story, "id" | "title">>;
+  stories: Array<Pick<Story, "id" | "title" | "updatedAt">>;
   nextOffset: number | null;
 }> {
   const pageSize = Math.max(1, Math.min(100, Math.trunc(limit)));
   const start = Math.max(0, Math.trunc(offset));
   const trashed = await readTrashedStories(userId);
   const db = await getDb();
-  const rows = db
-    ? await db
-        .select({ id: stories.id, title: stories.title })
-        .from(stories)
-        .where(and(eq(stories.userId, userId),
-          Object.keys(trashed).length ? notInArray(stories.id, Object.keys(trashed).map(Number)) : undefined))
-        .orderBy(desc(stories.updatedAt), desc(stories.id))
-        .limit(pageSize + 1)
-        .offset(start)
-    : memoryState.stories
-        .filter(story => story.userId === userId && !Object.hasOwn(trashed, String(story.id)))
-        .sort(
-          (left, right) =>
-            right.updatedAt.getTime() - left.updatedAt.getTime() ||
-            right.id - left.id
-        )
-        .slice(start, start + pageSize + 1)
-        .map(({ id, title }) => ({ id, title }));
-  const hasMore = rows.length > pageSize;
+  let page: Array<Pick<Story, "id" | "title" | "updatedAt">>;
+  if (db) {
+    // MySQL TIMESTAMP is session-local. Compare epochs before mysql2/Drizzle
+    // can reinterpret that wall time as UTC. Sort before taking the page.
+    const editedAt = sql<number>`greatest(
+      unix_timestamp(${stories.updatedAt}),
+      coalesce(max(unix_timestamp(${storyChapters.updatedAt})), 0),
+      coalesce(max(unix_timestamp(${storyTimelines.updatedAt})), 0)
+    )`.mapWith(Number).as("shelf_updated_sec");
+    const hidden = Object.keys(trashed).map(Number);
+    const rows = await db
+      .select({ id: stories.id, title: stories.title, editedAt })
+      .from(stories)
+      .leftJoin(storyChapters, and(eq(storyChapters.storyId, stories.id), eq(storyChapters.userId, stories.userId)))
+      .leftJoin(storyTimelines, and(eq(storyTimelines.storyId, stories.id), eq(storyTimelines.userId, stories.userId)))
+      .where(and(eq(stories.userId, userId), hidden.length ? notInArray(stories.id, hidden) : undefined))
+      .groupBy(stories.id, stories.title, stories.updatedAt)
+      .orderBy(desc(editedAt), desc(stories.id))
+      .limit(pageSize + 1)
+      .offset(start);
+    page = rows.map(({ id, title, editedAt }) => ({ id, title, updatedAt: new Date(editedAt * 1000) }));
+  } else {
+    const edits = new Map<number, Date>();
+    for (const rows of [memoryState.storyChapters, memoryState.storyTimelines]) {
+      for (const row of rows) {
+        if (row.userId === userId) edits.set(row.storyId, latestEdit(edits.get(row.storyId), row.updatedAt));
+      }
+    }
+    page = memoryState.stories
+      .filter(story => story.userId === userId && !Object.hasOwn(trashed, String(story.id)))
+      .map(({ id, title, updatedAt }) => ({ id, title, updatedAt: latestEdit(updatedAt, edits.get(id)) }))
+      .sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime() || right.id - left.id)
+      .slice(start, start + pageSize + 1);
+  }
+  const hasMore = page.length > pageSize;
   return {
-    stories: rows.slice(0, pageSize),
+    stories: page.slice(0, pageSize),
     nextOffset: hasMore ? start + pageSize : null,
   };
 }
@@ -456,6 +486,7 @@ export async function writeStoryTitle(input: {
  */
 export async function updateStoryBodyIfRevision(input: {
   id: number;
+  requireNoTextChapters?: boolean;
   userId: number;
   expectedRevision: number;
   body: unknown;
@@ -467,6 +498,9 @@ export async function updateStoryBodyIfRevision(input: {
   personalMemoryCapture?: PersonalMemoryCapture;
 }): Promise<boolean> {
   const nextRevision = persistedStoryBodyRevision(input.body);
+  const checkChapters=(rows:typeof memoryState.storyChapters)=>{
+    if(manuscriptRows(rows,"text").length) throw new TRPCError({code:"CONFLICT",message:"故事已有正文目录，请刷新后继续。"});
+  };
   if (nextRevision !== input.expectedRevision + 1) {
     throw new Error(
       `Story CAS body revision ${nextRevision} must follow expected revision ${input.expectedRevision}`
@@ -475,6 +509,7 @@ export async function updateStoryBodyIfRevision(input: {
   const db = await getDb();
   if (!db) {
     return withLocalBodyMutation(async () => {
+      if(input.requireNoTextChapters)checkChapters(memoryState.storyChapters.filter(c=>c.storyId===input.id&&c.userId===input.userId));
       const row = memoryState.stories.find(
         story => story.id === input.id && story.userId === input.userId
       );
@@ -561,6 +596,10 @@ export async function updateStoryBodyIfRevision(input: {
         )
       );
     if (result[0].affectedRows !== 1) return false;
+    // The update holds the same story row lock as automatic chapter seeding.
+    // A new chapter means the entire body write must roll back.
+    if(input.requireNoTextChapters)checkChapters(await tx.select().from(storyChapters)
+      .where(and(eq(storyChapters.storyId,input.id),eq(storyChapters.userId,input.userId))).for("update"));
     if (input.personalMemoryCapture) {
       await capturePersonalMemoryEvent(
         { mode: "mysql", tx },

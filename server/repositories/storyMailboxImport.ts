@@ -16,7 +16,7 @@ import type { MailboxCollaborationInvite } from "../../shared/mailboxCollaborati
 import { authorizeMailboxCollaboration } from "./storyMailboxCollaboration";
 import { handoffMac } from "./storyMailboxHandoff";
 import * as s from "../../drizzle/schema";
-import { memoryState, nextMemoryId } from "./runtime";
+import { getDb, memoryState, nextMemoryId } from "./runtime";
 import {
   appendMailboxSnapshot,
   mailboxEntry,
@@ -366,7 +366,10 @@ function recipientThread(handoffId: string, userId: number) {
   return { digest, id };
 }
 
-export async function existingCollaboratorCopy(sql: MailboxSql | null, row: s.StoryMailboxHandoff, userId: number) {
+export async function existingCollaboratorCopy(row: s.StoryMailboxHandoff, userId: number, checkCopy = true) {
+  const sql = await getDb();
+  await requireMailboxPair(sql, row.userId, userId);
+  if (!checkCopy) return null;
   const { id } = recipientThread(row.id, userId);
   const [entry] = sql ? await sql.select().from(s.storyMailboxEntries).where(eq(s.storyMailboxEntries.id, id))
     : memoryState.storyMailboxEntries.filter(entry => entry.id === id);

@@ -1080,6 +1080,11 @@ it("joins from the same WeChat identity, retains finished video, and compares in
   await writeFile(path.join(localVideoDir(), path.basename(videoUrl)), "paper-airplane");
   const shotRanges = [{ shotNo: 1, startMs: 1000, endMs: 3000, description: "纸飞机飞过窗边" }];
   await rememberStoryFinishedFilm(1, id, { videoUrl, durationSec: 3, createdAt: +at, shotRanges });
+  const sharedSound: s.StoryAudioAsset = { id: 802, storyId: id, userId: 1, storageKey: "8".repeat(32), displayName: "旁白", mediaKind: "narration",
+    sourceKind: "tts", sourceKey: null, checksum: null, status: "ready", failureReason: null, durationFrames: 60, durationSeconds: 2,
+    sampleRate: 48000, channels: 1, codecName: "wav", formatName: "wav", provenance: null, createdAt: at, updatedAt: at };
+  await writeFile(resolveManagedAudioPath(sharedSound.storageKey), "shared sound");
+  memoryState.storyAudioAssets.push(sharedSound);
 
   const preview = await alice.preview({ storyId: id });
   expect(preview.inventory.exports).toBe(1);
@@ -1161,7 +1166,7 @@ it("joins from the same WeChat identity, retains finished video, and compares in
   expect(await bob.peerVideoTracks({ storyId: joined.storyId })).toMatchObject({ tracks: [{
     authorName: "林", clips: [{ startFrame: 30, durationFrames: 150, change: "updated" }],
   }] });
-  const continued = await saveChapterContent({ id: chapter.id, userId: 2, expectedVersion: saved.version, reason: "继续编辑",
+  await saveChapterContent({ id: chapter.id, userId: 2, expectedVersion: saved.version, reason: "继续编辑",
     content: { blocks: blocks("飞机在门口停稳。") } });
   expect(await alice.refreshPeerVideoTracks({ storyId: id })).toEqual(friendEdit);
   const clip = friendEdit.tracks[0].clips[0];
@@ -1180,6 +1185,19 @@ it("joins from the same WeChat identity, retains finished video, and compares in
   const destination = memoryState.videoTakes.find(t => t.id === adopted.takeId)!;
   expect(destination).toMatchObject({ storyId: id, userId: 1, stableShotId: "paper" });
   expect((await readFile(path.join(localVideoDir(), destination.videoKey!))).length).toBeGreaterThan(500);
+  const sourceChapter = memoryState.storyChapters.find(row => row.storyId === id)!;
+  await saveChapterContent({ id: sourceChapter.id, userId: 1, expectedVersion: sourceChapter.version,
+    reason: "保存修改", content: { blocks: blocks("作者的新版本") } });
+  const [reverseUpdate] = await bob.refreshCollaborations({ storyId: joined.storyId });
+  const reverseReview = { storyId: joined.storyId, entryId: reverseUpdate.entryId };
+  const reverseComparison = await bob.reviewCollaboration(reverseReview);
+  expect(reverseComparison).toMatchObject({ chapters: [
+    { id: sourceChapter.id, after: "作者的新版本", mine: "飞机在门口停稳。" },
+  ] });
+  const reverseAdoption = { ...reverseReview, friendChapterId: sourceChapter.id, expectedVersion: reverseComparison.chapters[0].version };
+  await expect(other.adoptCollaborationText(reverseAdoption)).rejects.toThrow();
+  await bob.adoptCollaborationText(reverseAdoption);
+  expect(memoryState.storyChapters.find(row => row.id === chapter.id)?.blocks.body).toBe("作者的新版本");
   await executeNativeMailbox(ownerSubject, { action: "avatar", id: handoff.id, base64: avatar });
   const reverseTrack = (await bob.peerVideoTracks({ storyId: joined.storyId })).tracks[0];
   expect(reverseTrack).toMatchObject({ isStoryAuthor: true, avatarUrl: expect.stringContaining("data:image/jpeg;base64,") });
@@ -1200,9 +1218,7 @@ it("joins from the same WeChat identity, retains finished video, and compares in
   await writeFile(path.join(localVideoDir(), "take-905.mp4"), await readFile(path.join(localVideoDir(), take.videoKey!)));
   const audioKey = "9".repeat(32);
   await writeFile(resolveManagedAudioPath(audioKey), "synthetic sound");
-  memoryState.storyAudioAssets.push({ id: 906, storyId: id, userId: 1, storageKey: audioKey, displayName: "窗外", mediaKind: "ambience",
-    sourceKind: "tts", sourceKey: null, checksum: null, status: "ready", failureReason: null, durationFrames: 60, durationSeconds: 2,
-    sampleRate: 48000, channels: 1, codecName: "wav", formatName: "wav", provenance: null, createdAt: at, updatedAt: at });
+  memoryState.storyAudioAssets.push({ ...sharedSound, id: 906, storageKey: audioKey, displayName: "窗外", mediaKind: "ambience" });
   const assets = (await bob.peerVideoTracks({ storyId: joined.storyId })).tracks[0].assets!;
   expect(assets.map(asset => asset.id).sort()).toEqual(["asset:audio:906","asset:image:904","asset:video:905"]);
   const { mailboxPeerAssetPreview } = await import("./repositories/storyMailboxCollaborationReview");
@@ -1238,19 +1254,102 @@ it("joins from the same WeChat identity, retains finished video, and compares in
     expect.objectContaining({ mediaKind: "audio", startFrame: 47, change: "added" }),
   ]));
   expect((await getStoryTimeline(id, 1))?.items).toEqual(originalItems);
+  const { decodeStoryTimelinePayload, encodeStoryTimelinePayload } = await import("./repositories/timelineCodec");
+  const sender = memoryState.storyTimelines.find(row => row.storyId === id)!;
+  const senderPayload = decodeStoryTimelinePayload(sender.items);
+  const voice = { id: "new-voice", assetId: 906, sourceInFrame: 6, sourceOutFrame: 51, timelineStartFrame: 153,
+    gain: 0.45, fadeInFrames: 3, fadeOutFrames: 5, muted: false };
+  const line = { id: "new-line", text: "城门开了。", startFrame: 153, durationFrames: 45 };
+  sender.items = encodeStoryTimelinePayload({ ...senderPayload, extensions: { ...senderPayload.extensions,
+    audioTracks: { tracks: [{ kind: "music", clips: [voice] },
+      { kind: "narration", clips: [{ ...voice, id: "shared-voice", assetId: sharedSound.id, muted: true }] }] },
+    subtitleTracks: { tracks: [{ id: "subtitle", cues: [line, { ...line, id: "alternate", text: "另一句" }] }] } } });
+  sender.version++;
+  const frozen = structuredClone(sender);
+  const edits = (await bob.peerVideoTracks({ storyId: joined.storyId })).tracks[0].clips;
+  const timedRequest = (clipId: string, targetTrackId: string) => ({
+    storyId: joined.storyId, threadId: reverseTrack.id, clipId, targetTrackId, layer: 0 as const,
+    expectedVersion: timeline.version, revision: edits.find(c => c.id === clipId)!.revision!,
+  });
+  const music = timedRequest("audio:new-voice", "music");
+  const ownSound = memoryState.storyAudioAssets.find(a => a.storyId === joined.storyId && a.displayName === "旁白")!;
+  expect(edits.find(c => c.id === "audio:shared-voice")?.ownAudioId).toBe(ownSound.id);
+  await expect(other.adoptPeerMedia(music)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  const changed = decodeStoryTimelinePayload(structuredClone(sender.items));
+  const changedTracks = changed.extensions!.audioTracks as { tracks: { clips: typeof voice[] }[] };
+  changedTracks.tracks[0].clips[0].timelineStartFrame++;
+  sender.items = encodeStoryTimelinePayload(changed);
+  await expect(bob.adoptPeerMedia(music)).rejects.toMatchObject({ code: "CONFLICT" });
+  sender.items = structuredClone(frozen.items);
+  expect(timeline.version).toBe(music.expectedVersion);
+  const musicResult = await bob.adoptPeerMedia(music);
+  await expect(bob.adoptPeerMedia(music)).rejects.toMatchObject({ code: "CONFLICT" });
+  await expect(bob.adoptPeerMedia({ ...music, expectedVersion: timeline.version })).rejects.toThrow("原时间位置");
+  const countBefore = memoryState.storyAudioAssets.length;
+  await bob.adoptPeerMedia(timedRequest("audio:shared-voice", "narration"));
+  expect(memoryState.storyAudioAssets).toHaveLength(countBefore);
+  const subtitle = timedRequest("subtitle:subtitle:new-line", "subtitle");
+  await bob.adoptPeerMedia(subtitle);
+  await expect(bob.adoptPeerMedia({ ...subtitle, expectedVersion: timeline.version })).rejects.toThrow("原时间位置");
+  await bob.adoptPeerMedia(timedRequest("subtitle:subtitle:alternate", "subtitle"));
+  const received = (await getStoryTimeline(joined.storyId, 2))!.extensions!;
+  const copiedMusic = memoryState.storyAudioAssets.find(a => a.storyId === joined.storyId && a.userId === 2 && a.id === musicResult.assetId)!;
+  expect(copiedMusic.storageKey).not.toBe(audioKey);
+  expect(received.audioTracks).toMatchObject({ tracks: expect.arrayContaining([expect.objectContaining({
+    kind: "music", clips: [expect.objectContaining({ ...voice, id: expect.not.stringMatching(/^new-voice$/), assetId: copiedMusic.id, durationFrames: 45 })],
+  })]) });
+  expect(received.audioTracks).toMatchObject({ tracks: expect.arrayContaining([expect.objectContaining({
+    kind: "narration", clips: [expect.objectContaining({ assetId: ownSound.id, muted: true, timelineStartFrame: 153 })],
+  })]) });
+  expect(received.subtitleTracks).toMatchObject({ tracks: [{ cues: [{ ...line, id: expect.not.stringMatching(/^new-line$/) }] },
+    { cues: [{ text: "另一句", startFrame: 153, durationFrames: 45 }] }] });
+  expect(sender).toEqual(frozen);
   const beforeRevocation = await alice.collaborations({ storyId: id });
   await shareNativeMailbox(ownerSubject, handoff.id, true);
+  await expect(bob.adoptPeerMedia({ ...subtitle, expectedVersion: timeline.version })).rejects.toMatchObject({ code: "NOT_FOUND" });
   await expect(bob.joinCollaboration(invite)).rejects.toMatchObject({ code: "NOT_FOUND" });
-  await saveChapterContent({ id: chapter.id, userId: 2, expectedVersion: continued.version, reason: "继续编辑",
+  await saveChapterContent({ id: chapter.id, userId: 2, expectedVersion: memoryState.storyChapters.find(row => row.id === chapter.id)!.version, reason: "继续编辑",
     content: { blocks: blocks("停止分享后只保存在好友自己的版本。") } });
   const currentTimeline = memoryState.storyTimelines.find(row => row.storyId === joined.storyId)!;
+  const savedMedia = structuredClone({ audioTracks: received.audioTracks, subtitleTracks: received.subtitleTracks });
   await updateDuration(joined.storyId, 2, currentTimeline.version, 60);
+  const afterVideoSave = await getStoryTimeline(joined.storyId, 2);
+  expect(afterVideoSave?.extensions?.audioTracks).toEqual(savedMedia.audioTracks);
+  expect(afterVideoSave?.extensions?.subtitleTracks).toEqual(savedMedia.subtitleTracks);
+  expect(sender).toEqual(frozen);
   await expect(bob.adoptPeerAsset({ storyId: joined.storyId, threadId: reverseTrack.id, clipId: assets[0].id, revision: assets[0].revision,
     expectedVersion: currentTimeline.version, startFrame: 47, layer: 1 })).rejects.toMatchObject({ code: "NOT_FOUND" });
   const archive = await alice.peerVideoTracks({ storyId: id });
   expect(archive.tracks[0].clips[0]).toEqual({ id: clip.id, shotNo: 1, change: "updated", startFrame: 30, durationFrames: 120 });
   await expect(alice.adoptPeerClip({ ...request, expectedVersion: 7 })).rejects.toMatchObject({ code: "NOT_FOUND" });
   expect(await alice.refreshCollaborations({ storyId: id })).toEqual(beforeRevocation);
+});
+
+it("adopts chapter audio through matching envelope keys and rejects unshared references", async () => {
+  const { rebindChapterAudio } = await import("./repositories/storyMailboxCollaborationReview");
+  const a = [{ id: 47, storageKey: "a" }], b = [{ id: 101, storageKey: "a" }];
+  const original = "/api/story-audio-asset/1226/47#frames=0,240";
+  const copy = "/api/story-audio-asset/1227/101#frames=0,240";
+  expect(rebindChapterAudio(copy, 1226, 1, b, a)).toBe(original);
+  expect(rebindChapterAudio(original, 1227, 2, a, b)).toBe(copy);
+  expect(() => rebindChapterAudio(copy, 1226, 1, b, [])).toThrow();
+});
+
+it("omits failed attempts from frozen shots without relaxing real clip validation", async () => {
+  const attempt = { id: 1676, status: "failed", videoUrl: null, videoKey: null };
+  const shot = { videoTakes: [attempt] };
+  const body = { videoWorkflow: { versions: [{ material: { shots: [shot] } }] } };
+  const { id } = await createStory({ userId: 1, title: "旧版失败记录", body });
+  const { captureMailboxPackage } = await import("./repositories/storyMailboxPackage");
+  const pkg = await captureMailboxPackage(id, 1);
+  expect(pkg.body.videoWorkflow).toMatchObject({ versions: [{ material: { shots: [{ videoTakes: [] }] } }] });
+  expect(shot.videoTakes).toEqual([attempt]);
+  await api(1).preview({ storyId: id });
+  const missing = { ...attempt, status: "available", videoUrl: "/api/videos/take-1676.mp4" };
+  const other = await createStory({ userId: 1, title: "缺失文件", body: {
+    videoWorkflow: { versions: [{ material: { shots: [{ videoTakes: [missing] }] } }] },
+  } });
+  await expect(api(1).preview({ storyId: other.id })).rejects.toThrow(/缺失/);
 });
 
 it("opens a recipient QR after registration and exposes only a joined editor's copy in their own WeChat", async () => {

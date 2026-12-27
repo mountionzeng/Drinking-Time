@@ -38,6 +38,7 @@ export class StoryBodyRevisionConflictError extends Error {
 }
 
 export async function persistPreparedStoryBody(input: {
+  requireNoTextChapters?: boolean;
   storyId: number;
   userId: number;
   expectedRevision: number;
@@ -55,6 +56,7 @@ export async function persistPreparedStoryBody(input: {
   const before = await getStoryById(input.storyId, input.userId);
   if (!before) throw new StoryBodyOwnershipError(input.storyId);
   const won = await updateStoryBodyIfRevision({
+    ...(input.requireNoTextChapters && {requireNoTextChapters:true}),
     id: input.storyId,
     userId: input.userId,
     expectedRevision: input.expectedRevision,

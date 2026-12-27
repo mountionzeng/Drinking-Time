@@ -13,6 +13,7 @@ import { renderCollaborationClip } from "../services/videoExport";
 import { probeVideoFileMetadata } from "../services/videoConform";
 import { memoryState, nextMemoryId } from "./runtime";
 import { mailboxGone, requireMailboxPair, withMailboxPair } from "./storyMailbox";
+import { canDeliverUpdate } from "./memorySpace";
 import { storyCollaborations, mailboxPeerVideoPreview, receivedVideoBaseline } from "./storyMailboxCollaborationReview";
 import { authorTimelineForAdopt } from "./storyMailboxAdoptTimeline";
 import { getMailboxHandoff, mailboxHandoffEnabled } from "./storyMailboxHandoff";
@@ -104,6 +105,7 @@ async function importClip(userId: number, input: Input) {
     await renderCollaborationClip(segment, source, rendered, { width: Math.max(2, Math.floor(meta.width / 2) * 2), height: Math.max(2, Math.floor(meta.height / 2) * 2) });
     return await withMailboxPair(userId, peerId, async sql => {
       await requireMailboxPair(sql, userId, peerId);
+      if (!await canDeliverUpdate(input.threadId,peerId,userId,sql)) throw mailboxGone();
       const handoff = await getMailboxHandoff(match.collaboration.handoffId, sql);
       if (!mailboxHandoffEnabled() || !handoff?.confirmedAt || !handoff.snapshot.shareCollaboration || handoff.snapshot.selection ||
           handoff.shareHash !== match.collaboration.generation || handoff.userId !== match.thread.senderId || handoff.sourceStoryId !== match.thread.sourceStoryId) throw mailboxGone();

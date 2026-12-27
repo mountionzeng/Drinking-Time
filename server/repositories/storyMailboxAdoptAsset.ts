@@ -1,5 +1,5 @@
 import { TRPCError } from "@trpc/server";
-import { asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, rm } from "node:fs/promises";
@@ -8,7 +8,9 @@ import * as s from "../../drizzle/schema";
 import type { AdoptPeerClip } from "../../shared/collaborationVideoTrack";
 import { timelineMsToFrames, type StoryTimelineItem, type StoryTimelineOverlay } from "../../shared/storyMaterial";
 import { buildTimelineLayout } from "../../shared/timelineLayout";
-import { insertAudioClip, normalizeAudioState } from "../../shared/timelineAudioModel";
+import { audioTrackId, insertAudioClip, normalizeAudioState } from "../../shared/timelineAudioModel";
+import { normalizeSubtitleState } from "../../shared/timelineSubtitleModel";
+import { mailboxMediaChanges } from "./storyMailboxVideoTracks";
 import { appendVideoEditRevision } from "../persistence/videoEditHistory";
 import { projectLegacyTimelineMedia } from "../services/legacyTimelineMedia";
 import { localImagePathForUrl } from "../services/imageAssets";
@@ -16,7 +18,8 @@ import { localVideoDir } from "../services/videoMedia";
 import { mintAudioStorageKey, resolveManagedAudioPath } from "../services/audioMedia";
 import { memoryState, nextMemoryId } from "./runtime";
 import { requireMailboxPair, withMailboxPair, mailboxGone } from "./storyMailbox";
-import { receivedVideoBaseline, storyCollaborations } from "./storyMailboxCollaborationReview";
+import { canDeliverUpdate } from "./memorySpace";
+import { receivedVideoBaseline, sharedAudioIds, storyCollaborations } from "./storyMailboxCollaborationReview";
 import { getMailboxHandoff, mailboxHandoffEnabled } from "./storyMailboxHandoff";
 import { captureMailboxPackage } from "./storyMailboxPackage";
 import { peerAssetList } from "./storyMailboxPeerAssets";
@@ -25,7 +28,7 @@ import { placePeerVideo } from "./storyMailboxAdoptClip";
 import { authorTimelineForAdopt } from "./storyMailboxAdoptTimeline";
 
 /** Copy only the dropped asset and commit its placement with the target timeline revision. */
-export async function adoptPeerAsset(userId: number, input: AdoptPeerClip & { startFrame: number }) {
+export async function adoptPeerAsset(userId: number, input: AdoptPeerClip) {
   const match = (await storyCollaborations(userId, input.storyId)).find(m => m.thread.id === input.threadId);
   if (!match || !match.thread.copyStoryId || match.origin.snapshot.selection) throw mailboxGone();
   const { thread } = match, owner = thread.senderId === userId;
@@ -33,6 +36,8 @@ export async function adoptPeerAsset(userId: number, input: AdoptPeerClip & { st
   const peerStory = owner ? thread.copyStoryId! : thread.sourceStoryId;
   const base = owner ? await receivedVideoBaseline(thread.id, peerId) : match.origin;
   if (!base) throw mailboxGone();
+  const mine = input.clipId.startsWith("audio:") && !owner
+    ? (await receivedVideoBaseline(thread.id, userId))?.snapshot.audio : match.origin.snapshot.audio;
   const undo: Array<() => void> = [], files: string[] = [];
   const copy = async (src: string, dest: string) => {
     await copyFile(src, dest, constants.COPYFILE_EXCL);
@@ -42,6 +47,7 @@ export async function adoptPeerAsset(userId: number, input: AdoptPeerClip & { st
   try {
     return await withMailboxPair(userId, peerId, async sql => {
       await requireMailboxPair(sql, userId, peerId);
+      if (!await canDeliverUpdate(thread.id,peerId,userId,sql)) throw mailboxGone();
       const handoff = await getMailboxHandoff(match.collaboration.handoffId, sql);
       if (!mailboxHandoffEnabled() || !handoff?.confirmedAt || !handoff.snapshot.shareCollaboration || handoff.snapshot.selection ||
           handoff.shareHash !== match.collaboration.generation || handoff.userId !== thread.senderId || handoff.sourceStoryId !== thread.sourceStoryId) throw mailboxGone();
@@ -52,34 +58,74 @@ export async function adoptPeerAsset(userId: number, input: AdoptPeerClip & { st
       const adoptedTimeline = await authorTimelineForAdopt(target, input.expectedVersion, sql, undo);
       if (!adoptedTimeline) throw conflict();
       const timeline = adoptedTimeline.timeline;
-      const asset = (await peerAssetList(peerStory, peerId, base.snapshot, sql)).find(a => a.id === input.clipId);
-      if (!asset || asset.revision !== input.revision) throw conflict();
-      const sourceId = Number(asset.id.split(":")[2]), at = new Date(), start = input.startFrame;
+      const assets = await peerAssetList(peerStory, peerId, base.snapshot, sql);
       const source = await captureMailboxPackage(peerStory, peerId, sql);
+      const placed = !input.clipId.startsWith("asset:");
+      const edit = placed ? mailboxMediaChanges(base.snapshot, source, assets, true, sharedAudioIds(base.snapshot.audio, mine ?? []))
+        .find(c => c.id === input.clipId && c.revision === input.revision && c.change !== "removed") : undefined;
+      if (placed && !edit) throw conflict();
+      const asset = assets.find(a => a.id === (edit?.audioAssetId ?? input.clipId));
+      if (!placed && asset?.revision !== input.revision) throw conflict();
+      const start = edit?.startFrame ?? input.startFrame;
+      if (start == null) throw conflict();
+      const at = new Date(), sourceId = Number(asset?.id.split(":")[2]);
+      const overlaps = (frame: number, duration: number) => edit && frame < start + edit.durationFrames && start < frame + duration;
+      const occupied = () => new TRPCError({ code: "CONFLICT", message: "原时间位置已有内容，请拖到另一条空轨。" });
       const payload = decodeStoryTimelinePayload(timeline.items);
       const items = payload.items as StoryTimelineItem[];
       const rows = buildTimelineLayout(items.filter(i => i.included !== false));
       const host = rows.filter(r => r.startFrame <= start).sort((a,b) => b.startFrame - a.startFrame)[0] ?? rows[0];
       const scope = { storyId: input.storyId, userId };
-      let assetId: number;
-      if (asset.kind === "audio") {
-        const audio = source.audio.find(a => a.id === sourceId);
-        if (!audio?.durationFrames) throw conflict();
-        const { id: _, ...fields } = audio;
-        const storageKey = mintAudioStorageKey();
-        await copy(resolveManagedAudioPath(audio.storageKey), resolveManagedAudioPath(storageKey));
-        const row = { ...fields, ...scope, storageKey, sourceKind: "local-upload" as const, sourceKey: null, provenance: null, createdAt: at, updatedAt: at };
-        assetId = sql ? Number((await sql.insert(s.storyAudioAssets).values(row))[0].insertId) : nextMemoryId("storyAudioAsset");
-        if (!sql) {
-          memoryState.storyAudioAssets.push({ ...row, id: assetId });
-          undo.push(() => { memoryState.storyAudioAssets = memoryState.storyAudioAssets.filter(r => r.id !== assetId); });
+      let assetId: number | undefined;
+      if (edit?.mediaKind === "subtitle") {
+        const state = payload.extensions?.subtitleTracks == null ? projectLegacyTimelineMedia(target.body).subtitleState : normalizeSubtitleState(payload.extensions.subtitleTracks);
+        let track = state.tracks.find(t => t.id === input.targetTrackId);
+        if (!track || !edit.label?.trim()) throw conflict();
+        if (track.cues.some(c => overlaps(c.startFrame, c.durationFrames))) {
+          if (state.tracks.some(t => t.cues.some(c => c.startFrame === start && c.durationFrames === edit.durationFrames && c.text === edit.label)))
+            throw new TRPCError({ code: "CONFLICT", message: "原时间位置已有内容，这条字幕已在自己的剪辑中。" });
+          track = { id: randomUUID(), cues: [] };
+          state.tracks.push(track);
         }
-        const kind = input.audioKind ?? (audio.mediaKind === "unknown" ? "sfx" : audio.mediaKind);
+        track.cues.push({ id: randomUUID(), text: edit.label, startFrame: start, durationFrames: edit.durationFrames,
+          provenance: { kind: "manual" }, textEdited: true, timingEdited: true, sourceTextRevision: 0, textRevision: 1 });
+        track.cues.sort((a, b) => a.startFrame - b.startFrame);
+        payload.extensions = { ...payload.extensions, subtitleTracks: state };
+      } else if (asset?.kind === "audio" || edit?.ownAudioId) {
+        const localId = edit?.ownAudioId;
+        const table = s.storyAudioAssets;
+        const audio = !localId ? source.audio.find(a => a.id === sourceId)
+          : sql ? (await sql.select().from(table).where(and(eq(table.id, localId), eq(table.storyId, input.storyId),
+              eq(table.userId, userId), eq(table.status, "ready"))).limit(1))[0]
+          : memoryState.storyAudioAssets.find(a => a.id === localId && a.storyId === input.storyId && a.userId === userId && a.status === "ready");
+        if (!audio?.durationFrames) throw conflict();
+        const mix = edit?.audioEdit;
+        if (edit && (!mix || mix.sourceOutFrame > audio.durationFrames)) throw conflict();
+        const kind = input.audioKind ?? mix?.kind ?? (audio.mediaKind === "unknown" ? "sfx" : audio.mediaKind);
         const state = payload.extensions?.audioTracks == null ? projectLegacyTimelineMedia(target.body).audioState : normalizeAudioState(payload.extensions.audioTracks);
-        const added = insertAudioClip(state, { id: randomUUID(), kind, assetId, timelineStartFrame: start, sourceOutFrame: audio.durationFrames, ...(kind === "dialogue" ? { speakerId: "unassigned" } : {}) });
+        const track = state.tracks.find(t => t.kind === kind && (!input.targetTrackId || audioTrackId(t) === input.targetTrackId));
+        if (!track) throw conflict();
+        if (edit && track.clips.some(c => overlaps(c.timelineStartFrame, c.durationFrames))) throw occupied();
+        if (localId) assetId = localId;
+        else {
+          const { id: _, ...fields } = audio;
+          const storageKey = mintAudioStorageKey();
+          await copy(resolveManagedAudioPath(audio.storageKey), resolveManagedAudioPath(storageKey));
+          const row = { ...fields, ...scope, storageKey, sourceKind: "local-upload" as const, sourceKey: null, provenance: null, createdAt: at, updatedAt: at };
+          assetId = sql ? Number((await sql.insert(s.storyAudioAssets).values(row))[0].insertId) : nextMemoryId("storyAudioAsset");
+          if (!sql) {
+            memoryState.storyAudioAssets.push({ ...row, id: assetId });
+            undo.push(() => { memoryState.storyAudioAssets = memoryState.storyAudioAssets.filter(r => r.id !== assetId); });
+          }
+        }
+        const id = randomUUID();
+        const added = insertAudioClip(state, { ...mix, id, kind, trackId: audioTrackId(track), assetId, timelineStartFrame: start,
+          sourceOutFrame: mix?.sourceOutFrame ?? audio.durationFrames, ...(kind === "dialogue" ? { speakerId: "unassigned" } : {}) });
         if (added.status === "error") throw new TRPCError({ code: "BAD_REQUEST", message: added.message });
+        if (mix?.muted) added.state.tracks.flatMap(t => t.clips).find(c => c.id === id)!.muted = true;
         payload.extensions = { ...payload.extensions, audioTracks: added.state };
       } else {
+        if (!asset) throw conflict();
         if (!host) throw new TRPCError({ code: "BAD_REQUEST", message: "请先在自己的时间线上放入一个镜头。" });
         if (asset.kind === "image") {
           const image = source.images.find(i => i.id === sourceId);

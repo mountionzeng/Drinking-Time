@@ -102,11 +102,17 @@ export async function insertChapter(input: {
   storyId: number;
   userId: number;
   content: ChapterContent;
+  seedFromPublishing?: (body:unknown)=>ChapterContent | undefined;
 }): Promise<StoryChapter> {
-  const { storyId, userId, content } = input;
+  const { storyId, userId, seedFromPublishing } = input;
+  let content=input.content;
   const request = content.blocks.chatDocument;
   const owned = and(eq(storyChapters.storyId, storyId), eq(storyChapters.userId, userId));
   function creationPlan(rows: StoryChapter[]) {
+    if(seedFromPublishing){
+      const first=manuscriptRows(rows,"text")[0];
+      if(first)return {existing:first,position:first.position};
+    }
     const existing = request && rows.find(row => row.blocks.chatDocument?.requestId === request.requestId);
     if (existing && existing.blocks.chatDocument?.fingerprint !== request?.fingerprint)
       throw new TRPCError({ code: "CONFLICT", message: "这条保存指令的内容已变化，请发一条新的指令" });
@@ -128,15 +134,21 @@ export async function insertChapter(input: {
       if (!created) throw gone();
       return created;
     };
-    if (!request) return insert(db);
+    if (!request && !seedFromPublishing) return insert(db);
     return db.transaction(async tx => {
-      const [story] = await tx.select({id: stories.id}).from(stories)
+      const [story] = await tx.select({id: stories.id,body:stories.body}).from(stories)
         .where(and(eq(stories.id, storyId), eq(stories.userId, userId))).for("update");
       if (!story) throw gone();
+      content=seedFromPublishing?.(story.body)??content;
       return insert(tx);
     });
   }
   return withLocalAggregateMutationLock(async () => {
+    if(seedFromPublishing){
+      const story=memoryState.stories.find(row=>row.id===storyId&&row.userId===userId);
+      if(!story)throw gone();
+      content=seedFromPublishing(story.body)??content;
+    }
     const { existing, position } = creationPlan(memoryState.storyChapters.filter(row => row.storyId === storyId && row.userId === userId));
     if (existing) return structuredClone(existing);
     const current = now();
@@ -145,9 +157,9 @@ export async function insertChapter(input: {
       storyId: input.storyId,
       userId: input.userId,
       position,
-      title: input.content.title,
-      blocks: structuredClone(input.content.blocks),
-      layout: structuredClone(input.content.layout),
+      title: content.title,
+      blocks: structuredClone(content.blocks),
+      layout: structuredClone(content.layout),
       version: 1,
       createdAt: current,
       updatedAt: current,
@@ -334,6 +346,18 @@ export async function saveChapterContent(input: {
     );
     return structuredClone(row);
   });
+}
+
+/** Only auto-follow a contiguous series of saves from this account's phone. */
+export async function onlyWechatEditsSince(chapterId:number,userId:number,from:number,current:number) {
+  if (from>=current || current-from>CHAPTER_VERSION_KEEP) return false;
+  const db=await getDb();
+  const rows=db ? await db.select({version:storyChapterVersions.version,reason:storyChapterVersions.reason})
+    .from(storyChapterVersions).where(and(eq(storyChapterVersions.chapterId,chapterId),eq(storyChapterVersions.userId,userId)))
+    : memoryState.storyChapterVersions.filter(row=>row.chapterId===chapterId&&row.userId===userId);
+  for (let version=from;version<current;version++)
+    if(!rows.some(row=>row.version===version&&row.reason==="wechat-edit"))return false;
+  return true;
 }
 
 export async function listChapterVersions(chapterId: number, userId: number) {

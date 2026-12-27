@@ -1780,7 +1780,8 @@ export function CreationEditorProvider({
     { storyId: activeId ?? 0 },
     {
       enabled: activeId != null && activeId > 0,
-      refetchOnWindowFocus: false,
+      refetchOnWindowFocus: "always",
+      refetchInterval: 15_000,
     }
   );
   const bookVideoProjection = storyMaterialQuery.data && JSON.stringify([

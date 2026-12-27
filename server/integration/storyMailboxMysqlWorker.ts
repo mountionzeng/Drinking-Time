@@ -47,6 +47,12 @@ try {
     result = await shareNativeMailbox(input.subject, input.id, input.revoke, input.collaboration);
   else if (input.action === "nativeDocument")
     result = await executeNativeMailbox(input.subject, { action: "read", id: input.id, token: input.token });
+  else if (input.action === "workspace")
+    result = await executeNativeMailbox(input.subject, {action:"workspace",command:input.command});
+  else if (input.action === "collaborationPreferences")
+    result = await caller.collaborationPreferences({storyId:input.storyId});
+  else if (input.action === "changeCollaborationPreference")
+    result = await caller.changeCollaborationPreference({storyId:input.storyId,threadId:input.threadId,field:input.field,enabled:input.enabled});
   else if (input.action === "joinCollaboration")
     result = await caller.joinCollaboration({ id: input.id, proof: input.proof });
   else if (input.action === "refreshCollaborations")

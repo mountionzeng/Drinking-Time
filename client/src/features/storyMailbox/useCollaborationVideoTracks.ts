@@ -19,10 +19,12 @@ export function useCollaborationVideoTracks(storyId: number | null | undefined, 
 export function useAdoptPeerClip() {
   const { mutateAsync } = trpc.storyMailbox.adoptPeerClip.useMutation({ retry: false });
   const { mutateAsync: copyAsset } = trpc.storyMailbox.adoptPeerAsset.useMutation({ retry: false });
+  const { mutateAsync: copyMedia } = trpc.storyMailbox.adoptPeerMedia.useMutation({ retry: false });
   const utils = trpc.useUtils();
   return useCallback(async (input: AdoptPeerClip) => {
     try {
       if (input.startFrame !== undefined && input.clipId.startsWith("asset:")) await copyAsset({ ...input, startFrame: input.startFrame });
+      else if (/^(audio|subtitle):/.test(input.clipId)) await copyMedia({ ...input, layer: 0 });
       else await mutateAsync(input);
     }
     finally {
@@ -31,5 +33,5 @@ export function useAdoptPeerClip() {
         utils.timelineMedia.audioAssetLibrary.invalidate(scope), utils.memoryWarehouse.forStory.invalidate(scope),
         utils.storyAgent.storyVideoAssets.invalidate(scope), utils.storyMailbox.peerVideoTracks.invalidate(scope)]);
     }
-  }, [mutateAsync, copyAsset, utils]);
+  }, [mutateAsync, copyAsset, copyMedia, utils]);
 }

@@ -2,8 +2,7 @@ import type { StoryTextDiffRow } from "@shared/storyTextDiff";
 import { splitHighlight } from "@shared/storyTextDiff";
 
 /**
- * 「看过哪些协作版本」只存在本机，和服务端是唯一真相的「分享回来提醒」保持同一口径：
- * 采用/忽略都由服务端或用户动作决定，红点只看本机 localStorage，按用户分开。
+ * 服务端保存跨端已读状态。本机按账号保留离线标记。
  */
 const seenKey = (userId: number) => `dt:collab-review-seen:${userId}`;
 
@@ -42,9 +41,9 @@ export function markCollaborationSeen(
 }
 
 export function unseenCollaborations<
-  T extends { entryId: string },
+  T extends { entryId: string; seen?: boolean },
 >(updates: readonly T[], seen: ReadonlySet<string>): T[] {
-  return updates.filter(update => !seen.has(update.entryId));
+  return updates.filter(update => !update.seen && !seen.has(update.entryId));
 }
 
 /** 一段对照行里「修改前 / 修改后」的高亮分段，组件和测试共用。 */

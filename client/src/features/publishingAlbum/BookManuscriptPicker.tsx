@@ -47,7 +47,7 @@ type PickerProps = {
   disabled: boolean;
   chapterChoices: ReturnType<typeof storyboardChapterChoices>;
   storyboardOnly?: boolean;
-  /** 好友保存过的协作版本；只有作者侧才有数据。 */
+  /** 对方保存过的协作版本。 */
   collaborationVersions?: readonly CollaborationVersionOption[];
   onSelect(value: string): void;
   onSelectCollaboration?(entryId: string): void;

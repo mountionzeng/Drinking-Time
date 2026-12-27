@@ -23,6 +23,8 @@ vi.mock("@/lib/trpc", () => {
       useUtils: () => ({}),
       storyMailbox: {
         collaborations: { useQuery: () => ({ data: [] }) },
+        collaborationPreferences: { useQuery: () => ({data:[]}) },
+        changeCollaborationPreference: mutation,
         reviewCollaboration: { useQuery: () => ({}) },
         contacts: {
           useQuery: () => ({ data: fixtures.contacts, isPending: false }),

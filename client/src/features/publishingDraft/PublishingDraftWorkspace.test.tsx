@@ -302,6 +302,25 @@ describe("PublishingDraftWorkspace", () => {
     expect(html).not.toContain("开始手写文稿");
   });
 
+  it.each(["text", "images"] as const)("keeps the remote edit notice outside both hideable surfaces in %s", view => {
+    story.publishingBuffers = { "7:xiaohongshu": {
+      storyId: 7, platform: "xiaohongshu", versionId: "v1",
+      content: { title: "标题", body: "电脑还未保存", tags: [] }, updatedAt: 1,
+    } };
+    api.readData = {
+      storyId: 7, coverRounds: [],
+      publishing: { ...story.publishing, revision: story.publishing.revision + 1 },
+    };
+    const html = renderToStaticMarkup(<PublishingDraftWorkspace view={view} />);
+    expect(html).toContain("电脑还未保存");
+    const notice = html.indexOf("另一端已有新版");
+    expect(notice).toBeGreaterThan(-1);
+    expect(notice).toBeLessThan(html.indexOf('data-publishing-surface="text"'));
+    expect(notice).toBeLessThan(html.indexOf('data-publishing-surface="images"'));
+    api.readData.storyId = 8;
+    expect(renderToStaticMarkup(<PublishingDraftWorkspace view={view} />)).not.toContain("另一端已有新版");
+  });
+
   it("keeps both surfaces mounted and hides only the inactive one", () => {
     story.publishingBuffers = { "7:xiaohongshu": {
       storyId: 7, platform: "xiaohongshu", versionId: "v1",

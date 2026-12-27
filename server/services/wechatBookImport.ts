@@ -13,6 +13,7 @@ import {
   wechatCatalogSchema,
   type WechatBookSnapshot,
   type WechatStoryRef,
+  type OriginalWrite,
 } from "../../shared/wechatBookImport";
 import {
   commitChapterImport,
@@ -175,10 +176,15 @@ export function wechatBookContent(
   };
 }
 
+const importGrant = (subject: string) => `desktop-grant-${hash(`web-import:${subject}`)}`;
+function originalGrant(subject: string, session?: string) {
+  if (!session || !/^[a-f0-9]{64}$/.test(session)) return;
+  return "desktop-grant-" + hash("web-originals:" + importGrant(subject) + ":" + session);
+}
 async function readAuthority(subject: string, input: Record<string, unknown>) {
   return authorityRequest(
     "/v1/web-import",
-    { grantId: `desktop-grant-${hash(`web-import:${subject}`)}`, ...input },
+    { ...input, grantId: importGrant(subject) },
     {
       enabled: wechatImportEnabled(),
       maxResponseBytes: input.operation === "media" ? 2900000 : 600000,
@@ -194,7 +200,7 @@ export type WechatImportDependencies = {
   commit: typeof commitChapterImport;
   storeImage: (userId: number, base64: string) => Promise<SavedImage>;
 };
-async function storeImage(userId: number, base64: string): Promise<SavedImage> {
+async function inspectImage(base64: string) {
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64) || base64.length > 2800000)
     throw new Error("wechat_import_media_invalid");
   const bytes = Buffer.from(base64, "base64");
@@ -206,7 +212,10 @@ async function storeImage(userId: number, base64: string): Promise<SavedImage> {
   const ext = metadata.format;
   if (!["jpeg", "png", "webp"].includes(ext ?? "") || (metadata.pages ?? 1) > 1)
     throw new Error("wechat_import_media_invalid");
-  const mime = `image/${ext}` as SavedImage["mime"],
+  return {bytes,metadata,ext,mime:`image/${ext}` as SavedImage["mime"]};
+}
+async function storeImage(userId: number, base64: string): Promise<SavedImage> {
+  const {bytes,metadata,ext,mime}=await inspectImage(base64),
     sha256 = hash(bytes),
     key = `chapters/${userId}/${sha256}.${ext === "jpeg" ? "jpg" : ext}`;
   await putChapterMedia(key, bytes);
@@ -232,8 +241,8 @@ export function createWechatBookImportService(
   overrides: Partial<WechatImportDependencies> = {}
 ) {
   const deps = { ...defaults, ...overrides };
-  async function subject(userId: number) {
-    const value = await deps.subject(userId);
+  async function subject(userId: number,verifiedOnly=false) {
+    const value = await deps.subject(userId,verifiedOnly);
     if (!value)
       throw new TRPCError({
         code: "PRECONDITION_FAILED",
@@ -241,7 +250,57 @@ export function createWechatBookImportService(
       });
     return value;
   }
+  async function readBook(owner:string,ref:WechatStoryRef,editGrantId?:string) {
+    const input = {operation:"read",...ref};
+    const response = await deps.request(owner, editGrantId ? {...input,editGrantId} : input)
+      .catch(error => {
+        // During a rolling update an older cloud function may reject the
+        // optional editing field. Retry only the original read-only contract.
+        if (!editGrantId || error?.message !== "story_authority_unavailable") throw error;
+        return deps.request(owner,input);
+      });
+    const book=wechatBookSnapshotSchema.safeExtend({editable:z.literal(true).optional()}).parse(response);
+    if(book.storyId!==ref.storyId || book.revisionId!==ref.revisionId || book.version!==ref.version)
+      throw new Error("story_version_conflict");
+    return book;
+  }
+  async function readPhoto(owner:string,ref:WechatStoryRef,mediaRef:string){
+    return z.object({base64:z.string().min(1).max(2800000)}).strict().parse(
+      await deps.request(owner,{operation:"media",...ref,mediaRef}));
+  }
   return {
+    // Catalog and photo reads never carry the session's editing grant.
+    async originals(userId:number,cursor:number) {
+      const owner=await deps.subject(userId,true);
+      if(!owner)return {stories:[],nextCursor:null};
+      return wechatCatalogSchema.parse(await deps.request(owner,{operation:"list",cursor}));
+    },
+    async original(userId:number,ref:WechatStoryRef,session?:string){
+      const owner=await subject(userId,true);
+      const grant=originalGrant(owner,session);
+      const book=await readBook(owner,ref,grant);
+      return {editable:Boolean(grant && book.editable),title:book.title,cover:book.cover,chapters:book.chapters.map(({id,title,content})=>({
+        id,title,content:content.map(({id,text,photo})=>({id,text,photo}))
+      }))};
+    },
+    async saveOriginal(userId:number,input:OriginalWrite,session?:string){
+      const owner=await subject(userId,true);
+      const editGrantId=originalGrant(owner,session);
+      if(!editGrantId)throw new Error("story_access_revoked");
+      const {ref,edits,requestId}=input;
+      const saved=z.object({
+        ok:z.literal(true),storyId:z.literal(ref.storyId),version:z.literal(ref.version+1),
+        revisionId:z.string().regex(/^revision-[a-zA-Z0-9-]{1,120}$/),replayed:z.boolean(),
+      }).strict().parse(await deps.request(owner,{
+        operation:"writeOriginal",...ref,editGrantId,requestId,edits,
+      }));
+      return {storyId:saved.storyId,revisionId:saved.revisionId,version:saved.version};
+    },
+    async photo(userId:number,ref:WechatStoryRef,mediaRef:string){
+      const {base64}=await readPhoto(await subject(userId,true),ref,mediaRef);
+      const {mime}=await inspectImage(base64);
+      return `data:${mime};base64,${base64}`;
+    },
     async catalog(userId: number, cursor = 0) {
       const owner = await subject(userId),
         page = wechatCatalogSchema.parse(
@@ -268,15 +327,7 @@ export function createWechatBookImportService(
           repeated: true,
           warnings: [] as string[],
         };
-      const book = wechatBookSnapshotSchema.parse(
-        await deps.request(owner, { operation: "read", ...ref })
-      );
-      if (
-        book.storyId !== ref.storyId ||
-        book.revisionId !== ref.revisionId ||
-        book.version !== ref.version
-      )
-        throw new Error("story_version_conflict");
+      const book=await readBook(owner,ref);
       const refs = [
         ...new Map(
           [
@@ -294,16 +345,7 @@ export function createWechatBookImportService(
         });
       const images = new Map<string, SavedImage>();
       for (const image of refs.filter(p => p.available)) {
-        const result = z
-          .object({ base64: z.string().min(1).max(2800000) })
-          .strict()
-          .parse(
-            await deps.request(owner, {
-              operation: "media",
-              ...ref,
-              mediaRef: image.ref,
-            })
-          );
+        const result=await readPhoto(owner,ref,image.ref);
         images.set(image.ref, {
           ...(await deps.storeImage(userId, result.base64)),
           aiGenerated:

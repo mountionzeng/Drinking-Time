@@ -1,9 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as accountIdentity from "./services/accountIdentity";
+import { executeWorkspace } from "./services/wechatWorkspace";
+import { webStoryRef } from "./services/wechatStoryRef";
+import { initializeSubtitlesForStory } from "./services/timelineSubtitleEditing";
+import { getPublishingBodyDocument } from "./services/publishingPersistence";
 import type { TrpcContext } from "./_core/context";
 import * as s from "../drizzle/schema";
 import { storyMailboxRouter } from "./routers/storyMailbox";
@@ -12,6 +18,8 @@ import { getDb, memoryState, resetMemoryStateForTesting } from "./repositories/r
 import { ENV } from "./_core/env";
 import { localVideoDir } from "./services/videoMedia";
 import { DEFAULT_TIMELINE_TRANSFORM } from "../shared/storyMaterial";
+import { mailboxMediaChanges } from "./repositories/storyMailboxVideoTracks";
+import { emptyAudioState, insertAudioClip } from "../shared/timelineAudioModel";
 
 const api = (id: number) => storyMailboxRouter.createCaller({
   user: { id, name: id === 1 ? "作者林" : "好友岱" }, req: {}, res: {},
@@ -81,6 +89,156 @@ async function authorStory() {
   return id;
 }
 
+it("keeps picture placement and never treats a legacy storyboard as an editable chapter",async()=>{
+  vi.stubEnv("CHAPTER_PACKAGE_ENABLED","true");
+  vi.spyOn(accountIdentity,"findWechatWalletOwner").mockResolvedValue(1);
+  const storyId=await authorStory(),subject="shiguang:"+"f".repeat(64);
+  const ref=webStoryRef(subject,1,storyId);
+  const row=memoryState.storyChapters[0];
+  const picture='![图片](/api/images/cover.png "book:0,0,1,1,1" "video:/api/videos/take-501.mp4")';
+  row.blocks.body="开头\n"+picture;
+  row.blocks.blockIds=["first","picture"];
+  const write={ref,op:"write" as const,chapterId:row.id,version:row.version,text:"只保留正文"};
+  expect(await executeWorkspace(subject,write)).toEqual({status:"layout"});
+  expect(row.blocks.body).toContain(picture);
+  expect(await executeWorkspace(subject,{...write,text:"新开头\n"+picture})).toMatchObject({status:"ok"});
+  expect(row.blocks.blockIds[1]).toBe("picture");
+  row.blocks.writingStyle=[{id:"s1",format:"shot",parentId:null,collapsed:false}];
+  await expect(executeWorkspace(subject,{...write,version:row.version})).rejects.toMatchObject({code:"NOT_FOUND"});
+});
+
+it("满城 · two shots and a platform draft without chapter rows stay editable across devices",async()=>{
+  const userId=2,subject="shiguang:"+"2".repeat(64);
+  vi.spyOn(accountIdentity,"findWechatWalletOwner").mockResolvedValue(userId);
+  vi.stubEnv("CHAPTER_PACKAGE_ENABLED","true");
+  const shots=[{stableShotId:"paper",shotNo:1,dialogue:"开场"},{stableShotId:"window",shotNo:2}];
+  const {id:storyId}=await createStory({userId,title:"满城 · 微信协作测试",body:{_revision:1,shots}});
+  const ref=webStoryRef(subject,userId,storyId);
+  const {getStoryTimeline,updateStoryTimeline}=await import("./repositories/timelines");
+  const items=shots.map((s,position)=>({stableShotId:s.stableShotId,position,included:true,plannedDurationMs:10000}));
+  await updateStoryTimeline({storyId,userId,expectedVersion:0,items});
+  await initializeSubtitlesForStory({storyId,userId,operation:{editorSessionEpoch:"phone",operationId:randomUUID()},
+    candidates:[{startFrame:300,durationFrames:300,text:"字幕原文",sourceTextRevision:1,provenance:{kind:"shot-dialogue",stableShotId:"window"}}]});
+  const initial=z.object({scope:z.string(),version:z.number()}).parse(await executeWorkspace(subject,{op:"chapter",ref,chapterId:0}));
+  expect(initial.version).toBe(0);
+  expect(memoryState.storyChapters).toHaveLength(0);
+  const write={op:"write" as const,ref,chapterId:0,version:0,scope:initial.scope,text:"窗前的灯"};
+  expect(await executeWorkspace(subject,write)).toMatchObject({status:"ok"});
+  expect((await getPublishingBodyDocument(storyId,userId)).body).toBe(write.text);
+  expect(await executeWorkspace(subject,{...write,text:"旧稿"})).toEqual({status:"conflict"});
+  const media=z.object({version:z.number(),shots:z.array(z.unknown()),cues:z.array(z.object({id:z.string(),textRevision:z.number()}))})
+    .parse(await executeWorkspace(subject,{ref,op:"media"}));
+  expect(media.shots).toHaveLength(2);
+  const cue=media.cues[0];
+  const edit={ref,op:"subtitle" as const,cueId:cue.id,textRevision:cue.textRevision,version:media.version,text:"第二镜字幕"};
+  expect(await executeWorkspace(subject,edit)).toMatchObject({status:"ok"});
+  expect(await executeWorkspace(subject,{...edit,text:"覆盖"})).toEqual({status:"conflict"});
+  const after=await executeWorkspace(subject,{ref,op:"media"});
+  expect(after).toMatchObject({cues:[{text:edit.text,startMs:10000,durationMs:10000}]});
+  expect((await getStoryTimeline(storyId,userId))?.items).toEqual(items);
+  expect((await getPublishingBodyDocument(storyId,userId)).body).toBe(write.text);
+});
+
+it("keeps the prior platform draft and the peer's version when adopting from another device",async()=>{
+  vi.stubEnv("WECHAT_MAILBOX_ENABLED","true");
+  const alice=api(1),bob=api(2);
+  const storyId=await authorStory();
+  memoryState.storyChapters=[];
+  const {workspacePublishing,saveWorkspacePublishing}=await import("./services/workspacePublishing");
+  const {getPublishingDraftState}=await import("./services/publishingPersistence");
+  const write=async(user:number,story:number,text:string)=>{
+    const current=await workspacePublishing(user,story);
+    return saveWorkspacePublishing(user,story,{...current,text});
+  };
+  await write(1,storyId,"我的旧稿");
+  const {fingerprint}=await alice.preview({storyId});
+  const invite=await alice.prepareFriendInvite({storyId,mode:"edit",requestId:randomUUID(),fingerprint});
+  const copy=await bob.joinCollaboration({id:invite.id,proof:invite.path.split("/").at(-1)!});
+  await write(2,copy.storyId,"协作者的改动");
+  const [{entryId}]=await alice.refreshCollaborations({storyId});
+  const {chapters:[target]}=await alice.reviewCollaboration({storyId,entryId});
+  expect(target).toMatchObject({id:0,mine:"我的旧稿",after:"协作者的改动"});
+  const adopt={storyId,entryId,friendChapterId:0,expectedVersion:target.version,scope:target.scope};
+  await expect(alice.adoptCollaborationText({...adopt,scope:"0".repeat(64)})).rejects.toMatchObject({code:"CONFLICT"});
+  await alice.adoptCollaborationText(adopt);
+  await expect(alice.adoptCollaborationText(adopt)).rejects.toMatchObject({code:"CONFLICT"});
+  expect((await workspacePublishing(1,storyId)).text).toBe("协作者的改动");
+  const {publishing}=await getPublishingDraftState(storyId,1);
+  expect(publishing.versions?.some(v=>v.drafts[v.activePlatform]?.content.body==="我的旧稿")).toBe(true);
+  expect((await workspacePublishing(2,copy.storyId)).text).toBe("协作者的改动");
+});
+
+it("applies each direction's preferences across devices, including live video access",async()=>{
+  vi.stubEnv("CHAPTER_PACKAGE_ENABLED","true");
+  vi.stubEnv("WECHAT_MAILBOX_ENABLED","true");
+  const alice=api(1),bob=api(2),storyId=await authorStory();
+  const {fingerprint}=await alice.preview({storyId});
+  const invite=await alice.prepareFriendInvite({storyId,mode:"edit",requestId:randomUUID(),fingerprint});
+  const copy=await bob.joinCollaboration({id:invite.id,proof:invite.path.split("/").at(-1)!});
+  const [{threadId}]=await alice.collaborationPreferences({storyId});
+  const a="shiguang:"+"1".repeat(64);
+  vi.spyOn(accountIdentity,"findWechatWalletOwner").mockResolvedValue(1);
+  const ref=webStoryRef(a,1,storyId);
+  await executeWorkspace(a,{op:"prefs",ref,threadId,field:"receive",enabled:false});
+  expect(await alice.collaborationPreferences({storyId})).toMatchObject([{push:true,receive:false}]);
+  expect(await bob.collaborationPreferences({storyId:copy.storyId})).toMatchObject([{push:true,receive:true}]);
+  await expect(bob.changeCollaborationPreference({storyId,threadId,field:"receive",enabled:true})).rejects.toThrow();
+  const {getStoryTimeline,updateStoryTimeline}=await import("./repositories/timelines");
+  const timeline=await getStoryTimeline(copy.storyId,2);
+  await updateStoryTimeline({storyId:copy.storyId,userId:2,expectedVersion:timeline!.version,
+    items:[{stableShotId:"paper",included:true,position:0,timelineStartFrame:30,durationFrames:120,plannedDurationMs:4000,transform:DEFAULT_TIMELINE_TRANSFORM}]});
+  const count=memoryState.storyMailboxEntries.filter(e=>e.senderId===2).length;
+  expect(await alice.refreshCollaborations({storyId})).toEqual([]);
+  expect(memoryState.storyMailboxEntries.filter(e=>e.senderId===2)).toHaveLength(count);
+  expect((await alice.peerVideoTracks({storyId})).tracks).toEqual([]);
+  const toggle=(enabled:boolean)=>bob.changeCollaborationPreference({storyId:copy.storyId,threadId,field:"push",enabled});
+  await toggle(false);
+  await alice.changeCollaborationPreference({storyId,threadId,field:"receive",enabled:true});
+  expect(await executeWorkspace(a,{op:"updates",ref})).toMatchObject({letters:[],tracks:[],preferences:[{receive:true}]});
+  await toggle(true);
+  const track=(await alice.peerVideoTracks({storyId})).tracks[0];
+  expect(track.clips[0].revision).toBeTruthy();
+  await toggle(false);
+  await expect(alice.adoptPeerClip({storyId,threadId,clipId:track.clips[0].id,revision:track.clips[0].revision!,
+    expectedVersion:1,layer:0})).rejects.toThrow();
+});
+
+it("shares chapter edits, syncs seen status and stops serving updates after revocation",async()=>{
+  vi.stubEnv("CHAPTER_PACKAGE_ENABLED","true");
+  vi.stubEnv("WECHAT_MAILBOX_ENABLED","true");
+  const alice=api(1),bob=api(2), storyId=await authorStory();
+  const preview=await alice.preview({storyId});
+  const issued=await alice.prepareFriendInvite({storyId,mode:"edit",requestId:randomUUID(),fingerprint:preview.fingerprint});
+  const copy=await bob.joinCollaboration({id:issued.id,proof:issued.path.split("/").at(-1)!});
+  const a="shiguang:"+"1".repeat(64),b="shiguang:"+"2".repeat(64);
+  vi.spyOn(accountIdentity,"findWechatWalletOwner").mockImplementation(async subject=>subject===a?1:2);
+  const ref=webStoryRef(a,1,storyId);
+  const {listChapters}=await import("./repositories/chapters");
+  const [chapter]=await listChapters(copy.storyId,2,"text");
+  expect(await executeWorkspace(b,{op:"write",ref:webStoryRef(b,2,copy.storyId),chapterId:chapter.id,version:chapter.version,text:"新稿"})).toMatchObject({status:"ok"});
+  const feed=z.object({letters:z.array(z.object({entryId:z.string()}))}).parse(await executeWorkspace(a,{ref,op:"updates"}));
+  const {entryId}=feed.letters[0];
+  expect(await executeWorkspace(a,{ref,op:"unread"})).toMatchObject({unread:true});
+  expect((await listChapters(storyId,1))[0].blocks.body).not.toBe("新稿");
+  expect(await executeWorkspace(a,{ref,op:"review",entryId})).toMatchObject({chapters:[{after:"新稿",version:1}]});
+  const threadId = (await alice.collaborationPreferences({storyId}))[0].threadId;
+  const receive = (enabled: boolean) => alice.changeCollaborationPreference({storyId, threadId, field: "receive", enabled});
+  await receive(false);
+  await expect(executeWorkspace(a,{ref,op:"adopt",entryId,chapterId:chapter.id,version:1})).rejects.toThrow();
+  expect((await listChapters(storyId,1))[0].blocks.body).not.toBe("新稿");
+  await receive(true);
+  expect(await executeWorkspace(a,{ref,op:"adopt",entryId,chapterId:chapter.id,version:99})).toEqual({status:"conflict"});
+  expect(await executeWorkspace(a,{ref,op:"adopt",entryId,chapterId:chapter.id,version:1})).toMatchObject({status:"ok"});
+  expect((await listChapters(storyId,1))[0].blocks.body).toBe("新稿");
+  await executeWorkspace(a,{ref,op:"dismiss",entryId});
+  expect(await executeWorkspace(a,{ref,op:"unread"})).toMatchObject({unread:false});
+  expect((await alice.collaborations({storyId}))[0].seen).toBe(true);
+  const {revokeFriendInvite}=await import("./repositories/storyMailboxHandoff");
+  await revokeFriendInvite(1,storyId,issued.id);
+  await expect(executeWorkspace(a,{ref,op:"review",entryId})).rejects.toThrow();
+  expect((await listChapters(copy.storyId,2))[0].blocks.body).toBe("新稿");
+});
+
 it("sees a friend's text and video edits, adopts the chapter and drags the clip in, with two distinct accounts", async () => {
   vi.stubEnv("WECHAT_MAILBOX_ENABLED", "true");
   const alice = api(1), bob = api(2);
@@ -126,7 +284,9 @@ it("sees a friend's text and video edits, adopts the chapter and drags the clip 
   expect(review.chapters[0]).toMatchObject({ title: "开场", before: "飞机穿过窗边。", after: edited, mine: "飞机穿过窗边。" });
 
   // 采用好友正文：作者原文变成新版本，旧正文保留为一个版本。
-  const adopted = await alice.adoptCollaborationText({ storyId, entryId: updates[0].entryId, friendChapterId: review.chapters[0].id });
+  const target = { storyId, entryId: updates[0].entryId, friendChapterId: review.chapters[0].id };
+  await expect(alice.adoptCollaborationText(target)).rejects.toMatchObject({ code: "CONFLICT" });
+  const adopted = await alice.adoptCollaborationText({ ...target, expectedVersion: review.chapters[0].version });
   const ownerChapter = (await listChapters(storyId, 1, "all"))[0];
   expect(adopted.version).toBe(ownerChapter.version);
   expect(ownerChapter.blocks.body).toBe(edited);
@@ -201,4 +361,16 @@ it("adopts a peer clip into a story whose own timeline was never saved", async (
   const ownerTakes = memoryState.videoTakes.filter(t => t.storyId === storyId && t.userId === 1);
   expect(ownerTakes.map(t => t.id)).toContain(501);
   expect(ownerTakes.some(t => t.model === "collaboration" && t.provider === "local")).toBe(true);
+});
+
+it("links changed sound placements only to available shared audio, never to removed clips", () => {
+  const base = { body: {}, videos: [], selections: [], ranges: [], timeline: null };
+  const result = insertAudioClip(emptyAudioState(), { id: "voice", kind: "narration", assetId: 9, timelineStartFrame: 30, sourceOutFrame: 60 });
+  if (result.status === "error") throw new Error(result.message);
+  const placed = { ...base, timeline: { items: [], extensions: { audioTracks: result.state } } };
+  const assets = [{ id: "asset:audio:9", kind: "audio" }];
+  expect(mailboxMediaChanges(base, placed, assets)[0]).toMatchObject({ audioAssetId: assets[0].id, startFrame: 30, durationFrames: 60 });
+  expect(mailboxMediaChanges(base, placed)[0]).not.toHaveProperty("audioAssetId");
+  expect(mailboxMediaChanges(placed, base, assets)[0]).not.toHaveProperty("audioAssetId");
+  expect(mailboxMediaChanges(placed, placed, assets)).toEqual([]);
 });

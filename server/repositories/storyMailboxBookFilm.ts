@@ -1,3 +1,4 @@
+import { webStoryNumber } from "../services/wechatStoryRef";
 import { access } from "node:fs/promises";
 import path from "node:path";
 import { and, eq, sql } from "drizzle-orm";
@@ -53,29 +54,30 @@ export function finishedExports(
 }
 
 /** Every rendered version the signed-in author can open, newest first. */
+async function nativeStoryIds(subject: string, nativeStoryId: string) {
+  const direct = nativeStoryId.startsWith("story-web-");
+  const userId = await findWechatWalletOwner(subject, direct);
+  if (!userId) return null;
+  if (direct) {
+    const storyId = webStoryNumber(subject, userId, nativeStoryId);
+    return storyId ? { userId, storyIds: [storyId] } : null;
+  }
+  const db = await getDb();
+  const imported = db
+    ? await db.selectDistinct({ storyId: storyChapters.storyId }).from(storyChapters)
+        .where(and(eq(storyChapters.userId, userId),
+          sql`JSON_UNQUOTE(JSON_EXTRACT(${storyChapters.blocks}, '$.wechatImport.storyId')) = ${nativeStoryId}`))
+    : memoryState.storyChapters.filter(c => c.userId === userId && c.blocks.wechatImport?.storyId === nativeStoryId);
+  return { userId, storyIds: [...new Set(imported.map(chapter => chapter.storyId))] };
+}
+
 export async function findNativeBookFilms(
   subject: string,
   nativeStoryId: string
 ): Promise<OwnedNativeFilm[]> {
-  const userId = await findWechatWalletOwner(subject);
-  if (userId === null) return [];
-  const db = await getDb();
-  const imported = db
-    ? await db
-        .selectDistinct({ storyId: storyChapters.storyId })
-        .from(storyChapters)
-        .where(
-          and(
-            eq(storyChapters.userId, userId),
-            sql`JSON_UNQUOTE(JSON_EXTRACT(${storyChapters.blocks}, '$.wechatImport.storyId')) = ${nativeStoryId}`
-          )
-        )
-    : memoryState.storyChapters.filter(
-        c =>
-          c.userId === userId &&
-          c.blocks.wechatImport?.storyId === nativeStoryId
-      );
-  const storyIds = [...new Set(imported.map(chapter => chapter.storyId))];
+  const resolved = await nativeStoryIds(subject, nativeStoryId);
+  if (!resolved) return [];
+  const { userId, storyIds } = resolved;
   const candidates = (
     await Promise.all(
       storyIds.map(async storyId => {
@@ -105,15 +107,10 @@ export async function findNativeBookFilms(
 
 /** Resolve the author's story from the same verified import receipt, even before a film exists. */
 export async function findNativeStory(subject: string, nativeStoryId: string) {
-  const userId = await findWechatWalletOwner(subject);
-  if (userId === null) return null;
-  const db = await getDb();
-  const imported = db
-    ? await db.selectDistinct({ storyId: storyChapters.storyId }).from(storyChapters)
-        .where(and(eq(storyChapters.userId, userId),
-          sql`JSON_UNQUOTE(JSON_EXTRACT(${storyChapters.blocks}, '$.wechatImport.storyId')) = ${nativeStoryId}`))
-    : memoryState.storyChapters.filter(c => c.userId === userId && c.blocks.wechatImport?.storyId === nativeStoryId);
-  for (const storyId of [...new Set(imported.map(chapter => chapter.storyId))]) {
+  const resolved = await nativeStoryIds(subject, nativeStoryId);
+  if (!resolved) return null;
+  const { userId, storyIds } = resolved;
+  for (const storyId of storyIds) {
     const story = await getStoryById(storyId, userId);
     if (story) return { userId, storyId };
   }

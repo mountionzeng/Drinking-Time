@@ -22,6 +22,8 @@ import type {
 import { mailboxChanges } from "../../shared/storyMailbox";
 import { decodeStoryTimelinePayload } from "./timelineCodec";
 
+export const WEB_MAILBOX_MAX_BYTES = 12 * 1024 * 1024;
+
 /** Server-only immutable package. APIs return an inventory, never these rows. */
 export type MailboxPackage = {
   schemaVersion: 1;
@@ -96,6 +98,20 @@ export function cleanMailboxCreative<T>(value: T): T {
           : cleanMailboxCreative(v),
       ])
   ) as T;
+}
+// Frozen versions also store failed render attempts. They have no media to copy.
+// Keep current selections and all concrete references subject to strict validation.
+function sharedVersionMaterial(value: unknown) {
+  const material = mailboxRecord(value);
+  if (!Array.isArray(material.shots)) return value;
+  return { ...material, shots: material.shots.map(item => {
+    const shot = mailboxRecord(item);
+    if (!Array.isArray(shot.videoTakes)) return item;
+    return { ...shot, videoTakes: shot.videoTakes.filter(entry => {
+      const take = mailboxRecord(entry);
+      return take.status !== "failed" || Boolean(take.videoUrl || take.videoKey);
+    }) };
+  }) };
 }
 const SHOT_FIELDS = new Set(
   `stableShotId shotIdentity shotNo sceneNo sceneTitle sceneArtBrief cueCode actNo subject action scriptText performance environmentMotion dialogue shotType beat cameraAngle cameraMove cameraHeight lens cameraPath subjectPath location timeLight lighting colorPalette materialTexture mood sound soundBridge styleRef note emotion intent rationale videoStart videoEnd transitionIn transitionOut transitionIntent videoPrompt emotionCharge emotionDelta visualAnchorText promptDraft negativePrompt characterReference wardrobeReference hairReference sceneReference textureReference narrativeJob plannedDurationMs relatedImageIds publishingVideo`.split(
@@ -201,10 +217,10 @@ export function mailboxCreativeBody(body: unknown): Record<string, unknown> {
           "confirmedBy",
           "manuscriptSource",
           "textSource",
-          "material",
           "legacyAudioSources",
           "planId",
         ]),
+        ...("material" in mailboxRecord(v) ? { material: sharedVersionMaterial(mailboxRecord(v).material) } : {}),
         shots: array(mailboxRecord(v).shots).map(cleanShot),
         exports: array(mailboxRecord(v).exports)
           .filter(e => mailboxRecord(e).status === "ready")
@@ -474,7 +490,7 @@ async function capture(
       0
     ),
   };
-  if (Buffer.byteLength(JSON.stringify(data)) > 12 * 1024 * 1024)
+  if (Buffer.byteLength(JSON.stringify(data)) > WEB_MAILBOX_MAX_BYTES)
     throw new TRPCError({
       code: "PAYLOAD_TOO_LARGE",
       message: "故事版本资料超过发送容量；原稿与全部版本仍保留",

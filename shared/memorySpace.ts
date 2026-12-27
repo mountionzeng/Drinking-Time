@@ -23,6 +23,7 @@ const activitySchema = z.object({
 const name = z.string().trim().min(1).max(80);
 export const memorySpaceStateSchema = z.object({
   schemaVersion: z.literal(1),
+  collaborationPrefs: z.record(id, z.object({push:z.boolean(),receive:z.boolean()})).optional(),
   initialized: z.boolean(),
   shelfView: memoryShelfViewSchema.default("vertical"),
   bookViews: z.record(z.string(), memoryShelfViewSchema).default({}),

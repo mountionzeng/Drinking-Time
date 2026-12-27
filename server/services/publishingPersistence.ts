@@ -1754,7 +1754,7 @@ function storyBodyRecord(story: { body: unknown }): Record<string, unknown> {
     : {};
 }
 
-function publishingBodyDocumentFromState(params: {
+export function publishingBodyDocumentFromState(params: {
   storyId: number;
   storyRevision: number;
   publishing: PublishingDraftState;
@@ -1861,6 +1861,7 @@ function validatePublishingBodyInput(
  *   saveBody 那条 baseBodyRevision >= 1 的保护一个字没动。
  */
 export async function initializePublishingBodyDocument(params: {
+  requireNoTextChapters?: boolean;
   storyId: number;
   userId: number;
   now?: number;
@@ -1905,6 +1906,7 @@ export async function initializePublishingBodyDocument(params: {
     assertStoryCapacity(nextBody);
 
     await persistPreparedStoryBody({
+      ...(params.requireNoTextChapters && {requireNoTextChapters:true}),
       storyId: params.storyId,
       userId: params.userId,
       expectedRevision: expectedStoryRevision,
@@ -1981,12 +1983,14 @@ export async function readOwnedStoryBody(userId: number, storyId: number) {
 const PUBLISHING_BODY_CAS_ATTEMPTS = 3;
 
 export async function savePublishingBodyDocument(params: {
+  requireNoTextChapters?: boolean;
   storyId: number;
   userId: number;
   versionId: string;
   platform: PublishingPlatformId;
   baseBodyRevision: number;
   body: string;
+  preservePreviousVersion?: boolean;
   now?: number;
 }): Promise<PublishingBodyDocument> {
   if (!Number.isInteger(params.baseBodyRevision) || params.baseBodyRevision < 1) {
@@ -2013,9 +2017,21 @@ export async function savePublishingBodyDocument(params: {
       if (currentDocument.body === params.body) return currentDocument;
 
       const now = params.now ?? Date.now();
+      // An adoption is a replacement. Preserve a separate restorable snapshot
+      // without switching the active version or resetting its album / video.
+      let base = current.publishing;
+      if (params.preservePreviousVersion && currentDocument.body) {
+        const active = resolvePublishingActiveVersion(base);
+        const versions = base.versions ?? [];
+        const sequence = Math.max(0, ...versions.map(v => v.sequence)) + 1;
+        base = { ...base, versions: [...versions, {
+          ...structuredClone(active), versionId: `v${sequence}`, sequence,
+          displayName: "采用好友正文前", displayNameSource:"manual", parentId:active.versionId,
+        }] };
+      }
       const publishing = canonicalize(
         applyOperation(
-          current.publishing,
+          base,
           {
             type: "save_body",
             versionId: params.versionId,
@@ -2044,6 +2060,7 @@ export async function savePublishingBodyDocument(params: {
 
       try {
         await persistPreparedStoryBody({
+          ...(params.requireNoTextChapters && {requireNoTextChapters:true}),
           storyId: params.storyId,
           userId: params.userId,
           expectedRevision: expectedStoryRevision,

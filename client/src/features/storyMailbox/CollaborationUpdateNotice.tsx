@@ -17,7 +17,7 @@ export function CollaborationUpdateNotice({ storyId }: { storyId: number }) {
   const t = useUiText();
   const { user } = useAuth();
   const userId = user?.id ?? null;
-  const { updates } = useCollaborationUpdates(storyId, true);
+  const { updates, markSeen: syncSeen } = useCollaborationUpdates(storyId, true);
   const [seenVersion, setSeenVersion] = useState(0);
   const [open, setOpen] = useState(false);
   const seen = useMemo(
@@ -32,6 +32,7 @@ export function CollaborationUpdateNotice({ storyId }: { storyId: number }) {
   if (!latest || !userId) return null;
 
   const markSeen = () => {
+    syncSeen(latest.entryId);
     markCollaborationSeen(
       userId,
       latest.entryId,
@@ -40,7 +41,6 @@ export function CollaborationUpdateNotice({ storyId }: { storyId: number }) {
     setSeenVersion(value => value + 1);
   };
   const openReview = () => {
-    markSeen();
     setOpen(true);
   };
 
@@ -73,7 +73,7 @@ export function CollaborationUpdateNotice({ storyId }: { storyId: number }) {
         storyId={storyId}
         entryId={latest.entryId}
         open={open}
-        onOpenChange={setOpen}
+        onOpenChange={next => { if (!next) markSeen(); setOpen(next); }}
         onIgnore={markSeen}
         fallbackAuthorName={latest.authorName}
         fallbackSavedAt={latest.savedAt}

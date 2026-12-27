@@ -133,6 +133,33 @@ export function transitionFrameFilter(input: { preserveDimensions?: boolean; pre
     : "scale=720:720:force_original_aspect_ratio=increase,crop=720:720";
 }
 
+// Only schedule the conversion after checking the caller's take and range.
+export function createFrameQueue() {
+  const pending = new Map<string, Promise<void>>();
+  const waiting: Array<() => void> = [];
+  let active = 0;
+  return (output: string, convert: () => Promise<void>) => {
+    const current = pending.get(output);
+    if (current) return current;
+    const slot = new Promise<void>(resolve => {
+      if (active < 2) {
+        active++;
+        resolve();
+      } else waiting.push(resolve);
+    });
+    const work = slot.then(convert).finally(() => {
+      pending.delete(output);
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    });
+    pending.set(output, work);
+    return work;
+  };
+}
+
+const queueFrame = createFrameQueue();
+
 export async function renderTransitionVideoFrame(input: {
   takeId: number;
   userId: number;
@@ -180,24 +207,28 @@ export async function renderTransitionVideoFrame(input: {
     input.outputPath ??
     path.join(localVideoDir(), "transition-frames", `${digest}.png`);
   if (fs.existsSync(outputPath)) return { path: outputPath, atSec };
-  await fs.promises.mkdir(path.dirname(outputPath), { recursive: true });
-  const temporaryPath = `${outputPath}.${process.pid}.${Date.now()}.tmp.png`;
-  try {
-    await runFfmpeg([
-      "-y",
-      ...(tailStart === undefined ? ["-i", sourcePath, "-ss", atSec.toFixed(3)]
-        // Restrict decoding to a short interval before reversing its frames.
-        : ["-ss", tailStart.toFixed(3), "-t", (atSec - tailStart).toFixed(3), "-i", sourcePath]),
-      "-frames:v",
-      "1",
-      "-vf",
-      tailStart === undefined ? filter : `reverse,${filter}`,
-      temporaryPath,
-    ]);
-    await fs.promises.rename(temporaryPath, outputPath);
-    return { path: outputPath, atSec };
-  } catch (error) {
-    await fs.promises.rm(temporaryPath, { force: true });
-    throw error;
-  }
+  await queueFrame(outputPath, async () => {
+    if (fs.existsSync(outputPath)) return;
+    await fs.promises.mkdir(path.dirname(outputPath), { recursive: true });
+    const temporaryPath = `${outputPath}.${process.pid}.${Date.now()}.tmp.png`;
+    try {
+      await runFfmpeg([
+        "-y", "-threads", "1", "-filter_threads", "1",
+        // Accurate input seeking decodes from the preceding keyframe, not frame zero.
+        ...(tailStart === undefined ? ["-ss", atSec.toFixed(3), "-i", sourcePath]
+          // Restrict decoding to a short interval before reversing its frames.
+          : ["-ss", tailStart.toFixed(3), "-t", (atSec - tailStart).toFixed(3), "-i", sourcePath]),
+        "-frames:v",
+        "1",
+        "-vf",
+        tailStart === undefined ? filter : `reverse,${filter}`,
+        "-threads", "1", "-compression_level", "1", temporaryPath,
+      ]);
+      await fs.promises.rename(temporaryPath, outputPath);
+    } catch (error) {
+      await fs.promises.rm(temporaryPath, { force: true });
+      throw error;
+    }
+  });
+  return { path: outputPath, atSec };
 }
