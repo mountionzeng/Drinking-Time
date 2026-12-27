@@ -263,6 +263,7 @@ async function run(
       books: page.stories.map(s => ({
         ref: webStoryRef(subject, userId, s.id),
         title: s.title || "未命名故事",
+        updatedAt: s.updatedAt instanceof Date ? s.updatedAt.toISOString() : "",
       })),
     };
   }

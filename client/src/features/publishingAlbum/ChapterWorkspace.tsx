@@ -98,6 +98,13 @@ export function mapChapterImages(
     : null;
 }
 
+/** Opening a story never creates an empty chapter; seeding needs real text to carry over. */
+export function shouldSeedFirstChapter(input: {
+  loading: boolean; queryError?: string | false | null; selectedKind?: string | null; chapterCount: number; body: string;
+}) {
+  return !input.loading && !input.queryError && input.selectedKind !== "storyboard" && input.chapterCount === 0 && Boolean(input.body.trim());
+}
+
 export function ChapterWorkspace({
   render,
   mode = "images",
@@ -361,16 +368,15 @@ export function ChapterWorkspace({
   }, [props.createRequest?.id, mode, displayMode, active?.id, props.storyId]);
   // Seed once per mounted story. A failure is explicit and can be retried from the toolbar.
   useEffect(() => {
-    if (
-      state.loading ||
-      state.queryError ||
-      state.selectedKind === "storyboard" ||
-      state.chapters.length ||
-      seeded.current
-    )
-      return;
+    if (seeded.current || !shouldSeedFirstChapter({
+      loading: state.loading, queryError: state.queryError, selectedKind: state.selectedKind,
+      chapterCount: state.chapters.length, body: props.body,
+    })) return;
     seeded.current = true;
-    void run(async () => {
+    void startWriting(false);
+  }, [state.loading, state.queryError, state.selectedKind, state.chapters.length, props.coverBusy, props.body]);
+  function startWriting(notify = true) {
+    return run(async () => {
       await create.mutateAsync({
         storyId: props.storyId,
         title: props.title.trim().slice(0, 200) || "第 1 章",
@@ -379,8 +385,8 @@ export function ChapterWorkspace({
         containsAiText: Boolean(props.body.trim()),
       });
       await state.reloadList();
-    }, false);
-  }, [state.loading, state.queryError, state.selectedKind, state.chapters.length, props.coverBusy]);
+    }, notify);
+  }
 
   function decodedBase64(value: string) {
     const binary = atob(value);
@@ -869,6 +875,8 @@ export function ChapterWorkspace({
           }}/>}
       </section>}
       {!active && editorControls()}
+      {!active && !state.loading && !state.queryError && state.selectedKind !== "storyboard" && !props.body.trim() &&
+        <button className={button} disabled={busy} onClick={() => void startWriting()}>{_ui("开始写文字")}</button>}
       {active && (<>
           <div hidden={displayMode !== "text" || Boolean(selectedTrial) || viewingSnapshot} className="space-y-3">
             {displayMode === "text" && <BookFrameCatalog.Provider value={pictureList.data?.filter(row => row.chapterId === active.id) ?? []}><ChapterWriting table={storyboardOnly} storyboard={state.selectedKind === "storyboard"} showScenes={showScenes} key={`${active.id}:${state.epoch}`} chapter={active} precedingShots={shotOffset + precedingBookShots(productionChapters, active.id)}

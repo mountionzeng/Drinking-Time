@@ -127,6 +127,7 @@ it.runIf(process.env.SHIGUANG_TEST_ROOT)("满城 — one verified owner, both di
   memoryState.accountIdentities[1].verifiedAt=at;
   const shelf=await call("guest",{op:"shelf"});
   expect(shelf.books).toHaveLength(1);
+  expect(Number.isNaN(Date.parse((shelf.books[0] as { updatedAt?: string }).updatedAt ?? ""))).toBe(false);
   const {ref}=shelf.books[0];
   await expect(call("owner",{op:"read",ref})).rejects.toThrow();
   await expect(call("guest",{op:"chapter",ref,chapterId:101})).rejects.toThrow();

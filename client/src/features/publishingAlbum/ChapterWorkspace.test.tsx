@@ -4,7 +4,7 @@ vi.mock("./BookMusicInsert",()=>({BookMusicInsert:()=>null}));
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ChapterWorkspace, mapChapterImages, chapterImageAssets } from "./ChapterWorkspace";
+import { ChapterWorkspace, mapChapterImages, chapterImageAssets, shouldSeedFirstChapter } from "./ChapterWorkspace";
 import { ChapterWriting, type ChapterWritingHandle } from "./ChapterWriting";
 import { SavedManuscriptReader } from "./BookManuscriptPicker";
 import { shotCueSourceKey } from "./savedShotCue";
@@ -335,4 +335,19 @@ it('shows actionable saved-version and returned-draft notices without hiding the
       expect(options.refetchOnWindowFocus).toBe('always');
     }
   } finally { deliveryState.externalVersion=null; deliveryState.inbox=[]; deliveryState.candidates=[]; }
+});
+
+describe("first chapter seeding", () => {
+  const base = { loading: false, queryError: undefined, selectedKind: "text", chapterCount: 0, body: "" };
+  it("does not create an empty chapter when a story has no chapters and no text", () => {
+    expect(shouldSeedFirstChapter(base)).toBe(false);
+    expect(shouldSeedFirstChapter({ ...base, body: "  \n " })).toBe(false);
+  });
+  it("seeds only when real text exists and nothing else is loading or present", () => {
+    expect(shouldSeedFirstChapter({ ...base, body: "正文" })).toBe(true);
+    expect(shouldSeedFirstChapter({ ...base, body: "正文", loading: true })).toBe(false);
+    expect(shouldSeedFirstChapter({ ...base, body: "正文", queryError: "x" })).toBe(false);
+    expect(shouldSeedFirstChapter({ ...base, body: "正文", chapterCount: 1 })).toBe(false);
+    expect(shouldSeedFirstChapter({ ...base, body: "正文", selectedKind: "storyboard" })).toBe(false);
+  });
 });

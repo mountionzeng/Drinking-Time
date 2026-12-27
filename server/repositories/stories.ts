@@ -277,7 +277,7 @@ export async function listUserStorySummariesPage(
   offset: number,
   limit: number
 ): Promise<{
-  stories: Array<Pick<Story, "id" | "title">>;
+  stories: Array<Pick<Story, "id" | "title" | "updatedAt">>;
   nextOffset: number | null;
 }> {
   const pageSize = Math.max(1, Math.min(100, Math.trunc(limit)));
@@ -286,7 +286,7 @@ export async function listUserStorySummariesPage(
   const db = await getDb();
   const rows = db
     ? await db
-        .select({ id: stories.id, title: stories.title })
+        .select({ id: stories.id, title: stories.title, updatedAt: stories.updatedAt })
         .from(stories)
         .where(and(eq(stories.userId, userId),
           Object.keys(trashed).length ? notInArray(stories.id, Object.keys(trashed).map(Number)) : undefined))
@@ -301,7 +301,7 @@ export async function listUserStorySummariesPage(
             right.id - left.id
         )
         .slice(start, start + pageSize + 1)
-        .map(({ id, title }) => ({ id, title }));
+        .map(({ id, title, updatedAt }) => ({ id, title, updatedAt }));
   const hasMore = rows.length > pageSize;
   return {
     stories: rows.slice(0, pageSize),
