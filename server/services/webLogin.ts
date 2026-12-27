@@ -206,6 +206,13 @@ export async function confirmWebLoginBySubject(input: {
         ? { outcome: "confirmed", userId } : { outcome: "merge_required" };
     },
   });
+  if (decision.outcome === "confirmed" && process.env.WECHAT_MAILBOX_ENABLED === "true") {
+    // The identity transaction has committed. A failed delivery must not block login.
+    try {
+      const { resumeShelfCopies } = await import("./storyMailboxLinkedCopy");
+      await resumeShelfCopies(input.subject);
+    } catch { console.warn("[web-login] mailbox delivery deferred"); }
+  }
   if (decision.outcome !== "confirmed" || decision.mode !== "login") return { outcome: decision.outcome };
   const name = input.displayName?.trim();
   if (name && Array.from(name).length <= 8) {

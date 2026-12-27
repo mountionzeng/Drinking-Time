@@ -33,6 +33,7 @@ import { authoredCollaborations, mailboxCollaborationUpdates } from "../reposito
 import { refreshMailboxThread } from "../repositories/storyMailboxActions";
 import { MAX_MAILBOX_AVATAR_BASE64, saveCollaborationAvatar } from "../repositories/storyMailboxAvatar";
 import { desktopCollaborationPath } from "../repositories/storyMailboxCollaboration";
+import { linkShelfCopy, savedShelfDocument } from "../services/storyMailboxLinkedCopy";
 import { bookFilmFile, findNativeBookFilm, findNativeBookFilms, findNativeStory, finishedExports } from "../repositories/storyMailboxBookFilm";
 import { getStoryById } from "../repositories/stories";
 import { readVideoIntentFromBody } from "../repositories/storyVideoIntent";
@@ -68,7 +69,7 @@ const requestSchema = z.discriminatedUnion("action", [
   z.object({ action:z.literal("keepGrantedFilm"), owner:z.string().regex(/^shiguang:[0-9a-f]{64}$/),
     storyId:z.string().regex(/^story-web-[1-9]\d{0,14}-[a-f0-9]{32}$/), exportedAt:z.number().int().positive().safe() }).strict(),
   z.object({ action: z.literal("receiveBook"), id: z.string().uuid(), token: receiptToken }).strict(),
-  z.object({ action: z.literal("savedBook"), storyId: z.string().regex(/^story-received-[0-9a-f-]{36}-[0-9a-f]{44}$/) }).strict(),
+  z.object({ action: z.literal("savedBook"), storyId: z.string().regex(/^story-received-[0-9a-f-]{36}-[0-9a-f]{44}$/), view: z.literal("source").optional() }).strict(),
   z
     .object({
       action: z.literal("preview"),
@@ -157,7 +158,7 @@ export async function executeNativeMailbox(
   if (input.action === "savedBook") {
     const row = await readShelfCopy(subject, input.storyId);
     if (!row) throw new Error("mailbox_unavailable");
-    return { document: nativeMailboxDocument(row, false) };
+    return { document: await savedShelfDocument(subject, row, input.storyId, input.view) };
   }
   if (input.action === "bookFilm") {
     const films = await findNativeBookFilms(subject, input.storyId);
@@ -302,7 +303,7 @@ export async function executeNativeMailbox(
     };
   }
   if (input.action === "receiveBook") {
-    if (!mine && !desktopCollaborationPath(row, subject)) throw new Error("mailbox_scope_changed");
+    if (!mine) await linkShelfCopy(subject, row);
     const document = nativeMailboxDocument(row, mine);
     return { storyId: shelfCopyId(subject, row), title: document.title, chapters: document.chapters,
       shotRanges: document.media.find(item => item.finished)?.shotRanges ?? [] };

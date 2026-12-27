@@ -71,7 +71,21 @@ async function create(extra: { bindUserId?: number; qr?: boolean } = {}) {
 
 beforeEach(() => { store.rows = []; store.limited.clear(); bind.result = "bound"; bind.transactions = []; });
 
+const resume = vi.hoisted(() => vi.fn());
+vi.mock("./storyMailboxLinkedCopy", () => ({ resumeShelfCopies: resume }));
 describe("网页登录请求", () => {
+  it("resumes only the verified recipient's deliveries and keeps login available on failure", async () => {
+    vi.stubEnv("WECHAT_MAILBOX_ENABLED", "true");
+    try {
+      resume.mockClear().mockRejectedValueOnce(new Error("unavailable"));
+      const c = await create({ qr: true });
+      await confirmWebLoginBySubject({ subject, code: c.code, decision: "preview", now: later(1000) });
+      expect(resume).not.toHaveBeenCalled();
+      expect(await confirmWebLoginBySubject({ subject, code: c.code, decision: "confirm", now: later(2000) }))
+        .toEqual({ outcome: "confirmed" });
+      expect(resume).toHaveBeenCalledWith(subject);
+    } finally { vi.unstubAllEnvs(); }
+  });
   it("only an explicitly confirmed QR login can issue this browser's original editing session",async()=>{
     const qr=await create({qr:true});
     const decide=(code:string)=>confirmWebLoginBySubject({subject,code,decision:"confirm",editOriginals:true,now:later(1000)});

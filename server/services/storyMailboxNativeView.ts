@@ -67,9 +67,8 @@ export function nativeFinishedMediaIndex(entries: ReturnType<typeof nativeMailbo
   }, -1);
 }
 
-export function nativeMailboxDocument(row: StoryMailboxHandoff, mine: boolean) {
-  const pkg = row.snapshot,
-    p = normalizePublishingDraftState(pkg.body.publishing);
+export function nativeMailboxText(pkg: StoryMailboxHandoff["snapshot"]) {
+  const p = normalizePublishingDraftState(pkg.body.publishing);
   const chapters = pkg.chapters
     .filter(
       c =>
@@ -84,6 +83,12 @@ export function nativeMailboxDocument(row: StoryMailboxHandoff, mine: boolean) {
     });
   for (const c of pkg.chapters) if (!c.blocks.manuscriptArchived && c.blocks.manuscriptKind === "storyboard" && c.blocks.receivedVideoStoryboard)
     chapters.push({ title: "分镜 · " + c.title, text: c.blocks.body });
+  return { title: pkg.title, chapters };
+}
+
+export function nativeMailboxDocument(row: StoryMailboxHandoff, mine: boolean) {
+  const pkg = row.snapshot;
+  const { chapters } = nativeMailboxText(pkg);
   const images = [
     ...pkg.images.map(i => safeUrl(i.imageUrl)),
     ...pkg.chapters.flatMap(c =>

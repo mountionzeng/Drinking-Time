@@ -84,6 +84,7 @@ describe("local state schema compatibility", () => {
     vi.stubEnv("DATABASE_URL", "");
     const date = "2026-11-13T10:00:00.123Z";
     const rows = {
+      pendingMailboxCopies: [{subjectHash: "hashed", storyId: "story-received-test"}],
       storyMailboxWechatBindings: [{userId: 8, subject: "shiguang:test", createdAt: date}],
       storyMailboxHandoffs: [{id: "receipt", userId: 8, sourceStoryId: 7, codeHash: "code", requestHash: "request", recipientSubject: "shiguang:test", snapshot: {selection: {version: 1, keys: ["paragraph:7:a"]}}, shareHash: "generation", createdAt: date, expiresAt: date, confirmedAt: date}],
     };
@@ -224,7 +225,7 @@ describe("local state schema compatibility", () => {
       );
       expect(Object.keys(runtime.memoryState).filter(key =>
         Array.isArray(runtime.memoryState[key as keyof typeof runtime.memoryState])
-      ).sort()).toEqual([...legacyCollections.map(([, collection]) => collection), "storyContextShares", "storyContextShareImports", "phoneLoginChallenges", "memoryCards", "downstreamRegenerationCandidates", "artworkShares", "feedbackPosts", "accountMemorySpaces", "adminUserLabels", "chapterExports", "chapterImports", "chapterPackages", "chapterDeliveries", "materialCaptures", "materialCaptureTokens", "storyMailboxContacts", "storyMailboxThreads", "storyMailboxEntries", "storyMailboxHandoffs", "storyMailboxWechatBindings"].sort());
+      ).sort()).toEqual([...legacyCollections.map(([, collection]) => collection), "storyContextShares", "storyContextShareImports", "phoneLoginChallenges", "memoryCards", "downstreamRegenerationCandidates", "artworkShares", "feedbackPosts", "accountMemorySpaces", "adminUserLabels", "chapterExports", "chapterImports", "chapterPackages", "chapterDeliveries", "materialCaptures", "materialCaptureTokens", "storyMailboxContacts", "storyMailboxThreads", "storyMailboxEntries", "pendingMailboxCopies", "storyMailboxHandoffs", "storyMailboxWechatBindings"].sort());
 
       for (const [index, [key, collection]] of legacyCollections.entries()) {
         expect(JSON.parse(JSON.stringify(runtime.memoryState[collection]))).toMatchObject(rows[collection]);

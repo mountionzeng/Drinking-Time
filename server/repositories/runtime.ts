@@ -127,6 +127,7 @@ function createEmptyMemoryCollections() {
     adminUserLabels: [] as AdminUserLabel[],
     accountMemorySpaces: [] as AccountMemorySpace[],
     storyMailboxHandoffs: [] as StoryMailboxHandoff[],
+    pendingMailboxCopies: [] as { subjectHash: string; storyId: string }[],
     storyMailboxWechatBindings: [] as StoryMailboxWechatBinding[],
     storyMailboxContacts: [] as StoryMailboxContact[],
     storyMailboxThreads: [] as StoryMailboxThread[],
@@ -410,6 +411,7 @@ function normalizeLoadedState(raw: Partial<MemoryState>) {
   memoryState.accountMemorySpaces = (raw.accountMemorySpaces ?? []).map(item => ({
     ...item, createdAt: toDate(item.createdAt), updatedAt: toDate(item.updatedAt),
   }));
+  memoryState.pendingMailboxCopies = raw.pendingMailboxCopies ?? [];
   memoryState.storyMailboxHandoffs = (raw.storyMailboxHandoffs ?? []).map(item => ({ ...item, createdAt: toDate(item.createdAt), expiresAt: toDate(item.expiresAt), confirmedAt: item.confirmedAt ? toDate(item.confirmedAt) : null }));
   memoryState.storyMailboxWechatBindings = (raw.storyMailboxWechatBindings ?? []).map(item => ({ ...item, createdAt: toDate(item.createdAt) }));
   memoryState.storyMailboxContacts = (raw.storyMailboxContacts ?? []).map(item => ({ ...item, removedAt: item.removedAt ? toDate(item.removedAt) : null }));

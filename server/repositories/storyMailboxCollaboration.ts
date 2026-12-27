@@ -10,9 +10,14 @@ function proofFor(row: StoryMailboxHandoff, subject: string) {
   return handoffMac(`desktop-collaboration:${row.id}:${row.shareHash}:${subject}`);
 }
 
-export function desktopCollaborationPath(row: StoryMailboxHandoff, subject: string) {
+export function collaborationInvite(row: StoryMailboxHandoff, subject: string) {
   if (!row.shareHash || !row.snapshot.shareCollaboration || !row.confirmedAt || row.recipientSubject === subject) return;
-  return `/collaborate/${row.id}/${proofFor(row, subject)}`;
+  return { id: row.id, proof: proofFor(row, subject) };
+}
+
+export function desktopCollaborationPath(row: StoryMailboxHandoff, subject: string) {
+  const invite = collaborationInvite(row, subject);
+  if (invite) return `/collaborate/${invite.id}/${invite.proof}`;
 }
 
 function matchesWebFriendInvite(row: StoryMailboxHandoff | undefined, proof: string) {

@@ -3256,6 +3256,10 @@ export const storyMailboxHandoffs = mysqlTable("story_mailbox_handoffs", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
 }, t => [uniqueIndex("mailbox_handoff_code").on(t.codeHash), index("mailbox_handoff_owner").on(t.userId), index("mailbox_handoff_recipient").on(t.recipientSubject)]);
 export type StoryMailboxHandoff = typeof storyMailboxHandoffs.$inferSelect;
+export const pendingMailboxCopies = mysqlTable("pending_mailbox_copies", {
+  subjectHash: varchar("subjectHash", { length: 64 }).notNull(),
+  storyId: varchar("storyId", { length: 96 }).notNull(),
+}, t => [uniqueIndex("pending_mailbox_recipient").on(t.subjectHash, t.storyId)]);
 
 /** Website funnel, independent of the historical PR's unversioned event layout. */
 export const activityJourneyEvents = mysqlTable("activity_journey_v2_events", {

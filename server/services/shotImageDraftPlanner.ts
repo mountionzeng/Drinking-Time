@@ -1,5 +1,6 @@
 import { invokeLLM, type MessageContent } from "../_core/llm";
-import { getGeneratedImageById, getStoryById } from "../db";
+import { getGeneratedImageById } from "../repositories/images";
+import { getStoryById } from "../repositories/stories";
 import { materializeImageInput } from "./imageAssets";
 import { shotIdentityFromShot } from "../../shared/shotIdentity";
 
