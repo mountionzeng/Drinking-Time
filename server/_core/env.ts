@@ -117,6 +117,9 @@ export const ENV = {
     "https://api.302.ai", // 302.ai 网关地址
   viduApiKey: process.env.VIDU_API_KEY ?? "", // 可选：Vidu 官方开放平台 API Key（直连 /ent/v2/start-end2video）
   viduBaseUrl: process.env.VIDU_BASE_URL ?? "https://api.vidu.cn", // 可选：Vidu 官方接口域名
+  // ── Kling（可灵）官方直连视频生成（默认国内北京站，可由 KLING_BASE_URL 覆盖）──
+  klingApiKey: process.env.KLING_API_KEY ?? "",
+  klingBaseUrl: process.env.KLING_BASE_URL ?? "https://api-beijing.klingai.com",
   image302GptModel: process.env.IMAGE_302_GPT_MODEL ?? "gpt-image-1.5", // GPT-image 模型，按 302 控制台可用模型填写
   image302GptSize: process.env.IMAGE_302_GPT_SIZE ?? "1024x1024", // GPT-image 默认尺寸
   image302GptQuality: process.env.IMAGE_302_GPT_QUALITY ?? "high", // GPT-image 默认质量

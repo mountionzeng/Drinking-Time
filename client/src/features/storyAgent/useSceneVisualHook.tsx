@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
-import { estimateShotVideoCost } from "@shared/shotDirector";
+import { estimateShotVideoCost, shotVideoPriceProfileForMode } from "@shared/shotDirector";
 import { recommendImageModel } from "@shared/imageModelRecommendation";
 import {
   estimateShotVideoCameraPlanCost,
@@ -9,6 +9,12 @@ import {
 } from "@shared/shotVideoCameraPlan";
 import { resolveTimelineShotContext } from "@shared/storyArcTimeline";
 import { confirmedShotScene, latestShotSceneIssues } from "@shared/shotSceneDirection";
+import {
+  collectStoryPortraitLabels,
+  isExplicitSceneSwitchText,
+  resolveShotSpatialAnchor,
+} from "@shared/shotSpatialAnchor";
+import { findShotSpatialMemory } from "@shared/shotSpatialMemory";
 import type { ShotRenderReferences } from "@shared/shotImageRender";
 import type { ImageAsset } from "@shared/imageAsset";
 import type { StoryTimelineItem } from "@shared/storyMaterial";
@@ -47,6 +53,7 @@ import {
   type ShotVideoComposerSubmitPayload,
 } from "./views/ShotVideoComposer";
 import {
+  clampShotVideoDuration,
   collectShotVideoImages,
   collectShotVideoTakes,
   type ShotVideoRenderMode,
@@ -346,27 +353,6 @@ export function useSceneVisualHook(input: {
   const renderStepStatus = state?.steps.find(s => s.id === "render_image")?.status;
   const renderVideoStatus = state?.steps.find(s => s.id === "render_video")?.status;
 
-  // Keep persisted video quote aligned with Wan 2.7 (720p) pricing so confirmation shows the exact updated cost.
-  useEffect(() => {
-    if (!state?.videoQuote) return;
-    const dur = Math.max(2, Math.min(10, Math.round(state.videoQuote.durationSec)));
-    const expected = estimateShotVideoCost({
-      durationSec: dur,
-      motion: "low",
-      priceProfile: "wan-2.7",
-    }).estimatedCny;
-    if (
-      state.videoQuote.durationSec !== dur ||
-      Math.abs(state.videoQuote.estimatedCny - expected) > 0.001
-    ) {
-      setState(prev =>
-        prev?.videoQuote
-          ? { ...prev, videoQuote: { durationSec: dur, estimatedCny: expected } }
-          : prev
-      );
-    }
-  }, [state?.videoQuote]);
-
   // Self-heal: never allow Step 4 to stay "done" without an actual videoTakeId.
   useEffect(() => {
     if (state && renderVideoStatus === "done" && !state.videoTakeId) {
@@ -576,7 +562,7 @@ export function useSceneVisualHook(input: {
           take.stableShotId || state.v2StableShotId || state.stableShotId || "";
         const plannedSec = Math.max(
           0.1,
-          Math.min(30, Number(state.videoQuote?.durationSec ?? 5))
+          Math.min(45, Number(state.videoQuote?.durationSec ?? 5))
         );
         void autoAdoptVideoTakeRef.current({
           targetShotId,
@@ -817,6 +803,9 @@ export function useSceneVisualHook(input: {
       anchorTimelineFrame?: number | null;
       autoOpenComposer?: boolean;
     }) => Promise<boolean>) | null
+  >(null);
+  const launchComposerWithStateRef = useRef<
+    ((targetHook: SceneVisualHookState) => Promise<void>) | null
   >(null);
   const prevFocusedShotRef = useRef<string | null>(focusedStableShotId ?? null);
   useEffect(() => {
@@ -1086,7 +1075,7 @@ export function useSceneVisualHook(input: {
           title: subjectLabel,
           shotStartFrame: gapStartFrame,
           shotDurationFrames: gapDurationFrames,
-          durationSec: Math.max(2, Math.min(10, Math.round(gapDurationFrames / 30))),
+          durationSec: Math.max(2, Math.min(45, Math.round(gapDurationFrames / 30))),
           timelineSec: +(gapStartFrame / 30).toFixed(2),
           anchorTimelineFrame: gapStartFrame,
           ...(effectiveRefIds.length ? { pinnedReferenceImageIds: effectiveRefIds } : {}),
@@ -1175,6 +1164,7 @@ export function useSceneVisualHook(input: {
       stableShotId?: string;
       timelineFrame?: number;
       referenceImageIds?: number[];
+      autoOpenComposer?: boolean;
       onShotFocused?: (info: { stableShotId: string; shotNo: number; timelineFrame: number }) => void;
       onAssistantReply?: (replyText: string) => void;
     }) => {
@@ -1185,14 +1175,24 @@ export function useSceneVisualHook(input: {
         refIds.length === 1
           ? liveTimelineClips.find(c => c.imageId === refIds[0])
           : undefined;
-      const anchorFrame =
-        remembered?.timelineFrame ?? matchedClip?.timelineFrame ?? params.timelineFrame;
+      const refMatchesExplicitTarget =
+        !params.stableShotId ||
+        !remembered?.stableShotId ||
+        remembered.stableShotId === params.stableShotId;
+      const anchorFrame = refMatchesExplicitTarget
+        ? (remembered?.timelineFrame ?? matchedClip?.timelineFrame ?? params.timelineFrame)
+        : params.timelineFrame;
       const anchorShot =
         typeof anchorFrame === "number" && timelineItems?.length
           ? resolveShotAtTimelineFrame(timelineItems, anchorFrame)
           : null;
       const resolvedShotId =
-        anchorShot?.stableShotId ?? remembered?.stableShotId ?? params.stableShotId;
+        params.stableShotId ?? anchorShot?.stableShotId ?? remembered?.stableShotId;
+      const effectiveTimelineFrame =
+        typeof anchorFrame === "number" &&
+        (!params.stableShotId || anchorShot?.stableShotId === params.stableShotId)
+          ? anchorFrame
+          : undefined;
 
       if (isTrailingContinuationOrGapShotRequest(params.instruction)) {
         return continueIntoTrailingGap({
@@ -1246,9 +1246,11 @@ export function useSceneVisualHook(input: {
         setHooksByShot(map => ({ ...map, [state.stableShotId!]: state }));
       }
       const initial = {
-        ...createSceneVisualHook(params.instruction),
+        ...createSceneVisualHook(params.instruction, resolvedShotId),
         ...(refIds.length ? { pinnedReferenceImageIds: refIds } : {}),
-        ...(typeof anchorFrame === "number" ? { anchorTimelineFrame: anchorFrame } : {}),
+        ...(typeof effectiveTimelineFrame === "number"
+          ? { anchorTimelineFrame: effectiveTimelineFrame }
+          : {}),
       };
       setState(initial);
       setBusy(true);
@@ -1257,8 +1259,8 @@ export function useSceneVisualHook(input: {
           storyId,
           instruction: params.instruction,
           ...(resolvedShotId ? { stableShotId: resolvedShotId } : {}),
-          ...(typeof anchorFrame === "number"
-            ? { timelineFrame: anchorFrame }
+          ...(typeof effectiveTimelineFrame === "number"
+            ? { timelineFrame: effectiveTimelineFrame }
             : {}),
           ...(refIds.length ? { referenceImageIds: refIds } : {}),
         });
@@ -1269,17 +1271,23 @@ export function useSceneVisualHook(input: {
             label: frame.label,
             summary: frame.summary,
             imagePrompt: frame.imagePrompt,
+            ...(frame.cameraAngleRationale
+              ? { cameraAngleRationale: frame.cameraAngleRationale }
+              : {}),
             timelineFrame: frame.timelineFrame,
             atSec: frame.atSec,
           })
         );
         const frameCount = plannedFrames.length || 1;
-        setState({
+        const planDetail = refIds.length
+          ? `已提取你引用的 ${refIds.length} 张参考图，规划了 ${frameCount} 张关键帧（与剪辑栏时间点同步），可逐张生图/改图/换图`
+          : plan.spatialAnchorSource === "auto-widest" && plan.spatialAnchorLabel
+            ? `未指定素材，已自动锚定 ${plan.spatialAnchorLabel} 推导场景与人物站位，规划 ${frameCount} 张关键帧`
+            : `已为第 ${String(plan.shotNo).padStart(2, "0")} 镜规划 ${frameCount} 张关键帧，每张都可随时生图、改图或换图，放上时间线后可直接连成视频`;
+        const nextState: SceneVisualHookState = {
           ...updateSceneStep(initial, "plan_image", {
             status: "awaiting_confirm",
-            detail: refIds.length
-              ? `已提取你引用的 ${refIds.length} 张参考图，规划了 ${frameCount} 张关键帧（与剪辑栏时间点同步），可逐张生图/改图/换图`
-              : `已为第 ${String(plan.shotNo).padStart(2, "0")} 镜规划 ${frameCount} 张关键帧，每张都可随时生图、改图或换图，放上时间线后可直接连成视频`,
+            detail: planDetail,
           }),
           shotNo: plan.shotNo,
           stableShotId: plan.stableShotId,
@@ -1288,11 +1296,14 @@ export function useSceneVisualHook(input: {
           timelineSec: plan.timelineSec,
           shotStartFrame: plan.shotStartFrame,
           shotDurationFrames: plan.shotDurationFrames,
-          anchorTimelineFrame:
-            typeof anchorFrame === "number" ? anchorFrame : undefined,
+          anchorTimelineFrame: effectiveTimelineFrame,
           targetImageUrl: plan.targetImageUrl,
           styleReferenceImageUrl: plan.styleReferenceImageUrl,
           filmStyleImageId: plan.filmStyleImageId,
+          spatialAnchorImageId: plan.establishingAnchorImageId ?? null,
+          spatialAnchorSource: plan.spatialAnchorSource,
+          spatialAnchorLabel: plan.spatialAnchorLabel,
+          ...(plan.worldStageMap ? { worldStageMap: plan.worldStageMap } : {}),
           pinnedReferenceImageIds: refIds.length ? refIds : undefined,
           styleLabel: plan.styleLabel,
           imageUserSummary: plan.userSummary,
@@ -1301,7 +1312,19 @@ export function useSceneVisualHook(input: {
           activeKeyframeClipId: plannedFrames[0]?.clipId ?? null,
           imagePrompt: plan.imagePrompt,
           imageQuote: plan.imageQuote,
+        };
+        setState(nextState);
+        params.onShotFocused?.({
+          stableShotId: plan.stableShotId,
+          shotNo: plan.shotNo,
+          timelineFrame: plan.shotStartFrame,
         });
+        params.onAssistantReply?.(
+          `已建立第 ${String(plan.shotNo).padStart(2, "0")} 镜生图流程${refIds.length ? `（已带入 ${refIds.length} 张参考图）` : ""}，规划 ${frameCount} 张画面${params.autoOpenComposer ? "并打开生图工作台" : ""}，确认描述与算力后即可直接生成并放入该镜。`
+        );
+        if (params.autoOpenComposer && launchComposerWithStateRef.current) {
+          await launchComposerWithStateRef.current(nextState);
+        }
         return true;
       } catch (err) {
         const msg = err instanceof Error ? err.message : "推导画面方案失败";
@@ -1466,10 +1489,40 @@ export function useSceneVisualHook(input: {
           .map((c, idx) => ({ ...c, index: idx }));
       };
 
-      const runOneFrame = async (frame: ImageGenerationFrameDraft, arrayIdx: number) => {
+      const storyBodyCached = utils.storyAgent.storyGet.getData({ id: storyId })?.body;
+      const isBookSquareStory = Boolean(
+        storyBodyCached &&
+          typeof storyBodyCached === "object" &&
+          !Array.isArray(storyBodyCached) &&
+          "bookWorkflow" in storyBodyCached
+      );
+
+      const runOneFrame = async (
+        frame: ImageGenerationFrameDraft,
+        arrayIdx: number,
+        serialAnchor?: { imageId: number; imageUrl: string; prevIndex: number }
+      ) => {
         const requestId = crypto.randomUUID();
         const gptUrls = (frame.referenceUrls ?? []).filter(Boolean);
-        const isGptImageEdit = isGpt && gptUrls.length >= 1;
+        const useSerialAnchor =
+          isGpt &&
+          Boolean(serialAnchor) &&
+          !isExplicitSceneSwitchText(frame.instruction);
+        const effectiveGptUrls =
+          useSerialAnchor && serialAnchor
+            ? [
+                serialAnchor.imageUrl,
+                ...gptUrls.filter(url => url !== serialAnchor.imageUrl),
+              ].slice(0, 4)
+            : gptUrls;
+        const axisPrefix =
+          useSerialAnchor &&
+          serialAnchor &&
+          !frame.instruction.includes(`#${serialAnchor.imageId}`)
+            ? `图1＝本镜刚生成的第 ${serialAnchor.prevIndex} 帧（#${serialAnchor.imageId}），请保留与图1一致的三维建筑结构、内外方位与同一侧摄影机轴线，严禁 180° 越轴或翻转内外。\n`
+            : "";
+        const effectiveInstruction = `${axisPrefix}${frame.instruction}`;
+        const isGptImageEdit = isGpt && effectiveGptUrls.length >= 1;
         try {
           const res = await generateImageMut.mutateAsync({
             storyId,
@@ -1479,19 +1532,17 @@ export function useSceneVisualHook(input: {
             ...(isParallel ? { multiFrameSlot: frame.index } : {}),
             imageProvider: provider,
             ...(isGpt ? { gptImageQuality: gptQuality, gptImageModel: "gpt-image-2" as const } : {}),
-            prompt: frame.instruction,
-            explicitInstruction: frame.instruction,
+            prompt: effectiveInstruction,
+            explicitInstruction: effectiveInstruction,
             ...(state.styleLabel ? { styleHint: state.styleLabel } : {}),
-            ...(frame.references.imageIds[0]
-              ? { draftImageId: frame.references.imageIds[0] }
-              : {}),
             ...(isGpt
               ? isGptImageEdit
                 ? {
                     remixEdit: true,
-                    referenceImageUrl: gptUrls[0],
-                    ...(gptUrls.length > 1
-                      ? { referenceContextImageUrls: gptUrls.slice(1) }
+                    ...(isBookSquareStory ? { bookSquareEdit: true } : {}),
+                    referenceImageUrl: effectiveGptUrls[0],
+                    ...(effectiveGptUrls.length > 1
+                      ? { referenceContextImageUrls: effectiveGptUrls.slice(1) }
                       : {}),
                   }
                 : {}
@@ -1619,9 +1670,48 @@ export function useSceneVisualHook(input: {
       };
 
       try {
-        const settled = await Promise.allSettled(
-          frameList.map((frame, arrayIdx) => runOneFrame(frame, arrayIdx))
-        );
+        let settled: PromiseSettledResult<
+          Awaited<ReturnType<typeof runOneFrame>>
+        >[];
+        if (isGpt && isParallel) {
+          // Serial same-axis chaining for GPT Image multi-frame renders:
+          // frame N inherits frame N-1 as 图1 so opposing sides never flip 180°.
+          settled = [];
+          let lastAnchor:
+            | { imageId: number; imageUrl: string; prevIndex: number }
+            | undefined;
+          let abortedError: unknown = null;
+          for (let arrayIdx = 0; arrayIdx < frameList.length; arrayIdx += 1) {
+            const frame = frameList[arrayIdx]!;
+            if (abortedError !== null) {
+              const msg = "前置关键帧未成功，已停止后续同轴出图避免浪费算力";
+              statuses[arrayIdx] = {
+                index: frame.index,
+                roleLabel: frame.roleLabel,
+                state: "error",
+                error: msg,
+              };
+              settled.push({ status: "rejected", reason: new Error(msg) });
+              continue;
+            }
+            try {
+              const out = await runOneFrame(frame, arrayIdx, lastAnchor);
+              lastAnchor = {
+                imageId: out.imageId,
+                imageUrl: out.imageUrl,
+                prevIndex: frame.index,
+              };
+              settled.push({ status: "fulfilled", value: out });
+            } catch (err) {
+              abortedError = err;
+              settled.push({ status: "rejected", reason: err });
+            }
+          }
+        } else {
+          settled = await Promise.allSettled(
+            frameList.map((frame, arrayIdx) => runOneFrame(frame, arrayIdx))
+          );
+        }
         const generatedPerFrame = settled
           .flatMap(item => (item.status === "fulfilled" ? [item.value] : []))
           .sort((a, b) => a.frame.index - b.frame.index);
@@ -1747,16 +1837,11 @@ export function useSceneVisualHook(input: {
           throw new Error("当前故事素材库尚未加载完成，请稍后重试");
         }
         const filmStyle = material.filmStyleReference;
-        const refIds = (
+        const explicitRefIds = (
           override?.referenceImageIds ??
           targetHook.pinnedReferenceImageIds ??
           (targetHook.baseCandidateImageId ? [targetHook.baseCandidateImageId] : [])
         ).slice(0, 4);
-        const references: ShotRenderReferences = {
-          imageIds: refIds,
-          assets: {},
-          ...(filmStyle ? { filmStyleVersion: filmStyle.version } : {}),
-        };
         const targetShotIdForImport =
           targetHook.v2StableShotId ?? targetHook.stableShotId ?? null;
         const resolvedStoryCtx = resolveTimelineShotContext({
@@ -1783,12 +1868,19 @@ export function useSceneVisualHook(input: {
             `shot-${targetHook.shotNo ?? 0}`,
             editCandidateId
           ) ?? undefined;
+        const plannedFrameSeeds =
+          targetHook.plannedFrames && targetHook.plannedFrames.length > 1
+            ? targetHook.plannedFrames
+                .map(f => sanitizeEditablePromptSeed(f.imagePrompt || f.summary))
+                .filter(Boolean)
+            : [];
         const initialFrameDescriptions =
-          !editCandidateId &&
-          !override?.instruction &&
-          targetHook.savedFramePrompts &&
-          targetHook.savedFramePrompts.length > 1
-            ? targetHook.savedFramePrompts
+          !editCandidateId && !override?.instruction
+            ? targetHook.savedFramePrompts && targetHook.savedFramePrompts.length > 1
+              ? targetHook.savedFramePrompts
+              : plannedFrameSeeds.length > 1
+                ? plannedFrameSeeds
+                : undefined
             : undefined;
         const isBareDefaultPrompt =
           !rawInitialPrompt.trim() ||
@@ -1798,6 +1890,19 @@ export function useSceneVisualHook(input: {
         const initialPromptText = isBareDefaultPrompt
           ? resolvedStoryCtx.imageContext.defaultDraftSeed || rawInitialPrompt
           : rawInitialPrompt;
+        const spatialAnchor = resolveShotSpatialAnchor({
+          userReferenceImageIds: explicitRefIds,
+          instruction: initialPromptText,
+          shots: material.shots,
+          currentShotNo: targetHook.shotNo ?? 0,
+          currentStableShotId: targetShotIdForImport ?? "",
+        });
+        const refIds = spatialAnchor.imageIds.slice(0, 4);
+        const references: ShotRenderReferences = {
+          imageIds: refIds,
+          assets: {},
+          ...(filmStyle ? { filmStyleVersion: filmStyle.version } : {}),
+        };
         const defaultProvider =
           override?.defaultProvider ??
           recommendImageModel({
@@ -1810,6 +1915,26 @@ export function useSceneVisualHook(input: {
             ? (story.body as Record<string, unknown>)
             : {};
         const targetShotRec = { stableShotId: targetShotIdForImport ?? "" };
+        const savedSpatialMemory = findShotSpatialMemory(storyBodyRec, {
+          stableShotId: targetShotIdForImport,
+          shotNo: targetHook.shotNo,
+        });
+        const mergedWorldStageMap =
+          targetHook.worldStageMap || savedSpatialMemory?.worldStageMap || "";
+        const cameraAngleSummary = savedSpatialMemory
+          ? [
+              savedSpatialMemory.emotionBeat ? `情绪：${savedSpatialMemory.emotionBeat}` : "",
+              savedSpatialMemory.narrativeGoal ? `叙事：${savedSpatialMemory.narrativeGoal}` : "",
+              savedSpatialMemory.cameraAngle
+                ? `机位：${savedSpatialMemory.cameraAngle}${savedSpatialMemory.cameraAngleRationale ? `（${savedSpatialMemory.cameraAngleRationale}）` : ""}`
+                : savedSpatialMemory.cameraAngleRationale
+                  ? `机位依据：${savedSpatialMemory.cameraAngleRationale}`
+                  : "",
+            ]
+              .filter(Boolean)
+              .join("；")
+          : "";
+        const autoCharacterPortraits = collectStoryPortraitLabels(storyBodyRec);
         setComposerRequest({
           label: `第 ${shotNoLabel} 镜${targetHook.title ? ` · ${targetHook.title}` : ""}`,
           instruction: initialPromptText,
@@ -1821,6 +1946,11 @@ export function useSceneVisualHook(input: {
             stableShotId: targetShotIdForImport ?? undefined,
             confirmedScene: confirmedShotScene(storyBodyRec, targetShotRec),
             observedIssues: latestShotSceneIssues(storyBodyRec, targetShotRec),
+            spatialAnchorSource: spatialAnchor.source,
+            spatialAnchorLabel: spatialAnchor.label,
+            ...(mergedWorldStageMap ? { worldStageMap: mergedWorldStageMap } : {}),
+            ...(cameraAngleSummary ? { cameraAngleSummary } : {}),
+            ...(autoCharacterPortraits.length ? { autoCharacterPortraits } : {}),
           },
           estimatedCny: targetHook.imageQuote?.estimatedCny ?? 0.68,
           language: "zh-CN",
@@ -1872,6 +2002,7 @@ export function useSceneVisualHook(input: {
     },
     [storyId, utils, importMaterialMut]
   );
+  launchComposerWithStateRef.current = launchComposerWithState;
 
   const openImageComposer = useCallback(
     async (override?: {
@@ -1980,7 +2111,7 @@ export function useSceneVisualHook(input: {
       imageId: number,
       endImageId?: number | null,
       overrideMiddleIds?: number[],
-      options?: { instruction?: string; durationSec?: number; renderMode?: "wan-2.7" | "economy" }
+      options?: { instruction?: string; durationSec?: number; renderMode?: ShotVideoRenderMode }
     ): Promise<{
       videoUserSummary?: string;
       videoPrompt?: string;
@@ -2410,11 +2541,11 @@ export function useSceneVisualHook(input: {
           videoPrompt: effectivePrompt,
           videoQuote: {
             estimatedCny: estimateShotVideoCost({
-              durationSec: Math.max(2, Math.min(10, Math.round(effectiveDuration))),
+              durationSec: clampShotVideoDuration(effectiveDuration, effectiveRenderMode),
               motion: "low",
-              priceProfile: effectiveRenderMode === "economy" ? "vidu-economy" : "wan-2.7",
+              priceProfile: shotVideoPriceProfileForMode(effectiveRenderMode),
             }).estimatedCny,
-            durationSec: Math.max(2, Math.min(10, Math.round(effectiveDuration))),
+            durationSec: clampShotVideoDuration(effectiveDuration, effectiveRenderMode),
           },
         },
         "plan_video",
@@ -2535,9 +2666,8 @@ export function useSceneVisualHook(input: {
           if (matched) targetShotNo = matched.shotNo;
         }
 
-        const durationSec = Math.max(2, Math.min(10, Math.round(effectiveDuration)));
-        const priceProfile =
-          effectiveRenderMode === "economy" ? "vidu-economy" : "wan-2.7";
+        const durationSec = clampShotVideoDuration(effectiveDuration, effectiveRenderMode);
+        const priceProfile = shotVideoPriceProfileForMode(effectiveRenderMode);
         const estimatedCny = estimateShotVideoCost({
           durationSec,
           motion: "low",
@@ -3119,7 +3249,7 @@ export function useSceneVisualHook(input: {
                 try {
                   const plannedSec = Math.max(
                     0.1,
-                    Math.min(30, Number(state.videoQuote?.durationSec ?? 10))
+                    Math.min(45, Number(state.videoQuote?.durationSec ?? 10))
                   );
                   await adoptVideoTakeMut.mutateAsync({
                     storyId,

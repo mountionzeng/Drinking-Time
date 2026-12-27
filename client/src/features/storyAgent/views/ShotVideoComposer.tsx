@@ -164,11 +164,14 @@ export function ShotVideoComposer({
   const [needsRederive, setNeedsRederive] = useState<boolean>(
     () => !Boolean(request.initialPrompt?.trim() || saved?.prompt?.trim())
   );
-  const [durationSec, setDurationSec] = useState<number>(() =>
-    clampShotVideoDuration(request.initialDurationSec ?? saved?.durationSec ?? 5)
-  );
   const [renderMode, setRenderMode] = useState<ShotVideoRenderMode>(
     () => request.initialRenderMode ?? saved?.renderMode ?? "economy"
+  );
+  const [durationSec, setDurationSec] = useState<number>(() =>
+    clampShotVideoDuration(
+      request.initialDurationSec ?? saved?.durationSec ?? 5,
+      request.initialRenderMode ?? saved?.renderMode ?? "economy"
+    )
   );
   const [deriving, setDeriving] = useState(false);
   const [deriveError, setDeriveError] = useState("");
@@ -308,7 +311,9 @@ export function ShotVideoComposer({
   }, [activeCameraPlan, renderMode]);
 
   const modelCap = useMemo(() => getVideoModelCapability(renderMode), [renderMode]);
-  const maxSelectableDuration = multiSegmentQuote ? 16 : modelCap.maxDurationSec;
+  const maxSelectableDuration = multiSegmentQuote
+    ? Math.max(16, modelCap.maxDurationSec)
+    : modelCap.maxDurationSec;
 
   const quote = useMemo(
     () =>
@@ -393,7 +398,7 @@ export function ShotVideoComposer({
         if (result.videoUserSummary) setUserContent(result.videoUserSummary);
         if (result.videoPrompt) setCompiledPrompt(result.videoPrompt);
         if (result.cameraPlan) setCameraPlan(result.cameraPlan);
-        if (result.durationSec) setDurationSec(clampShotVideoDuration(result.durationSec));
+        if (result.durationSec) setDurationSec(clampShotVideoDuration(result.durationSec, renderMode));
         setNeedsRederive(false);
       }
     } catch (err) {
@@ -434,8 +439,7 @@ export function ShotVideoComposer({
         ? t("尾帧", "End")
         : t("中间参考", "Middle ref");
 
-  const modelLabel =
-    renderMode === "economy" ? t("Vidu 经济模式", "Vidu Economy") : "Wan 2.7 · 720p";
+  const modelLabel = modelCap.label;
   const observedIssues = request.spatialBlocking?.observedIssues ?? [];
   const canSubmit = Boolean(startImageId && effectiveFinalPrompt && !request.busy && !request.rendering);
 
@@ -1062,37 +1066,34 @@ export function ShotVideoComposer({
                     className="ml-1 w-12 rounded border border-border bg-background px-1.5 py-0.5 text-center font-mono text-[11px]"
                   />
                 </div>
-                <div className="flex items-center gap-1 rounded-md border border-border/80 bg-muted/40 p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    aria-pressed={renderMode === "wan-2.7"}
-                    onClick={() => setRenderMode("wan-2.7")}
-                    className={`rounded px-2 py-0.5 transition ${
-                      renderMode === "wan-2.7"
-                        ? "bg-background font-medium text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {t("Wan 2.7 720p（推荐）", "Wan 2.7 720p")}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={renderMode === "economy"}
-                    onClick={() => {
-                      setRenderMode("economy");
-                      if (!multiSegmentQuote && durationSec > getVideoModelCapability("economy").maxDurationSec) {
-                        setDurationSec(getVideoModelCapability("economy").maxDurationSec);
-                      }
-                    }}
-                    className={`rounded px-2 py-0.5 transition ${
-                      renderMode === "economy"
-                        ? "bg-background font-medium text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {t("Vidu 经济模式", "Vidu Economy")}
-                  </button>
-                </div>
+                <select
+                  data-testid="video-composer-model-select"
+                  aria-label={t("视频模型", "Video model")}
+                  value={renderMode}
+                  onChange={e => {
+                    const nextMode = e.target.value as ShotVideoRenderMode;
+                    const nextCap = getVideoModelCapability(nextMode);
+                    setRenderMode(nextMode);
+                    const nextMax = multiSegmentQuote
+                      ? Math.max(16, nextCap.maxDurationSec)
+                      : nextCap.maxDurationSec;
+                    setDurationSec(prev =>
+                      Math.max(nextCap.minDurationSec, Math.min(nextMax, prev))
+                    );
+                  }}
+                  className="rounded-md border border-border/80 bg-background px-2 py-1 text-[11px] font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
+                >
+                  <option value="economy">
+                    {t("Vidu 经济模式（默认 · 720p）", "Vidu Economy (default · 720p)")}
+                  </option>
+                  <option value="wan-2.7">Wan 2.7 · 720p</option>
+                  <option value="kling-4.5-480p">
+                    {t("Kling 4.5 · 480p 草稿（3–45s · 原生音频）", "Kling 4.5 · 480p Draft (3–45s · Native Audio)")}
+                  </option>
+                  <option value="kling-4.5-1080p">
+                    {t("Kling 4.5 · 1080p（3–45s · 原生音频）", "Kling 4.5 · 1080p (3–45s · Native Audio)")}
+                  </option>
+                </select>
               </div>
               <p
                 data-testid="video-composer-model-capability"

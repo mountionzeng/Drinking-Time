@@ -391,6 +391,8 @@ export default function StoryboardPanel({
           candidateCount: input.candidateCount,
           costConfirmation: input.costConfirmation,
           imageProvider: input.imageProvider,
+          gptImageQuality: input.gptImageQuality,
+          remixEdit: input.remixEdit,
           editMaskImageUrl: input.editMaskImageUrl,
           multiFrameSlot: input.multiFrameSlot,
         })

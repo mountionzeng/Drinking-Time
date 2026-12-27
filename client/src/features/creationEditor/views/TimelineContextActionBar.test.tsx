@@ -183,20 +183,20 @@ describe("renderTimelineContextActionBar", () => {
     ).toBe("gap");
   });
 
-  it("hides unusable shot buttons and merges layer up/down into one", () => {
+  it("hides unusable shot buttons and removes layer-nudge and anchor controls", () => {
     const tree = renderTimelineContextActionBar(
       baseProps({
         canSplitAt: () => false,
         canExtractAt: () => false,
-        onNudgeSelectedLayer: vi.fn(),
       })
     );
     const html = renderToStaticMarkup(tree as React.ReactElement);
-    // 这一镜在 V1（层号 0），只能上移；切一刀和抽帧在这一处不可用，直接不显示。
+    // 切一刀和抽帧在这一处不可用，直接不显示；上移/下移/锚点已移除。
     expect(html).not.toContain("切一刀");
     expect(html).not.toContain("抽帧");
-    expect(html).toContain("context-bar-shot-layer-up");
-    expect(html).not.toContain("context-bar-shot-layer-down");
+    expect(html).not.toContain("上移");
+    expect(html).not.toContain("下移");
+    expect(html).not.toContain("锚点");
 
     const shotLayer1 = {
       ...shot1,
@@ -209,14 +209,14 @@ describe("renderTimelineContextActionBar", () => {
         onRunShotAction: vi.fn(),
         canSplitAt: () => true,
         canExtractAt: () => true,
-        onNudgeSelectedLayer: vi.fn(),
       })
     );
     const upperHtml = renderToStaticMarkup(upper as React.ReactElement);
     expect(upperHtml).toContain("切一刀");
     expect(upperHtml).toContain("抽帧");
-    expect(upperHtml).toContain("context-bar-shot-layer-down");
-    expect(upperHtml).not.toContain("context-bar-shot-layer-up");
+    expect(upperHtml).not.toContain("上移");
+    expect(upperHtml).not.toContain("下移");
+    expect(upperHtml).not.toContain("锚点");
   });
 
   it("sends the playhead frame to chat first and falls back to selecting the shot", () => {
@@ -257,9 +257,8 @@ describe("renderTimelineContextActionBar", () => {
     }
   });
 
-  it("renders shot actions and dispatches split/extract/layer/add-music buttons", () => {
+  it("renders shot actions and dispatches split/add-music buttons without removed controls", () => {
     const onRunShotAction = vi.fn();
-    const onNudgeSelectedLayer = vi.fn();
     const onAddMusicTrack = vi.fn();
     const tree = renderTimelineContextActionBar(
       baseProps({
@@ -268,8 +267,6 @@ describe("renderTimelineContextActionBar", () => {
         canExtractAt: () => true,
         canInsertShot: true,
         canDeleteShot: true,
-        canAnchorAtPlayhead: true,
-        onNudgeSelectedLayer,
         canAddMusicTrack: true,
         onAddMusicTrack,
       })
@@ -281,7 +278,9 @@ describe("renderTimelineContextActionBar", () => {
     expect(html).toContain("切一刀");
     expect(html).toContain("抽帧");
     expect(html).toContain("引用到对话");
-    expect(html).toContain("上移");
+    expect(html).not.toContain("上移");
+    expect(html).not.toContain("下移");
+    expect(html).not.toContain("锚点");
     expect(html).toContain("加镜");
     expect(html).toContain("删除");
     expect(html).toContain("+ 音乐轨");
@@ -289,11 +288,6 @@ describe("renderTimelineContextActionBar", () => {
     const buttons = collectNodes(tree).filter(n => n.type === "button");
     buttons.find(b => b.props["data-testid"] === "context-bar-shot-split")!.props.onClick();
     expect(onRunShotAction).toHaveBeenCalledWith("split", shot1, 1500);
-    buttons.find(b => b.props["data-testid"] === "context-bar-shot-layer-up")!.props.onClick();
-    expect(onNudgeSelectedLayer).toHaveBeenCalledWith(
-      { type: "story-shot", stableShotId: "shot-1", shotNo: 1 },
-      1
-    );
     buttons.find(b => b.props["data-testid"] === "context-bar-add-music-track")!.props.onClick();
     expect(onAddMusicTrack).toHaveBeenCalledTimes(1);
   });
@@ -312,14 +306,15 @@ describe("renderTimelineContextActionBar", () => {
         selectedSingleLayer: 1,
         onRunVisualCommand,
         onRequestSingleDelete,
-        onNudgeSelectedLayer: vi.fn(),
         isVisualCommandAvailable: () => true,
       })
     );
     const imgHtml = renderToStaticMarkup(imgTree as React.ReactElement);
     expect(imgHtml).toContain("V2 · 图片");
     expect(imgHtml).toContain("delete-selected-visual-object");
-    expect(imgHtml).toContain("下移");
+    expect(imgHtml).not.toContain("下移");
+    expect(imgHtml).not.toContain("上移");
+    expect(imgHtml).not.toContain("锚点");
     expect(imgHtml).not.toContain("context-bar-visual-split");
 
     const videoObj = {
@@ -594,5 +589,47 @@ describe("renderTimelineContextActionBar", () => {
     expect(
       collectNodes(imageClipTree).find(node => node.props?.playbackRate != null)
     ).toBeUndefined();
+  });
+
+  it("renders 返回 undo button before domain controls when editable and hides it in read-only/multi-select modes", () => {
+    const onUndo = vi.fn();
+
+    const disabledTree = renderTimelineContextActionBar(
+      baseProps({ canUndo: false, onUndo })
+    );
+    const disabledBtn = collectNodes(disabledTree).find(
+      n => n.type === "button" && n.props["data-testid"] === "context-bar-undo"
+    )!;
+    expect(disabledBtn).toBeDefined();
+    expect(disabledBtn.props.disabled).toBe(true);
+    const disabledHtml = renderToStaticMarkup(disabledTree as React.ReactElement);
+    expect(disabledHtml).toContain("返回");
+    expect(disabledHtml.indexOf("context-bar-undo")).toBeLessThan(
+      disabledHtml.indexOf("context-bar-target-badge")
+    );
+
+    const enabledTree = renderTimelineContextActionBar(
+      baseProps({ canUndo: true, onUndo })
+    );
+    const enabledBtn = collectNodes(enabledTree).find(
+      n => n.type === "button" && n.props["data-testid"] === "context-bar-undo"
+    )!;
+    expect(enabledBtn.props.disabled).toBe(false);
+    enabledBtn.props.onClick();
+    expect(onUndo).toHaveBeenCalledTimes(1);
+
+    const readOnlyTree = renderTimelineContextActionBar(
+      baseProps({ canUndo: true, onUndo, onOpenInCurrentCut: vi.fn() })
+    );
+    expect(renderToStaticMarkup(readOnlyTree as React.ReactElement)).not.toContain(
+      "context-bar-undo"
+    );
+
+    const multiTree = renderTimelineContextActionBar(
+      baseProps({ canUndo: true, onUndo, multiSelect: true })
+    );
+    expect(renderToStaticMarkup(multiTree as React.ReactElement)).not.toContain(
+      "context-bar-undo"
+    );
   });
 });

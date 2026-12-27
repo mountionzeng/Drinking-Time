@@ -25,12 +25,16 @@ import {
   confirmedShotScene,
   formatSpatialRelationsBlock,
   latestShotSceneIssues,
+  UNIVERSAL_DIRECTOR_MECHANICS_CONTRACT,
   UNIVERSAL_SPATIAL_ANALYSIS_CONTRACT,
+  UNIVERSAL_WORLD_SPACE_AND_AXIS_CONTRACT,
 } from "../../shared/shotSceneDirection";
 import { storyEmotion } from "./creationEmotion";
 import { estimateStoryboardImageCost } from "../../shared/imageRenderCost";
 import {
   estimateShotVideoCost,
+  isKlingVideoRenderMode,
+  shotVideoPriceProfileForMode,
 } from "../../shared/shotDirector";
 import {
   estimateShotVideoCameraPlanCost,
@@ -44,6 +48,71 @@ import {
 } from "../../shared/videoModelCapabilities";
 import { suggestBookPictureSequence } from "../../shared/bookShotActions";
 import { getShotVideoProviderStatus } from "./videoGen";
+import {
+  collectStoryCharacterPortraitIds,
+  formatStoryWorldContinuityBlock,
+  resolveStoryWorldContinuity,
+} from "./characterContinuity";
+import {
+  resolveShotSpatialAnchor,
+  selectWidestEstablishingAnchor,
+  type EstablishingAnchorCandidate,
+  type SpatialAnchorSource,
+} from "../../shared/shotSpatialAnchor";
+import {
+  findInheritedWorldStageMemory,
+  findShotSpatialMemory,
+  formatShotSpatialMemoryPromptBlock,
+  upsertShotSpatialMemory,
+  type ShotSpatialMemoryPatch,
+} from "../../shared/shotSpatialMemory";
+import {
+  persistPreparedStoryBody,
+  StoryBodyRevisionConflictError,
+} from "./storyBodyPersistence";
+import { getStoryRevision, prepareStoryBody } from "./storySync";
+
+export { selectWidestEstablishingAnchor };
+export type { EstablishingAnchorCandidate };
+
+async function persistShotSpatialMemoryToStory(
+  storyId: number,
+  userId: number,
+  patch: ShotSpatialMemoryPatch
+): Promise<void> {
+  try {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const latest = await getStoryById(storyId, userId);
+      if (!latest) return;
+      const body =
+        latest.body && typeof latest.body === "object" && !Array.isArray(latest.body)
+          ? (latest.body as Record<string, unknown>)
+          : {};
+      const nextSpatialMemory = upsertShotSpatialMemory(body, patch);
+      const nextBody = prepareStoryBody(
+        { ...body, shotSpatialMemory: nextSpatialMemory },
+        getStoryRevision(latest.body) + 1,
+        body
+      );
+      try {
+        await persistPreparedStoryBody({
+          storyId,
+          userId,
+          expectedRevision: getStoryRevision(latest.body),
+          body: nextBody,
+        });
+        return;
+      } catch (err) {
+        if (!(err instanceof StoryBodyRevisionConflictError) || attempt === 1) throw err;
+      }
+    }
+  } catch (err) {
+    console.warn(
+      "[sceneVisualHookPlan] failed to persist shot spatial memory:",
+      err instanceof Error ? err.message : err
+    );
+  }
+}
 
 export type PlannedKeyframe = {
   index: number;
@@ -51,6 +120,12 @@ export type PlannedKeyframe = {
   label: string;
   summary: string;
   imagePrompt: string;
+  characterPlacement?: string;
+  actionMechanics?: string;
+  focalLength?: string;
+  cameraAngle?: string;
+  cameraAngleRationale?: string;
+  cameraMotion?: string;
   timelineFrame: number;
   atSec: number;
 };
@@ -66,11 +141,19 @@ export type SceneVisualPlanResult = {
   targetImageUrl: string | null;
   styleReferenceImageUrl: string | null;
   filmStyleImageId: number | null;
+  establishingAnchorImageId?: number | null;
+  spatialAnchorSource?: SpatialAnchorSource;
+  spatialAnchorLabel?: string;
   styleLabel: string;
   userSummary: string;
   imagePrompt: string;
   contextSummary: string;
   picturePlanReason: string;
+  worldStageMap?: string;
+  emotionBeat?: string;
+  narrativeGoal?: string;
+  cameraAngle?: string;
+  cameraAngleRationale?: string;
   plannedFrames: PlannedKeyframe[];
   imageQuote: {
     estimatedCny: number;
@@ -278,6 +361,11 @@ async function resolveTargetShot(input: {
 
   const shotMat = (mat?.shots ?? []).find(s => s.stableShotId === finalShotId);
   const firstMat = mat?.shots?.[0];
+  const establishingAnchor = selectWidestEstablishingAnchor({
+    shots: mat?.shots ?? [],
+    currentShotNo: shotNo,
+    currentStableShotId: finalShotId,
+  });
   const targetImageUrl =
     shotMat?.imageVersions?.[0]?.imageUrl ?? null;
   const styleReferenceImageUrl =
@@ -292,17 +380,20 @@ async function resolveTargetShot(input: {
   return {
     story,
     body,
+    shotObj,
     shotNo,
     stableShotId: finalShotId,
     title,
     dialogue,
-    durationSec: Math.max(3, Math.min(10, Math.round(durationMs / 1000))),
+    durationSec: Math.max(3, Math.min(input.medium === "video" ? 45 : 10, Math.round(durationMs / 1000))),
     timelineSec,
     shotStartFrame,
     shotDurationFrames,
     targetImageUrl,
     styleReferenceImageUrl,
     filmStyleImageId,
+    matShots: mat?.shots ?? [],
+    establishingAnchor,
     styleLabel: "延续全片既有美术风格、色调与笔触质感",
     contextText,
     timelineCtx,
@@ -322,7 +413,7 @@ export async function proposeSceneVisualPlan(input: {
   const sequenceClues = suggestBookPictureSequence(input.instruction);
   const refIds = Array.from(
     new Set((input.referenceImageIds ?? []).filter(id => id > 0))
-  ).slice(0, 2);
+  ).slice(0, 4);
   const refLoaded = (
     await Promise.all(
       refIds.map(async id => {
@@ -334,15 +425,101 @@ export async function proposeSceneVisualPlan(input: {
     )
   ).filter((item): item is { imageId: number; dataUrl: string } => Boolean(item));
 
+  const portraitIds = collectStoryCharacterPortraitIds(target.body);
+  const portraitEntries = await Promise.all(
+    portraitIds.map(async id => {
+      const rec = await getGeneratedImageById(id).catch(() => null);
+      if (!rec?.prompt || rec.storyId !== input.storyId) return null;
+      return [id, rec.prompt] as const;
+    })
+  );
+  const portraitDescriptions: Record<number, string> = {};
+  for (const entry of portraitEntries) {
+    if (entry) portraitDescriptions[entry[0]] = entry[1];
+  }
+  const worldContinuity = resolveStoryWorldContinuity({
+    body: target.body,
+    shot: target.shotObj,
+    shotNo: target.shotNo,
+    promptText: target.dialogue,
+    explicitInstruction: input.instruction,
+    portraitDescriptions,
+  });
+  const worldContinuityBlock = formatStoryWorldContinuityBlock(
+    worldContinuity,
+    "instruction"
+  );
+  const portraitRefSummary = worldContinuity.characters
+    .filter(c => c.portraitImageId)
+    .map(c => `${c.name} #${c.portraitImageId}`)
+    .join("、");
+  const spatialAnchor = resolveShotSpatialAnchor({
+    userReferenceImageIds: refLoaded.map(r => r.imageId),
+    sceneOverridden: worldContinuity.sceneOverridden,
+    instruction: input.instruction,
+    shots: target.matShots,
+    currentShotNo: target.shotNo,
+    currentStableShotId: target.stableShotId,
+  });
+  if (
+    spatialAnchor.source === "auto-widest" &&
+    spatialAnchor.anchorImageId &&
+    spatialAnchor.anchorImageUrl &&
+    refLoaded.length < 3 &&
+    !refLoaded.some(r => r.imageId === spatialAnchor.anchorImageId)
+  ) {
+    const anchorDataUrl = await loadSmallVisionDataUrl(
+      spatialAnchor.anchorImageUrl,
+      input.userId
+    );
+    if (anchorDataUrl) {
+      refLoaded.push({ imageId: spatialAnchor.anchorImageId, dataUrl: anchorDataUrl });
+    }
+  }
+
+  const existingSpatialMemory = findShotSpatialMemory(target.body, {
+    stableShotId: target.stableShotId,
+    shotNo: target.shotNo,
+  });
+  const inheritedSpatialMemory = !worldContinuity.sceneOverridden
+    ? findInheritedWorldStageMemory(target.body, target.shotNo, target.stableShotId)
+    : null;
+  const spatialMemoryPromptBlock = formatShotSpatialMemoryPromptBlock(
+    existingSpatialMemory,
+    inheritedSpatialMemory
+  );
+
   let userSummary = "";
   let rawPrompt = "";
   let picturePlanReason = "";
-  let rawFrames: Array<{ label?: string; summary: string; imagePrompt: string }> = [];
+  let worldStageMap = "";
+  let emotionBeat = "";
+  let narrativeGoal = "";
+  let rawFrames: Array<{
+    label?: string;
+    summary: string;
+    imagePrompt: string;
+    characterPlacement?: string;
+    actionMechanics?: string;
+    focalLength?: string;
+    cameraAngle?: string;
+    cameraAngleRationale?: string;
+    cameraMotion?: string;
+  }> = [];
 
   try {
+    const anchorPromptLine =
+      spatialAnchor.source === "user"
+        ? `空间定位依据（用户指定素材）：严格按用户提供的参考画面 ${refLoaded.map(r => `#${r.imageId}`).join("、")} 推导本镜三维场景结构与人物站位，不擅自切回其他历史定场图。`
+        : spatialAnchor.source === "auto-widest"
+          ? `自动空间定位依据（用户未指定素材，自动沿用此前最广镜头）：${spatialAnchor.label}（见附图）。请严格从此最广视角中推导本镜三维场景走向与双方人物站位，再结合本镜情绪与叙事目的选定最合适的仰/平/俯镜头角度。`
+          : "";
     const userText = `目标镜头：第 ${String(target.shotNo).padStart(2, "0")} 镜 · ${target.title}（时长约 ${target.durationSec} 秒）
 用户需求：${input.instruction}
-${refLoaded.length ? `参考画面：用户附上了 ${refLoaded.map(r => `#${r.imageId}`).join("、")} 作为视觉与机位连续性参考，请严格承接参考图的机位角度、空间朝向、人物造型与画风基准，并演绎本镜当前时间段的台词与情节。` : ""}
+${anchorPromptLine}
+${spatialMemoryPromptBlock ? `\n${spatialMemoryPromptBlock}` : ""}
+${worldContinuityBlock ? `\n${worldContinuityBlock}` : ""}
+${portraitRefSummary ? `已定妆角色参考图：${portraitRefSummary}` : ""}
 ${sequenceClues && sequenceClues.descriptions.length > 1 ? `系统初步拆段线索（共 ${sequenceClues.descriptions.length} 段，${sequenceClues.reason}）：\n${sequenceClues.descriptions.map((d, i) => `${i + 1}. ${d}`).join("\n")}` : ""}
 ${target.contextText ? `\n${target.contextText}` : ""}`;
     const userContent: MessageContent | MessageContent[] = refLoaded.length
@@ -362,10 +539,12 @@ ${target.contextText ? `\n${target.contextText}` : ""}`;
 - 单张静态画面能完整交代就给 1 张；
 - 如果用户想做一段视频，或情节里有先后发生的动作、位置变化、视角切换或前后状态对比，请在 picturePlan 按剧情顺序列出每张可画的独立关键帧（通常 2-4 张，最多 6 张）；
 - 用 picturePlanReason 一句中文说明为什么需要这几张图（例如“先交代起势状态，再交代转折动作，最后落在结果画面，共 3 张图，每两张之间可直接连成视频”）；
-- 每张图给出：label（如“第 1 张 · 起势”）、summary（1-2句给用户看的人话画面描述）、imagePrompt（发给生图模型的精准视觉提示词，延续全片画风与 1:1 画幅，不新增与史实冲突的人物或血腥画面）。
+- 每张图给出：label（如“第 1 张 · 起势”）、summary（1-2句给用户看的人话画面描述）、characterPlacement（人物身份与空间分区定位，逐区标明谁在哪个位置、分别穿哪套已确认衣着与帽型）、actionMechanics（物理动作与人-物力学拆解）、focalLength（等效焦距与景深）、cameraAngle（简短机位名称，如“城外低角度仰拍”“平视过肩中景”）、cameraAngleRationale（说明为何选用该仰/平/俯镜头角度来服务当前情绪与叙事共情主体，严禁默认上帝俯视角）、cameraMotion（对应视频镜头运动）、imagePrompt（发给生图模型的精准视觉提示词，必须把 characterPlacement、actionMechanics 与 focalLength 自然写进画面描述里，延续全片画风与 1:1 画幅，不新增与史实冲突的人物或血腥画面）。
 ${UNIVERSAL_SPATIAL_ANALYSIS_CONTRACT}
-同时给出整体 userSummary（2句人话总结）和第一张的 imagePrompt。
-仅返回 JSON：{"userSummary":"...","imagePrompt":"...","picturePlanReason":"...","picturePlan":[{"label":"...","summary":"...","imagePrompt":"..."}]}`,
+${UNIVERSAL_DIRECTOR_MECHANICS_CONTRACT}
+${UNIVERSAL_WORLD_SPACE_AND_AXIS_CONTRACT}
+同时给出整体 userSummary（2句人话总结）、本镜情绪阶段 emotionBeat、叙事目的 narrativeGoal、全镜唯一三维空间平面图 worldStageMap（写清立体建筑结构、内外阵营分区与统一摄影轴线侧）和第一张的 imagePrompt。
+仅返回 JSON：{"userSummary":"...","emotionBeat":"...","narrativeGoal":"...","worldStageMap":"...","imagePrompt":"...","picturePlanReason":"...","picturePlan":[{"label":"...","summary":"...","characterPlacement":"...","actionMechanics":"...","focalLength":"...","cameraAngle":"...","cameraAngleRationale":"...","cameraMotion":"...","imagePrompt":"..."}]}`,
       },
       {
         role: "user",
@@ -420,25 +599,61 @@ ${UNIVERSAL_SPATIAL_ANALYSIS_CONTRACT}
           : "";
     const parsed = parseJsonLoose<{
       userSummary?: string;
+      emotionBeat?: string;
+      narrativeGoal?: string;
+      worldStageMap?: string;
       imagePrompt?: string;
       picturePlanReason?: string;
       picturePlan?: Array<{
         label?: string;
         summary?: string;
+        characterPlacement?: string;
+        actionMechanics?: string;
+        focalLength?: string;
+        cameraAngle?: string;
+        cameraAngleRationale?: string;
+        cameraMotion?: string;
         imagePrompt?: string;
       }>;
     }>(text);
     userSummary = parsed?.userSummary?.trim() || "";
+    emotionBeat = parsed?.emotionBeat?.trim() || "";
+    narrativeGoal = parsed?.narrativeGoal?.trim() || "";
+    worldStageMap = parsed?.worldStageMap?.trim() || "";
     rawPrompt = parsed?.imagePrompt?.trim() || "";
     picturePlanReason = parsed?.picturePlanReason?.trim() || "";
     if (Array.isArray(parsed?.picturePlan)) {
       rawFrames = parsed.picturePlan
         .slice(0, 6)
-        .map(f => ({
-          label: f?.label?.trim() || undefined,
-          summary: f?.summary?.trim() || "",
-          imagePrompt: f?.imagePrompt?.trim() || f?.summary?.trim() || "",
-        }))
+        .map(f => {
+          const characterPlacement = f?.characterPlacement?.trim() || undefined;
+          const actionMechanics = f?.actionMechanics?.trim() || undefined;
+          const focalLength = f?.focalLength?.trim() || undefined;
+          const cameraAngle = f?.cameraAngle?.trim() || undefined;
+          const cameraAngleRationale = f?.cameraAngleRationale?.trim() || undefined;
+          const cameraMotion = f?.cameraMotion?.trim() || undefined;
+          let promptText = f?.imagePrompt?.trim() || f?.summary?.trim() || "";
+          if (characterPlacement && !promptText.includes(characterPlacement.slice(0, 10))) {
+            promptText = [promptText, characterPlacement].filter(Boolean).join("。");
+          }
+          if (actionMechanics && !promptText.includes(actionMechanics.slice(0, 10))) {
+            promptText = [promptText, actionMechanics].filter(Boolean).join("。");
+          }
+          if (focalLength && !promptText.includes(focalLength.slice(0, 6))) {
+            promptText = [promptText, focalLength].filter(Boolean).join("。");
+          }
+          return {
+            label: f?.label?.trim() || undefined,
+            summary: f?.summary?.trim() || "",
+            imagePrompt: promptText,
+            ...(characterPlacement ? { characterPlacement } : {}),
+            ...(actionMechanics ? { actionMechanics } : {}),
+            ...(focalLength ? { focalLength } : {}),
+            ...(cameraAngle ? { cameraAngle } : {}),
+            ...(cameraAngleRationale ? { cameraAngleRationale } : {}),
+            ...(cameraMotion ? { cameraMotion } : {}),
+          };
+        })
         .filter(f => Boolean(f.summary || f.imagePrompt));
     }
   } catch {
@@ -485,6 +700,13 @@ ${UNIVERSAL_SPATIAL_ANALYSIS_CONTRACT}
     }
   }
 
+  const wantsSingleImage =
+    /(?:先|只|重新|再)?(?:出|画|生成|来)\s*[一1]\s*张/.test(input.instruction) &&
+    !/两张|2张|三张|3张|多张|首尾帧/.test(input.instruction);
+  if (wantsSingleImage && rawFrames.length > 1) {
+    rawFrames = rawFrames.slice(0, 1);
+  }
+
   const slots = allocateKeyframeTimelineSlots({
     stableShotId: target.stableShotId,
     shotStartFrame: target.shotStartFrame,
@@ -494,7 +716,11 @@ ${UNIVERSAL_SPATIAL_ANALYSIS_CONTRACT}
 
   const plannedFrames: PlannedKeyframe[] = slots.map((slot, i) => {
     const frame = rawFrames[i] ?? rawFrames[0];
-    const basePrompt = frame.imagePrompt || rawPrompt || frame.summary;
+    const frameCore = frame.imagePrompt || rawPrompt || frame.summary;
+    const basePrompt =
+      worldStageMap && !frameCore.includes(worldStageMap.slice(0, 12))
+        ? `【三维空间与摄影轴线】${worldStageMap}\n${frameCore}`
+        : frameCore;
     return {
       index: slot.index,
       clipId: slot.clipId,
@@ -503,6 +729,12 @@ ${UNIVERSAL_SPATIAL_ANALYSIS_CONTRACT}
       imagePrompt: target.contextText
         ? `${basePrompt}\n\n${target.contextText}`
         : basePrompt,
+      ...(frame.characterPlacement ? { characterPlacement: frame.characterPlacement } : {}),
+      ...(frame.actionMechanics ? { actionMechanics: frame.actionMechanics } : {}),
+      ...(frame.focalLength ? { focalLength: frame.focalLength } : {}),
+      ...(frame.cameraAngle ? { cameraAngle: frame.cameraAngle } : {}),
+      ...(frame.cameraAngleRationale ? { cameraAngleRationale: frame.cameraAngleRationale } : {}),
+      ...(frame.cameraMotion ? { cameraMotion: frame.cameraMotion } : {}),
       timelineFrame: slot.timelineFrame,
       atSec: slot.atSec,
     };
@@ -520,6 +752,32 @@ ${UNIVERSAL_SPATIAL_ANALYSIS_CONTRACT}
   const imagePrompt =
     plannedFrames[0]?.imagePrompt ??
     (target.contextText ? `${rawPrompt}\n\n${target.contextText}` : rawPrompt);
+  const primaryPlacement = plannedFrames[0]?.characterPlacement ?? "";
+  const primaryCameraAngle = plannedFrames[0]?.cameraAngle ?? "";
+  const primaryCameraRationale = plannedFrames[0]?.cameraAngleRationale ?? "";
+  if (
+    spatialAnchor.anchorImageId ||
+    worldStageMap ||
+    primaryPlacement ||
+    primaryCameraAngle ||
+    primaryCameraRationale ||
+    emotionBeat ||
+    narrativeGoal
+  ) {
+    await persistShotSpatialMemoryToStory(input.storyId, input.userId, {
+      stableShotId: target.stableShotId,
+      shotNo: target.shotNo,
+      anchorSource: spatialAnchor.source,
+      anchorImageId: spatialAnchor.anchorImageId,
+      anchorLabel: spatialAnchor.label,
+      worldStageMap,
+      characterPlacement: primaryPlacement,
+      emotionBeat,
+      narrativeGoal,
+      cameraAngle: primaryCameraAngle,
+      cameraAngleRationale: primaryCameraRationale,
+    });
+  }
 
   return {
     shotNo: target.shotNo,
@@ -532,12 +790,20 @@ ${UNIVERSAL_SPATIAL_ANALYSIS_CONTRACT}
     targetImageUrl: target.targetImageUrl,
     styleReferenceImageUrl: target.styleReferenceImageUrl,
     filmStyleImageId: target.filmStyleImageId,
+    establishingAnchorImageId: spatialAnchor.anchorImageId,
+    spatialAnchorSource: spatialAnchor.source,
+    spatialAnchorLabel: spatialAnchor.label,
     styleLabel: target.styleLabel,
     userSummary,
     imagePrompt,
     contextSummary: target.contextText || "已绑定当前镜头台词与全片画风基准",
     picturePlanReason:
       picturePlanReason || `共规划 ${plannedFrames.length} 张关键帧。`,
+    ...(worldStageMap ? { worldStageMap } : {}),
+    ...(emotionBeat ? { emotionBeat } : {}),
+    ...(narrativeGoal ? { narrativeGoal } : {}),
+    ...(primaryCameraAngle ? { cameraAngle: primaryCameraAngle } : {}),
+    ...(primaryCameraRationale ? { cameraAngleRationale: primaryCameraRationale } : {}),
     plannedFrames,
     imageQuote: {
       estimatedCny: quote.estimatedCny,
@@ -557,7 +823,7 @@ export async function proposeSceneVideoPlan(input: {
   instruction: string;
   visualSummary?: string;
   durationSec?: number;
-  renderMode?: "wan-2.7" | "economy";
+  renderMode?: "wan-2.7" | "economy" | "kling-4.5-480p" | "kling-4.5-1080p";
 }): Promise<SceneVideoPlanResult> {
   const target = await resolveTargetShot({ ...input, medium: "video" });
   const activeRenderMode = input.renderMode ?? "economy";
@@ -570,7 +836,7 @@ export async function proposeSceneVideoPlan(input: {
   const videoEstimate = estimateShotVideoCost({
     durationSec,
     motion: provider.motion,
-    priceProfile: activeRenderMode === "economy" ? "vidu-economy" : "wan-2.7",
+    priceProfile: shotVideoPriceProfileForMode(activeRenderMode),
   });
 
   // Gather start frame + end-frame candidates from existing story/warehouse data
@@ -754,6 +1020,13 @@ export async function proposeSceneVideoPlan(input: {
   const spatialIssuesNote = observedIssues.length
     ? `需通过动作纠偏的原图朝向问题：\n${observedIssues.map(i => `- ${i}`).join("\n")}`
     : "";
+  const videoSpatialMemoryBlock = formatShotSpatialMemoryPromptBlock(
+    findShotSpatialMemory(target.body, {
+      stableShotId: target.stableShotId,
+      shotNo: target.shotNo,
+    }),
+    findInheritedWorldStageMemory(target.body, target.shotNo, target.stableShotId)
+  );
 
   let userSummary = "";
   let rawPrompt = "";
@@ -788,6 +1061,7 @@ export async function proposeSceneVideoPlan(input: {
           input.visualSummary ? `已确认画面说明：${input.visualSummary}` : "",
           frameDescriptionsBlock ? `\n${frameDescriptionsBlock}` : "",
           spatialBlock ? `\n${spatialBlock}` : "",
+          videoSpatialMemoryBlock ? `\n${videoSpatialMemoryBlock}` : "",
           spatialIssuesNote ? `\n${spatialIssuesNote}` : "",
           target.contextText ? `\n${target.contextText}` : "",
         ]
@@ -813,10 +1087,16 @@ export async function proposeSceneVideoPlan(input: {
 1. **同一镜头默认是一个重叠的 3D 空间**：这些关键帧只是同一个真实场景的不同观察视角，不是割裂的画面。你必须先看清它们共享哪些空间锚点（建筑/墙体/高差/距离/光线）与人物站位/朝向，再自主判断相邻视角之间应该用「连续运镜（start_end）」还是「动作切镜/反打（cut_on_action + single_start）」。
    - 例如：同一侧由远推近适合 \`start_end\` 连续运镜；
    - 若从城下仰拍切换到城头长焦俯拍等大角度翻转/反打，优先用 \`cut_on_action\` 动作切镜（\`mode: "single_start"\`，以新视角图作首帧承接同一个正在发生的动作），绝不强行插值扭曲空间！
+   - **主动校验 180° 越轴与内外翻转**：仔细对比相邻帧里建筑内外侧与敌我左右方位；若发现首尾帧发生 180° 翻转或城内/城外对调，严禁使用 \`start_end\` 强行连续插值（必须改用 \`cut_on_action\` + \`single_start\`，并在 \`userSummary\` 明确提示存在越轴风险）。
+${UNIVERSAL_WORLD_SPACE_AND_AXIS_CONTRACT}
 2. **每一张关键帧都必须真实进入 \`cameraPlan.segments\`**（严禁漏掉任何中间帧！底层视频模型单次只吃1-2张图，有3张及以上帧时请合理拆成 2–3 段）。
 3. **严格解耦「物体怎么动」与「相机怎么动」**：每段必须分别写清世界坐标里的 \`objectMotion\`（人物/道具/环境动作与朝向）和 \`cameraMotion\`（摄影机位置/焦段/运动轨迹或动作切镜点）。
-4. 严格对齐整片情绪起伏与节奏；严格遵守【人-物空间关系与朝向】，严禁背对目标做定向动作；紧扣【本镜用户画面描述与分帧意图】。
-5. 目标模型能力上限（**必须严格遵守**）：当前模型「${modelCap.label}」单次最多接收 **${modelCap.maxFramesPerCall} 张图**、单段时长 **${modelCap.minDurationSec}–${modelCap.maxDurationSec} 秒**、总提示词上限 **${modelCap.maxTotalPromptChars} 字**（请将每段 \`prompt\` 精炼控制在 ${modelCap.authorPromptBudgetChars} 字以内，不要抄写静态生图覆写词，只写动态与运镜）。各段 \`durationSec\` 之和尽量接近总时长 ${durationSec}s。
+4. 严格对齐整片情绪起伏与节奏；严格遵守【人-物空间关系与朝向】，严禁背对目标做定向动作；紧扣【本镜用户画面描述与分帧意图】，尊重真实物理重量、抓握/绑扎承重逻辑与等效焦距透视，所有动作和运镜都必须服务于当前情绪。
+5. 目标模型能力上限（**必须严格遵守**）：当前模型「${modelCap.label}」单次最多接收 **${modelCap.maxFramesPerCall} 张图**、单段时长 **${modelCap.minDurationSec}–${modelCap.maxDurationSec} 秒**、总提示词上限 **${modelCap.maxTotalPromptChars} 字**（请将每段 \`prompt\` 精炼控制在 ${modelCap.authorPromptBudgetChars} 字以内，不要抄写静态生图覆写词，只写动态与运镜）。各段 \`durationSec\` 之和尽量接近总时长 ${durationSec}s。${
+          isKlingVideoRenderMode(activeRenderMode)
+            ? "此外，Kling 4.5 Preview 默认开启原生环境音与物理动作音效，请顺带点明物理动作声源（如绳索摩擦、木托碰撞、城头风声），并严禁生成人声台词、旁白或背景音乐；1–2 张关键帧若在同一空间内可连续完成动作，优先单段长镜头（3–45秒）而非硬拆多段。"
+            : ""
+        }
 
 仅返回严格 JSON（不要 markdown）：
 {
@@ -938,6 +1218,16 @@ export async function proposeSceneVideoPlan(input: {
     durationSec,
     rawPrompt
   );
+  const sharedSpaceSummary = cameraPlan.sharedSpaceSummary?.trim() || "";
+  const firstVantage = cameraPlan.segments[0]?.vantagePoint?.trim() || "";
+  if (sharedSpaceSummary || firstVantage) {
+    await persistShotSpatialMemoryToStory(input.storyId, input.userId, {
+      stableShotId: target.stableShotId,
+      shotNo: target.shotNo,
+      ...(sharedSpaceSummary ? { worldStageMap: sharedSpaceSummary } : {}),
+      ...(firstVantage ? { cameraAngle: firstVantage } : {}),
+    });
+  }
   const effectiveDurationSec =
     cameraPlan.segments.length >= 2
       ? cameraPlan.segments.reduce((sum, s) => sum + s.durationSec, 0)

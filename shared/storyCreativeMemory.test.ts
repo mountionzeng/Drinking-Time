@@ -6,6 +6,8 @@ import {
   inheritedDecisionsForShot,
   imageCreativeDecisions,
   isNonCreativeUserTurn,
+  isReusableLightingDecision,
+  isSingleTakeExecutionTurn,
 } from "./storyCreativeMemory";
 
 const turns = (
@@ -25,6 +27,45 @@ describe("isNonCreativeUserTurn", () => {
     expect(
       isNonCreativeUserTurn("这张图改成正方形，我希望时间是“清晨”")
     ).toBe(false);
+  });
+
+  it("blocks single-take video execution turns and scene-bound lighting phrases across all stories", () => {
+    const dirtyVideoTurn =
+      "用第 10 镜已采用的 #2708 渲染视频。平视固定，保持林间步道的光线、人物和画风。孩子先跑进日光，老人在树荫下。";
+    expect(isSingleTakeExecutionTurn(dirtyVideoTurn)).toBe(true);
+    expect(isSingleTakeExecutionTurn("全片后续镜头都改成暖金色光线。")).toBe(false);
+    expect(isReusableLightingDecision("保持林间步道的光线")).toBe(false);
+    expect(isReusableLightingDecision("沿用原图的光线")).toBe(false);
+    expect(isReusableLightingDecision("沿用已采用图的暖金色光线")).toBe(true);
+    expect(isReusableLightingDecision("调亮一点")).toBe(true);
+
+    const extracted = extractCreativeDecisions({
+      turns: [{ role: "user", content: dirtyVideoTurn }],
+    });
+    expect(extracted).toEqual([]);
+
+    const persistedDirty = [
+      {
+        kind: "lighting" as const,
+        value: "沿用已采用图的暖金色光线",
+        label: "光线 · 沿用已采用图的暖金色光线",
+        shotNo: 2,
+        sourceText: "沿用已采用图的暖金色光线",
+      },
+      {
+        kind: "lighting" as const,
+        value: "保持林间步道的光线",
+        label: "光线 · 保持林间步道的光线",
+        shotNo: 10,
+        sourceText: "保持林间步道的光线、人物和画风",
+      },
+    ];
+    expect(
+      inheritedDecisionsForShot(persistedDirty, { shotNo: 10 }).map(d => d.value)
+    ).toEqual(["沿用已采用图的暖金色光线"]);
+    expect(filmInheritedDecisions(persistedDirty).map(d => d.value)).toEqual([
+      "沿用已采用图的暖金色光线",
+    ]);
   });
 });
 

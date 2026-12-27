@@ -1,13 +1,20 @@
+import { randomUUID } from "node:crypto";
 import {
   normalizeLegacyOverlay,
   type LegacyOverlayNormalizationInput,
 } from "../../shared/legacyOverlayNormalization";
+import { normalizeAudioState } from "../../shared/timelineAudioModel";
+import {
+  syncVisualLinkedAudio,
+  type VisualAudioSplitHint,
+} from "../../shared/timelineVisualAudioSync";
 import type { VisualEditDocument } from "../../shared/visualClipModel";
 import {
   loadOwnedStoryVisualAggregate,
   saveStoryVisualAggregateCas,
 } from "../persistence/storyVisualPersistence";
 import { projectStoryTimelineDocument } from "./storyMaterials";
+import { loadVisualSyncedAudioAssetDurations } from "./storyAudioAssets";
 import { getStoryRevision, prepareStoryBody } from "./storySync";
 
 export type StoryTimelineCommandFacts = {
@@ -15,6 +22,7 @@ export type StoryTimelineCommandFacts = {
   storyRevision: number;
   timelineVersion: number;
   document: VisualEditDocument;
+  audioTracks?: unknown;
 };
 
 export type StoryTimelineCommandContext = StoryTimelineCommandFacts;
@@ -80,6 +88,9 @@ function cloneFacts(
     storyRevision: facts.storyRevision,
     timelineVersion: facts.timelineVersion,
     document: cloneDocument(facts.document),
+    ...(facts.audioTracks === undefined
+      ? {}
+      : { audioTracks: structuredClone(facts.audioTracks) }),
   };
 }
 
@@ -103,6 +114,7 @@ export async function runStoryTimelineCommand<T>(
     failureMessage: string;
     legacyOverlay?: LegacyOverlayCommandTarget;
     legacyOverlays?: readonly LegacyOverlayCommandTarget[];
+    splitHint?: VisualAudioSplitHint;
   },
   planner: (context: StoryTimelineCommandContext) => StoryTimelineCommandPlan<T>
 ): Promise<StoryTimelineCommandResult<T>> {
@@ -131,11 +143,15 @@ export async function runStoryTimelineCommand<T>(
         ? {}
         : { visualLayerState: timeline.visualLayerState }),
     };
+    const rawAudioTracks = aggregate.timeline?.extensions?.audioTracks;
     const before: StoryTimelineCommandFacts = {
       storyBody: structuredClone(storyBody),
       storyRevision: getStoryRevision(story.body),
       timelineVersion: timeline.version,
       document: cloneDocument(persistedDocument),
+      ...(rawAudioTracks === undefined
+        ? {}
+        : { audioTracks: structuredClone(rawAudioTracks) }),
     };
 
     let workingDocument = cloneDocument(persistedDocument);
@@ -198,6 +214,24 @@ export async function runStoryTimelineCommand<T>(
       story.body
     );
     const nextDocument = cloneDocument(plan.document);
+    const syncedAudio =
+      rawAudioTracks !== undefined
+        ? await (async () => {
+            const audioState = normalizeAudioState(rawAudioTracks);
+            const assetDurationFramesById = await loadVisualSyncedAudioAssetDurations(
+              { storyId: input.storyId, userId: input.userId },
+              audioState
+            );
+            return syncVisualLinkedAudio({
+              beforeItems: persistedDocument.items,
+              afterItems: nextDocument.items,
+              audioState,
+              splitHint: input.splitHint,
+              assetDurationFramesById,
+              nextClipId: () => randomUUID(),
+            });
+          })()
+        : null;
     const saved = await saveStoryVisualAggregateCas({
       storyId: input.storyId,
       userId: input.userId,
@@ -213,12 +247,20 @@ export async function runStoryTimelineCommand<T>(
           ? {}
           : { visualLayerState: nextDocument.visualLayerState }),
       },
+      ...(syncedAudio?.changed
+        ? { extensions: { audioTracks: syncedAudio.state } }
+        : {}),
     });
     const after: StoryTimelineCommandFacts = {
       storyBody: structuredClone(record(saved.story.body)),
       storyRevision: getStoryRevision(saved.story.body),
       timelineVersion: saved.timeline.version,
       document: nextDocument,
+      ...(syncedAudio?.changed
+        ? { audioTracks: structuredClone(syncedAudio.state) }
+        : rawAudioTracks !== undefined
+          ? { audioTracks: structuredClone(rawAudioTracks) }
+          : {}),
     };
     return {
       status: "ok",

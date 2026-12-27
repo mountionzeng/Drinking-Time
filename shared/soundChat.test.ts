@@ -61,4 +61,42 @@ describe("sound chat", () => {
     });
     expect(parseSoundChat("音效小一点")?.type).toBe("edit");
   });
+
+  it("routes free speech-flow and sfx-video alignment commands", () => {
+    expect(parseSoundChat("让人声连贯一点")).toEqual({
+      type: "flow-speech",
+      flowContinuous: true,
+    });
+    expect(parseSoundChat("消除人声停顿")).toEqual({
+      type: "flow-speech",
+      flowContinuous: true,
+    });
+    expect(parseSoundChat("把人声和字幕对齐")).toEqual({
+      type: "flow-speech",
+      flowContinuous: false,
+    });
+    expect(parseSoundChat("音效和视频对齐")).toEqual({
+      type: "align-sfx-video",
+    });
+  });
+
+  it("routes whole-film narration regeneration requests while keeping free speech-flow free", () => {
+    expect(parseSoundChat("重新生成全片旁白")).toEqual({
+      type: "regenerate-narration",
+      intent: "重新生成全片旁白",
+    });
+    expect(parseSoundChat("用女声生成连贯有声书")).toEqual({
+      type: "regenerate-narration",
+      voiceGender: "female",
+      intent: "用女声生成连贯有声书",
+    });
+    expect(parseSoundChat("重录男声旁白")).toEqual({
+      type: "regenerate-narration",
+      voiceGender: "male",
+      intent: "重录男声旁白",
+    });
+    // Free alignment commands remain flow-speech
+    expect(parseSoundChat("把人声和字幕对齐")?.type).toBe("flow-speech");
+    expect(parseSoundChat("消除人声停顿")?.type).toBe("flow-speech");
+  });
 });

@@ -8,11 +8,13 @@ import {
   clearTimelineUndoForTesting,
   clearTimelineUndoForStory,
   executeTimelineUndo,
+  hasTimelineUndo,
   recordInsertedStoryShotUndo,
   recordTimelineCommandUndo,
   recordTimelineUndoSnapshot,
   registerTimelineUndoExecutor,
   shouldHandleCreationEditorUndoShortcut,
+  subscribeTimelineUndo,
   takeCreationEditorUndoEntry,
   takeTimelineUndoSnapshot,
   trackCreationEditorOperation,
@@ -428,5 +430,39 @@ describe("图层状态进同一条撤销记录", () => {
     });
     expect(takeCreationEditorUndoEntry(1)).not.toBeNull();
     expect(takeCreationEditorUndoEntry(1)).toBeNull();
+  });
+
+  it("notifies subscribers and updates hasTimelineUndo across record, take, clear, and register", () => {
+    let notifications = 0;
+    const unsubscribe = subscribeTimelineUndo(() => {
+      notifications += 1;
+    });
+    try {
+      expect(hasTimelineUndo(9)).toBe(false);
+      recordTimelineUndoSnapshot(9, timeline(1_000));
+      expect(hasTimelineUndo(9)).toBe(false);
+      expect(notifications).toBe(1);
+
+      const unregister = registerTimelineUndoExecutor(9, async () => true);
+      expect(hasTimelineUndo(9)).toBe(true);
+      expect(notifications).toBe(2);
+
+      takeCreationEditorUndoEntry(9);
+      expect(hasTimelineUndo(9)).toBe(false);
+      expect(notifications).toBe(3);
+
+      recordTimelineUndoSnapshot(9, timeline(2_000));
+      expect(hasTimelineUndo(9)).toBe(true);
+      clearTimelineUndoForStory(9);
+      expect(hasTimelineUndo(9)).toBe(false);
+
+      unregister();
+      const countAfterUnregister = notifications;
+      unsubscribe();
+      recordTimelineUndoSnapshot(9, timeline(3_000));
+      expect(notifications).toBe(countAfterUnregister);
+    } finally {
+      unsubscribe();
+    }
   });
 });

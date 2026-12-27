@@ -8,7 +8,10 @@ export type SoundChatCommand = {
 export type SoundChatIntent =
   | { type: "edit"; commands: SoundChatCommand[] }
   | { type: "add-music-track"; label?: string }
+  | { type: "flow-speech"; flowContinuous: boolean }
+  | { type: "align-sfx-video" }
   | { type: "regenerate-music"; scope: "story" | "shot"; shotNo?: number; intent: string }
+  | { type: "regenerate-narration"; voiceGender?: "male" | "female"; intent: string }
   | { type: "generate-sfx"; scope: "story" | "shot"; shotNo?: number; missingOnly: boolean; intent: string }
   | { type: "unsupported"; reply: string };
 const targets: Array<[AudioTrackKind, RegExp]> = [
@@ -38,7 +41,7 @@ function parseChineseShotNo(raw: string): number | undefined {
 export function parseSoundChat(text: string): SoundChatIntent | null {
   if (discussesNewWork(text)) return null;
   const parts = text.trim().split(/[,，;；。\n]+|并且|然后|\band\b/i).map(s => s.trim()).filter(Boolean);
-  if (!targets.some(([, re]) => re.test(text)) && !/声音|音频|字幕|sound|audio/i.test(text)) return null;
+  if (!targets.some(([, re]) => re.test(text)) && !/声音|音频|字幕|人声|sound|audio/i.test(text)) return null;
   // Questions/discussion are left to normal conversation; explicit mixed or unsupported edits are not.
   if (/怎么|如何|能不能|可以吗|是否|\bhow\b|\bcan\b/i.test(text)) return null;
   // 识别「新增音乐轨 / 再加一个音乐剪辑栏 / 添加一条音乐轨」等免费加轨指令（不调用付费音乐生成）。
@@ -51,6 +54,53 @@ export function parseSoundChat(text: string): SoundChatIntent | null {
     /(?:新增|加一个|再加一个|加一条|再加一条|添加一条|添加一个|新建|增加一条|增加一个|多加一条|多加一个|开一条|开一个).{0,8}(?:音乐轨|音乐剪辑栏|配乐轨|音乐栏|背景音乐轨)/u.test(trimmed);
   if (asksAddMusicTrack) {
     return { type: "add-music-track" };
+  }
+  // 识别免费「人声连贯 / 消除人声停顿 / 人声和字幕对齐」操作。
+  const mentionsSpeech = /人声|旁白|配音|口播/.test(trimmed);
+  const mentionsSubtitle = /字幕/.test(trimmed);
+  const asksFlowSpeech =
+    (mentionsSpeech &&
+      /(?:连贯|连续|流畅|顺畅|消除.{0,4}(?:停顿|断点|空档|断层)|不要断断续续|别断断续续|不断续|去掉.{0,4}停顿|压缩.{0,4}停顿|接紧一点|紧凑一点)/.test(
+        trimmed
+      )) ||
+    (mentionsSpeech && mentionsSubtitle && /对齐|绑定|同步|贴合/.test(trimmed));
+  if (asksFlowSpeech) {
+    const flowContinuous = /(?:连贯|连续|流畅|顺畅|停顿|断点|空档|断层|断断续续|不断续|接紧|紧凑)/.test(
+      trimmed
+    );
+    return { type: "flow-speech", flowContinuous };
+  }
+  // 识别免费「音效和视频对齐 / 音效对齐画面」操作。
+  if (
+    /音效/.test(trimmed) &&
+    /(?:视频|画面|镜头)/.test(trimmed) &&
+    /(?:对齐|绑定|同步|挂靠)/.test(trimmed)
+  ) {
+    return { type: "align-sfx-video" };
+  }
+  // 识别「重新生成全片旁白 / 生成连贯有声书 / 重录旁白」等全片母带旁白需求（报价确认后才执行）。
+  const hasNarrationTarget = targets[1][1].test(trimmed) || /配音/.test(trimmed);
+  const hasMusicOrSfxTarget = targets[0][1].test(trimmed) || targets[4][1].test(trimmed);
+  const asksNarrationRegen =
+    hasNarrationTarget &&
+    !hasMusicOrSfxTarget &&
+    !/(?:音量|淡入|淡出|静音|小一点|大一点|太响|太小|不(?:要|用)(?:生成|重配|重录|配))/.test(
+      trimmed
+    ) &&
+    /(?:重新生成|重配|重录|重新配|重新录|重新朗读|生成.{0,6}(?:全片|整片|连贯|平滑)?(?:旁白|有声书|配音|朗读))/.test(
+      trimmed
+    );
+  if (asksNarrationRegen) {
+    const voiceGender = /女声|女生/.test(trimmed)
+      ? "female"
+      : /男声|男生/.test(trimmed)
+        ? "male"
+        : undefined;
+    return {
+      type: "regenerate-narration",
+      ...(voiceGender ? { voiceGender } : {}),
+      intent: trimmed,
+    };
   }
   // 识别「背景音乐太单调，换一版更有层次的 / 配乐重新生成」等换配乐需求（不混入旁白/音量编辑）。
   const asksMusicRedesign =

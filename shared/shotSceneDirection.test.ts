@@ -4,9 +4,12 @@ import {
   extractSpatialRelationsGuidance,
   formatSpatialRelationsBlock,
   latestShotSceneIssues,
+  resolveStoryboardImageWeight,
   sceneLayoutSchema,
   sceneLayoutText,
   SPATIAL_RELATIONS_MARKER,
+  UNIVERSAL_DIRECTOR_MECHANICS_CONTRACT,
+  UNIVERSAL_WORLD_SPACE_AND_AXIS_CONTRACT,
 } from "./shotSceneDirection";
 import { extractImageFrameDescription } from "./storyArcTimeline";
 
@@ -145,5 +148,100 @@ describe("shotSceneDirection spatial relations & facing", () => {
     expect(streetDistance.summaryLines.some(l => l.includes("物理距离与纵深"))).toBe(true);
     expect(streetDistance.summaryLines.some(l => l.includes("人-物接触"))).toBe(true);
     expect(streetDistance.promptDirectives.some(d => d.includes("Physical distance constraint"))).toBe(true);
+  });
+
+  it("detects multi-reference perspective/detail role split and foreground interaction locks", async () => {
+    const roleSplit = extractSpatialRelationsGuidance(
+      "图1图2 我希望是第二张图的视角，但是细节的刻画以及颜色参考第一张图"
+    );
+    expect(roleSplit.intent.recomposeRequired).toBe(true);
+    expect(roleSplit.intent.perspectiveChange).toBe(true);
+    expect(roleSplit.summaryLines.some(l => l.includes("多图角色分工"))).toBe(true);
+    expect(roleSplit.promptDirectives.some(d => d.includes("Multi-reference role lock"))).toBe(true);
+
+    const foreground = extractSpatialRelationsGuidance(
+      "保留这个视角在这个视角的最前方飘过一张白旗"
+    );
+    expect(foreground.intent.perspectiveChange).toBe(true);
+    expect(foreground.intent.recomposeRequired).toBe(false);
+    expect(foreground.summaryLines.some(l => l.includes("前景交互与视角锁定"))).toBe(true);
+    expect(foreground.promptDirectives.some(d => d.includes("Foreground depth & perspective lock"))).toBe(true);
+
+    const { aspectRatioFromImageDimensions, inferStoryboardFallbackRatio } = await import("./storyCreativeMemory");
+    expect(inferStoryboardFallbackRatio({ bookWorkflow: {}, videoWorkflow: {} }, true)).toBe("1:1");
+    expect(inferStoryboardFallbackRatio({}, true)).toBe("16:9");
+    expect(aspectRatioFromImageDimensions({ width: 960, height: 960 })).toBe("1:1");
+    expect(aspectRatioFromImageDimensions({ width: 1024, height: 1024 })).toBe("1:1");
+    expect(aspectRatioFromImageDimensions({ width: 1456, height: 816 })).toBe("91:51");
+  });
+
+  it("down-weights MJ reference imageWeight from 2 to 0.5 when recomposition is requested", () => {
+    expect(
+      resolveStoryboardImageWeight({
+        usesStoryboardFrames: true,
+        isSceneStyleOnly: false,
+        recomposeRequired: false,
+      })
+    ).toBe(2);
+    expect(
+      resolveStoryboardImageWeight({
+        usesStoryboardFrames: true,
+        isSceneStyleOnly: true,
+        recomposeRequired: true,
+      })
+    ).toBe(0.5);
+    expect(
+      resolveStoryboardImageWeight({
+        explicitWeight: 1.2,
+        usesStoryboardFrames: true,
+        isSceneStyleOnly: false,
+        recomposeRequired: true,
+      })
+    ).toBe(1.2);
+    expect(
+      resolveStoryboardImageWeight({
+        usesStoryboardFrames: false,
+        isSceneStyleOnly: false,
+        recomposeRequired: false,
+      })
+    ).toBe(0.5);
+  });
+
+  it("keeps perspective lock from flipping recomposeRequired when highAngleDownward also matches", () => {
+    const intent = analyzeFrameSpatialIntent(
+      "保留这个视角，在城头高处俯拍画面最前方飘过一张白旗"
+    );
+    expect(intent.highAngleDownward).toBe(true);
+    expect(intent.recomposeRequired).toBe(false);
+  });
+
+  it("defines universal director mechanics contract covering placement, physics, focal length, and camera motion", () => {
+    expect(UNIVERSAL_DIRECTOR_MECHANICS_CONTRACT).toContain("characterPlacement");
+    expect(UNIVERSAL_DIRECTOR_MECHANICS_CONTRACT).toContain("空间分区定位");
+    expect(UNIVERSAL_DIRECTOR_MECHANICS_CONTRACT).toContain("actionMechanics");
+    expect(UNIVERSAL_DIRECTOR_MECHANICS_CONTRACT).toContain("focalLength");
+    expect(UNIVERSAL_DIRECTOR_MECHANICS_CONTRACT).toContain("cameraMotion");
+    expect(UNIVERSAL_DIRECTOR_MECHANICS_CONTRACT).toContain("情绪");
+    expect(UNIVERSAL_DIRECTOR_MECHANICS_CONTRACT).toContain("承重");
+  });
+
+  it("defines 3D world stage and 180-degree axis lock contract and emits corner rules", () => {
+    expect(UNIVERSAL_WORLD_SPACE_AND_AXIS_CONTRACT).toContain("establishingAnchor");
+    expect(UNIVERSAL_WORLD_SPACE_AND_AXIS_CONTRACT).toContain("最广视角");
+    expect(UNIVERSAL_WORLD_SPACE_AND_AXIS_CONTRACT).toContain("cameraAngleIntent");
+    expect(UNIVERSAL_WORLD_SPACE_AND_AXIS_CONTRACT).toContain("上帝俯视角");
+    expect(UNIVERSAL_WORLD_SPACE_AND_AXIS_CONTRACT).toContain("情绪");
+    expect(UNIVERSAL_WORLD_SPACE_AND_AXIS_CONTRACT).toContain("worldStageMap");
+    expect(UNIVERSAL_WORLD_SPACE_AND_AXIS_CONTRACT).toContain("180°");
+    expect(UNIVERSAL_WORLD_SPACE_AND_AXIS_CONTRACT).toContain("内外");
+    expect(UNIVERSAL_WORLD_SPACE_AND_AXIS_CONTRACT).toContain("cut_on_action");
+
+    const corner = extractSpatialRelationsGuidance(
+      "西北城角终于举起了白旗。守军用绳子从墙头送下步枪。"
+    );
+    expect(corner.summaryLines.some(l => l.includes("城角与内外双侧空间"))).toBe(true);
+    expect(
+      corner.promptDirectives.some(d => d.includes("3D corner & two-sided architecture (CRITICAL)"))
+    ).toBe(true);
   });
 });

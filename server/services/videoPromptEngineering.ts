@@ -25,6 +25,170 @@ export function compileViduSinglePrompt(engineering: VideoPromptEngineering): st
   return pacing && prompt.length + pacing.length + 1 <= 2000 ? `${prompt}\n${pacing}` : prompt;
 }
 
+const SILENT_SOUND_PLACEHOLDER = "不生成可视化声音元素；仅按画面动作的因果节拍控制速度";
+
+/**
+ * Strip internal asset metadata (audiobook/music links, dialogue timing headers)
+ * and silent-model placeholders from shot sound cues so Kling 4.5 only receives
+ * clean physical Foley & ambient audio direction.
+ */
+export function sanitizeKlingFoleyCue(raw: string): string {
+  if (!raw) return "";
+  const cleanedLines = raw
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(
+      line =>
+        Boolean(line) &&
+        line !== SILENT_SOUND_PLACEHOLDER &&
+        !/^(?:有声书|音乐|配乐|配音|旁白|台词)[：:｜|]/.test(line)
+    )
+    .join(" ");
+  return cleanedLines
+    .replaceAll(SILENT_SOUND_PLACEHOLDER, "")
+    .replace(/(?:^|\s)(?:有声书|音乐|配乐|配音|旁白|台词)[：:｜|].*$/u, "")
+    .replace(/\/api\/story-audio-asset\/\S+/gi, "")
+    .replace(/^(?:声音|声音桥|音效)[：:\s]+/u, "")
+    .replace(/^(?:声音|声音桥|音效)[：:\s]+/u, "")
+    .replace(/；\s*$/u, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function buildKlingNativeAudioLine(soundRhythm: string): string {
+  const foleyCue = sanitizeKlingFoleyCue(soundRhythm);
+  return `Native Audio (diegetic ambient & Foley only): ${
+    foleyCue ||
+    "Subtle realistic environmental ambience and physical action Foley matching visible on-screen motion."
+  } Strictly NO human speech, NO voiceover, NO narration, NO background music.`;
+}
+
+function buildKlingMediumLock(text: string): string {
+  return /手绘|墨线|水彩|插画|纸面|排线|ink|illustration|watercolor|paper/i.test(text)
+    ? "Medium lock: Keep the exact 2D hand-drawn illustration look, ink contours, hatching, color blocks, and paper grain on every frame; do NOT drift into photorealism, 3D CGI, or live-action textures."
+    : "";
+}
+
+function buildKlingTimingLine(options: {
+  durationSec?: number;
+  hasEndFrame?: boolean;
+}): string {
+  if (!options.durationSec) return "";
+  return `Total duration: ${options.durationSec}s (${
+    options.hasEndFrame
+      ? "start-to-end anchor frames; interpolate smoothly across the shared space"
+      : "single starting anchor frame; stay within this shot's scene and framing"
+  }).`;
+}
+
+function buildKlingStageAxisGuard(hasEndFrame?: boolean): string {
+  return hasEndFrame
+    ? "3D stage & 180° axis lock: Maintain one rigid 3D architectural geometry and strict inside/outside separation throughout the transition; NEVER flip walls inside out, invert opposing groups across sides, or morph through solid masonry."
+    : "3D stage lock: Maintain rigid 3D architectural geometry, real wall thickness, and strict inside/outside separation with zero geometry warping.";
+}
+
+function extractSpatialGuardFromPacing(emotionPacing?: string): string {
+  if (!emotionPacing?.trim()) return "";
+  return emotionPacing
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => Boolean(line) && /空间关系|人-物|朝向|高差/.test(line))
+    .join("\n");
+}
+
+/**
+ * Compile VideoPromptEngineering specifically for Kling 4.5 Preview:
+ * - Keeps full director scaffolding (up to 19k chars, well inside 20k budget).
+ * - Reinforces 2D/hand-drawn medium preservation when materialLock specifies it.
+ * - Converts silent sound cues into diegetic ambient & Foley-only Native Audio
+ *   while strictly forbidding speech, voiceover, narration, and background music.
+ */
+export function compileKling45Prompt(
+  engineering: VideoPromptEngineering,
+  options: { durationSec?: number; hasEndFrame?: boolean } = {}
+): string {
+  const nativeAudioLine = buildKlingNativeAudioLine(engineering.soundRhythm);
+  const mediumLock = buildKlingMediumLock(
+    `${engineering.materialLock} ${engineering.visualContinuity}`
+  );
+  const timingLine = buildKlingTimingLine(options);
+  const pacingLine = engineering.emotionPacing
+    ? `Silent pacing cue (adjust motion timing only; do not speak or cut): ${engineering.emotionPacing}`
+    : "";
+
+  const compiled = withVideoVisualFidelity(
+    [
+      engineering.materialLock,
+      mediumLock,
+      buildKlingStageAxisGuard(options.hasEndFrame),
+      timingLine,
+      `Latest user video requirement: ${engineering.userRequirement}`,
+      `Editor hard constraints: ${engineering.editorHardConstraints}`,
+      `Preservation: ${engineering.preservationPlan}`,
+      `Visual continuity: ${engineering.visualContinuity}`,
+      `Causal three-beat motion: ${engineering.threeBeatMotion}`,
+      `Camera plan: ${engineering.cameraPlan}`,
+      `Clip ending: ${engineering.clipEnding}`,
+      nativeAudioLine,
+      pacingLine,
+      `Negative constraints: ${engineering.negativeConstraints}`,
+    ]
+      .filter(Boolean)
+      .join("\n")
+  );
+  return compiled.length <= 19_000 ? compiled : clipAtBoundary(compiled, 19_000);
+}
+
+/**
+ * Adapt an editor-approved prompt (e.g. from ShotVideoComposer / shotVideoSequence
+ * where `directorPromptApproved: true`) for Kling 4.5 Preview without losing
+ * medium lock, spatial blocking, timing anchors, or Foley-only Native Audio guards.
+ */
+export function adaptApprovedPromptForKling45(
+  approvedPrompt: string,
+  engineering: VideoPromptEngineering,
+  options: { durationSec?: number; hasEndFrame?: boolean; artBrief?: string } = {}
+): string {
+  const core = approvedPrompt.trim();
+  const materialLock =
+    engineering.materialLock && !core.includes(engineering.materialLock.slice(0, 24))
+      ? engineering.materialLock
+      : "";
+  const mediumLock = buildKlingMediumLock(
+    `${engineering.materialLock} ${engineering.visualContinuity} ${options.artBrief ?? ""} ${core}`
+  );
+  const timingLine =
+    options.durationSec && !core.includes(`Total duration: ${options.durationSec}s`)
+      ? buildKlingTimingLine(options)
+      : "";
+  const spatialGuardRaw = extractSpatialGuardFromPacing(engineering.emotionPacing);
+  const spatialGuard =
+    spatialGuardRaw && !/人-物空间关系|空间关系/.test(core)
+      ? spatialGuardRaw
+      : "";
+  const nativeAudioLine = !/Strictly NO human speech/i.test(core)
+    ? buildKlingNativeAudioLine(engineering.soundRhythm)
+    : "";
+
+  const stageAxisGuard = !core.includes("3D stage")
+    ? buildKlingStageAxisGuard(options.hasEndFrame)
+    : "";
+  const compiled = withVideoVisualFidelity(
+    [
+      materialLock,
+      mediumLock && !core.includes("Medium lock:") ? mediumLock : "",
+      stageAxisGuard,
+      timingLine,
+      core,
+      spatialGuard,
+      nativeAudioLine,
+    ]
+      .filter(Boolean)
+      .join("\n")
+  );
+  return compiled.length <= 19_000 ? compiled : clipAtBoundary(compiled, 19_000);
+}
+
 export type VideoPromptEngineeringShot = Partial<{
   shotType: string;
   cameraAngle: string;

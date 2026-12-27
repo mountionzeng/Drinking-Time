@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planBookAudioPacing } from "./bookVideoAudio";
+import { planBookAudioPacing, planContinuousBookAudioPacing } from "./bookVideoAudio";
 const lines = [
   {
     text: "第一句话。",
@@ -67,5 +67,23 @@ describe("book audio pacing", () => {
     expect(() =>
       planBookAudioPacing(shots, [{ ...lines[0], probability: 0.01 }, lines[1]])
     ).toThrow("uncertain");
+  });
+  it("flows speech continuously across video cuts in continuous mode", () => {
+    const p = planContinuousBookAudioPacing(
+      [
+        { draftShotId: "a", voiceText: "第一句话。", durationSec: 10 },
+        { draftShotId: "b", voiceText: "第二句话。", durationSec: 5 },
+      ],
+      lines,
+      0.9,
+      18
+    );
+    expect(p.shots.map(s => s.durationFrames)).toEqual([300, 150]);
+    expect(p.lines[0].audioStartFrame).toBe(12);
+    // Second sentence follows the first after only the natural 18f breath gap
+    // rather than waiting for the 300f video cut!
+    expect(p.lines[1].audioStartFrame).toBe(
+      p.lines[0].audioStartFrame + p.lines[0].audioFrames + 18
+    );
   });
 });

@@ -40,8 +40,14 @@ import {
   type SubtitleTrack,
   type TimelineSubtitleState,
 } from "../../shared/timelineSubtitleModel";
-import { normalizeAudioState } from "../../shared/timelineAudioModel";
-import { markBoundNarrationTextStale } from "../../shared/timelineSpeechBinding";
+import { normalizeAudioState, type TimelineAudioState } from "../../shared/timelineAudioModel";
+import {
+  alignSubtitlesToNarrationClip,
+  findCuesByBinding,
+  markBoundNarrationTextStale,
+  moveBoundSpeech,
+  resolveImplicitSpeechPartnerIds,
+} from "../../shared/timelineSpeechBinding";
 import {
   loadOwnedStoryVisualAggregate,
   loadOwnedStoryTimelineEnvelope,
@@ -123,7 +129,9 @@ type SubtitlePlanner = (
   state: TimelineSubtitleState,
   ids: { next: () => string },
   timeline: OwnedStoryTimelineEnvelope
-) => SubtitlePlannerResult | Promise<SubtitlePlannerResult>;
+) =>
+  | (SubtitlePlannerResult & { nextAudioState?: TimelineAudioState })
+  | Promise<SubtitlePlannerResult & { nextAudioState?: TimelineAudioState }>;
 
 async function runSubtitleCommand(
   input: {
@@ -303,16 +311,16 @@ async function runSubtitleCommand(
       const nextExtensions: Record<string, unknown> = {
         [SUBTITLE_SLICE_KEY]: result.state,
       };
+      let audioState =
+        result.nextAudioState ??
+        normalizeAudioState(envelope.extensions[AUDIO_SLICE_KEY]);
+      let audioChanged = Boolean(result.nextAudioState);
       if (options.markBoundNarrationStale) {
         const bindingIds = staleBindingIdsFromTextChange(
           beforeState,
           result.state
         );
         if (bindingIds.length > 0) {
-          let audioState = normalizeAudioState(
-            envelope.extensions[AUDIO_SLICE_KEY]
-          );
-          let audioChanged = false;
           for (const bindingId of bindingIds) {
             const marked = markBoundNarrationTextStale(audioState, {
               bindingId,
@@ -320,9 +328,9 @@ async function runSubtitleCommand(
             audioState = marked.state;
             audioChanged ||= marked.changed;
           }
-          if (audioChanged) nextExtensions[AUDIO_SLICE_KEY] = audioState;
         }
       }
+      if (audioChanged) nextExtensions[AUDIO_SLICE_KEY] = audioState;
 
       try {
         const persistedExtensions = appendDurableTimelineMediaOperation(
@@ -402,8 +410,17 @@ async function resolveAuthoritativeSubtitleTracks(params: {
   userId: number;
   preferredChapterId?: number;
   ids: { next: () => string };
-}): Promise<TimelineSubtitleState> {
+}): Promise<{
+  subtitleState: TimelineSubtitleState;
+  nextAudioState?: TimelineAudioState;
+}> {
   const { aggregate, timeline, userId, preferredChapterId, ids } = params;
+  const audioState = normalizeAudioState(timeline.extensions[AUDIO_SLICE_KEY]);
+  const narrationClips = [
+    ...(audioState.tracks.find(t => t.kind === "narration")?.clips ?? []),
+  ].sort((a, b) => a.timelineStartFrame - b.timelineStartFrame);
+  const usedNarrationIds = new Set<string>();
+  const pendingBindings: Array<{ narrationClipId: string; cueIds: string[] }> = [];
   const body = aggregate.story.body as {
     shots?: Array<{
       stableShotId?: string;
@@ -472,6 +489,28 @@ async function resolveAuthoritativeSubtitleTracks(params: {
     const chapter = bookMatch ? chaptersById.get(Number(bookMatch[1])) : undefined;
     const ownerId = bookMatch?.[2];
 
+    const findMatchingNarration = () => {
+      if (bookMatch) {
+        const expectedClipId = `sound-narration-${createHash("sha256")
+          .update(`${bookMatch[1]}:${bookMatch[2]}`)
+          .digest("hex")
+          .slice(0, 32)}`;
+        const byId = narrationClips.find(
+          c => !usedNarrationIds.has(c.id) && c.id === expectedClipId
+        );
+        if (byId) return byId;
+      }
+      return narrationClips.find(
+        c =>
+          !usedNarrationIds.has(c.id) &&
+          Math.max(
+            0,
+            Math.min(row.endFrame, c.timelineStartFrame + c.durationFrames) -
+              Math.max(row.startFrame, c.timelineStartFrame)
+          ) > 0
+      );
+    };
+
     if (chapter && ownerId) {
       const shotIdx = chapter.rows.findIndex(r => r.id === ownerId);
       if (shotIdx >= 0) {
@@ -500,15 +539,28 @@ async function resolveAuthoritativeSubtitleTracks(params: {
               });
             }
           } else {
-            const spans = shotCaptionSpans(
-              mainSource.prompt,
-              mainSource.label,
-              row.durationFrames
-            );
+            const matchedNarration = findMatchingNarration();
+            const spans = matchedNarration
+              ? generatedSubtitleSpans(
+                  mainSource.prompt,
+                  0,
+                  matchedNarration.durationFrames
+                )
+              : shotCaptionSpans(
+                  mainSource.prompt,
+                  mainSource.label,
+                  row.durationFrames
+                );
+            const anchorStart = matchedNarration
+              ? matchedNarration.timelineStartFrame
+              : row.startFrame;
+            const shotCueIds: string[] = [];
             for (const span of spans) {
+              const cueId = ids.next();
+              shotCueIds.push(cueId);
               dialogueCues.push({
-                id: ids.next(),
-                startFrame: row.startFrame + span.startFrame,
+                id: cueId,
+                startFrame: anchorStart + span.startFrame,
                 durationFrames: span.durationFrames,
                 text: span.text,
                 provenance: {
@@ -519,6 +571,13 @@ async function resolveAuthoritativeSubtitleTracks(params: {
                 textRevision: 1,
                 textEdited: false,
                 timingEdited: false,
+              });
+            }
+            if (matchedNarration && shotCueIds.length > 0) {
+              usedNarrationIds.add(matchedNarration.id);
+              pendingBindings.push({
+                narrationClipId: matchedNarration.id,
+                cueIds: shotCueIds,
               });
             }
           }
@@ -568,13 +627,23 @@ async function resolveAuthoritativeSubtitleTracks(params: {
 
     const dialogue = shot?.dialogue?.trim();
     if (dialogue) {
+      const matchedNarration = narrationClips.find(
+        c =>
+          !usedNarrationIds.has(c.id) &&
+          Math.max(0, Math.min(row.endFrame, c.timelineStartFrame + c.durationFrames) - Math.max(row.startFrame, c.timelineStartFrame)) > 0
+      );
+      const targetStart = matchedNarration ? matchedNarration.timelineStartFrame : row.startFrame;
+      const targetDuration = matchedNarration ? matchedNarration.durationFrames : row.durationFrames;
+      const shotCueIds: string[] = [];
       for (const span of generatedSubtitleSpans(
         dialogue,
-        row.startFrame,
-        row.durationFrames
+        targetStart,
+        targetDuration
       )) {
+        const cueId = ids.next();
+        shotCueIds.push(cueId);
         dialogueCues.push({
-          id: ids.next(),
+          id: cueId,
           startFrame: span.startFrame,
           durationFrames: span.durationFrames,
           text: span.text,
@@ -586,6 +655,13 @@ async function resolveAuthoritativeSubtitleTracks(params: {
           textRevision: 1,
           textEdited: false,
           timingEdited: false,
+        });
+      }
+      if (matchedNarration && shotCueIds.length > 0) {
+        usedNarrationIds.add(matchedNarration.id);
+        pendingBindings.push({
+          narrationClipId: matchedNarration.id,
+          cueIds: shotCueIds,
         });
       }
     }
@@ -623,7 +699,31 @@ async function resolveAuthoritativeSubtitleTracks(params: {
       cues: screenTextCues.sort((a, b) => a.startFrame - b.startFrame),
     });
   }
-  return { tracks };
+  let finalSubtitle: TimelineSubtitleState = { tracks };
+  let finalAudio: TimelineAudioState | undefined;
+  if (pendingBindings.length > 0) {
+    let workingAudio = audioState;
+    for (const pair of pendingBindings) {
+      const existingClip = workingAudio.tracks
+        .find(t => t.kind === "narration")
+        ?.clips.find(c => c.id === pair.narrationClipId);
+      const bindingId = existingClip?.speechBindingId ?? ids.next();
+      const aligned = alignSubtitlesToNarrationClip(finalSubtitle, workingAudio, {
+        narrationClipId: pair.narrationClipId,
+        subtitleCueIds: pair.cueIds,
+        bindingId,
+      });
+      if (aligned.status === "ok" && aligned.changed) {
+        finalSubtitle = aligned.subtitleState;
+        workingAudio = aligned.audioState;
+        finalAudio = workingAudio;
+      }
+    }
+  }
+  return {
+    subtitleState: finalSubtitle,
+    ...(finalAudio ? { nextAudioState: finalAudio } : {}),
+  };
 }
 
 /** Initial captions are part of confirming a generated storyboard, never a page-load write. */
@@ -669,10 +769,15 @@ export function initializeGeneratedSubtitlesForStory(input: {
         userId: input.userId,
         ids,
       });
-      if (allSubtitleCues(next).length === 0) {
+      if (allSubtitleCues(next.subtitleState).length === 0) {
         return { status: "ok", state, changed: false };
       }
-      return { status: "ok", changed: true, state: next };
+      return {
+        status: "ok",
+        changed: true,
+        state: next.subtitleState,
+        ...(next.nextAudioState ? { nextAudioState: next.nextAudioState } : {}),
+      };
     },
     { initializeMissingTimeline: true, preserveExistingTrack: true }
   );
@@ -724,7 +829,7 @@ export function syncSubtitlesFromSourceForStory(input: {
         preferredChapterId: input.chapterId,
         ids,
       });
-      if (mode === "initialize" && allSubtitleCues(next).length === 0) {
+      if (mode === "initialize" && allSubtitleCues(next.subtitleState).length === 0) {
         return { status: "ok", state, changed: false };
       }
       const serializeCues = (s: TimelineSubtitleState) =>
@@ -739,12 +844,18 @@ export function syncSubtitlesFromSourceForStory(input: {
         }));
       if (
         mode === "replace" &&
+        !next.nextAudioState &&
         JSON.stringify(serializeCues(state)) ===
-          JSON.stringify(serializeCues(next))
+          JSON.stringify(serializeCues(next.subtitleState))
       ) {
         return { status: "ok", state, changed: false };
       }
-      return { status: "ok", changed: true, state: next };
+      return {
+        status: "ok",
+        changed: true,
+        state: next.subtitleState,
+        ...(next.nextAudioState ? { nextAudioState: next.nextAudioState } : {}),
+      };
     },
     {
       initializeMissingTimeline: true,
@@ -863,11 +974,65 @@ export function moveSubtitleCueForStory(input: {
         toStartFrame: input.toStartFrame,
       },
     },
-    state =>
-      moveSubtitleCue(state, {
+    (state, ids, timeline) => {
+      const cue = allSubtitleCues(state).find(c => c.id === input.cueId);
+      if (cue) {
+        const audio = normalizeAudioState(timeline.extensions[AUDIO_SLICE_KEY]);
+        const partner = resolveImplicitSpeechPartnerIds(state, audio, {
+          cueId: input.cueId,
+        });
+        if (partner && partner.narrationClipId) {
+          const deltaFrames = input.toStartFrame - cue.startFrame;
+          if (deltaFrames === 0) {
+            return { status: "ok", state, changed: false };
+          }
+          let workingSub = state;
+          let workingAudio = audio;
+          let bindingId = partner.bindingId;
+          if (!bindingId) {
+            bindingId = ids.next();
+            const cueSet = new Set(partner.subtitleCueIds);
+            workingSub = {
+              tracks: workingSub.tracks.map(track => ({
+                ...track,
+                cues: track.cues.map(c =>
+                  cueSet.has(c.id) ? { ...c, speechBindingId: bindingId! } : c
+                ),
+              })),
+            };
+            workingAudio = {
+              tracks: workingAudio.tracks.map(t =>
+                t.kind === "narration"
+                  ? {
+                      ...t,
+                      clips: t.clips.map(c =>
+                        c.id === partner.narrationClipId
+                          ? { ...c, speechBindingId: bindingId! }
+                          : c
+                      ),
+                    }
+                  : t
+              ),
+            };
+          }
+          const moved = moveBoundSpeech(workingSub, workingAudio, {
+            bindingId,
+            deltaFrames,
+          });
+          if (moved.status === "error") return moved;
+          return {
+            status: "ok",
+            state: moved.subtitleState,
+            nextAudioState: moved.audioState,
+            changed: moved.changed,
+          };
+        }
+      }
+      return moveSubtitleCue(state, {
         cueId: input.cueId,
         toStartFrame: input.toStartFrame,
-      })
+      });
+    }
   );
 }
 
@@ -977,7 +1142,34 @@ export function deleteSubtitleCueForStory(input: {
       operation: input.operation,
       commandPayload: { kind: "delete", cueId: input.cueId },
     },
-    state => deleteSubtitleCue(state, { cueId: input.cueId })
+    (state, _ids, timeline) => {
+      const deletedCue = allSubtitleCues(state).find(c => c.id === input.cueId);
+      const result = deleteSubtitleCue(state, { cueId: input.cueId });
+      if (result.status === "error" || !result.changed) return result;
+      if (
+        deletedCue?.speechBindingId &&
+        findCuesByBinding(result.state, deletedCue.speechBindingId).length === 0
+      ) {
+        const bid = deletedCue.speechBindingId;
+        const audio = normalizeAudioState(timeline.extensions[AUDIO_SLICE_KEY]);
+        const nextAudioState: TimelineAudioState = {
+          tracks: audio.tracks.map(t =>
+            t.kind === "narration"
+              ? {
+                  ...t,
+                  clips: t.clips.map(c =>
+                    c.speechBindingId === bid
+                      ? { ...c, speechBindingId: undefined, textStale: undefined }
+                      : c
+                  ),
+                }
+              : t
+          ),
+        };
+        return { ...result, nextAudioState };
+      }
+      return result;
+    }
   );
 }
 

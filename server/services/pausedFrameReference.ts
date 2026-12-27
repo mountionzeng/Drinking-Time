@@ -7,6 +7,7 @@ import {
 import { buildTimelineLayout } from "../../shared/timelineLayout";
 import {
   resolveTimelineFrameExtraction,
+  type CurrentTimelineImage,
   type CurrentTimelineVideo,
 } from "./timelineFrameExtraction";
 
@@ -38,11 +39,42 @@ export function planPausedFrame(
       sourceEndSec: range?.endSec ?? video.durationSec ?? undefined,
     });
   }
+  const imageById = new Map<number, { id: number; imageUrl: string }>();
+  for (const img of [
+    ...(state.warehouseImages ?? []),
+    ...(state.unassignedImages ?? []),
+    ...state.shots.flatMap(s => [
+      ...(s.imageVersions ?? []),
+      ...(s.currentImage ? [s.currentImage] : []),
+    ]),
+  ]) {
+    if (img && Number.isInteger(img.id) && img.id > 0 && img.imageUrl) {
+      imageById.set(img.id, { id: img.id, imageUrl: img.imageUrl });
+    }
+  }
+  const currentImages = new Map<string, CurrentTimelineImage>();
+  for (const item of state.timeline.items) {
+    const shot = state.shots.find(s => s.stableShotId === item.stableShotId);
+    const img =
+      (item.referencedImageId != null
+        ? imageById.get(item.referencedImageId)
+        : undefined) ??
+      (shot?.currentImage
+        ? { id: shot.currentImage.id, imageUrl: shot.currentImage.imageUrl }
+        : undefined);
+    if (img && Number.isInteger(img.id) && img.id > 0 && img.imageUrl) {
+      currentImages.set(item.stableShotId, {
+        imageId: img.id,
+        imageUrl: img.imageUrl,
+      });
+    }
+  }
   const resolved = resolveTimelineFrameExtraction({
     document: state.timeline,
     timelineFrame: snapshot.timelineFrame,
     hiddenVisualLayers: snapshot.hiddenVisualLayers,
     currentVideosByShot: currentVideos,
+    currentImagesByShot: currentImages,
   });
   if (resolved.status !== "ok")
     throw new Error("这里没有可读取的画面 / No readable picture at this frame");
@@ -62,6 +94,7 @@ export function planPausedFrame(
   if (descriptor.kind === "image") {
     transform =
       row?.item.imageClips?.find(c => c.id === descriptor.clipId)?.transform ??
+      row?.item.transform ??
       DEFAULT_TIMELINE_TRANSFORM;
   } else {
     const takes = [

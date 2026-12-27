@@ -404,8 +404,17 @@ export function ShotChatInspector({
                     </div>
                   </div>
                   <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-[var(--nayin-accent)]">
-                    {done ? "重新规划" : "进入规划"}
-                    <ChevronRight className="h-3 w-3" />
+                    {busy ? (
+                      <>
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        规划中…
+                      </>
+                    ) : (
+                      <>
+                        {done ? "重新规划" : "进入规划"}
+                        <ChevronRight className="h-3 w-3" />
+                      </>
+                    )}
                   </span>
                 </button>
               );

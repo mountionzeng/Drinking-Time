@@ -335,3 +335,63 @@ it("keeps an accepted selected-image revision recoverable rather than reporting 
   await expect(rerenderShotImage({ storyId: 7, shot, rows: [], reference: { referenceRevision: true, conversationRevision: true, selection: { imageIds: [12], assets: {} } },
     generate: async () => ({ status: "error", providerTaskId: "gpt:receipt", error: "accepted" }) })).rejects.toBeInstanceOf(PendingShotImageError);
 });
+
+describe("GPT Image direct & remix input shaping", () => {
+  it("uses explicitInstruction as prompt and omits renderReferences for gpt-image remixEdit", () => {
+    const instruction = "城墙高差俯视：墙头守军用绳索放下四十多支步枪，墙下士兵仰望接应。";
+    const input = createGenerateForMobileInput({
+      storyId: 1226,
+      shot,
+      rows: [row({ value: "旧配方" })],
+      imageProvider: "gpt-image",
+      gptImageQuality: "high",
+      remixEdit: true,
+      explicitInstruction: instruction,
+      reference: {
+        selection: { imageIds: [2577], assets: {} },
+        imageUrl: "/api/images/2577.png",
+      },
+    });
+    expect(input.prompt).toBe(instruction);
+    expect(input.explicitInstruction).toBe(instruction);
+    expect(input.gptImageModel).toBe("gpt-image-2");
+    expect(input.gptImageQuality).toBe("high");
+    expect(input.remixEdit).toBe(true);
+    expect(input.renderReferences).toBeUndefined();
+    expect(input.referenceImageUrl).toBe("/api/images/2577.png");
+  });
+
+  it("uses explicitInstruction and preserves empty renderReferences for 0-ref gpt-image generation", () => {
+    const instruction = "西北城角白旗升起，手绘墨线与暖赭石色块，1:1构图。";
+    const selection = { imageIds: [], assets: {} };
+    const input = createGenerateForMobileInput({
+      storyId: 1226,
+      shot,
+      rows: [row({ value: "旧配方" })],
+      imageProvider: "gpt-image",
+      remixEdit: false,
+      explicitInstruction: instruction,
+      reference: { selection },
+    });
+    expect(input.prompt).toBe(instruction);
+    expect(input.gptImageModel).toBe("gpt-image-2");
+    expect(input.remixEdit).toBeUndefined();
+    expect(input.renderReferences).toEqual(selection);
+    expect(input.autoSelect).toBe(false);
+  });
+
+  it("preserves renderReferences and basePrompt for midjourney generation", () => {
+    const selection = { imageIds: [2577], assets: {} };
+    const input = createGenerateForMobileInput({
+      storyId: 1226,
+      shot,
+      rows: [row({ value: "水彩墨线", weight: 0.8 })],
+      imageProvider: "midjourney",
+      explicitInstruction: "保持画风。",
+      reference: { selection },
+    });
+    expect(input.renderReferences).toEqual(selection);
+    expect(input.prompt).toContain("水彩墨线");
+    expect(input.prompt).not.toBe("保持画风。");
+  });
+});

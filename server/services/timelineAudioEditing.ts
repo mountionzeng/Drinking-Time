@@ -40,11 +40,17 @@ import {
 } from "../../shared/timelineAudioModel";
 import {
   adoptNarrationCandidate,
+  alignAndFlowSpeechTrack,
   bindSpeech,
   moveBoundSpeech,
+  resolveImplicitSpeechPartnerIds,
+  splitBoundSpeech,
+  trimBoundSpeech,
   unbindSpeech,
   type SpeechBindingResult,
 } from "../../shared/timelineSpeechBinding";
+import { bindUnlinkedSfxToVideoShots } from "../../shared/timelineVisualAudioSync";
+import type { StoryTimelineItem } from "../../shared/storyMaterial";
 import {
   normalizeSubtitleState,
   type TimelineSubtitleState,
@@ -401,6 +407,7 @@ export type InsertAudioClipCommand = {
   fadeInFrames?: number;
   fadeOutFrames?: number;
   linkedVisualSourceId?: string;
+  linkedShotId?: string;
   /** Mix-neutral metadata set only by server-owned generated-sound flows. */
   speakerId?: string;
   speakerLabel?: string;
@@ -448,6 +455,7 @@ async function insertAudioClipForStoryWithSessionPolicy(
         fadeInFrames: input.fadeInFrames ?? 0,
         fadeOutFrames: input.fadeOutFrames ?? 0,
         linkedVisualSourceId: input.linkedVisualSourceId ?? null,
+        linkedShotId: input.linkedShotId ?? null,
         speakerId: input.speakerId ?? null,
         speakerLabel: input.speakerLabel ?? null,
         soundPlanVersionId: input.soundPlanVersionId ?? null,
@@ -470,6 +478,7 @@ async function insertAudioClipForStoryWithSessionPolicy(
           ...(input.linkedVisualSourceId
             ? { linkedVisualSourceId: input.linkedVisualSourceId }
             : {}),
+          ...(input.linkedShotId ? { linkedShotId: input.linkedShotId } : {}),
           ...(input.speakerId ? { speakerId: input.speakerId } : {}),
           ...(input.speakerLabel ? { speakerLabel: input.speakerLabel } : {}),
           ...(input.soundPlanVersionId
@@ -617,15 +626,64 @@ export function moveAudioClipForStory(
         ...(input.toTrackId ? { toTrackId: input.toTrackId } : {}),
       },
     },
-    ({ audio }) =>
-      audioOnly(
+    ({ audio, subtitle }, ids) => {
+      const narrationClip = audio.tracks
+        .find(t => t.kind === "narration")
+        ?.clips.find(c => c.id === input.clipId);
+      if (narrationClip && (!input.toTrackId || input.toTrackId === "narration")) {
+        const partner = resolveImplicitSpeechPartnerIds(subtitle, audio, {
+          narrationClipId: input.clipId,
+        });
+        if (partner && partner.subtitleCueIds.length > 0) {
+          const deltaFrames = input.toStartFrame - narrationClip.timelineStartFrame;
+          if (deltaFrames === 0) {
+            return { status: "ok", changed: false, nextExtensions: {} };
+          }
+          let workingSub = subtitle;
+          let workingAudio = audio;
+          let bindingId = partner.bindingId;
+          if (!bindingId) {
+            bindingId = ids.next();
+            const cueSet = new Set(partner.subtitleCueIds);
+            workingSub = {
+              tracks: workingSub.tracks.map(track => ({
+                ...track,
+                cues: track.cues.map(c =>
+                  cueSet.has(c.id) ? { ...c, speechBindingId: bindingId! } : c
+                ),
+              })),
+            };
+            workingAudio = {
+              tracks: workingAudio.tracks.map(t =>
+                t.kind === "narration"
+                  ? {
+                      ...t,
+                      clips: t.clips.map(c =>
+                        c.id === input.clipId ? { ...c, speechBindingId: bindingId! } : c
+                      ),
+                    }
+                  : t
+              ),
+            };
+          }
+          return bindingResult(
+            moveBoundSpeech(workingSub, workingAudio, {
+              bindingId,
+              deltaFrames,
+            }),
+            {}
+          );
+        }
+      }
+      return audioOnly(
         moveAudioClip(audio, {
           clipId: input.clipId,
           toStartFrame: input.toStartFrame,
           ...(input.toTrackId ? { toTrackId: input.toTrackId } : {}),
         }),
         {}
-      )
+      );
+    }
   );
 }
 
@@ -644,7 +702,7 @@ export function trimAudioClipForStory(
         deltaFrames: input.deltaFrames,
       },
     },
-    async ({ audio }) => {
+    async ({ audio, subtitle }, ids) => {
       const result =
         input.edge === "start"
           ? trimAudioClipStart(audio, {
@@ -672,6 +730,50 @@ export function trimAudioClipForStory(
       if (nextClip.sourceOutFrame > asset.durationFrames) {
         return { status: "error", message: "裁剪越过素材结尾" };
       }
+      const isNarration = audio.tracks
+        .find(t => t.kind === "narration")
+        ?.clips.some(c => c.id === input.clipId);
+      if (isNarration) {
+        const partner = resolveImplicitSpeechPartnerIds(subtitle, audio, {
+          narrationClipId: input.clipId,
+        });
+        if (partner && partner.subtitleCueIds.length > 0) {
+          let workingSub = subtitle;
+          let workingAudio = audio;
+          if (!partner.bindingId) {
+            const bindingId = ids.next();
+            const cueSet = new Set(partner.subtitleCueIds);
+            workingSub = {
+              tracks: workingSub.tracks.map(track => ({
+                ...track,
+                cues: track.cues.map(c =>
+                  cueSet.has(c.id) ? { ...c, speechBindingId: bindingId } : c
+                ),
+              })),
+            };
+            workingAudio = {
+              tracks: workingAudio.tracks.map(t =>
+                t.kind === "narration"
+                  ? {
+                      ...t,
+                      clips: t.clips.map(c =>
+                        c.id === input.clipId ? { ...c, speechBindingId: bindingId } : c
+                      ),
+                    }
+                  : t
+              ),
+            };
+          }
+          return bindingResult(
+            trimBoundSpeech(workingSub, workingAudio, {
+              narrationClipId: input.clipId,
+              edge: input.edge,
+              deltaFrames: input.deltaFrames,
+            }),
+            {}
+          );
+        }
+      }
       return audioOnly(result, {});
     }
   );
@@ -683,7 +785,24 @@ export function splitAudioClipForStory(
   const { storyId, userId, operation, clipId, atFrame } = input;
   return runMediaCommand(
     { storyId, userId, operation, commandPayload: { kind: "audio-split", clipId, atFrame } },
-    ({ audio }, ids) => audioOnly(splitAudioClip(audio, { clipId, atFrame, rightId: ids.next() }), {})
+    ({ audio, subtitle }, ids) => {
+      const boundNarration = audio.tracks
+        .find(t => t.kind === "narration")
+        ?.clips.find(c => c.id === clipId && Boolean(c.speechBindingId));
+      if (boundNarration) {
+        return bindingResult(
+          splitBoundSpeech(subtitle, audio, {
+            narrationClipId: clipId,
+            atFrame,
+            rightClipId: ids.next(),
+            rightBindingId: ids.next(),
+            rightCueId: ids.next(),
+          }),
+          {}
+        );
+      }
+      return audioOnly(splitAudioClip(audio, { clipId, atFrame, rightId: ids.next() }), {});
+    }
   );
 }
 
@@ -697,8 +816,33 @@ export function deleteAudioClipForStory(
       operation: input.operation,
       commandPayload: { kind: "audio-delete", clipId: input.clipId },
     },
-    ({ audio }) =>
-      audioOnly(deleteAudioClip(audio, { clipId: input.clipId }), {})
+    ({ audio, subtitle }) => {
+      const deletedNarr = audio.tracks
+        .find(t => t.kind === "narration")
+        ?.clips.find(c => c.id === input.clipId);
+      const del = deleteAudioClip(audio, { clipId: input.clipId });
+      if (del.status === "error") return del;
+      if (deletedNarr?.speechBindingId && del.changed) {
+        const bid = deletedNarr.speechBindingId;
+        const nextSub = {
+          tracks: subtitle.tracks.map(track => ({
+            ...track,
+            cues: track.cues.map(c =>
+              c.speechBindingId === bid ? { ...c, speechBindingId: undefined } : c
+            ),
+          })),
+        };
+        return {
+          status: "ok",
+          changed: true,
+          nextExtensions: {
+            [AUDIO_SLICE_KEY]: del.state,
+            [SUBTITLE_SLICE_KEY]: nextSub,
+          },
+        };
+      }
+      return audioOnly(del, {});
+    }
   );
 }
 
@@ -1056,6 +1200,69 @@ export async function adoptNarrationCandidateForStory(input: {
         }),
         {}
       );
+    }
+  );
+}
+
+export function flowSpeechForStory(input: {
+  storyId: number;
+  userId: number;
+  operation: VisualEditOperationRef;
+  flowContinuous?: boolean;
+  targetGapFrames?: number;
+  maxGapFrames?: number;
+  mediaVersionIntent?: string;
+}): Promise<TimelineMediaCommandResult> {
+  return runMediaCommand(
+    {
+      storyId: input.storyId,
+      userId: input.userId,
+      operation: input.operation,
+      mediaVersionIntent: input.mediaVersionIntent ?? "人声连贯与字幕对齐",
+      commandPayload: {
+        kind: "speech-flow",
+        flowContinuous: input.flowContinuous ?? true,
+        targetGapFrames: input.targetGapFrames ?? 18,
+        maxGapFrames: input.maxGapFrames ?? 45,
+      },
+    },
+    ({ audio, subtitle }, ids) =>
+      bindingResult(
+        alignAndFlowSpeechTrack(subtitle, audio, {
+          flowContinuous: input.flowContinuous ?? true,
+          targetGapFrames: input.targetGapFrames,
+          maxGapFrames: input.maxGapFrames,
+          nextBindingId: () => ids.next(),
+        }),
+        {}
+      )
+  );
+}
+
+export function alignSfxToVideoForStory(input: {
+  storyId: number;
+  userId: number;
+  operation: VisualEditOperationRef;
+  mediaVersionIntent?: string;
+}): Promise<TimelineMediaCommandResult> {
+  return runMediaCommand(
+    {
+      storyId: input.storyId,
+      userId: input.userId,
+      operation: input.operation,
+      mediaVersionIntent: input.mediaVersionIntent ?? "音效与视频镜头对齐",
+      commandPayload: { kind: "sfx-align-video" },
+    },
+    ({ items, audio }) => {
+      const visualItems = Array.isArray(items)
+        ? (items as StoryTimelineItem[])
+        : [];
+      const res = bindUnlinkedSfxToVideoShots(visualItems, audio);
+      return {
+        status: "ok",
+        changed: res.changed,
+        nextExtensions: res.changed ? { [AUDIO_SLICE_KEY]: res.state } : {},
+      };
     }
   );
 }

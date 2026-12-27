@@ -21,6 +21,9 @@ const LOCAL_OR_PRECISE_EDIT_RE =
 const HIGH_DETAIL_RE =
   /精修|高清|极致细节|最终定稿|高画质|最高质量|high\s+quality|final\s+polish/i;
 
+const COMPLEX_PHYSICS_OR_SPATIAL_RE =
+  /用绳|垂下|送下|递给|接住|接应|抬着|扛着|俯视|俯拍|仰视|高差|城垛|墙头|墙脚|捆|绑|托住|扶稳|多[人名]|群像|视角.*参考|参考.*视角/u;
+
 /**
  * Recommends the most suitable image generation model & quality tier based on
  * the user's instruction and reference images:
@@ -68,6 +71,19 @@ export function recommendImageModel(input: {
           : "检测到基于参考图做局部修改，系统推荐 GPT Image（局部忠实度高于 MJ，快改约 25–40 秒出图）。",
       reasonEn:
         "Detected reference-based or local edit — GPT Image follows targeted edit instructions more faithfully than MJ.",
+    };
+  }
+
+  if (COMPLEX_PHYSICS_OR_SPATIAL_RE.test(text)) {
+    return {
+      option: gptOption,
+      provider: "gpt-image",
+      gptQuality,
+      scenario: "local_or_multi_ref",
+      reasonZh:
+        "检测到复杂的人-物物理交互或高低空间视角（如垂绳、递接、俯仰高差），系统推荐 GPT Image（空间比例与力学准确性明显优于 MJ）。",
+      reasonEn:
+        "Detected complex human-object physics or elevation/perspective constraints — GPT Image models spatial mechanics far more reliably than MJ.",
     };
   }
 

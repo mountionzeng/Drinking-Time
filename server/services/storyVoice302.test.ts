@@ -297,12 +297,12 @@ describe("generateStoryVoice302", () => {
     expect(fetcher.mock.calls[0]?.[0]).toBe(DOUBAO_DIRECT_TTS_ENDPOINT);
     const init = fetcher.mock.calls[0]?.[1];
     expect((init?.headers as Record<string, string>)["X-Api-Key"]).toBe("volc-test-key");
-    expect((init?.headers as Record<string, string>)["X-Api-Resource-Id"]).toBe("seed-tts-1.0");
+    expect((init?.headers as Record<string, string>)["X-Api-Resource-Id"]).toBe("seed-tts-2.0");
     expect(JSON.parse(String(init?.body))).toEqual({
       user: { uid: "drinking-time-tts" },
       req_params: {
         text: "守住了人性。",
-        speaker: "zh_male_wennuanahu_moon_bigtts",
+        speaker: "zh_male_m191_uranus_bigtts",
         audio_params: { format: "mp3", sample_rate: 24000 },
       },
     });
@@ -310,7 +310,7 @@ describe("generateStoryVoice302", () => {
     expect(result.audioBytes?.toString("utf8")).toBe("ID3-chunk-one-chunk-two");
   });
 
-  it("falls back from seed-tts-1.0 to seed-tts-2.0 on uncharged resource mismatch, and hints permissions if both fail", async () => {
+  it("falls back from seed-tts-2.0 to seed-tts-1.0 on uncharged resource mismatch, and hints permissions if both fail", async () => {
     const part = Buffer.from("mp3-v2");
     const fetcherOk = vi
       .fn()
@@ -331,9 +331,10 @@ describe("generateStoryVoice302", () => {
       fetcher: fetcherOk,
     });
     expect(fetcherOk).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(String(fetcherOk.mock.calls[0]?.[1]?.body)).req_params.speaker).toBe("zh_male_wennuanahu_moon_bigtts");
-    expect((fetcherOk.mock.calls[1]?.[1]?.headers as Record<string, string>)["X-Api-Resource-Id"]).toBe("seed-tts-2.0");
-    expect(JSON.parse(String(fetcherOk.mock.calls[1]?.[1]?.body)).req_params.speaker).toBe("zh_male_m191_uranus_bigtts");
+    expect((fetcherOk.mock.calls[0]?.[1]?.headers as Record<string, string>)["X-Api-Resource-Id"]).toBe("seed-tts-2.0");
+    expect(JSON.parse(String(fetcherOk.mock.calls[0]?.[1]?.body)).req_params.speaker).toBe("zh_male_m191_uranus_bigtts");
+    expect((fetcherOk.mock.calls[1]?.[1]?.headers as Record<string, string>)["X-Api-Resource-Id"]).toBe("seed-tts-1.0");
+    expect(JSON.parse(String(fetcherOk.mock.calls[1]?.[1]?.body)).req_params.speaker).toBe("zh_male_wennuanahu_moon_bigtts");
     expect(res.audioBytes?.toString("utf8")).toBe("mp3-v2");
 
     const fetcherFemale = vi.fn(async () =>

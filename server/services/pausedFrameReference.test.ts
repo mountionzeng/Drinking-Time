@@ -279,3 +279,144 @@ it("does not return a success reference after the timeline changed during captur
     )
   ).rejects.toThrow("版本已变化");
 });
+
+it("resolves and extracts an upper-layer image-only shot over a V1 video shot, and falls back when that layer is hidden", async () => {
+  const source = await sharp({
+    create: { width: 320, height: 180, channels: 3, background: "blue" },
+  })
+    .png()
+    .toBuffer();
+  const baseVideoTake = {
+    id: 1731,
+    storyId: 7,
+    status: "available",
+    durationSec: 11,
+    ranges: [],
+    selectedSelectionType: "full_take",
+  };
+  const imageAsset = {
+    id: 2733,
+    imageUrl: "/api/images/shot7-still.png",
+    imageKey: "shot7-still.png",
+    shotIdentity: "sh7",
+  };
+  const state = {
+    storyId: 7,
+    shots: [
+      {
+        stableShotId: "sh7",
+        shotNo: 7,
+        currentImage: imageAsset,
+        imageVersions: [imageAsset],
+        currentVideo: null,
+        videoTakes: [],
+      },
+      {
+        stableShotId: "sh8",
+        shotNo: 8,
+        currentImage: null,
+        imageVersions: [],
+        currentVideo: baseVideoTake,
+        videoTakes: [baseVideoTake],
+      },
+    ],
+    warehouseImages: [imageAsset],
+    unassignedImages: [],
+    reusableVideoTakes: [],
+    unassignedVideoTakes: [],
+    timeline: {
+      storyId: 7,
+      version: 456,
+      items: [
+        {
+          stableShotId: "sh7",
+          position: 0,
+          included: true,
+          visualLayer: 1,
+          timelineStartFrame: 1080,
+          durationFrames: 300,
+          plannedDurationMs: 10000,
+          referencedImageId: 2733,
+          transform: { ...transform, zoom: 1.5 },
+          visualClips: [],
+          imageClips: [],
+        },
+        {
+          stableShotId: "sh8",
+          position: 1,
+          included: true,
+          visualLayer: 0,
+          timelineStartFrame: 1080,
+          durationFrames: 330,
+          plannedDurationMs: 11000,
+          transform,
+          primaryVideoEdit: {
+            takeId: 1731,
+            sourceStartSec: 0,
+            sourceEndSec: 11,
+            effects,
+          },
+          visualClips: [],
+          imageClips: [],
+        },
+      ],
+    },
+  } as unknown as StoryMaterialState;
+
+  const snap = {
+    storyId: 7,
+    timelineVersion: 456,
+    timelineFrame: 1187, // 39.57s
+    hiddenVisualLayers: [],
+    width: 1080,
+    height: 1080,
+    imageMode: "source" as const,
+  };
+
+  // V2 image-only shot wins and keeps its row transform
+  const planned = planPausedFrame(state, snap);
+  expect(planned.shot.stableShotId).toBe("sh7");
+  expect(planned.descriptor).toMatchObject({
+    kind: "image",
+    imageId: 2733,
+    ownerStableShotId: "sh7",
+    timelineFrame: 1187,
+    visualLayer: 1,
+  });
+  expect(planned.transform.zoom).toBe(1.5);
+
+  // Hiding V2 falls through to underlying V1 video shot
+  const hidden = planPausedFrame(state, { ...snap, hiddenVisualLayers: [1] });
+  expect(hidden.descriptor).toMatchObject({
+    kind: "video",
+    takeId: 1731,
+    ownerStableShotId: "sh8",
+  });
+
+  // End-to-end extraction reads the native image bytes and returns a valid reference
+  const result = await extractChatFrameReferences(
+    { storyId: 7, userId: 1, instruction: "引用这一帧", pausedFrame: snap },
+    {
+      getMaterial: vi.fn().mockResolvedValue(state),
+      listImages: vi.fn().mockResolvedValue([imageAsset]),
+      readImage: vi.fn().mockResolvedValue(source),
+      preflight: vi.fn(),
+      storeLimited: vi.fn(async ({ store }: any) => store()),
+      storeBytes: vi.fn(async () => ({
+        status: "ok" as const,
+        imageKey: "ref-key",
+        imageUrl: "/api/images/ref-2733.png",
+      })),
+      createImage: vi.fn(async (data: any) => ({ ...data, id: 901 })),
+    }
+  );
+  expect(result.failures).toEqual([]);
+  expect(result.frames).toHaveLength(1);
+  expect(result.frames[0]).toMatchObject({
+    shotNo: 7,
+    imageId: 901,
+    timelineFrame: 1187,
+    sourceFrame: true,
+    imageSize: { width: 320, height: 180 },
+  });
+});

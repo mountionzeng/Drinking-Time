@@ -348,3 +348,16 @@ it('isolates per-frame spatial blocking rules without cross-frame leakage and st
   );
   expect(normalCarried).not.toContain('覆写历史构图');
 });
+
+it('ignores system-generated image metadata when extracting prior user revision feedback', () => {
+  expect(
+    extractCleanUserFeedback(
+      '视频参考帧 / Video reference · 第 08 镜 · Take 1783 · 源 3.533s · 剪辑修订 358 · 时间线帧 1664 · 原素材 960×960 / Native source; timeline placement unchanged',
+    ),
+  ).toBe('');
+  expect(extractCleanUserFeedback('时间线抽帧 · 45333ms · 来源 Take 1761')).toBe('');
+  expect(extractCleanUserFeedback('本地调色：按图片 #2559 的颜色，匹配整体色调')).toBe('');
+  expect(extractCleanUserFeedback('本地只调亮度（中档）：AI 新图 #2742')).toBe('');
+  expect(extractCleanUserFeedback('本地画风匹配：按图片 #2577 的色调')).toBe('');
+  expect(extractCleanUserFeedback('外部导入：photo.png')).toBe('');
+});

@@ -108,11 +108,14 @@ export function evaluateTimelineAlignment(input: {
   shotVisualIds: ReadonlySet<string>;
   subtitleCues: ReadonlyArray<{
     startFrame: number;
+    durationFrames?: number;
+    speechBindingId?: string;
     provenance?: { kind?: string; stableShotId?: string };
   }>;
   narrationClips: ReadonlyArray<{
     timelineStartFrame: number;
     durationFrames: number;
+    speechBindingId?: string;
   }>;
   musicClips: ReadonlyArray<{
     timelineStartFrame: number;
@@ -122,6 +125,9 @@ export function evaluateTimelineAlignment(input: {
 }): MediaAlignmentRow[] {
   const sorted = [...input.items].sort(
     (a, b) => (a.timelineStartFrame ?? 0) - (b.timelineStartFrame ?? 0)
+  );
+  const orderedNarr = [...input.narrationClips].sort(
+    (a, b) => a.timelineStartFrame - b.timelineStartFrame
   );
   const rows: MediaAlignmentRow[] = [];
   let prevEndF = 0;
@@ -154,17 +160,30 @@ export function evaluateTimelineAlignment(input: {
 
     const title = input.titleById.get(it.stableShotId) || `第 ${i + 1} 镜`;
     const hasVisual = input.shotVisualIds.has(it.stableShotId);
-    const cuesInSlot = input.subtitleCues.filter(
-      c => c.startFrame >= startF && c.startFrame < endF
-    );
-    const cueMismatch = cuesInSlot.some(
-      c =>
-        c.provenance?.stableShotId &&
-        c.provenance.stableShotId !== it.stableShotId
-    );
-    const nar = input.narrationClips.find(
+    // Speech and subtitles form an independent continuous group (J-cut / L-cut
+    // across video cuts is valid). Check speech ↔ subtitle alignment and long
+    // mechanical gaps between consecutive narration clips instead.
+    const nar = orderedNarr.find(
       c => c.timelineStartFrame >= startF && c.timelineStartFrame < endF
     );
+    const narIdx = nar ? orderedNarr.indexOf(nar) : -1;
+    const prevNar = narIdx > 0 ? orderedNarr[narIdx - 1] : null;
+    const speechGapFrames =
+      nar && prevNar
+        ? nar.timelineStartFrame - (prevNar.timelineStartFrame + prevNar.durationFrames)
+        : 0;
+    const longSpeechGap = speechGapFrames > 75; // > 2.5s mechanical break
+    const hasMatchingSubtitle = nar
+      ? input.subtitleCues.some(c => {
+          if (nar.speechBindingId && c.speechBindingId === nar.speechBindingId) {
+            return true;
+          }
+          const cueStart = c.startFrame;
+          const cueEnd = cueStart + (c.durationFrames ?? 30);
+          const narEnd = nar.timelineStartFrame + nar.durationFrames;
+          return Math.min(cueEnd, narEnd) - Math.max(cueStart, nar.timelineStartFrame) > 0;
+        })
+      : true;
     const mus = input.musicClips.find(
       c => c.timelineStartFrame >= startF && c.timelineStartFrame < endF
     );
@@ -173,24 +192,23 @@ export function evaluateTimelineAlignment(input: {
     const narDurSec = nar ? +(nar.durationFrames / 30).toFixed(1) : null;
     const visualStatus: MediaAlignmentRow["visualStatus"] = !hasVisual
       ? "blank"
-      : cueMismatch
+      : !hasMatchingSubtitle
         ? "misaligned"
         : "matched";
-    const overflow = narDurSec != null && narDurSec > shotDurSec;
     const needsAttention =
-      visualStatus !== "matched" || overflow || !mus;
+      visualStatus !== "matched" || longSpeechGap || !mus;
 
     const note =
       visualStatus === "blank"
         ? "画面空白（可保留，或补画面）"
         : visualStatus === "misaligned"
-          ? "画面与字幕/旁白错位，需重新对齐"
-          : overflow
-            ? `旁白 ${narDurSec}s 超出画面 ${shotDurSec}s`
+          ? "旁白与字幕未对齐，建议执行「人声和字幕对齐」"
+          : longSpeechGap
+            ? `与前段人声间隔 ${(speechGapFrames / 30).toFixed(1)}s，建议消除停顿让人声更连贯`
             : !mus
               ? "缺少对应配乐"
               : narDurSec != null
-                ? `旁白 ${narDurSec}s / 画面 ${shotDurSec}s · 已对齐`
+                ? `人声 ${narDurSec}s（支持跨镜连贯）· 字幕已对齐`
                 : `画面 ${shotDurSec}s · 已对齐`;
 
     rows.push({
@@ -226,6 +244,18 @@ export type DialogueHookPipelineState = {
   narrationQuote?: {
     totalCny: number;
     items: NarrationQuoteItem[];
+    wholeFilm?: {
+      quoteToken: string;
+      provider: string;
+      voice: string;
+      charCount: number;
+      lineCount: number;
+      shotCount: number;
+      estimatedCny: number;
+      expiresAt: number;
+      assetId?: number;
+      placed?: boolean;
+    };
   };
   narrationSubmissionUnknown?: boolean;
   mediaAlignment?: MediaAlignmentRow[];

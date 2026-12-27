@@ -11,6 +11,11 @@ import {
   mentionedShotNo,
   type ShotMemoryRef,
 } from "./storyCreativeMemory";
+import {
+  findShotSpatialMemory,
+  formatShotSpatialMemoryLine,
+  readShotSpatialMemoryList,
+} from "./shotSpatialMemory";
 
 type Fields = Record<string, unknown>;
 const fields = (v: unknown): Fields =>
@@ -130,11 +135,16 @@ export function storyMemoryImageContext(bodyValue: unknown, saved: readonly unkn
   const staging = currentShot && rows(body.shotSceneDirections).find(
     direction => direction.stableShotId === (currentShot.stableShotId ?? currentShot.shotIdentity)
   );
+  const spatialMemory = findShotSpatialMemory(body, {
+    stableShotId: shot?.shotId,
+    shotNo: shot?.shotNo,
+  });
   return {
     decisions: documentDecisions(body, turns),
     corrections: [...new Set(corrections)].slice(-4),
     tone: intent.status === "confirmed" ? line(intent.tone) : "",
     staging: line(staging?.confirmed),
+    ...(spatialMemory ? { spatialMemory } : {}),
   };
 }
 
@@ -257,6 +267,9 @@ export function storyMemoryMarkdown(
       ? ["第 " + shot.shotNo + " 镜 · " + confirmed]
       : [];
   });
+  const spatialMemories = readShotSpatialMemoryList(body)
+    .map(formatShotSpatialMemoryLine)
+    .filter(Boolean);
   const sources = rows(body.cards)
     .map(card => line(card.sourceQuote) || line(card.content))
     .filter(Boolean);
@@ -304,6 +317,9 @@ export function storyMemoryMarkdown(
       ),
       section("故事卡里的素材", clips(sources, 4)),
       section("已确认的镜头调度（创作依据）", clips(sceneDirections, 4)),
+      ...(spatialMemories.length
+        ? [section("镜头空间定位与情绪机位记忆（随创作实时更新）", clips(spatialMemories, 6))]
+        : []),
       section(
         "助手提议与近期回应（仅供回顾）",
         clips(

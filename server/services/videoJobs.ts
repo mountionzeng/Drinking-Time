@@ -4,7 +4,7 @@ import { submitRender } from "./render/submitRender";
 import { isWarehouseVideoSequence, refreshWarehouseVideoSequence } from "./warehouseVideoSequence";
 import { directionFromTimeline, readVideoTimelineCues, type VideoTimelineCue } from "./videoTimelineCues";
 import { hasUnreviewedFrameRefinement } from "../../shared/chatImageRevision";
-import { shotVideoPriceProfile, type ShotVideoRenderMode } from "../../shared/shotDirector";
+import { isKlingVideoRenderMode, shotVideoPriceProfile, shotVideoPriceProfileForMode, type ShotVideoRenderMode } from "../../shared/shotDirector";
 import { bookMediaTargetIsCurrent } from "./bookMediaTarget";
 import { VIDEO_TASK_POLL_WINDOW_MS } from "../../shared/mediaTask";
 import {
@@ -71,6 +71,8 @@ import {
   type VideoPromptDirectorResult,
 } from "./videoPromptDirector";
 import {
+  adaptApprovedPromptForKling45,
+  compileKling45Prompt,
   compileMjVideoProviderPrompt,
   compileViduSinglePrompt,
   compileVideoPromptEngineering,
@@ -730,6 +732,7 @@ export async function startShotVideoJob(
     aspectRatio,
     providerStatus.model,
     providerStatus.submitPath,
+    input.renderMode,
     motion,
     input.directorPromptApproved ? "editor-approved" : "auto-directed",
     ENV.videoPrompt302Model,
@@ -759,8 +762,11 @@ export async function startShotVideoJob(
   } catch {
     return {status:"error",error:"无法读取本镜首帧，本次未提交视频生成。"};
   }
+  const isKlingMode = isKlingVideoRenderMode(input.renderMode);
   const [timelineCue] = input.reviewedOpening ? [input.reviewedOpening.timelineCue] : isOwnedBookImage ? [null] : await readVideoTimelineCues(input.storyId,userId,stableShotId,[durationSec]);
-  const timelineDirection = directionFromTimeline(timelineCue, isMjVideo);
+  const timelineDirection = directionFromTimeline(timelineCue, isMjVideo, {
+    nativeAudioFoleyOnly: isKlingMode,
+  });
 
   const computeOperationId = mediaBillingEnabled()
     ? mediaOperationId("video", userId, `${input.storyId}:${idempotencyKey}`)
@@ -774,7 +780,7 @@ export async function startShotVideoJob(
         requestHash: idempotencyKey,
         maxCostMinor: fromYuan(
           input.reviewedRetry ? bookMotionCost(input.reviewedRetry.profile, durationSec) :
-            estimateShotVideoCost({ durationSec, motion, priceProfile: input.renderMode === "wan-2.7" ? "wan-2.7" : input.renderMode === "economy" ? "vidu-economy" : shotVideoPriceProfile(providerStatus.submitPath) }).estimatedCny
+            estimateShotVideoCost({ durationSec, motion, priceProfile: shotVideoPriceProfileForMode(input.renderMode, providerStatus.submitPath) }).estimatedCny
         ),
       });
       if (reservation.outcome === "replayed") {
@@ -831,21 +837,37 @@ export async function startShotVideoJob(
               engineering: preparedEngineering,
               fallbackReason: "当前视频供应商不是 MJ-Video",
             };
+    const hasEndFrame = Boolean(
+      input.nextReferenceImageId && input.nextReferenceImageId !== input.imageId
+    );
     const directedVideoPrompt =
       isMjVideo && !input.directorPromptApproved
         ? compileMjVideoProviderPrompt(promptDirector.engineering)
         : input.renderMode === "economy" && !input.directorPromptApproved
           ? compileViduSinglePrompt(promptDirector.engineering)
-        : promptDirector.prompt;
+          : isKlingMode
+            ? input.directorPromptApproved
+              ? adaptApprovedPromptForKling45(
+                  promptDirector.prompt,
+                  promptDirector.engineering,
+                  { durationSec, hasEndFrame, artBrief }
+                )
+              : compileKling45Prompt(promptDirector.engineering, {
+                  durationSec,
+                  hasEndFrame,
+                })
+            : promptDirector.prompt;
     const localDirection = sourceFrameReading.boundaries.length
       ? "Track the existing boundaries through motion; keep their contrast and material continuous."
       : "Carry local shading and fine texture through the motion.";
     const isLimitedPromptMode = input.renderMode === "economy" || input.renderMode === "wan-2.7";
     const maxAuthorChars = isLimitedPromptMode
       ? Math.max(1, 2000 - VIDEO_ELEMENT_RULE.length - 1)
-      : isMjVideo
-        ? 500
-        : 5000;
+      : isKlingMode
+        ? Math.max(1, 20000 - VIDEO_ELEMENT_RULE.length - 1)
+        : isMjVideo
+          ? 500
+          : 5000;
     const measuredMotion = !input.directorPromptApproved && directedVideoPrompt.length + localDirection.length + 1 <= maxAuthorChars
       ? directedVideoPrompt + "\n" + localDirection : directedVideoPrompt;
     const authoredPrompt = withArtSystemVideoPrompt(measuredMotion, artBody, maxAuthorChars);
@@ -874,7 +896,7 @@ export async function startShotVideoJob(
       sourceImageId: input.imageId,
       promptCompilationId,
       status: "submitted" as const,
-      provider: "302",
+      provider: providerStatus.provider,
       model: providerStatus.model || "unconfigured",
       prompt: videoPrompt,
       subtitle: input.subtitle ?? null,
@@ -910,7 +932,7 @@ export async function startShotVideoJob(
     providerStarted = true;
     let endImage: string | undefined;
     const explicitEndAsset =
-      (input.renderMode === "wan-2.7" || input.renderMode === "economy") &&
+      (input.renderMode === "wan-2.7" || input.renderMode === "economy" || isKlingVideoRenderMode(input.renderMode)) &&
       input.nextReferenceImageId &&
       input.nextReferenceImageId !== input.imageId
         ? nextReference ??
@@ -1014,7 +1036,7 @@ export async function startShotVideoJob(
     }
 
     if (computeOperationId) {
-      await recordMediaResult(computeOperationId, "302", {
+      await recordMediaResult(computeOperationId, providerStatus.provider, {
         taskId: submitted.taskId,
         videoUrl: submitted.videoUrl,
         takeId: take.id,

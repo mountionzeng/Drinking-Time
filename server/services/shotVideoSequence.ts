@@ -10,9 +10,11 @@ import {
   type ShotVideoCameraSegment,
 } from "../../shared/shotVideoCameraPlan";
 import {
+  isKlingVideoRenderMode,
   SHOT_VIDEO_ASPECT_RATIO,
   type ShotVideoRenderMode,
 } from "../../shared/shotDirector";
+import { getVideoModelCapability } from "../../shared/videoModelCapabilities";
 import {
   createVideoTake,
   getVideoTakeById,
@@ -124,7 +126,7 @@ export type StartShotCameraSequenceInput = {
   storyId: number;
   shotNo: number;
   stableShotId: string;
-  renderMode: Extract<ShotVideoRenderMode, "wan-2.7" | "economy">;
+  renderMode: Extract<ShotVideoRenderMode, "wan-2.7" | "economy" | "kling-4.5-480p" | "kling-4.5-1080p">;
   segments: ShotVideoCameraSegment[];
   sharedSpaceSummary?: string;
   cameraArcSummary?: string;
@@ -159,6 +161,10 @@ export async function startShotCameraSequence(
 
   const baseReqId = input.rerenderRequestId?.trim() || randomUUID();
 
+  const modelCap = getVideoModelCapability(input.renderMode);
+  const isKling = isKlingVideoRenderMode(input.renderMode);
+  const maxSegSec = modelCap.maxDurationSec > 10 ? modelCap.maxDurationSec : 8;
+
   // Single-segment plans stay on the existing single-take path with zero extra wrapper.
   if (input.segments.length === 1) {
     const seg = input.segments[0]!;
@@ -172,7 +178,7 @@ export async function startShotCameraSequence(
         ...(seg.endImageId ? { nextReferenceImageId: seg.endImageId } : {}),
         ...(input.subtitle ? { subtitle: input.subtitle } : {}),
         prompt: seg.prompt,
-        durationSec: Math.max(2, Math.min(10, Math.round(seg.durationSec))),
+        durationSec: Math.max(modelCap.minDurationSec, Math.min(modelCap.maxDurationSec, Math.round(seg.durationSec))),
         directorPromptApproved: true,
         rerenderRequestId: `${baseReqId}:seg-1`,
         allowStoryImageFrame: true,
@@ -197,8 +203,8 @@ export async function startShotCameraSequence(
     sourceImageId: input.segments[0]!.startImageId,
     promptCompilationId: null,
     status: "processing",
-    provider: "302",
-    model: input.renderMode === "economy" ? "viduq2-turbo" : "wan2.7-i2v",
+    provider: isKling ? "kling" : "302",
+    model: isKling ? "kling-4.5-preview" : input.renderMode === "economy" ? "viduq2-turbo" : "wan2.7-i2v",
     prompt: input.cameraArcSummary?.trim() || input.segments.map(s => s.prompt).join(" | ").slice(0, 1000),
     subtitle: input.subtitle ?? null,
     durationSec: quote.totalDurationSec,
@@ -222,7 +228,7 @@ export async function startShotCameraSequence(
   let runningOffsetSec = 0;
 
   for (const seg of input.segments) {
-    const clampedDurationSec = Math.max(2, Math.min(8, Math.round(seg.durationSec)));
+    const clampedDurationSec = Math.max(modelCap.minDurationSec, Math.min(maxSegSec, Math.round(seg.durationSec)));
     const res = await startShotVideoJob(
       {
         renderMode: input.renderMode,

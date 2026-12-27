@@ -47,6 +47,7 @@ import {
   getPendingMusicRegenQuote,
   getPendingNarrationRegenQuote,
   handleMusicRegenChat,
+  handleWholeFilmNarrationChat,
   isMusicRegenCancel,
   isMusicRegenConfirm,
   isNarrationRegenConfirm,
@@ -855,6 +856,8 @@ export default function EditingStudioPage() {
   const quoteSceneAudioMut = trpc.timelineMedia.quoteSceneAudio.useMutation();
   const generateSceneAudioMut = trpc.timelineMedia.generateSceneAudio.useMutation();
   const generateNarrationMut = trpc.timelineMedia.generateNarrationCandidate.useMutation();
+  const quoteWholeFilmNarrationMut = trpc.timelineMedia.quoteWholeFilmNarration.useMutation();
+  const generateWholeFilmNarrationMut = trpc.timelineMedia.generateWholeFilmNarration.useMutation();
   const runArtPreviewChat = useArtPreviewChat();
   const runImageRevisionChat = useImageRevisionChat();
   const runColorTransferChat = useColorTransferChat();
@@ -1174,6 +1177,34 @@ export default function EditingStudioPage() {
         return { handled: true as const, reply: outcome.reply };
       }
       if (pendingNarration && isNarrationRegenConfirm(instruction)) {
+        if (pendingNarration.mode === "whole-film") {
+          const settled = await generateWholeFilmNarrationMut.mutateAsync({
+            storyId,
+            quoteToken: pendingNarration.quoteToken,
+            operation: {
+              editorSessionEpoch: `narration-chat-${storyId}`,
+              operationId: pendingNarration.operationId,
+            },
+          });
+          if (settled.status === "ready") {
+            clearPendingNarrationRegenQuote(storyId);
+            await Promise.allSettled([
+              utils.storyAgent.storyMaterialState.invalidate({ storyId }),
+              utils.timelineMedia.audioAssetLibrary.invalidate({ storyId }),
+            ]);
+            return {
+              handled: true as const,
+              reply: `已完成全片连贯旁白与字幕挂轨（素材 #${settled.assetId}，${settled.phraseCount} 段气口 / ${settled.cueCount} 条字幕，已执行 -16 LUFS 母带响度处理，旧素材保留在素材库，支持一键撤销）。`,
+            };
+          }
+          if (settled.status === "submission-unknown") {
+            clearPendingNarrationRegenQuote(storyId);
+          }
+          return {
+            handled: true as const,
+            reply: `全片旁白重录未完成：${settled.message}。`,
+          };
+        }
         const fetchTask = (id: string) =>
           utils.timelineMedia.mediaTaskStatus.fetch({ mediaTaskId: id }, { staleTime: 0 });
         const first = await generateNarrationMut.mutateAsync({
@@ -1238,6 +1269,13 @@ export default function EditingStudioPage() {
       if (soundIntent) {
         if (soundIntent.type === "add-music-track" && workspace === "editing") {
           return runSoundChat(storyId, instruction, soundIntent);
+        }
+        if (soundIntent.type === "regenerate-narration" && workspace === "editing") {
+          return handleWholeFilmNarrationChat({
+            storyId,
+            voiceGender: soundIntent.voiceGender,
+            quoteWholeFilmNarration: quoteWholeFilmNarrationMut.mutateAsync,
+          });
         }
         if (soundIntent.type === "generate-sfx" && workspace === "editing") {
           const [material, storyRow] = await Promise.all([

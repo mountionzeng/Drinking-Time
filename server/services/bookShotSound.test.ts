@@ -221,7 +221,7 @@ it("quotes without generating, revises both tracks, places returned audio at the
   expect(generateStoryAudio302).toHaveBeenCalledTimes(1);
 });
 
-it("allows trailing-shot narration to extend into open tail space while still rejecting overflow into the next shot", async () => {
+it("allows narration to flow past the next video cut without truncation and aligns linked subtitles, while keeping sfx anchored with linkedShotId", async () => {
   vi.stubEnv("CHAPTER_PACKAGE_ENABLED", "true");
   vi.stubEnv(
     "LOCAL_AUDIO_DIR",
@@ -355,7 +355,8 @@ it("allows trailing-shot narration to extend into open tail space while still re
     await api.bookMedia.placeShotSound({ storyId: story.id, assetId: tailVoice.candidate.assetId })
   ).toMatchObject({ linkedToLiveCut: true });
 
-  // 2) First shot (s1): startFrame=30 + durationFrames=30 = 60 > gap to s2 (30) -> must reject.
+  // 2) First shot (s1): narration belongs to the independent speech group,
+  //    so extending past the s1->s2 video cut (L-cut) must now succeed without truncation.
   const headQuote = await api.bookMedia.quoteShotSound({
     storyId: story.id,
     chapterId: chapter.id,
@@ -370,9 +371,9 @@ it("allows trailing-shot narration to extend into open tail space while still re
     subtitleCueId: headQuote.subtitleCueId,
   });
   if (headVoice.status !== "candidate-ready") throw new Error(JSON.stringify(headVoice));
-  await expect(
-    api.bookMedia.placeShotSound({ storyId: story.id, assetId: headVoice.candidate.assetId })
-  ).rejects.toThrow("当前剪辑的镜头已移除或时长不足");
+  expect(
+    await api.bookMedia.placeShotSound({ storyId: story.id, assetId: headVoice.candidate.assetId })
+  ).toMatchObject({ linkedToLiveCut: true });
 });
 
 it("quotes and places storyboard sfx through eleven_text_to_sound_v2 onto the live sfx track", async () => {
@@ -482,9 +483,9 @@ it("quotes and places storyboard sfx through eleven_text_to_sound_v2 onto the li
   ).toMatchObject({ linkedToLiveCut: true });
   const live = await api.storyAgent.storyMaterialState({ storyId: story.id });
   const tracks = (live?.timeline.extensions?.audioTracks as {
-    tracks?: Array<{ kind: string; clips: Array<{ assetId: number }> }>;
+    tracks?: Array<{ kind: string; clips: Array<{ assetId: number; linkedShotId?: string }> }>;
   })?.tracks ?? [];
-  expect(tracks.find(t => t.kind === "sfx")?.clips.map(c => c.assetId)).toContain(
-    generated.assetId
-  );
+  const sfxClip = tracks.find(t => t.kind === "sfx")?.clips.find(c => c.assetId === generated.assetId);
+  expect(sfxClip).toBeTruthy();
+  expect(sfxClip?.linkedShotId).toBe(`book-shot-${chapter.id}-s1`);
 });

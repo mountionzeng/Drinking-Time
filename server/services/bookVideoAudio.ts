@@ -10,12 +10,13 @@ import { readBookAudio } from "../../shared/bookAudioBlock";
 import { writingModuleTexts } from "../../shared/bookWritingStyle";
 import {
   bookVoiceLines,
-  planBookAudioPacing,
+  planContinuousBookAudioPacing,
   type AlignedBookLine,
   type BookAudioPacing,
   type BookAudioShot,
   type PreparedBookVideoAudio,
 } from "../../shared/bookVideoAudio";
+import { masterNarrationAudioBytes } from "./narrationMastering";
 import { resolveManagedAudioPath } from "./audioMedia";
 import {
   checksumManagedAudio,
@@ -54,14 +55,20 @@ export function prepareBookVideoAudio(input: Input) {
 
 export function narrationFilter(plan: BookAudioPacing) {
   const n = plan.lines.length;
+  const keepNativeSpeed = Math.abs(plan.speed - 1) < 0.001;
   const filters = [
     `[0:a]aresample=24000,asplit=${n}${plan.lines.map((_, i) => `[s${i}]`).join("")}`,
   ];
-  plan.lines.forEach((line, i) =>
+  plan.lines.forEach((line, i) => {
+    const durSec = Math.max(0.05, (line.cutEnd - line.cutStart) / plan.speed);
+    const fadeIn = Math.min(2 / 30, durSec / 4).toFixed(4);
+    const fadeOut = Math.min(3 / 30, durSec / 4).toFixed(4);
+    const fadeOutStart = Math.max(0, durSec - Number(fadeOut)).toFixed(4);
+    const tempo = keepNativeSpeed ? "" : `atempo=${plan.speed},`;
     filters.push(
-      `[s${i}]atrim=start=${line.cutStart}:end=${line.cutEnd},asetpts=PTS-STARTPTS,atempo=${plan.speed},apad=whole_len=${line.audioFrames * 800},atrim=end_sample=${line.audioFrames * 800},adelay=${line.audioStartFrame * 800}S:all=1[a${i}]`
-    )
-  );
+      `[s${i}]atrim=start=${line.cutStart}:end=${line.cutEnd},asetpts=PTS-STARTPTS,${tempo}afade=t=in:st=0:d=${fadeIn},afade=t=out:st=${fadeOutStart}:d=${fadeOut},apad=whole_len=${line.audioFrames * 800},atrim=end_sample=${line.audioFrames * 800},adelay=${line.audioStartFrame * 800}S:all=1[a${i}]`
+    );
+  });
   filters.push(
     `${plan.lines.map((_, i) => `[a${i}]`).join("")}amix=inputs=${n}:normalize=0:duration=longest,apad=whole_len=${plan.durationFrames * 800},atrim=end_sample=${plan.durationFrames * 800}[out]`
   );
@@ -195,7 +202,7 @@ async function prepare(
   try {
     if (narration) {
       const checksum = await checksumManagedAudio(narration.storageKey);
-      const sourceKey = `book-video-voice-v1:${digest({ checksum, shots: input.shots, speed: 0.9 })}`;
+      const sourceKey = `book-video-voice-v2:${digest({ checksum, shots: input.shots, speed: 1, mode: "continuous-master" })}`;
       let asset = await findReusableReadyStoryAudioAsset({
         scope: input,
         sourceKind: "tts",
@@ -231,29 +238,33 @@ async function prepare(
           ],
           { timeout: 300_000, maxBuffer: 1024 * 1024 }
         );
-        pacing = planBookAudioPacing(
+        pacing = planContinuousBookAudioPacing(
           input.shots,
-          JSON.parse(await readFile(output, "utf8")) as AlignedBookLine[]
+          JSON.parse(await readFile(output, "utf8")) as AlignedBookLine[],
+          1,
+          15
         );
-        const bytes = await render(
+        const rendered = await render(
           resolveManagedAudioPath(narration.storageKey),
           narrationFilter(pacing),
           dir,
           "narration"
         );
+        const mastered = await masterNarrationAudioBytes(rendered);
         const imported = await importAudioBytes({
           scope: input,
           operationId: randomUUID(),
           sourceKind: "tts",
           sourceKey,
-          displayName: `${narration.displayName} · 视频慢速停顿版`,
+          displayName: `${narration.displayName} · 视频连贯母带版`,
           mediaKind: "narration",
-          bytes,
+          bytes: mastered.bytes,
           provenance: {
             kind: "book-video-audio",
-            version: 1,
+            version: 2,
             sourceAssetId: narration.id,
             sourceChecksum: checksum,
+            ...(mastered.mastered ? { mastered: "lufs-16-hp75" } : {}),
             pacing,
           },
         });

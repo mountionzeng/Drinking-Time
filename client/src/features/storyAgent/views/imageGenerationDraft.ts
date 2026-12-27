@@ -144,8 +144,13 @@ export type ImageRevisionRound = {
 const MANIFEST_SUFFIX_RE =
   /\n*参考图片按图1至图\d+的顺序提供[，,]?\s*仅使用描述中要求的内容[。.]?\s*$/;
 
+const SYSTEM_IMAGE_METADATA_PROMPT_RE =
+  /^(?:视频参考帧\s*\/\s*Video\s+reference|时间线抽帧\s*[·:]|本地调色[：:]|本地只调亮度|本地画风匹配[：:]|外部导入[：:])/i;
+
 export function extractCleanUserFeedback(rawPrompt: string | null | undefined): string {
-  return extractImageFrameDescription(rawPrompt);
+  const trimmed = (rawPrompt ?? '').trim();
+  if (!trimmed || SYSTEM_IMAGE_METADATA_PROMPT_RE.test(trimmed)) return '';
+  return extractImageFrameDescription(trimmed);
 }
 
 function collectMaterialImages(material: StoryMaterialState | null | undefined): Map<number, ImageAsset> {

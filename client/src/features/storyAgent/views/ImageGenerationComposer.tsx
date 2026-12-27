@@ -67,6 +67,11 @@ export type ImageGenerationComposerRequest = {
     stableShotId?: string;
     confirmedScene?: string;
     observedIssues?: string[];
+    spatialAnchorSource?: 'user' | 'auto-widest' | 'none';
+    spatialAnchorLabel?: string;
+    worldStageMap?: string;
+    cameraAngleSummary?: string;
+    autoCharacterPortraits?: string[];
   };
   /** Optional external image import handler (auto-normalizes for models & binds to this shot's warehouse). */
   onImportImage?: (file: {
@@ -302,6 +307,20 @@ export function ImageGenerationComposer({ request, onResolve }: {
     return { imageIds, assetCount };
   }, [document, images]);
   const activeImageIds = refs?.imageIds ?? fallbackRefs.imageIds;
+  const initialAnchorIds = request.references.imageIds;
+  const userSwitchedAnchor =
+    activeImageIds.length > 0 &&
+    (activeImageIds.length !== initialAnchorIds.length ||
+      activeImageIds.some((id, i) => id !== initialAnchorIds[i]));
+  const spatialAnchorLine = userSwitchedAnchor
+    ? t('空间定位：按你当前选用的参考素材推导', 'Spatial anchor: following your selected reference(s)')
+    : request.spatialBlocking?.spatialAnchorSource === 'auto-widest' &&
+        request.spatialBlocking.spatialAnchorLabel
+      ? t(
+          `自动空间定位：未手选素材，已自动沿用 ${request.spatialBlocking.spatialAnchorLabel} 推导场景与人物站位（若改选其他参考图将立即改按你的素材推）`,
+          `Auto spatial anchor: using ${request.spatialBlocking.spatialAnchorLabel} (select your own reference to override)`
+        )
+      : '';
   const count = refs
     ? refs.imageIds.length + Object.keys(refs.assets).length
     : fallbackRefs.imageIds.length + fallbackRefs.assetCount;
@@ -477,6 +496,22 @@ export function ImageGenerationComposer({ request, onResolve }: {
         .filter((img): img is ComposerImage => Boolean(img)),
     [activeImageIds, images]
   );
+  const referencedOrderByKey = useMemo(() => {
+    const map = new Map<string, number>();
+    referencedImages.forEach((img, idx) => {
+      map.set(img.key, idx + 1);
+    });
+    return map;
+  }, [referencedImages]);
+  const referencedAssetKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const part of promptParts(document)) {
+      if (part.key === undefined) continue;
+      const option = images.find(item => item.key === part.key);
+      if (option?.kind) set.add(option.key);
+    }
+    return set;
+  }, [document, images]);
   const hasUserImportedRef = useMemo(
     () =>
       referencedImages.some(
@@ -623,7 +658,7 @@ export function ImageGenerationComposer({ request, onResolve }: {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
       onPaste={handlePaste}
-      className="z-[160] max-h-[92dvh] overflow-hidden sm:max-w-5xl flex flex-col gap-5 bg-background"
+      className="z-[160] flex max-h-[92dvh] w-[calc(100vw-1.5rem)] max-w-5xl sm:max-w-5xl flex-col gap-3.5 overflow-hidden bg-background p-4 sm:gap-4 sm:p-5"
     >
       {draggingExternal && (
         <div
@@ -646,8 +681,14 @@ export function ImageGenerationComposer({ request, onResolve }: {
           {draftStatus ? <span className="ml-1.5 inline-block text-muted-foreground/80">· {draftStatus}</span> : null}
         </DialogDescription>
       </DialogHeader>
-      <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_280px] min-h-0 overflow-y-auto">
-        <section className="min-w-0 space-y-3">
+      <div
+        data-testid="image-composer-split"
+        className="grid min-h-0 flex-1 gap-4 overflow-y-auto min-[520px]:grid-cols-[minmax(0,1fr)_210px] sm:grid-cols-[minmax(0,1fr)_250px] md:grid-cols-[minmax(0,1fr)_290px] lg:grid-cols-[minmax(0,1fr)_320px] min-[520px]:overflow-hidden"
+      >
+        <section
+          data-testid="image-composer-description-pane"
+          className="min-w-0 space-y-3 min-[520px]:min-h-0 min-[520px]:overflow-y-auto min-[520px]:pr-1"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
             <div className="flex items-center gap-2.5">
               <label className="font-medium">{t('生成描述', 'Image description')}</label>
@@ -704,6 +745,142 @@ export function ImageGenerationComposer({ request, onResolve }: {
               {t('当前未附参考图（0/4）：如需改人脸或基于原图修改，请先点击右侧仓库图片（如 0318、0327）插入后再生成。', 'No reference images attached (0/4). Click images on the right to attach them before editing a face or scene.')}
             </p>
           ) : null}
+          {frameCount === 1 ? (
+            <InlineImagePrompt
+              ref={el => { editorRefs.current[0] = el; }}
+              initialValue={frameDocs[0] ?? ''}
+              images={images}
+              label={t('生成描述', 'Image description')}
+              onChange={value => { setFrameDoc(0, value); setFeedback(''); }}
+              onPreview={showPreview}
+            />
+          ) : (
+            <div className="space-y-2.5">
+              <p className="text-[11px] leading-4 text-muted-foreground">
+                {t(
+                  `本镜将同时并行生成 ${frameCount} 张图并全部归属本镜；每张完成后即时展示，且画面描述会自动供后续视频分析参考。`,
+                  `Will generate ${frameCount} frames for this shot in parallel; each appears as it finishes and informs video analysis.`
+                )}
+              </p>
+              {Array.from({ length: frameCount }, (_, idx) => {
+                const roleLabel = defaultFrameRoleLabel(idx, frameCount, zh);
+                const isActive = activeFrameIndex === idx;
+                const refCount = countRefsInDoc(frameDocs[idx] ?? '');
+                return (
+                  <div
+                    key={idx}
+                    data-testid={`composer-frame-card-${idx}`}
+                    onPointerDown={() => setActiveFrameIndex(idx)}
+                    className={`space-y-1.5 rounded-lg border p-2 transition ${
+                      isActive ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-background/60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => { setActiveFrameIndex(idx); editorRefs.current[idx]?.focus(); }}
+                        className="flex items-center gap-1.5 font-medium text-foreground"
+                      >
+                        <span>{t(`第 ${idx + 1} 张`, `Frame ${idx + 1}`)}{roleLabel ? ` · ${roleLabel}` : ''}</span>
+                        {isActive && (
+                          <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] text-primary">
+                            {t('编辑中', 'Active')}
+                          </span>
+                        )}
+                      </button>
+                      <span className="text-muted-foreground">{refCount}/4 {t('张参考', 'refs')}</span>
+                    </div>
+                    <InlineImagePrompt
+                      compact
+                      ref={el => { editorRefs.current[idx] = el; }}
+                      initialValue={frameDocs[idx] ?? ''}
+                      images={images}
+                      label={t(`第 ${idx + 1} 张画面描述`, `Frame ${idx + 1} description`)}
+                      onFocus={() => setActiveFrameIndex(idx)}
+                      onChange={value => { setFrameDoc(idx, value); setFeedback(''); }}
+                      onPreview={showPreview}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <p>{t('选中图片标签后可按删除键移除；本次修改只用于这次生成。', 'Select a chip and press Delete to remove it. These edits apply to this generation only.')}</p>
+            {feedback && <p role="status" className="text-primary font-medium">{feedback}</p>}
+          </div>
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          {needsCopy && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={copyConsent}
+            onChange={event => setCopyConsent(event.target.checked)} />{t('允许本轮将缩图上传至 OSS 或 302，供图片服务读取。持有链接的人也可查看缩图。', 'Upload the thumbnail to OSS or 302 for this request. Anyone with its link can view it.')}</label>}
+          {notice && <p className="text-xs leading-5 whitespace-pre-line text-muted-foreground">{notice}</p>}
+          {style?.image && <div className="flex items-center gap-3 rounded-md bg-muted/60 p-3">
+            <button type="button" className="shrink-0 rounded focus-visible:ring-2 focus-visible:ring-primary" onMouseEnter={event => showPreview({ key: `image:${style.imageId}`, label: style.name, imageUrl: style.image!.imageUrl, image: style.image! }, event.currentTarget.getBoundingClientRect())} onMouseLeave={() => showPreview(null)} onFocus={event => showPreview({ key: `image:${style.imageId}`, label: style.name, imageUrl: style.image!.imageUrl, image: style.image! }, event.currentTarget.getBoundingClientRect())} onBlur={() => showPreview(null)} aria-label={t('查看全片画风参考', 'View film style reference')}><img src={style.image.imageUrl} alt="" className="h-12 w-16 rounded object-cover" /></button>
+            <div className="text-xs leading-5"><p className="font-medium">{t('全片画风参考', 'Film style reference')} · V{style.version}</p><p className="text-muted-foreground">{t('独立保留笔触、色彩和材质；可在对话中更换或停用。', 'Keeps drawing style, colors and textures. Change or disable it in chat.')}</p></div>
+          </div>}
+          {draft && requestsStrictReferenceFidelity(draft.instruction) && count > 0 && <p className="text-xs text-amber-700">{t('MJ 会重绘参考图，细节不保证完全一致；请检查候选再采用。', 'MJ redraws references, so details may change. Review candidates before adopting.')}</p>}
+          {request.allowProviderSwitch && (
+            <div className="space-y-2 rounded-lg border border-border/80 bg-muted/35 p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-foreground">{t('生图模型与档位', 'Model & quality')}</span>
+                <span className="inline-flex items-center gap-1 text-[11px] text-primary">
+                  <Sparkles className="h-3 w-3 shrink-0" />
+                  <span>{userPickedModel ? t('已手动选择', 'Manual choice') : t('已按你的意图自动推荐', 'Auto-recommended for your edit')}</span>
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                {([
+                  {
+                    id: 'gpt-medium' as const,
+                    title: t('GPT 快改', 'GPT Fast'),
+                    meta: t(`1 张 · 25-40s · ${formatComputeQuote(gptMediumEstimate.estimatedCny)}`, `1 img · 25-40s · ${formatComputeQuote(gptMediumEstimate.estimatedCny)}`),
+                    desc: t('改人脸 / 局部修改 / 多图融合', 'Face, local edit & multi-ref'),
+                  },
+                  {
+                    id: 'gpt-high' as const,
+                    title: t('GPT 精修', 'GPT High'),
+                    meta: t(`1 张 · 90-150s · ${formatComputeQuote(gptHighEstimate.estimatedCny)}`, `1 img · 90-150s · ${formatComputeQuote(gptHighEstimate.estimatedCny)}`),
+                    desc: t('高细节最终定稿', 'Max detail final polish'),
+                  },
+                  {
+                    id: 'midjourney' as const,
+                    title: t('MJ 探索', 'MJ Explore'),
+                    meta: t(`4 张候选 · ${formatComputeQuote(request.estimatedCny)}`, `4 images · ${formatComputeQuote(request.estimatedCny)}`),
+                    desc: t('纯文字探索大场景构图与氛围', 'Fresh scene & mood exploration'),
+                  },
+                ]).map(opt => {
+                  const selected = activeOption === opt.id;
+                  const isRec = recommendation.option === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => selectModelOption(opt.id)}
+                      className={`flex flex-col items-start gap-0.5 rounded-md border px-2.5 py-2 text-left transition ${
+                        selected
+                          ? 'border-primary bg-primary/10 ring-1 ring-primary/40'
+                          : 'border-border bg-background hover:border-primary/40 hover:bg-muted/40'
+                      }`}
+                    >
+                      <div className="flex w-full items-center justify-between gap-1">
+                        <span className="font-semibold text-foreground">{opt.title}</span>
+                        {isRec && (
+                          <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                            {t('推荐', 'Best')}
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[11px] font-medium text-foreground/85">{opt.meta}</span>
+                      <span className="text-[10.5px] text-muted-foreground">{opt.desc}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                {zh ? recommendation.reasonZh : recommendation.reasonEn}
+              </p>
+            </div>
+          )}
           {priorRounds.length > 0 && (
             <div
               data-testid="previous-feedback-carryover"
@@ -803,6 +980,28 @@ export function ImageGenerationComposer({ request, onResolve }: {
               </span>
             </summary>
             <div className="mt-2 space-y-2 border-t border-border/60 pt-2">
+              {(spatialAnchorLine ||
+                request.spatialBlocking?.worldStageMap ||
+                request.spatialBlocking?.cameraAngleSummary ||
+                Boolean(request.spatialBlocking?.autoCharacterPortraits?.length)) && (
+                <div className="space-y-0.5 rounded bg-background/70 px-2.5 py-1.5 text-[11px] leading-4 text-muted-foreground">
+                  {spatialAnchorLine && <p>{spatialAnchorLine}</p>}
+                  {request.spatialBlocking?.worldStageMap && (
+                    <p>{t(`三维空间基准：${request.spatialBlocking.worldStageMap}`, `3D stage map: ${request.spatialBlocking.worldStageMap}`)}</p>
+                  )}
+                  {request.spatialBlocking?.cameraAngleSummary && (
+                    <p>{t(`情绪与机位记忆：${request.spatialBlocking.cameraAngleSummary}`, `Emotion & camera memory: ${request.spatialBlocking.cameraAngleSummary}`)}</p>
+                  )}
+                  {Boolean(request.spatialBlocking?.autoCharacterPortraits?.length) && (
+                    <p>
+                      {t(
+                        `自动继承人物定妆：${request.spatialBlocking!.autoCharacterPortraits!.join('、')}（生图时按角色区域自动套用）`,
+                        `Auto-inherited portraits: ${request.spatialBlocking!.autoCharacterPortraits!.join(', ')}`
+                      )}
+                    </p>
+                  )}
+                </div>
+              )}
               {observedOrientationIssues.length > 0 && (
                 <div className="rounded bg-amber-500/10 px-2 py-1.5 text-[11px] leading-4 text-amber-900 dark:text-amber-200">
                   <p className="font-medium">{t('原图朝向待纠正：', 'Detected facing issues:')}</p>
@@ -855,143 +1054,12 @@ export function ImageGenerationComposer({ request, onResolve }: {
               {sceneSaveHint && <p className="text-[10.5px] text-muted-foreground">{sceneSaveHint}</p>}
             </div>
           </details>
-          {frameCount === 1 ? (
-            <InlineImagePrompt
-              ref={el => { editorRefs.current[0] = el; }}
-              initialValue={frameDocs[0] ?? ''}
-              images={images}
-              label={t('生成描述', 'Image description')}
-              onChange={value => { setFrameDoc(0, value); setFeedback(''); }}
-              onPreview={showPreview}
-            />
-          ) : (
-            <div className="space-y-2.5">
-              <p className="text-[11px] leading-4 text-muted-foreground">
-                {t(
-                  `本镜将同时并行生成 ${frameCount} 张图并全部归属本镜；每张完成后即时展示，且画面描述会自动供后续视频分析参考。`,
-                  `Will generate ${frameCount} frames for this shot in parallel; each appears as it finishes and informs video analysis.`
-                )}
-              </p>
-              {Array.from({ length: frameCount }, (_, idx) => {
-                const roleLabel = defaultFrameRoleLabel(idx, frameCount, zh);
-                const isActive = activeFrameIndex === idx;
-                const refCount = countRefsInDoc(frameDocs[idx] ?? '');
-                return (
-                  <div
-                    key={idx}
-                    data-testid={`composer-frame-card-${idx}`}
-                    onPointerDown={() => setActiveFrameIndex(idx)}
-                    className={`space-y-1.5 rounded-lg border p-2 transition ${
-                      isActive ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-background/60'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => { setActiveFrameIndex(idx); editorRefs.current[idx]?.focus(); }}
-                        className="flex items-center gap-1.5 font-medium text-foreground"
-                      >
-                        <span>{t(`第 ${idx + 1} 张`, `Frame ${idx + 1}`)}{roleLabel ? ` · ${roleLabel}` : ''}</span>
-                        {isActive && (
-                          <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] text-primary">
-                            {t('编辑中', 'Active')}
-                          </span>
-                        )}
-                      </button>
-                      <span className="text-muted-foreground">{refCount}/4 {t('张参考', 'refs')}</span>
-                    </div>
-                    <InlineImagePrompt
-                      compact
-                      ref={el => { editorRefs.current[idx] = el; }}
-                      initialValue={frameDocs[idx] ?? ''}
-                      images={images}
-                      label={t(`第 ${idx + 1} 张画面描述`, `Frame ${idx + 1} description`)}
-                      onFocus={() => setActiveFrameIndex(idx)}
-                      onChange={value => { setFrameDoc(idx, value); setFeedback(''); }}
-                      onPreview={showPreview}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          <p className="text-xs text-muted-foreground">{t('选中图片标签后可按删除键移除；本次修改只用于这次生成。', 'Select a chip and press Delete to remove it. These edits apply to this generation only.')}</p>
-          {style?.image && <div className="flex items-center gap-3 rounded-md bg-muted/60 p-3">
-            <button type="button" className="shrink-0 rounded focus-visible:ring-2 focus-visible:ring-primary" onMouseEnter={event => showPreview({ key: `image:${style.imageId}`, label: style.name, imageUrl: style.image!.imageUrl, image: style.image! }, event.currentTarget.getBoundingClientRect())} onMouseLeave={() => showPreview(null)} onFocus={event => showPreview({ key: `image:${style.imageId}`, label: style.name, imageUrl: style.image!.imageUrl, image: style.image! }, event.currentTarget.getBoundingClientRect())} onBlur={() => showPreview(null)} aria-label={t('查看全片画风参考', 'View film style reference')}><img src={style.image.imageUrl} alt="" className="h-12 w-16 rounded object-cover" /></button>
-            <div className="text-xs leading-5"><p className="font-medium">{t('全片画风参考', 'Film style reference')} · V{style.version}</p><p className="text-muted-foreground">{t('独立保留笔触、色彩和材质；可在对话中更换或停用。', 'Keeps drawing style, colors and textures. Change or disable it in chat.')}</p></div>
-          </div>}
-          {notice && <p className="text-xs leading-5 whitespace-pre-line text-muted-foreground">{notice}</p>}
-          {needsCopy && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={copyConsent}
-            onChange={event => setCopyConsent(event.target.checked)} />{t('允许本轮将缩图上传至 OSS 或 302，供图片服务读取。持有链接的人也可查看缩图。', 'Upload the thumbnail to OSS or 302 for this request. Anyone with its link can view it.')}</label>}
-          {draft && requestsStrictReferenceFidelity(draft.instruction) && count > 0 && <p className="text-xs text-amber-700">{t('MJ 会重绘参考图，细节不保证完全一致；请检查候选再采用。', 'MJ redraws references, so details may change. Review candidates before adopting.')}</p>}
-          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-          {request.allowProviderSwitch && (
-            <div className="space-y-2 rounded-lg border border-border/80 bg-muted/35 p-3 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-foreground">{t('生图模型与档位', 'Model & quality')}</span>
-                <span className="inline-flex items-center gap-1 text-[11px] text-primary">
-                  <Sparkles className="h-3 w-3 shrink-0" />
-                  <span>{userPickedModel ? t('已手动选择', 'Manual choice') : t('已按你的意图自动推荐', 'Auto-recommended for your edit')}</span>
-                </span>
-              </div>
-              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                {([
-                  {
-                    id: 'gpt-medium' as const,
-                    title: t('GPT 快改', 'GPT Fast'),
-                    meta: t(`1 张 · 25-40s · ${formatComputeQuote(gptMediumEstimate.estimatedCny)}`, `1 img · 25-40s · ${formatComputeQuote(gptMediumEstimate.estimatedCny)}`),
-                    desc: t('改人脸 / 局部修改 / 多图融合', 'Face, local edit & multi-ref'),
-                  },
-                  {
-                    id: 'gpt-high' as const,
-                    title: t('GPT 精修', 'GPT High'),
-                    meta: t(`1 张 · 90-150s · ${formatComputeQuote(gptHighEstimate.estimatedCny)}`, `1 img · 90-150s · ${formatComputeQuote(gptHighEstimate.estimatedCny)}`),
-                    desc: t('高细节最终定稿', 'Max detail final polish'),
-                  },
-                  {
-                    id: 'midjourney' as const,
-                    title: t('MJ 探索', 'MJ Explore'),
-                    meta: t(`4 张候选 · ${formatComputeQuote(request.estimatedCny)}`, `4 images · ${formatComputeQuote(request.estimatedCny)}`),
-                    desc: t('纯文字探索大场景构图与氛围', 'Fresh scene & mood exploration'),
-                  },
-                ]).map(opt => {
-                  const selected = activeOption === opt.id;
-                  const isRec = recommendation.option === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => selectModelOption(opt.id)}
-                      className={`flex flex-col items-start gap-0.5 rounded-md border px-2.5 py-2 text-left transition ${
-                        selected
-                          ? 'border-primary bg-primary/10 ring-1 ring-primary/40'
-                          : 'border-border bg-background hover:border-primary/40 hover:bg-muted/40'
-                      }`}
-                    >
-                      <div className="flex w-full items-center justify-between gap-1">
-                        <span className="font-semibold text-foreground">{opt.title}</span>
-                        {isRec && (
-                          <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                            {t('推荐', 'Best')}
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[11px] font-medium text-foreground/85">{opt.meta}</span>
-                      <span className="text-[10.5px] text-muted-foreground">{opt.desc}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
-                {zh ? recommendation.reasonZh : recommendation.reasonEn}
-              </p>
-            </div>
-          )}
-          <p role="status" className="text-xs text-muted-foreground min-h-4">{feedback}</p>
         </section>
-        <aside className="min-w-0 border-t pt-4 md:border-t-0 md:border-l md:pl-5 md:pt-0">
-          <div className="flex items-center justify-between gap-2">
+        <aside
+          data-testid="image-composer-warehouse-pane"
+          className="min-w-0 flex flex-col border-t pt-4 min-[520px]:min-h-0 min-[520px]:overflow-hidden min-[520px]:border-t-0 min-[520px]:border-l min-[520px]:pl-4 min-[520px]:pt-0"
+        >
+          <div className="shrink-0 flex items-center justify-between gap-2">
             <h3 className="text-sm font-medium">{t('仓库 · 图片', 'Library · Images')} <span className="font-normal text-muted-foreground">{images.length}</span></h3>
             {request.onImportImage && (
               <>
@@ -1022,19 +1090,48 @@ export function ImageGenerationComposer({ request, onResolve }: {
             )}
           </div>
           {request.onImportImage && (
-            <p className="mt-1.5 text-[11px] leading-4 text-muted-foreground">
+            <p className="shrink-0 mt-1.5 text-[11px] leading-4 text-muted-foreground">
               {t('支持把外部图片直接拖进此窗口或粘贴，将自动转为模型标准格式并归入本镜仓库。', 'Drag & drop or paste external images here; auto-normalized for AI models and saved to this shot.')}
             </p>
           )}
-          <input aria-label={t('搜索仓库图片', 'Search library images')} placeholder={t('搜索镜头、编号或描述', 'Search shot, ID or description')} value={search} onChange={event => setSearch(event.target.value)} className="my-3 w-full rounded-md border bg-background px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-primary/30" />
-          <div className="grid grid-cols-3 gap-2 md:grid-cols-2 max-h-72 md:max-h-[49vh] overflow-y-auto pr-1">
-            {visible.map(image => <button key={image.key} type="button" aria-label={`${t('插入', 'Insert')} ${image.label}`} className="group overflow-hidden rounded-md border text-left transition-colors hover:border-primary focus-visible:ring-2 focus-visible:ring-primary" onMouseDown={event => event.preventDefault()} onClick={() => { activeEditor()?.insert(image); setFeedback(frameCount > 1 ? t(`已插入 ${image.label}（第 ${activeFrameIndex + 1} 张）`, `Inserted ${image.label} (Frame ${activeFrameIndex + 1})`) : t(`已插入 ${image.label}`, `Inserted ${image.label}`)); showPreview(null); }} onMouseEnter={event => showPreview(image, event.currentTarget.getBoundingClientRect())} onMouseLeave={() => showPreview(null)} onFocus={event => showPreview(image, event.currentTarget.getBoundingClientRect())} onBlur={() => showPreview(null)}>
-              <img src={image.imageUrl} alt="" loading="lazy" className="aspect-[4/3] w-full object-cover bg-muted" />
-              <span className="block truncate px-2 py-1.5 text-[11px]">{image.label}</span>
-            </button>)}
+          <input aria-label={t('搜索仓库图片', 'Search library images')} placeholder={t('搜索镜头、编号或描述', 'Search shot, ID or description')} value={search} onChange={event => setSearch(event.target.value)} className="shrink-0 my-2.5 w-full rounded-md border bg-background px-3 py-2 text-xs outline-none focus:ring-2 focus:ring-primary/30" />
+          <div className="grid min-h-0 flex-1 auto-rows-max content-start grid-cols-2 gap-2 overflow-y-auto pr-1">
+            {visible.map(image => {
+              const refOrder = referencedOrderByKey.get(image.key);
+              const isReferenced = refOrder !== undefined || referencedAssetKeys.has(image.key);
+              return (
+                <button
+                  key={image.key}
+                  type="button"
+                  aria-pressed={isReferenced}
+                  aria-label={`${t('插入', 'Insert')} ${image.label}`}
+                  className={`group overflow-hidden rounded-md border text-left transition-colors focus-visible:ring-2 focus-visible:ring-primary ${
+                    isReferenced
+                      ? 'border-primary bg-primary/5 ring-1 ring-primary/35'
+                      : 'hover:border-primary'
+                  }`}
+                  onMouseDown={event => event.preventDefault()}
+                  onClick={() => { activeEditor()?.insert(image); setFeedback(frameCount > 1 ? t(`已插入 ${image.label}（第 ${activeFrameIndex + 1} 张）`, `Inserted ${image.label} (Frame ${activeFrameIndex + 1})`) : t(`已插入 ${image.label}`, `Inserted ${image.label}`)); showPreview(null); }}
+                  onMouseEnter={event => showPreview(image, event.currentTarget.getBoundingClientRect())}
+                  onMouseLeave={() => showPreview(null)}
+                  onFocus={event => showPreview(image, event.currentTarget.getBoundingClientRect())}
+                  onBlur={() => showPreview(null)}
+                >
+                  <div className="relative">
+                    <img src={image.imageUrl} alt="" loading="lazy" className="aspect-[4/3] w-full object-cover bg-muted" />
+                    {isReferenced && (
+                      <span className="absolute top-1 left-1 rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium leading-none text-primary-foreground shadow-xs">
+                        {refOrder !== undefined ? t(`图${refOrder}`, `Img ${refOrder}`) : t('已引用', 'Used')}
+                      </span>
+                    )}
+                  </div>
+                  <span className="block truncate px-2 py-1.5 text-[11px]">{image.label}</span>
+                </button>
+              );
+            })}
           </div>
           {!visible.length && <p className="py-8 text-center text-xs text-muted-foreground">{t(images.length ? '没有匹配的图片' : '仓库暂时没有图片，可直接用文字生成', images.length ? 'No matching images' : 'No images yet. You can generate from text.')}</p>}
-          <p className="mt-3 text-xs leading-5 text-muted-foreground">{t('点击图片，插入到描述的光标位置。重复引用同一张图只占一个名额。', 'Click to insert at the cursor. Reusing an image counts as one reference.')}</p>
+          <p className="shrink-0 mt-2.5 text-xs leading-5 text-muted-foreground">{t('点击图片，插入到描述的光标位置。重复引用同一张图只占一个名额。', 'Click to insert at the cursor. Reusing an image counts as one reference.')}</p>
         </aside>
       </div>
       <DialogFooter className="items-center border-t pt-4 sm:justify-between shrink-0">

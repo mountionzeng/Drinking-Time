@@ -59,6 +59,11 @@ export type CurrentTimelineVideo = {
   effects?: TimelineVideoEffects | null;
 };
 
+export type CurrentTimelineImage = {
+  imageId: number;
+  imageUrl: string;
+};
+
 export type TimelineImageExtractionDescriptor = {
   kind: "image";
   timelineFrame: number;
@@ -136,6 +141,7 @@ export function resolveTimelineFrameExtraction(input: {
   timelineFrame: number;
   hiddenVisualLayers?: readonly number[];
   currentVideosByShot?: ReadonlyMap<string, CurrentTimelineVideo>;
+  currentImagesByShot?: ReadonlyMap<string, CurrentTimelineImage>;
 }): TimelineFrameExtractionResult {
   const timelineFrame = Math.max(0, Math.round(input.timelineFrame));
   const winner = resolveTimelineVisualFrame({
@@ -215,6 +221,27 @@ export function resolveTimelineFrameExtraction(input: {
     ),
   });
   if (source.kind === "gap") {
+    const currentImage = input.currentImagesByShot?.get(item.stableShotId);
+    if (
+      currentImage &&
+      Number.isInteger(currentImage.imageId) &&
+      currentImage.imageId > 0 &&
+      currentImage.imageUrl
+    ) {
+      return {
+        status: "ok",
+        descriptor: {
+          kind: "image",
+          timelineFrame,
+          visualLayer: normalizeVisualLayer(item.visualLayer),
+          winnerIdentity: `story-shot:${item.stableShotId}:image:${currentImage.imageId}`,
+          clipId: `shot-image:${item.stableShotId}:${currentImage.imageId}`,
+          ownerStableShotId: item.stableShotId,
+          imageId: currentImage.imageId,
+          imageUrl: currentImage.imageUrl,
+        },
+      };
+    }
     return { status: "error", error: "media-unavailable" };
   }
   const atSec = finiteSourceTime(source.sourceTimeSec);

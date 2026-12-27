@@ -1,5 +1,6 @@
 import { formatComputeQuote } from "@shared/computeMoney";
-import { estimateShotVideoCost } from "@shared/shotDirector";
+import { estimateShotVideoCost, shotVideoPriceProfileForMode } from "@shared/shotDirector";
+import { getVideoModelCapability } from "@shared/videoModelCapabilities";
 import { extractImageFrameDescription } from "@shared/storyArcTimeline";
 import { formatHumanFrameLabel, keyframesByImage } from "@shared/storyKeyframes";
 import type { ImageAsset } from "@shared/imageAsset";
@@ -7,8 +8,23 @@ import type { ShotVideoCameraPlan } from "@shared/shotVideoCameraPlan";
 import type { StoryMaterialState } from "@shared/storyMaterial";
 import { displayShotCode } from "@shared/shotIdentity";
 
-export type ShotVideoRenderMode = "wan-2.7" | "economy";
+export type ShotVideoRenderMode =
+  | "wan-2.7"
+  | "economy"
+  | "kling-4.5-480p"
+  | "kling-4.5-1080p";
 export type ShotVideoGapModel = "wan-2.7" | "seedance-2.0" | "vidu-q2-v2";
+
+export function isShotVideoComposerRenderMode(
+  value: unknown
+): value is ShotVideoRenderMode {
+  return (
+    value === "wan-2.7" ||
+    value === "economy" ||
+    value === "kling-4.5-480p" ||
+    value === "kling-4.5-1080p"
+  );
+}
 
 export type ShotVideoAssetImage = {
   imageId: number;
@@ -61,9 +77,16 @@ function defaultStorage(): Storage | undefined {
   }
 }
 
-export function clampShotVideoDuration(sec: unknown): number {
+export function clampShotVideoDuration(
+  sec: unknown,
+  renderMode?: ShotVideoRenderMode
+): number {
   const n = Number(sec);
   if (!Number.isFinite(n)) return 5;
+  if (renderMode === "kling-4.5-480p" || renderMode === "kling-4.5-1080p") {
+    const cap = getVideoModelCapability(renderMode);
+    return Math.max(cap.minDurationSec, Math.min(cap.maxDurationSec, Math.round(n)));
+  }
   return Math.max(2, Math.min(10, Math.round(n)));
 }
 
@@ -124,9 +147,14 @@ export function loadShotVideoDraft(
       ...(prompt !== undefined ? { prompt } : {}),
       ...(cameraPlan ? { cameraPlan } : {}),
       ...(parsed.durationSec !== undefined
-        ? { durationSec: clampShotVideoDuration(parsed.durationSec) }
+        ? {
+            durationSec: clampShotVideoDuration(
+              parsed.durationSec,
+              isShotVideoComposerRenderMode(parsed.renderMode) ? parsed.renderMode : undefined
+            ),
+          }
         : {}),
-      ...(parsed.renderMode === "wan-2.7" || parsed.renderMode === "economy"
+      ...(isShotVideoComposerRenderMode(parsed.renderMode)
         ? { renderMode: parsed.renderMode }
         : {}),
     };
@@ -187,7 +215,7 @@ export function saveShotVideoDraft(
     ...(prompt !== undefined ? { prompt } : {}),
     ...(cameraPlan ? { cameraPlan } : {}),
     ...(draft.durationSec !== undefined
-      ? { durationSec: clampShotVideoDuration(draft.durationSec) }
+      ? { durationSec: clampShotVideoDuration(draft.durationSec, draft.renderMode) }
       : {}),
     ...(draft.renderMode ? { renderMode: draft.renderMode } : {}),
   };
@@ -316,8 +344,8 @@ export function estimateShotVideoComposerCost(input: {
   durationSec: number;
   renderMode: ShotVideoRenderMode;
 }): { durationSec: number; estimatedCny: number; label: string } {
-  const durationSec = clampShotVideoDuration(input.durationSec);
-  const priceProfile = input.renderMode === "economy" ? "vidu-economy" : "wan-2.7";
+  const durationSec = clampShotVideoDuration(input.durationSec, input.renderMode);
+  const priceProfile = shotVideoPriceProfileForMode(input.renderMode);
   const estimate = estimateShotVideoCost({
     durationSec,
     motion: "low",

@@ -223,4 +223,42 @@ describe("timelineVideoSpeed", () => {
       })
     );
   });
+
+  it("fills missing transform fields from DEFAULT_TIMELINE_TRANSFORM", async () => {
+    const updateTimelineVideoEdit = vi.fn(async () => {});
+    const items: StoryTimelineItem[] = [
+      {
+        stableShotId: "sh-legacy",
+        position: 0,
+        timelineStartFrame: 0,
+        durationFrames: 120,
+        included: true,
+        plannedDurationMs: 4000,
+        transform: { zoom: 1.2 } as unknown as StoryTimelineItem["transform"],
+        primaryVideoEdit: {
+          takeId: 99,
+          sourceStartSec: 0,
+          sourceEndSec: 4,
+          effects: { ...DEFAULT_TIMELINE_VIDEO_EFFECTS, playbackRate: 1 },
+        },
+      },
+    ];
+
+    await applyVisualObjectPlaybackRate({
+      target: { type: "story-shot", stableShotId: "sh-legacy", shotNo: 1 },
+      nextRate: 1.25,
+      shots: [],
+      timelineItems: items,
+      updateTimelineVideoEdit,
+    });
+
+    expect(updateTimelineVideoEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        transform: {
+          ...DEFAULT_TIMELINE_TRANSFORM,
+          zoom: 1.2,
+        },
+      })
+    );
+  });
 });

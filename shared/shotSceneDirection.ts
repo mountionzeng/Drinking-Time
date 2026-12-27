@@ -13,6 +13,22 @@ export const UNIVERSAL_SPATIAL_ANALYSIS_CONTRACT = [
   "4) 主体人数与构图边界：明确区分单人特写与多人/群像动作，标明必须排除的旧动作或旧构图。",
 ].join("\n");
 
+export const UNIVERSAL_DIRECTOR_MECHANICS_CONTRACT = [
+  "每张关键帧都必须服务于当前情绪与剧情，并额外写清四项导演与定位要素：",
+  "1) 人物身份与空间分区定位（characterPlacement）：先逐区标明画面不同位置（如高处/城头 vs 下方/前景）各自是谁、归属哪一方、分别穿哪套已确认衣着与帽型，严禁把一方服装混穿到另一方身上；",
+  "2) 物理动作与人-物力学（actionMechanics）：按真实尺寸、重量、绑扎、抓握、承重与传递逻辑拆解物体如何移动、人物手部与重心如何承接（如多件器物成捆垂放、双手托底扶稳、自然承重），严禁拉长变形、漂浮悬空或无受力依据的摆拍；",
+  "3) 焦距与景深语言（focalLength）：明确等效焦距与景深取舍（如 35–50mm 交代空间高差与环境压迫，50–85mm 中长焦浅景深聚焦表情、手部接触与情绪停顿）；",
+  "4) 预留的镜头运动（cameraMotion）：明确该帧连成视频时摄影机如何随情绪起落运动（极缓推近、沿垂线缓慢下摇、水平跟移或收稳定格），让静态构图天然具备运动方向与情绪呼吸感。",
+].join("\n");
+
+export const UNIVERSAL_WORLD_SPACE_AND_AXIS_CONTRACT = [
+  "动笔规划本镜所有关键帧或串联视频前，必须先确立全镜唯一的三维空间平面图（worldStageMap），严格遵守四条铁律：",
+  "1) 先锁定同场景最广定场参考图（establishingAnchor）：分析人物与建筑空间位置前，必须优先检索并锚定前序/同场景已确认的最广视角定场图（如前一镜全景主图），直接沿用其中已确立的建筑走向、敌我/阵营方位与内外边界，严禁脱离既有定场图凭空重造新场景；",
+  "2) 完整三维建筑/地形骨架与严格内外分区（worldStageMap）：严禁把城角、拐角或室内外交界处压缩成孤立单薄的一道直墙（例如城角须真实呈现两面厚重墙体 90° 交汇、宽阔墙顶马道及清晰的内外空间纵深），明确内侧/高处/阵营 A 与外侧/低处/阵营 B 的物理边界，跨帧与转场全程严禁内外颠倒或把一方人物翻到另一方背后；",
+  "3) 按情绪与叙事目的推导镜头机位角度（cameraAngleIntent）：严禁为了展示全局而默认使用冷漠抽离的 45° 上帝俯视角；必须先明确当前情绪阶段、叙事目的与观众共情主体（如仰攻压迫/破冰震撼/仰望敬畏用低仰拍、平等对峙用平视、居高审视/动摇压迫才用俯拍），据此选定仰/平/俯机位与景别；",
+  "4) 跨帧 180° 摄影轴线锁（180° Camera Axis Lock）：拟用 start_end 连成连续视频的关键帧必须保持摄影机始终处于同一侧轴线（严禁首尾帧 180° 翻转内外左右方位）；确需反打视角时必须改用 cut_on_action + single_start。",
+].join("\n");
+
 export const UNIVERSAL_SPATIAL_ANALYSIS_CONTRACT_EN =
   "On every image analysis or edit plan, explicitly verify and state four spatial/action facts: " +
   "(1) actor-object linked actions and physical hand/prop contact or support; " +
@@ -121,10 +137,17 @@ const FORBID_SINGLE_HERO_RE =
 const ENSEMBLE_ACTION_RE =
   /(?:大家都在|所有人都在|众人|群像|一起战斗|都在战斗|都在打|全员|多[人名].{0,6}(?:战斗|进攻|射击|冲锋))/u;
 const PERSPECTIVE_CHANGE_RE =
-  /(?:改(?:成|为).{0,14}视角|换(?:成|个).{0,14}视角|以.{0,12}(?:向上|向下|俯视|仰视|背面|侧面|高处).{0,6}视角|从.{0,10}(?:往下|向下|往上|向上)(?:看|望|拍))/u;
+  /(?:改(?:成|为).{0,14}视角|换(?:成|个).{0,14}视角|以.{0,12}(?:向上|向下|俯视|仰视|背面|侧面|高处).{0,6}视角|从.{0,10}(?:往下|向下|往上|向上)(?:看|望|拍)|(?:第[一二三四1-4]张图|图[1-4])的视角|保留(?:这个|原|当前)视角)/u;
+const MULTI_REF_ROLE_RE =
+  /(?:第[一二三四1-4]张图|图[1-4])[^。；;\n]{0,20}(?:视角|构图|机位|动作|姿势)[^。；;\n]{0,36}(?:参考|借用|沿用)[^。；;\n]{0,24}(?:第[一二三四1-4]张图|图[1-4])|(?:细节|刻画|颜色|配色|画风)[^。；;\n]{0,16}(?:参考|借用|沿用)[^。；;\n]{0,20}(?:第[一二三四1-4]张图|图[1-4])/u;
+const FOREGROUND_INTERACTION_RE =
+  /(?:最前方|前景|画面最前|门前|墙头|城头|墙角)[^，,。；;\n]{0,18}(?:飘过|飘扬|举起|举着|垂下|送下|伸出|托住|抬着|挡住|跨过)/u;
+const KEEP_PERSPECTIVE_RE = /保留(?:这个|原|当前)视角/u;
 const HIGH_ANGLE_DOWNWARD_RE =
   /(?:(?:城头|墙头|城垛|楼上|天台|屋顶|阳台|窗边|桥上|山顶|高台|悬崖|高处).{0,12}(?:向下|往下|俯视|俯拍|看下去)|(?:向下望|往下看|俯视|俯拍).{0,16}(?:城墙|城头|城垛|城下|士兵|战士|楼下|街面|街道|人群|路人|河面|桥下|山下|地面|下方|广场|院子|战场))/u;
 const CITY_WALL_SCENE_RE = /(?:城头|城墙|城垛|城门)/u;
+const CORNER_OR_MULTI_WALL_RE =
+  /(?:城角|墙角|城头拐角|城墙拐角|直角转角|瓮城|角楼|L形城墙|两面城墙)/u;
 const CLOSE_UP_RE = /(?:特写|近景|近拍)/u;
 const EXPLICIT_DISTANCE_RE =
   /(?:距离|隔着|不要太近|不可能这么近|保持距离|远一点|几[十百]米|高差|落差)/u;
@@ -150,6 +173,7 @@ export function analyzeFrameSpatialIntent(text: string): FrameSpatialIntent {
   const forbidSingleForegroundHero = FORBID_SINGLE_HERO_RE.test(source);
   const ensembleAction = ENSEMBLE_ACTION_RE.test(source);
   const perspectiveChange = PERSPECTIVE_CHANGE_RE.test(source);
+  const keepPerspective = KEEP_PERSPECTIVE_RE.test(source);
   const highAngleDownward = HIGH_ANGLE_DOWNWARD_RE.test(source);
   const closeUpRequested = CLOSE_UP_RE.test(source);
   const explicitDistance = EXPLICIT_DISTANCE_RE.test(source);
@@ -158,8 +182,7 @@ export function analyzeFrameSpatialIntent(text: string): FrameSpatialIntent {
     widerFraming ||
     forbidSingleForegroundHero ||
     ensembleAction ||
-    perspectiveChange ||
-    highAngleDownward;
+    (!keepPerspective && (highAngleDownward || perspectiveChange));
   const exclusions: string[] = [];
   for (const match of source.matchAll(EXCLUSION_CLAUSE_RE)) {
     const item = (match[1] ?? "").trim();
@@ -318,12 +341,54 @@ export function extractSpatialRelationsGuidance(text: string): {
     );
   }
 
+  if (MULTI_REF_ROLE_RE.test(source)) {
+    const line =
+      "多图角色分工：严格沿用指定视角参考图的机位、透视与构图，仅从指定细节/颜色参考图借用笔触、材质刻画与配色，禁止把视角图改成另一张图的构图。";
+    if (!summaryLines.includes(line)) summaryLines.push(line);
+    promptDirectives.push(
+      "Multi-reference role lock: keep the exact camera angle, perspective, and spatial layout from the designated perspective reference image; borrow ONLY linework detail, texture, and color palette from the designated style/detail reference image—never swap or blend the two layouts."
+    );
+  }
+
+  if (FOREGROUND_INTERACTION_RE.test(source)) {
+    const keepPerspective = KEEP_PERSPECTIVE_RE.test(source);
+    const line = keepPerspective
+      ? "前景交互与视角锁定：严格保留当前指定机位与透视，将前景元素（如飘过的白旗、举起/送下的道具）置于画面最前方真实景深层，不遮毁主体关系与空间比例。"
+      : "前景交互与纵深分层：明确区分前景元素与中远景主体，保持各自真实物理尺度、遮挡关系与运动方向一致。";
+    if (!summaryLines.includes(line)) summaryLines.push(line);
+    promptDirectives.push(
+      keepPerspective
+        ? "Foreground depth & perspective lock: preserve the exact reference camera vantage and horizon; place the requested foreground element (e.g. waving white flag or lowered prop) naturally in the foreground plane with authentic physical scale, motion, and depth overlap."
+        : "Foreground depth layering: keep foreground interactive elements cleanly separated from mid/background subjects with accurate physical scale, overlap, and contact."
+    );
+  }
+
+  if (CORNER_OR_MULTI_WALL_RE.test(source)) {
+    const line =
+      "城角与内外双侧空间：必须真实呈现两面墙体呈 90° 交汇的立体城角、宽阔墙顶马道及清晰的城内/城外双侧空间，严禁画成孤立单薄的一道直墙，且全程保持同一侧摄影轴线不越轴。";
+    if (!summaryLines.includes(line)) summaryLines.push(line);
+    promptDirectives.push(
+      "3D corner & two-sided architecture (CRITICAL): render two thick walls meeting at an authentic 90° corner with a wide parapet walkway and clearly separated inside (interior/defenders) vs outside (exterior ground/attackers) spaces—NEVER flatten a corner into a single thin straight wall or flip inside/outside orientation."
+    );
+  }
+
   return {
-    summaryLines: summaryLines.slice(0, 6),
-    promptDirectives: promptDirectives.slice(0, 4),
+    summaryLines: summaryLines.slice(0, 7),
+    promptDirectives: promptDirectives.slice(0, 5),
     hasDirectedAction,
     intent,
   };
+}
+
+export function resolveStoryboardImageWeight(input: {
+  explicitWeight?: number;
+  usesStoryboardFrames: boolean;
+  isSceneStyleOnly: boolean;
+  recomposeRequired: boolean;
+}): number {
+  if (input.explicitWeight !== undefined) return input.explicitWeight;
+  if (input.recomposeRequired) return 0.5;
+  return input.usesStoryboardFrames || input.isSceneStyleOnly ? 2 : 0.5;
 }
 
 export function formatSpatialRelationsBlock(input: {

@@ -24,6 +24,9 @@ export type PendingNarrationRegenQuote = {
   estimatedCny: number;
   expiresAt: number;
   text: string;
+  mode?: "single-cue" | "whole-film";
+  lineCount?: number;
+  charCount?: number;
 };
 
 const pendingMusicQuotes = new Map<number, PendingMusicRegenQuote>();
@@ -78,7 +81,7 @@ export function isMusicRegenConfirm(text: string): boolean {
 }
 
 export function isNarrationRegenConfirm(text: string): boolean {
-  return /^(?:确认|确定)(?:生成|重录|重新生成|提交)?(?:旁白|配音)[。！!]?$/u.test(
+  return /^(?:确认|确定)(?:生成|重录|重配|重新生成|提交)?(?:全片|整片|连贯)?(?:旁白|配音|有声书)(?:和字幕)?[。！!]?$/u.test(
     text.trim()
   );
 }
@@ -239,5 +242,60 @@ export async function handleMusicRegenChat(params: {
     `- 费用确认：本步仅报价，尚未调用付费供应商、未扣费、未改动原音轨。确认这一单请回复「确认生成音乐」，放弃请回复「取消」。`,
   ].join("\n");
 
+  return { handled: true, reply };
+}
+
+export async function handleWholeFilmNarrationChat(params: {
+  storyId: number;
+  voiceGender?: "male" | "female";
+  quoteWholeFilmNarration: (input: {
+    storyId: number;
+    voiceGender?: "male" | "female";
+  }) => Promise<{
+    quoteToken: string;
+    provider: string;
+    voice: string;
+    charCount: number;
+    lineCount: number;
+    shotCount: number;
+    estimatedCny: number;
+    expiresAt: number;
+  }>;
+}): Promise<{ handled: true; reply: string }> {
+  const quote = await params.quoteWholeFilmNarration({
+    storyId: params.storyId,
+    voiceGender: params.voiceGender,
+  });
+  const operationId =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `wf-narr-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  setPendingNarrationRegenQuote({
+    storyId: params.storyId,
+    subtitleCueId: "whole-film",
+    quoteToken: quote.quoteToken,
+    operationId,
+    provider: quote.provider,
+    voice: quote.voice,
+    estimatedCny: quote.estimatedCny,
+    expiresAt: quote.expiresAt,
+    text: `全片 ${quote.lineCount} 句（${quote.charCount} 字）`,
+    mode: "whole-film",
+    lineCount: quote.lineCount,
+    charCount: quote.charCount,
+  });
+  const voiceLabel =
+    params.voiceGender === "female"
+      ? "女声（seed-tts-2.0）"
+      : params.voiceGender === "male"
+        ? "男声（seed-tts-2.0）"
+        : `${quote.provider} / ${quote.voice}`;
+  const reply = [
+    `已准备好全片连贯旁白与字幕重录方案：`,
+    `- 范围：${quote.shotCount} 镜 / ${quote.lineCount} 句 / 共 ${quote.charCount} 字`,
+    `- 处理方式：单次连续合成（消除逐镜音色与频率跳变）→ 本地 FFmpeg -16 LUFS 母带响度 → Whisper 字幕逐句对齐 → 跨切点气口挂轨（旧素材保留在素材库，支持一键撤销）`,
+    `- 音色与报价：${voiceLabel}，预计 ${formatComputeQuote(quote.estimatedCny)}（约 ¥${quote.estimatedCny.toFixed(2)}）`,
+    `- 费用确认：本步仅报价，尚未调用付费供应商、未扣费。确认这一单请回复「确认生成旁白」，放弃请回复「取消」。`,
+  ].join("\n");
   return { handled: true, reply };
 }

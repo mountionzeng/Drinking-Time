@@ -58,6 +58,11 @@ export type AudioClip = {
    * duplicate visual original.
    */
   linkedVisualSourceId?: string;
+  /**
+   * Stable shot id anchored by independently generated `sfx` / `ambience`.
+   * Unlike `linkedVisualSourceId`, this never suppresses embedded video audio.
+   */
+  linkedShotId?: string;
   /** Mix-neutral grouping metadata. `unassigned` is an explicit valid choice. */
   speakerId?: string;
   speakerLabel?: string;
@@ -170,6 +175,9 @@ function normalizeClip(raw: unknown, kind: AudioTrackKind): AudioClip | null {
     ...(record.textStale === true ? { textStale: true } : {}),
     ...(typeof record.linkedVisualSourceId === "string"
       ? { linkedVisualSourceId: record.linkedVisualSourceId }
+      : {}),
+    ...(optionalText(record.linkedShotId)
+      ? { linkedShotId: optionalText(record.linkedShotId) }
       : {}),
     ...(kind === "dialogue"
       ? {
@@ -352,6 +360,7 @@ export type InsertAudioClipInput = {
   fadeInFrames?: number;
   fadeOutFrames?: number;
   linkedVisualSourceId?: string;
+  linkedShotId?: string;
   speechBindingId?: string;
   speakerId?: string;
   speakerLabel?: string;
@@ -402,6 +411,9 @@ export function insertAudioClip(
         : 0,
     ...(input.linkedVisualSourceId
       ? { linkedVisualSourceId: input.linkedVisualSourceId }
+      : {}),
+    ...(optionalText(input.linkedShotId)
+      ? { linkedShotId: optionalText(input.linkedShotId) }
       : {}),
     ...(input.speechBindingId
       ? { speechBindingId: input.speechBindingId }

@@ -222,3 +222,35 @@ it("drops compute quotes from the document and records inherited shot decisions"
   expect(note).not.toContain("1.36 算力");
   expect(note).not.toContain("阿巴巴");
 });
+
+it("renders live shot spatial, emotion, and camera angle memory in MEMORY.md and image context", () => {
+  const body = {
+    shots: [{ stableShotId: "sh10", shotNo: 10 }],
+    shotSpatialMemory: [
+      {
+        stableShotId: "sh10",
+        shotNo: 10,
+        anchorSource: "auto-widest",
+        anchorImageId: 2755,
+        anchorLabel: "第 09 镜最广定场图 #2755",
+        worldStageMap: "左侧西北城角折角高墙，右侧城门重檐城楼",
+        characterPlacement: "城上伪军，城下我军",
+        emotionBeat: "骤然屏息、释然",
+        narrativeGoal: "交代西北城角举白旗投降",
+        cameraAngle: "城外低角度广角仰拍",
+        cameraAngleRationale: "站在我军仰望视角凸显释然震撼",
+        updatedAt: 1000,
+      },
+    ],
+  };
+
+  const markdown = storyMemoryMarkdown(body, [], true);
+  expect(markdown).toContain("## 镜头空间定位与情绪机位记忆（随创作实时更新）");
+  expect(markdown).toContain("第 10 镜");
+  expect(markdown).toContain("第 09 镜最广定场图 #2755");
+  expect(markdown).toContain("城外低角度广角仰拍");
+
+  const ctx = storyMemoryImageContext(body, [], { shotId: "sh10", shotNo: 10 });
+  expect(ctx.spatialMemory?.emotionBeat).toBe("骤然屏息、释然");
+  expect(ctx.spatialMemory?.anchorImageId).toBe(2755);
+});

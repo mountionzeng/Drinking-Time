@@ -77,6 +77,7 @@ export const InlineImagePrompt = forwardRef<InlineImagePromptHandle, {
         else caret.setStartAfter(inserted);
         caret.collapse(true);
         selection?.removeAllRanges(); selection?.addRange(caret);
+        inserted.scrollIntoView?.({ block: 'nearest' });
       }
       changed();
     },
@@ -90,7 +91,7 @@ export const InlineImagePrompt = forwardRef<InlineImagePromptHandle, {
     className={`overflow-y-auto rounded-lg border bg-background text-sm whitespace-pre-wrap break-words outline-none focus:ring-2 focus:ring-primary/30 ${
       compact
         ? "min-h-24 max-h-40 p-2.5 leading-6"
-        : "min-h-56 max-h-[38vh] p-4 leading-8"
+        : "min-h-48 max-h-[38vh] p-3.5 leading-7"
     }`}
     onFocus={onFocus}
     onKeyDown={event => {

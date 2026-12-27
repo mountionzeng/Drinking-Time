@@ -93,6 +93,7 @@ import { parseArtPreviewChat } from "@shared/artPreview";
 import { useDialogueHookPipeline } from "../useDialogueHookPipeline";
 import { computeNextPlaybackRate } from "../shotSpeedChat";
 import {
+  extractExplicitTargetShotNo,
   extractInlineImageRefIds,
   stripInlineImageRefTokens,
 } from "../sceneVisualHook";
@@ -2556,22 +2557,37 @@ export default function StoryAgentChat({
         setInput("");
         chatImageRefsStore.getState().clear();
         resizeAndFocusInput();
+        const explicitShotNo = extractExplicitTargetShotNo(cleanInstruction);
+        const explicitShot =
+          explicitShotNo != null
+            ? creationEditor?.shots.find(s => s.shotNo === explicitShotNo)
+            : undefined;
+        const explicitStableShotId =
+          explicitShot?.stableShotId ?? explicitShot?.shotIdentity ?? undefined;
+        const explicitItem = explicitStableShotId
+          ? creationEditor?.materialState?.timeline?.items?.find(
+              it => it.stableShotId === explicitStableShotId
+            )
+          : undefined;
         const rememberedRef = effectiveRefIds.length
           ? getRememberedFrameSeekDetail(effectiveRefIds[0])
           : null;
-        const timelineFrame =
-          rememberedRef?.timelineFrame ??
-          (clock && typeof clock.positionMs === "number"
-            ? Math.round((clock.positionMs / 1000) * 30)
-            : undefined);
+        const timelineFrame = explicitStableShotId
+          ? (explicitItem?.timelineStartFrame ?? 0)
+          : (rememberedRef?.timelineFrame ??
+            (clock && typeof clock.positionMs === "number"
+              ? Math.round((clock.positionMs / 1000) * 30)
+              : undefined));
         void sceneVisualHook.start({
           instruction: cleanInstruction,
           stableShotId:
+            explicitStableShotId ??
             rememberedRef?.stableShotId ??
             activeSelection?.stableShotId ??
             undefined,
           timelineFrame,
           referenceImageIds: effectiveRefIds,
+          autoOpenComposer: chatIntent.action === "plan_scene_visual",
           onShotFocused: focusTimelineShot,
           onAssistantReply: replyText => appendHookReply(user, replyText),
         });
@@ -3845,6 +3861,7 @@ export default function StoryAgentChat({
             warehouseStableShotId: warehouseShot
               ? warehouseSelection?.stableShotId
               : null,
+            instruction: draft.instruction,
           });
           const target = inferredTarget
             ? {
@@ -5072,10 +5089,17 @@ export default function StoryAgentChat({
               void sceneVisualHook.start({
                 instruction: prompt,
                 stableShotId: selectedShotStableId,
-                ...(selectedShotProgress?.startSec != null
+                autoOpenComposer: true,
+                ...(!selectedShotStableId && selectedShotProgress?.startSec != null
                   ? { timelineFrame: Math.round(selectedShotProgress.startSec * 30) }
                   : {}),
               });
+              requestAnimationFrame(() =>
+                scrollRef.current?.scrollTo({
+                  top: scrollRef.current.scrollHeight,
+                  behavior: "smooth",
+                })
+              );
             }}
             onOpenImageProducer={refImage => {
               void sceneVisualHook.openComposerForShot({
@@ -5154,10 +5178,17 @@ export default function StoryAgentChat({
                 void sceneVisualHook.start({
                   instruction: prompt,
                   stableShotId: selectedShotStableId,
-                  ...(selectedShotProgress?.startSec != null
+                  autoOpenComposer: true,
+                  ...(!selectedShotStableId && selectedShotProgress?.startSec != null
                     ? { timelineFrame: Math.round(selectedShotProgress.startSec * 30) }
                     : {}),
                 });
+                requestAnimationFrame(() =>
+                  scrollRef.current?.scrollTo({
+                    top: scrollRef.current.scrollHeight,
+                    behavior: "smooth",
+                  })
+                );
               }
             }}
             onContinueTrailingGap={() => {

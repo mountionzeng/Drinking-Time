@@ -1,3 +1,7 @@
+import {
+  generateAndPlaceWholeFilmNarration,
+  quoteWholeFilmNarration,
+} from "../services/wholeFilmNarration";
 import { editTimelineSoundFromChat } from "../services/timelineSoundChat";
 import { wholeBookSoundSchema } from "../../shared/bookSound";
 import { getMediaTaskStatus, mediaTaskAsyncSubmitEnabled, runSyncMediaInBackground } from "../services/mediaTaskSwitch";
@@ -878,6 +882,50 @@ export const timelineMediaRouter = router({
         userId: ctx.user.id,
         candidateAssetId: input.candidateAssetId,
         operation: input.operation,
+      })
+    ),
+
+  /** Whole-film single-take narration quote (no provider call). */
+  quoteWholeFilmNarration: protectedProcedure
+    .input(
+      z.object({
+        storyId,
+        voiceGender: z.enum(["male", "female"]).optional(),
+        customLines: z
+          .array(
+            z.object({
+              stableShotId: z.string().min(1).max(200),
+              text: z.string().min(1).max(2000),
+            })
+          )
+          .max(300)
+          .optional(),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      quoteWholeFilmNarration({
+        storyId: input.storyId,
+        userId: ctx.user.id,
+        voiceGender: input.voiceGender,
+        customLines: input.customLines,
+      })
+    ),
+
+  /** Single-take synthesize -> master (-16 LUFS) -> align -> atomic J/L-cut placement. */
+  generateWholeFilmNarration: protectedProcedure
+    .input(
+      z.object({
+        storyId,
+        operation: operationInput,
+        quoteToken: z.string().min(1).max(200_000),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      generateAndPlaceWholeFilmNarration({
+        storyId: input.storyId,
+        userId: ctx.user.id,
+        operation: input.operation,
+        quoteToken: input.quoteToken,
       })
     ),
 

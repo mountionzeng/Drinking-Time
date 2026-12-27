@@ -49,4 +49,21 @@ describe("sound chat writer", () => {
     await expect(editTimelineSoundFromChat({ ...scope, operation: { editorSessionEpoch: "new-tab", operationId: "new" }, instruction: "音乐小一点，旁白慢一点" })).resolves.toMatchObject({ status: "error" });
     expect((await music(scope)).clips[0].gain).toBe(.25);
   });
+  it("handles free flow-speech and align-sfx-video chat commands", async () => {
+    const scope = await seed();
+    const sfxAsset = await createStoryAudioAssetRow({ ...scope, storageKey: "s".repeat(32), checksum: "d".repeat(64), displayName: "sfx", sourceKind: "local-upload", status: "ready", durationFrames: 120, durationSeconds: 4, sampleRate: 48000, channels: 2 });
+    await updateStoryTimeline({
+      ...scope,
+      expectedVersion: (await getStoryTimeline(scope.storyId, 1))!.version,
+      items: [{ stableShotId: "shot-1", included: true, position: 0, timelineStartFrame: 0, durationFrames: 90, plannedDurationMs: 3000 }],
+    });
+    await insertAudioClipForStory({ ...scope, operation: op(), kind: "sfx", assetId: sfxAsset.id, timelineStartFrame: 0 });
+    const alignRes = await editTimelineSoundFromChat({ ...scope, operation: op(), instruction: "音效和视频对齐" });
+    expect(alignRes).toMatchObject({ status: "ok", changed: true });
+    const sfx = normalizeAudioState((await getStoryTimeline(scope.storyId, 1))?.extensions?.audioTracks).tracks.find(t => t.kind === "sfx")!.clips[0];
+    expect(sfx).toMatchObject({ linkedShotId: "shot-1", durationFrames: 90 });
+
+    const flowRes = await editTimelineSoundFromChat({ ...scope, operation: op(), instruction: "让人声连贯" });
+    expect(flowRes).toMatchObject({ status: "ok", changed: false });
+  });
 });

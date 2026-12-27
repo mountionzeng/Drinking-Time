@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { frameRegionReviewRouter } from "./frameRegionReview";
 import { pausedFrameSnapshotSchema, warehouseVideoFrameSchema } from "../../shared/chatFrameReference";
 import { quoteChatLlmSteps, withStartEndAnalysisQuote } from "../services/chatLlmQuote";
 import { importWarehouseFile, listWarehouseFiles, inspectWarehouseFiles } from "../services/warehouseFiles";
 import { extractChatFrameReferences } from "../services/chatFrameReferences";
-import { shotVideoPriceProfile } from "../../shared/shotDirector";
+import { shotVideoPriceProfileForMode } from "../../shared/shotDirector";
+import { getVideoModelCapability } from "../../shared/videoModelCapabilities";
 import { TRPCError } from "@trpc/server";
 import { formatComputeQuote } from "../../shared/computeMoney";
 import path from "node:path";
@@ -57,7 +59,10 @@ import { getStoryTimeline as readPictureTimeline } from "../repositories/timelin
 import { resolveCameraSequenceSegmentSlot } from "../services/shotVideoSequence";
 import { bookShotPictures, reflectVideoPictures } from "../services/bookShotPictures";
 import { bookVideoShotId } from "../../shared/warehouseVideoSequence";
-import { timelineFramesToMs } from "../../shared/storyMaterial";
+import { timelineFramesToMs, type StoryTimelineItem } from "../../shared/storyMaterial";
+import { normalizeAudioState } from "../../shared/timelineAudioModel";
+import { syncVisualLinkedAudio } from "../../shared/timelineVisualAudioSync";
+import { loadVisualSyncedAudioAssetDurations } from "../services/storyAudioAssets";
 import {
   addTimelineAnchorForStory,
   applyVisualLayerActionForStory,
@@ -1210,7 +1215,7 @@ export const creationAgentRouter = router({
   generateShotVideo: protectedProcedure
     .input(
       z.object({
-        renderMode: z.enum(["economy", "existing", "wan-2.7"]).optional(),
+        renderMode: z.enum(["economy", "existing", "wan-2.7", "kling-4.5-480p", "kling-4.5-1080p"]).optional(),
         storyId: z.number(),
         shotNo: z.number(),
         stableShotId: z.string().optional(),
@@ -1222,7 +1227,7 @@ export const creationAgentRouter = router({
         nextReferenceImageId: z.number().optional(),
         prompt: z.string().min(1),
         subtitle: z.string().optional(),
-        durationSec: z.number().min(1).max(10).optional(),
+        durationSec: z.number().min(1).max(45).optional(),
         motion: z.enum(["low", "high"]).optional(),
         aspectRatio: z.literal(SHOT_VIDEO_ASPECT_RATIO).optional(),
         directorPromptApproved: z.boolean().optional(),
@@ -1237,7 +1242,16 @@ export const creationAgentRouter = router({
       const durationSec = input.durationSec ?? 5;
       const providerStatus = getShotVideoProviderStatus(input.renderMode);
       const motion = input.motion ?? providerStatus.motion;
-      if (input.renderMode !== "economy" && input.renderMode !== "wan-2.7" && durationSec < 3) throw new TRPCError({ code: "BAD_REQUEST", message: "当前视频模型至少需要3秒" });
+      const modelCap = getVideoModelCapability(input.renderMode);
+      if (input.renderMode === "kling-4.5-480p" || input.renderMode === "kling-4.5-1080p") {
+        if (!Number.isInteger(durationSec) || durationSec < modelCap.minDurationSec || durationSec > modelCap.maxDurationSec) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: `Kling 4.5 视频时长须为 ${modelCap.minDurationSec}–${modelCap.maxDurationSec} 秒整数` });
+        }
+      } else if (durationSec > 10) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "当前视频模型最长支持 10 秒" });
+      } else if (input.renderMode !== "economy" && input.renderMode !== "wan-2.7" && durationSec < 3) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "当前视频模型至少需要3秒" });
+      }
       const renderDecision = await resolveShotVideoRenderDecision(
         {
           storyId: input.storyId,
@@ -1247,7 +1261,7 @@ export const creationAgentRouter = router({
         },
         ctx.user.id
       );
-      const paidEstimate = estimateShotVideoCost({ durationSec, motion, priceProfile: input.renderMode === "wan-2.7" ? "wan-2.7" : input.renderMode === "economy" ? "vidu-economy" : shotVideoPriceProfile(providerStatus.submitPath) });
+      const paidEstimate = estimateShotVideoCost({ durationSec, motion, priceProfile: shotVideoPriceProfileForMode(input.renderMode, providerStatus.submitPath) });
       const estimate = {
         ...paidEstimate,
         estimatedCny:
@@ -1317,7 +1331,7 @@ export const creationAgentRouter = router({
         storyId: z.number().int().positive(),
         shotNo: z.number().int().positive(),
         stableShotId: z.string().min(1),
-        renderMode: z.enum(["wan-2.7", "economy"]),
+        renderMode: z.enum(["wan-2.7", "economy", "kling-4.5-480p", "kling-4.5-1080p"]),
         sharedSpaceSummary: z.string().max(500).optional(),
         cameraArcSummary: z.string().max(500).optional(),
         subtitle: z.string().max(1000).optional(),
@@ -1330,7 +1344,7 @@ export const creationAgentRouter = router({
               endImageId: z.number().int().positive().nullable(),
               mode: z.enum(["start_end", "single_start"]),
               transitionFromPrev: z.enum(["continuous", "cut_on_action"]).nullable(),
-              durationSec: z.number().int().min(2).max(8),
+              durationSec: z.number().int().min(2).max(45),
               vantagePoint: z.string().max(200),
               objectMotion: z.string().max(400),
               cameraMotion: z.string().max(400),
@@ -1724,7 +1738,7 @@ export const creationAgentRouter = router({
         storyId: z.number(),
         stableShotId: z.string().min(1),
         takeId: z.number(),
-        plannedDurationSec: z.number().min(0.1).max(30),
+        plannedDurationSec: z.number().min(0.1).max(45),
         /** 聊天、仓库和剪辑台采用统一更新已有主视频；保留旧调用的显式选项。 */
         replacePrimary: z.boolean().default(true),
       })
@@ -2172,18 +2186,40 @@ export const creationAgentRouter = router({
         const linked = new Set(Array.isArray(shots) ? shots
           .filter(shot => String(shot?.publishingVideo?.draftShotId ?? "").startsWith("book-shot-"))
           .map(shot => shot.stableShotId ?? shot.shotIdentity ?? shot.shotKey) : []);
-        const previous = linked.size ? await readPictureTimeline(input.storyId, ctx.user.id) : null;
+        const previous = await readPictureTimeline(input.storyId, ctx.user.id);
         const before = new Map((Array.isArray(previous?.items) ? previous.items : []).map(item => [item.stableShotId, item.referencedImageId]));
+        const normalizedItems = [...input.items]
+          .sort((left, right) => left.position - right.position)
+          .map((item, position) => ({ ...item, position }));
+        const rawAudioTracks = previous?.extensions?.audioTracks;
+        const syncedAudio =
+          rawAudioTracks !== undefined && Array.isArray(previous?.items)
+            ? await (async () => {
+                const audioState = normalizeAudioState(rawAudioTracks);
+                const assetDurationFramesById = await loadVisualSyncedAudioAssetDurations(
+                  { storyId: input.storyId, userId: ctx.user.id },
+                  audioState
+                );
+                return syncVisualLinkedAudio({
+                  beforeItems: previous.items as StoryTimelineItem[],
+                  afterItems: normalizedItems as StoryTimelineItem[],
+                  audioState,
+                  assetDurationFramesById,
+                  nextClipId: () => randomUUID(),
+                });
+              })()
+            : null;
         const timeline = await persistStoryTimeline({
           recordVideoRevision: true,
           storyId: input.storyId,
           userId: ctx.user.id,
           expectedVersion: input.expectedVersion,
-          items: [...input.items]
-            .sort((left, right) => left.position - right.position)
-            .map((item, position) => ({ ...item, position })),
+          items: normalizedItems,
           overlays: input.overlays,
           visualLayerState: input.visualLayerState,
+          ...(syncedAudio?.changed
+            ? { extensions: { audioTracks: syncedAudio.state } }
+            : {}),
         });
         const changed = input.items.filter(item => linked.has(item.stableShotId) && item.referencedImageId && before.get(item.stableShotId) !== item.referencedImageId);
         if (changed.length) {

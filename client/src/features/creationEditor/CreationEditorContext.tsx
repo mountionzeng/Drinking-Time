@@ -351,6 +351,8 @@ type CreationEditorContextValue = {
         estimatedCny: number;
       };
       imageProvider?: ImageProvider;
+      gptImageQuality?: "medium" | "high";
+      remixEdit?: boolean;
       editMaskImageUrl?: string;
       multiFrameSlot?: number;
     }
@@ -2898,6 +2900,8 @@ export function CreationEditorProvider({
         estimatedCny: number;
       };
       imageProvider?: ImageProvider;
+      gptImageQuality?: "medium" | "high";
+      remixEdit?: boolean;
       editMaskImageUrl?: string;
       multiFrameSlot?: number;
     }
@@ -2941,6 +2945,8 @@ export function CreationEditorProvider({
               exactFrameEdit: options?.exactFrameEdit,
               costConfirmation: options?.costConfirmation,
               imageProvider: options?.imageProvider,
+              gptImageQuality: options?.gptImageQuality,
+              remixEdit: options?.remixEdit,
               editMaskImageUrl: options?.editMaskImageUrl,
               multiFrameSlot: options?.multiFrameSlot,
               generate: input => generateForMobileMut.mutateAsync(input),

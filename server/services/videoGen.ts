@@ -7,8 +7,19 @@ import { providerErrorFromBody, type ProviderErrorDetail } from "./providerError
 import { ENV } from "../_core/env";
 import { log302FileUrl } from "./provider302FileUrlLog";
 import type { ShotVideoProviderStatus } from "../../shared/videoAsset";
-import { SHOT_VIDEO_ASPECT_RATIO } from "../../shared/shotDirector";
+import { isKlingVideoRenderMode, SHOT_VIDEO_ASPECT_RATIO } from "../../shared/shotDirector";
 import type { ShotVideoRenderMode } from "../../shared/shotDirector";
+import {
+  DEFAULT_KLING_BASE_URL,
+  KLING_45_I2V_PATH,
+  KLING_45_MODEL,
+  KLING_POLL_PATH,
+  isKlingPollPath,
+  isKlingSubmitPath,
+  normalizeKlingBaseUrl,
+  refreshKlingVideoTask,
+  submitKling45Video,
+} from "./klingVideo";
 import { singleVideoRefreshResult, submitViduSingleVideo, refreshViduSingleVideo, VIDU_SINGLE_MODEL, VIDU_SINGLE_PATH, VIDU_SINGLE_POLL_PATH } from "./viduSingleVideo";
 import {
   VIDEO_V2_CREATE_PATH,
@@ -192,16 +203,28 @@ export function resolveShotVideoPollTarget(
   const storedSubmit = typeof snapshot?.submitPath === "string" ? normalizedPath(snapshot.submitPath) : "";
   const profileEndpoint = typeof profile?.endpoint === "string" ? normalizedPath(profile.endpoint) : "";
   const derived = defaultPollPathFor(storedSubmit) || defaultPollPathFor(profileEndpoint);
-  const vidu = snapshotLooksLikeVidu(snapshot, hints?.renderMode);
-  const pollPath = storedPoll || profilePoll || derived || (vidu ? VIDU_SINGLE_POLL_PATH : "");
+  const profileId = profile?.profileId;
+  const kling =
+    isKlingPollPath(storedPoll) ||
+    isKlingPollPath(profilePoll) ||
+    isKlingSubmitPath(storedSubmit) ||
+    isKlingSubmitPath(profileEndpoint) ||
+    isKlingVideoRenderMode(snapshot?.renderMode) ||
+    isKlingVideoRenderMode(hints?.renderMode) ||
+    profileId === "video.kling-4.5-preview-480p" ||
+    profileId === "video.kling-4.5-preview-1080p";
+  const vidu = !kling && snapshotLooksLikeVidu(snapshot, hints?.renderMode);
+  const pollPath = storedPoll || profilePoll || derived || (kling ? KLING_POLL_PATH : vidu ? VIDU_SINGLE_POLL_PATH : "");
   if (!pollPath) return UNRECOVERABLE_POLL_TARGET;
 
   const baseUrl =
     httpsOriginFrom(snapshot?.submitUrl) ||
     httpsOriginFrom(profile?.baseUrl) ||
-    (isKnown302PollPath(pollPath) || isMjVideoSubmitPath(storedSubmit) || isMjVideoSubmitPath(profileEndpoint) || vidu
-      ? DEFAULT_302_BASE_URL
-      : "");
+    (kling
+      ? DEFAULT_KLING_BASE_URL
+      : isKnown302PollPath(pollPath) || isMjVideoSubmitPath(storedSubmit) || isMjVideoSubmitPath(profileEndpoint) || vidu
+        ? DEFAULT_302_BASE_URL
+        : "");
   if (!baseUrl) return UNRECOVERABLE_POLL_TARGET;
 
   const source: ShotVideoPollTarget["source"] = storedPoll
@@ -255,6 +278,7 @@ function isMjVideoSubmitPath(path: string): boolean {
 /** Poll path implied by a submit path alone. Never reads VIDEO_302_POLL_PATH. */
 function defaultPollPathFor(submitPath: string): string {
   if (!submitPath) return "";
+  if (isKlingSubmitPath(submitPath)) return KLING_POLL_PATH;
   if (normalizedPath(submitPath) === VIDEO_V2_CREATE_PATH) return VIDEO_V2_FETCH_PATH;
   if (
     normalizedPath(submitPath) === WAVESPEED_VIDU_START_END_PATH ||
@@ -505,10 +529,29 @@ export function buildSubmitRequest(input: ShotVideoInput) {
 }
 
 export function getShotVideoProviderStatus(renderMode?: ShotVideoRenderMode, profile?: BookMotionProfile): ShotVideoProviderStatus {
+  const bookModel = profile && bookMotionModels[profile];
+  if (!bookModel && isKlingVideoRenderMode(renderMode)) {
+    return {
+      provider: "kling",
+      ready: Boolean(ENV.klingApiKey.trim()),
+      missing: [!ENV.klingApiKey.trim() ? "KLING_API_KEY" : ""].filter(Boolean),
+      warnings: [],
+      baseUrl: normalizeKlingBaseUrl(ENV.klingBaseUrl),
+      model: KLING_45_MODEL,
+      submitPath: KLING_45_I2V_PATH,
+      pollPath: KLING_POLL_PATH,
+      imageField: "contents",
+      motion: configuredMotion(),
+      promptDirectorModel: ENV.videoPrompt302Model,
+      promptDirectorReady: Boolean(
+        ENV.api302Key && ENV.videoPrompt302Model.trim()
+      ),
+      outputAspectRatio: SHOT_VIDEO_ASPECT_RATIO,
+    };
+  }
   const baseUrl = normalizeBaseUrl(ENV.api302BaseUrl);
   const economy = renderMode === "economy";
   const wan27 = renderMode === "wan-2.7";
-  const bookModel = profile && bookMotionModels[profile];
   const submitPath = bookModel?.endpoint ?? (wan27 ? VIDEO_V2_CREATE_PATH : economy ? VIDU_SINGLE_PATH : configuredSubmitPath());
   const pollPath = bookModel?.pollPath ?? (wan27 ? VIDEO_V2_FETCH_PATH : economy ? VIDU_SINGLE_POLL_PATH : configuredPollPath(submitPath));
   const model = bookModel?.model ?? (wan27 ? "wan2.7-i2v" : economy ? VIDU_SINGLE_MODEL : configuredModel(submitPath));
@@ -561,6 +604,8 @@ export async function submitShotVideoForProfile(
 ): Promise<ShotVideoSubmitResult> {
   if (profileId === "video.vidu-q2-pro-fast") return submitViduSingleVideo({ ...input, durationSec: input.durationSec ?? 5 }, options);
   if (profileId === "video.wan-2.7-i2v") return submit302V2SingleVideo({ prompt: input.prompt, sourceImage: input.sourceImage, endImage: input.endImage, durationSec: input.durationSec ?? 5 }, options);
+  if (profileId === "video.kling-4.5-preview-480p") return submitKling45Video({ prompt: input.prompt, sourceImage: input.sourceImage, endImage: input.endImage, durationSec: input.durationSec ?? 5, resolution: "480p" }, options);
+  if (profileId === "video.kling-4.5-preview-1080p") return submitKling45Video({ prompt: input.prompt, sourceImage: input.sourceImage, endImage: input.endImage, durationSec: input.durationSec ?? 5, resolution: "1080p" }, options);
   if (isBookMotionProfile(profileId)) return submitBookMotion302(profileId,input,options.fetcher);
   const providerStatus = getShotVideoProviderStatus();
   if (resolveShotVideoProfileId(input.renderMode, providerStatus.submitPath) !== profileId) {
@@ -670,6 +715,14 @@ export async function refreshShotVideoTask(
   taskId: string,
   options: { fetcher?: Fetcher; renderMode?: ShotVideoRenderMode; snapshot?: ShotVideoTaskSnapshot | null } = {}
 ): Promise<ShotVideoTaskRefreshResult> {
+  const target = resolveShotVideoPollTarget(options.snapshot, { renderMode: options.renderMode });
+  if (target.source !== "unrecoverable" && isKlingPollPath(target.pollPath)) {
+    return refreshKlingVideoTask(taskId, {
+      fetcher: options.fetcher,
+      baseUrl: target.baseUrl,
+      pollPath: target.pollPath,
+    });
+  }
   if (!ENV.api302Key) {
     return {
       status: "unfollowable",
@@ -677,7 +730,6 @@ export async function refreshShotVideoTask(
       message: "API302_KEY 未配置，无法查询视频任务。",
     };
   }
-  const target = resolveShotVideoPollTarget(options.snapshot, { renderMode: options.renderMode });
   if (target.source === "unrecoverable" || !target.pollPath) {
     console.warn("[video] task has no recoverable submission snapshot; not polling current VIDEO_302_* config", { taskId });
     return {

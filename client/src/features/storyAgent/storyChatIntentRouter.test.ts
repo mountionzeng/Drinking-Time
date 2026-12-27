@@ -353,4 +353,19 @@ describe("classifyStoryChatIntent", () => {
       action: "fallthrough",
     });
   });
+
+  it("routes inline reference image creation with destination shot straight into plan_scene_visual", () => {
+    const res = classifyStoryChatIntent(
+      makeCtx({
+        rawInput:
+          "[[ref:image%3A2797]] 我希望你这个场景为主，但是天空的颜色和人物改成这个样子 先出一张风景图，我想放在第一个镜头里面",
+        effectiveRefImageIds: [2797],
+        hasInlineImageChips: true,
+      })
+    );
+    expect(res).toEqual({
+      domain: "video_adjustment",
+      action: "plan_scene_visual",
+    });
+  });
 });

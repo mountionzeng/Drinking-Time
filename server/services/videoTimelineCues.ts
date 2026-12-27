@@ -223,7 +223,8 @@ export async function readVideoTimelineCues(
 
 export function directionFromTimeline(
   cue: VideoTimelineCue | null,
-  compact = false
+  compact = false,
+  options?: { nativeAudioFoleyOnly?: boolean }
 ) {
   if (!cue) return "";
   if (compact) {
@@ -264,8 +265,8 @@ export function directionFromTimeline(
         (a.dynamics ? " " + a.dynamics : "") +
         (a.accents.length ? "，音量重音 " + a.accents.join("/") + "秒" : "")
     );
-  return (
-    "同期剪辑参考（片段内秒数）：按语句含义与停顿安排已有主体的动作，在配乐重音附近落下动作或转折。字幕仅供理解，不烧录，沿用已有配乐，不添加画面元素。\n" +
-    lines.join("\n")
-  );
+  const header = options?.nativeAudioFoleyOnly
+    ? "同期剪辑参考（片段内秒数）：以下字幕与配乐时间点仅作画面动作与情绪节拍参考，不烧录任何文字，不添加画面元素；音频仅保留画面内的自然环境声与物理动作音效（Foley），严禁朗读台词、严禁旁白人声、严禁生成背景音乐。\n"
+    : "同期剪辑参考（片段内秒数）：按语句含义与停顿安排已有主体的动作，在配乐重音附近落下动作或转折。字幕仅供理解，不烧录，沿用已有配乐，不添加画面元素。\n";
+  return header + lines.join("\n");
 }

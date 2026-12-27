@@ -805,6 +805,9 @@ async function insertGeneratedAsset(input: {
     rawAligned && Number.isFinite(rawAligned.fadeOutFrames) && rawAligned.fadeOutFrames > 0
       ? Math.min(sourceOutFrame, Math.round(rawAligned.fadeOutFrames))
       : undefined;
+  const shouldLinkShot =
+    input.claims.kind === "sfx" ||
+    (input.claims.kind === "ambience" && input.claims.scope === "shot");
   return input.insert({
     storyId: input.storyId,
     userId: input.userId,
@@ -815,6 +818,7 @@ async function insertGeneratedAsset(input: {
     sourceInFrame: 0,
     sourceOutFrame,
     ...(fadeOutFrames ? { fadeOutFrames } : {}),
+    ...(shouldLinkShot ? { linkedShotId: input.claims.context.stableShotId } : {}),
   });
 }
 

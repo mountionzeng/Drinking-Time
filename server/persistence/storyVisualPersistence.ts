@@ -101,6 +101,7 @@ export async function saveStoryVisualTimelineCas(input: {
   userId: number;
   expectedVersion: number;
   document: VisualEditDocument;
+  extensions?: Record<string, unknown>;
 }): Promise<StoryVisualTimelineRecord> {
   return updateStoryTimeline({
     recordVideoRevision: true,
@@ -114,6 +115,7 @@ export async function saveStoryVisualTimelineCas(input: {
     ...(input.document.visualLayerState === undefined
       ? {}
       : { visualLayerState: input.document.visualLayerState }),
+    ...(input.extensions === undefined ? {} : { extensions: input.extensions }),
   });
 }
 
@@ -124,6 +126,7 @@ export async function saveStoryVisualAggregateCas(input: {
   expectedTimelineVersion: number;
   nextStoryBody: unknown;
   nextDocument: VisualEditDocument;
+  extensions?: Record<string, unknown>;
 }) {
   return updateStoryAndTimelineAtomic({
     recordVideoRevision: true,
@@ -140,6 +143,9 @@ export async function saveStoryVisualAggregateCas(input: {
       ...(input.nextDocument.visualLayerState === undefined
         ? {}
         : { visualLayerState: input.nextDocument.visualLayerState }),
+      ...(input.extensions === undefined
+        ? {}
+        : { extensions: input.extensions }),
     },
   });
 }

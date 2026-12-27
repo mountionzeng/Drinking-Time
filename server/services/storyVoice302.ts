@@ -154,7 +154,7 @@ export async function generateDoubaoDirectVoice(input: {
   const voice = safeOption(input.voice, "语音音色");
   const resourceIds = input.resourceId?.trim()
     ? [input.resourceId.trim()]
-    : ["seed-tts-1.0", "seed-tts-2.0"];
+    : ["seed-tts-2.0", "seed-tts-1.0"];
 
   const diag = startMediaDiagnostics("tts");
   const controller = new AbortController();

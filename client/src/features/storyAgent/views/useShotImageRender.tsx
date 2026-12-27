@@ -175,9 +175,17 @@ export function useShotImageRender(
       rows: PromptRow[];
       explicitInstruction: string;
       imageProvider: "midjourney" | "gpt-image";
+      gptImageQuality?: "medium" | "high";
+      remixEdit?: boolean;
       candidateCount?: 4;
       multiFrameSlot?: number;
-      reference: { selection: ShotImageRenderSettings["references"]; referenceRevision?: boolean; conversationRevision?: boolean };
+      reference: {
+        selection: ShotImageRenderSettings["references"];
+        referenceRevision?: boolean;
+        conversationRevision?: boolean;
+        imageUrl?: string;
+        contextImageUrls?: string[];
+      };
       costConfirmation: { accepted: true; estimatedCny: number; continueAfterUnknownRequestId?: string };
     }) => Promise<{
       generatedCount: number;
@@ -282,6 +290,8 @@ export function useShotImageRender(
       instruction,
       references,
       material: material!,
+      allowProviderSwitch: true,
+      defaultProvider: provider,
       storyContext: timelineStoryContext,
       spatialBlocking: {
         storyId: storyId ?? undefined,
@@ -356,14 +366,26 @@ export function useShotImageRender(
             if (scope !== imageBatchScope.current) {
               throw new Error("已离开当前故事，未提交生成");
             }
+            const isFrameGpt = activeProvider === "gpt-image";
+            const frameRefUrls = (frame.referenceUrls ?? []).filter(Boolean);
             const result = await input.generate({
               shotNo: shot.shotNo,
               rows,
               explicitInstruction: frame.instruction,
               imageProvider: activeProvider,
-              candidateCount: activeProvider === "gpt-image" ? undefined : 4,
+              ...(isFrameGpt && edited?.gptImageQuality ? { gptImageQuality: edited.gptImageQuality } : {}),
+              ...(isFrameGpt && frameRefUrls.length ? { remixEdit: true } : {}),
+              candidateCount: isFrameGpt ? undefined : 4,
               multiFrameSlot: frame.index,
-              reference: { selection: frame.references },
+              reference: {
+                selection: frame.references,
+                ...(isFrameGpt && frameRefUrls.length
+                  ? {
+                      imageUrl: frameRefUrls[0],
+                      ...(frameRefUrls.length > 1 ? { contextImageUrls: frameRefUrls.slice(1) } : {}),
+                    }
+                  : {}),
+              },
               costConfirmation: { accepted: true, estimatedCny: unitCost, continueAfterUnknownRequestId: input.continueAfterUnknownRequestId },
             });
             if (!result.imageId || !result.imageUrl) {
@@ -402,6 +424,10 @@ export function useShotImageRender(
         toast.success(message);
         return { status: "success" as const, message, imageId: lastSucceeded.imageId, imageUrl: lastSucceeded.imageUrl };
       }
+      const activeSingleProvider = edited?.imageProvider ?? provider;
+      const isSingleGpt = activeSingleProvider === "gpt-image";
+      const activeSingleCost = edited?.estimatedCny ?? estimatedCny;
+      const singleRefUrls = (edited?.referenceUrls ?? []).filter(Boolean);
       const generate = async () => {
         if (scope !== imageBatchScope.current)
           throw new Error("已离开当前故事，未提交后续图片");
@@ -409,17 +435,28 @@ export function useShotImageRender(
           shotNo: shot.shotNo,
           rows,
           explicitInstruction: instruction,
-          imageProvider: provider,
-          candidateCount: isRevision || isGptRevision ? undefined : 4,
-          reference: { selection: references, ...(isRevision ? { referenceRevision: true, conversationRevision } : {}) },
-          costConfirmation: { accepted: true, estimatedCny, continueAfterUnknownRequestId: input.continueAfterUnknownRequestId },
+          imageProvider: activeSingleProvider,
+          ...(isSingleGpt && edited?.gptImageQuality ? { gptImageQuality: edited.gptImageQuality } : {}),
+          ...(isSingleGpt && singleRefUrls.length ? { remixEdit: true } : {}),
+          candidateCount: isRevision || isGptRevision || isSingleGpt ? undefined : 4,
+          reference: {
+            selection: references,
+            ...(isSingleGpt && singleRefUrls.length
+              ? {
+                  imageUrl: singleRefUrls[0],
+                  ...(singleRefUrls.length > 1 ? { contextImageUrls: singleRefUrls.slice(1) } : {}),
+                }
+              : {}),
+            ...(isRevision ? { referenceRevision: true, conversationRevision } : {}),
+          },
+          costConfirmation: { accepted: true, estimatedCny: activeSingleCost, continueAfterUnknownRequestId: input.continueAfterUnknownRequestId },
         });
         if (!image.imageId || !image.imageUrl)
           throw new Error("服务端未返回图片，停止后续生成");
         return image;
       };
       let batch;
-      if (isGptRevision || retexture) {
+      if (isGptRevision || retexture || isSingleGpt) {
         const result = await generate();
         batch = { results: [result], generatedCount: result.generatedCount, error: undefined };
       } else {

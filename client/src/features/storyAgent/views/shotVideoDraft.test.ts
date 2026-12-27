@@ -150,13 +150,37 @@ describe("shotVideoDraft helpers", () => {
     expect(takes[1]?.isAdopted).toBe(false);
   });
 
-  it("estimates clamped cost for wan-2.7 and economy render modes", () => {
+  it("estimates clamped cost for wan-2.7, economy, and kling-4.5 render modes", () => {
     const wan = estimateShotVideoComposerCost({ durationSec: 5, renderMode: "wan-2.7" });
     const eco = estimateShotVideoComposerCost({ durationSec: 12, renderMode: "economy" });
+    const kling480 = estimateShotVideoComposerCost({ durationSec: 30, renderMode: "kling-4.5-480p" });
+    const kling1080 = estimateShotVideoComposerCost({ durationSec: 2, renderMode: "kling-4.5-1080p" });
     expect(wan.durationSec).toBe(5);
     expect(wan.estimatedCny).toBeGreaterThan(0);
     expect(wan.label).toContain("算力");
     expect(eco.durationSec).toBe(10);
     expect(eco.estimatedCny).toBeGreaterThan(0);
+    expect(kling480.durationSec).toBe(30);
+    expect(kling480.estimatedCny).toBe(12);
+    expect(kling1080.durationSec).toBe(3);
+    expect(kling1080.estimatedCny).toBe(5.37);
+
+    const mem = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        mem.set(k, v);
+      },
+    };
+    const key = videoComposerDraftStorageKey(1226, "sh-kling");
+    saveShotVideoDraft(
+      key,
+      { startImageId: 101, prompt: "kling test", durationSec: 30, renderMode: "kling-4.5-480p" },
+      storage
+    );
+    expect(loadShotVideoDraft(key, storage)).toMatchObject({
+      renderMode: "kling-4.5-480p",
+      durationSec: 30,
+    });
   });
 });

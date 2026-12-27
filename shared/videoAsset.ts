@@ -67,7 +67,7 @@ export type VideoTakeAsset = {
 };
 
 export type ShotVideoProviderStatus = {
-  provider: "302";
+  provider: "302" | "kling";
   ready: boolean;
   missing: string[];
   warnings: string[];

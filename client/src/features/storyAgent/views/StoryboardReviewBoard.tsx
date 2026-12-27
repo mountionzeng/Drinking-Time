@@ -407,6 +407,8 @@ export function StoryboardReviewBoard({
     exactFrameEdit?: boolean;
     candidateCount?: 4;
     imageProvider?: ImageProvider;
+    gptImageQuality?: "medium" | "high";
+    remixEdit?: boolean;
     editMaskImageUrl?: string;
     multiFrameSlot?: number;
     reference?: {

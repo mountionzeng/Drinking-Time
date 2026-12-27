@@ -31,11 +31,13 @@ type JournalFields = {
 export type TimelineVisualEditUndoEntry = JournalFields & {
   kind: "timeline";
   before: VisualEditDocument;
+  beforeAudioTracks?: unknown;
 };
 export type AggregateVisualEditUndoEntry = JournalFields & {
   kind: "aggregate";
   beforeStoryBody: unknown;
   before: VisualEditDocument;
+  beforeAudioTracks?: unknown;
   beforeStoryRevision: number;
   afterStoryRevision: number;
   commandResult?: Readonly<Record<string, string>>;
@@ -143,6 +145,7 @@ export function recordVisualEditUndo(input: {
   userId: number;
   operation: VisualEditOperationRef;
   before: VisualEditDocument;
+  beforeAudioTracks?: unknown;
   beforeTimelineVersion: number;
   afterTimelineVersion: number;
   commandDigest: string;
@@ -154,6 +157,9 @@ export function recordVisualEditUndo(input: {
     storyId: input.storyId,
     userId: input.userId,
     before: structuredClone(input.before) as VisualEditDocument,
+    ...(input.beforeAudioTracks === undefined
+      ? {}
+      : { beforeAudioTracks: structuredClone(input.beforeAudioTracks) }),
     beforeTimelineVersion: input.beforeTimelineVersion,
     afterTimelineVersion: input.afterTimelineVersion,
     commandDigest: input.commandDigest,
@@ -167,6 +173,7 @@ export function recordAggregateVisualEditUndo(input: {
   operation: VisualEditOperationRef;
   beforeStoryBody: unknown;
   before: VisualEditDocument;
+  beforeAudioTracks?: unknown;
   beforeStoryRevision: number;
   afterStoryRevision: number;
   beforeTimelineVersion: number;
@@ -182,6 +189,9 @@ export function recordAggregateVisualEditUndo(input: {
     userId: input.userId,
     beforeStoryBody: structuredClone(input.beforeStoryBody),
     before: structuredClone(input.before) as VisualEditDocument,
+    ...(input.beforeAudioTracks === undefined
+      ? {}
+      : { beforeAudioTracks: structuredClone(input.beforeAudioTracks) }),
     beforeStoryRevision: input.beforeStoryRevision,
     afterStoryRevision: input.afterStoryRevision,
     beforeTimelineVersion: input.beforeTimelineVersion,

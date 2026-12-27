@@ -230,3 +230,60 @@ it("highlights step 3 with 当前一步 and 进入视频方案 when shot frames 
   expect(html).toContain("已识别 首帧 → 中间参考 → 尾帧");
   expect(html).toContain("进入视频方案");
 });
+
+it("shows inline busy feedback on step 1 while planning", () => {
+  vi.stubGlobal("React", React);
+  const progress: ShotProgressSummary = {
+    stableShotId: "shot-10",
+    displayCode: "10",
+    trackLabel: "V1 主轨",
+    startSec: 56.93,
+    endSec: 68,
+    durationSec: 11.07,
+    isImageOnlyShot: false,
+    continuityImageId: null,
+    trailingGap: null,
+    diagnosis: {
+      kind: "empty_shot",
+      tone: "action",
+      headline: "本镜尚无画面素材",
+      detail: "先规划关键帧",
+      actionLabel: "规划关键帧",
+    },
+    keyframes: {
+      plannedCount: 0,
+      placedCount: 0,
+      bridgeableGapCount: 0,
+      readyFrames: [],
+      firstFrameImageId: null,
+      lastFrameImageId: null,
+      referenceFrameImageIds: [],
+    },
+    video: {
+      status: "none",
+      adoptedTakeId: null,
+      adoptedSegmentTakeIds: [],
+      succeededCount: 0,
+      renderingCount: 0,
+      summary: "尚未生成视频",
+    },
+    tracks: { hasDialogue: true, hasNarration: true, hasMusic: true },
+    warehouseMedia: [],
+    totalWarehouseCount: 0,
+    nextActionHint: "先规划关键帧",
+  };
+  const html = renderToStaticMarkup(
+    <ShotChatInspector
+      storyId={1226}
+      shot={{ shotNo: 10, stableShotId: "shot-10", subject: "白旗举起" }}
+      fields={emptyStoryboardFieldVersions()}
+      progress={progress}
+      busy={true}
+      onStartKeyframePlan={() => {}}
+      onOpenImageProducer={() => {}}
+      onStartVideoBridge={() => {}}
+    />
+  );
+  expect(html).toContain("规划中…");
+  expect(html).not.toContain(">进入规划");
+});

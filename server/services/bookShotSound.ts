@@ -15,7 +15,8 @@ import type {
   ShotSoundKind,
 } from "../../shared/bookShotSound";
 import { buildTimelineLayout } from "../../shared/timelineLayout";
-import { insertAudioClip } from "../../shared/timelineAudioModel";
+import { audioClipEndFrame, insertAudioClip } from "../../shared/timelineAudioModel";
+import { alignSubtitlesToNarrationClip } from "../../shared/timelineSpeechBinding";
 import { getChapter, saveChapterContent } from "../repositories/chapters";
 import { getStoryById } from "../repositories/stories";
 import { jsonRecord } from "../repositories/storyValues";
@@ -166,11 +167,20 @@ export async function placeShotSound(scope: Scope, assetId: number) {
   if (!sound) throw new Error("镜头时间已变化，请重新核对。");
   const slot = rowId(target, kind);
   const window = sound.endFrame - sound.startFrame;
+  // Narration belongs to the independent speech track: keep its natural length
+  // and pace unless the user explicitly requested a speed multiplier.
+  const explicitSpeed =
+    edits.speed !== undefined && Math.abs(edits.speed - 1) >= 0.001
+      ? edits.speed
+      : null;
   const asset =
-    kind === "narration"
-      ? await fitVoice(scope, raw, window, edits.speed ?? 1)
+    kind === "narration" && explicitSpeed !== null
+      ? await fitVoice(scope, raw, Math.max(raw.durationFrames ?? 1, window), explicitSpeed)
       : raw;
-  const durationFrames = Math.min(asset.durationFrames ?? 0, window);
+  const durationFrames =
+    kind === "narration"
+      ? Math.max(0, asset.durationFrames ?? 0)
+      : Math.min(asset.durationFrames ?? 0, window);
   if (!durationFrames) throw new Error("声音没有可播放的时长。");
   const timing = { startFrame: sound.startFrame, durationFrames };
   const suffix =
@@ -267,27 +277,48 @@ export async function placeShotSound(scope: Scope, assetId: number) {
         commandPayload: { slot, assetId: raw.id },
         mediaVersionIntent: edits.intent ?? sound.title,
       },
-      ({ items, audio }) => {
+      ({ items, audio, subtitle }, ids) => {
         const layout = buildTimelineLayout(
           Array.isArray(items) ? items.filter(item => item?.included) : []
         );
         const row = layout.find(entry => entry.item.stableShotId === stableId);
-        const nextRow = row
-          ? layout
-              .filter(entry => entry.startFrame >= row.endFrame)
-              .sort((a, b) => a.startFrame - b.startFrame)[0]
-          : undefined;
-        const availableSpanFrames = row
-          ? nextRow
-            ? Math.max(row.durationFrames, nextRow.startFrame - row.startFrame)
-            : Infinity
-          : 0;
-        if (!row || availableSpanFrames < sound.startFrame + durationFrames)
+        if (!row)
           return {
             status: "error",
             message:
-              "当前剪辑的镜头已移除或时长不足。核对剪辑后可用原素材重试。",
+              "当前剪辑的镜头已移除。核对剪辑后可用原素材重试。",
           };
+        if (kind !== "narration") {
+          const nextRow = layout
+            .filter(entry => entry.startFrame >= row.endFrame)
+            .sort((a, b) => a.startFrame - b.startFrame)[0];
+          const availableSpanFrames = nextRow
+            ? Math.max(row.durationFrames, nextRow.startFrame - row.startFrame)
+            : Infinity;
+          if (availableSpanFrames < sound.startFrame + durationFrames)
+            return {
+              status: "error",
+              message:
+                "当前剪辑的镜头已移除或时长不足。核对剪辑后可用原素材重试。",
+            };
+        }
+        let timelineStartFrame = row.startFrame + sound.startFrame;
+        if (kind === "narration") {
+          // Narration flows independently across video cuts (L-cut allowed);
+          // only push forward if it would collide with an earlier narration clip.
+          const earlier = (
+            audio.tracks.find(t => t.kind === "narration")?.clips ?? []
+          )
+            .filter(c => c.id !== slot)
+            .filter(c => c.timelineStartFrame <= timelineStartFrame)
+            .sort((a, b) => audioClipEndFrame(b) - audioClipEndFrame(a))[0];
+          if (earlier) {
+            const prevEnd = audioClipEndFrame(earlier);
+            if (timelineStartFrame < prevEnd + 12) {
+              timelineStartFrame = prevEnd + 15;
+            }
+          }
+        }
         const state = {
           tracks: audio.tracks.map(track => ({
             ...track,
@@ -298,16 +329,45 @@ export async function placeShotSound(scope: Scope, assetId: number) {
           kind,
           assetId: asset.id,
           id: slot,
-          timelineStartFrame: row.startFrame + sound.startFrame,
+          timelineStartFrame,
           sourceOutFrame: durationFrames,
+          ...(kind === "narration" ? { fadeInFrames: 2, fadeOutFrames: 3 } : {}),
+          ...(kind === "sfx" ? { linkedShotId: stableId } : {}),
         });
-        return next.status === "error"
-          ? next
-          : {
-              status: "ok",
-              changed: true,
-              nextExtensions: { audioTracks: next.state },
-            };
+        if (next.status === "error") return next;
+        if (kind === "narration") {
+          const shotCueIds = subtitle.tracks
+            .filter(t => t.id !== "screen-text")
+            .flatMap(t => t.cues)
+            .filter(
+              c =>
+                c.provenance.kind === "shot-dialogue" &&
+                c.provenance.stableShotId === stableId
+            )
+            .map(c => c.id);
+          if (shotCueIds.length > 0) {
+            const aligned = alignSubtitlesToNarrationClip(subtitle, next.state, {
+              narrationClipId: slot,
+              subtitleCueIds: shotCueIds,
+              bindingId: ids.next(),
+            });
+            if (aligned.status === "ok" && aligned.changed) {
+              return {
+                status: "ok",
+                changed: true,
+                nextExtensions: {
+                  audioTracks: aligned.audioState,
+                  subtitleTracks: aligned.subtitleState,
+                },
+              };
+            }
+          }
+        }
+        return {
+          status: "ok",
+          changed: true,
+          nextExtensions: { audioTracks: next.state },
+        };
       }
     );
     if (result.status === "error")

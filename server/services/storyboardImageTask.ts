@@ -26,6 +26,10 @@ import type { RenderProfileSnapshot } from "./render/snapshot";
 import { SHOT_LOCK_LEASE_MS, UNKNOWN_TASK_STALE_MS, staleShotLockReason } from "./shotLock";
 export { SHOT_LOCK_LEASE_MS, UNKNOWN_TASK_STALE_MS, staleShotLockReason } from "./shotLock";
 const KEY = "storyboardImageTasks";
+/** Strip the parallel multi-frame lock suffix (`:frame-1`..`:frame-4`) so saved images belong to the real shot. */
+export function canonicalImageShotIdentity(lockShotIdentity: string): string {
+  return lockShotIdentity.replace(/:frame-[1-4]$/, "");
+}
 type Result = { status: "ok"; imageId: number; imageUrl: string; candidates: ChatImageRevision["candidates"]; providerResultUrl?: string; providerTaskId?: string; submissionUncertain?: boolean } | { status: "error"; error: string; providerResultUrl?: string; providerTaskId?: string; submissionUncertain?: boolean; recoveryPending?: boolean; providerError?: ProviderErrorDetail; staleReleased?: boolean };
 type Meta = { imageModel?: string; bookChatPicture?: BookModuleImageTarget; maskedEdit?: {sourceImageUrl:string;maskImageUrl:string;featherPixels:number}; renderProfile?: RenderProfileSnapshot; paletteAnalysis?: unknown; localPalette?: unknown; paletteReferenceImageId?: number; paletteReading?: unknown; sourceDimensions?: ImageDimensions; editMode?: "retexture"; referenceOnly?: boolean; provider?: "gpt-image" | "302-mj-edit" | "flux-kontext-pro" | "flux-kontext-dev" | "local-palette"; parentImageId?: number; conversationRevision?: boolean; instruction?: string; prompt: string; shotNo: string | null; promptCompilationId?: number | null; generationType: "initial" | "inpaint"; detached?: boolean };
 type ReviewedOutput = { planMessageId: string; imageId: number; copy: number };
@@ -140,11 +144,12 @@ export async function runStoryboardImageTask(scope: Scope, execute: (render: Sto
     const existing = await getStoryGeneratedImages(scope.storyId, scope.userId);
     const candidates = [];
     const { bookChatPicture, maskedEdit, paletteAnalysis, localPalette, paletteReferenceImageId, paletteReading, sourceDimensions, detached, provider, conversationRevision, instruction, editMode, referenceOnly, renderProfile: _renderProfile, ...imageMeta } = task.meta;
+    const imageShotIdentity = detached ? null : canonicalImageShotIdentity(scope.shotIdentity);
     for (const candidate of recovered.candidates?.length ? recovered.candidates : recovered.imageUrl ? [{ imageUrl: recovered.imageUrl, imageKey: recovered.imageKey }] : []) {
-      const image = existing.find(image => (provider === "local-palette" ? image.imageUrl === candidate.imageUrl : Boolean(candidate.imageKey) && image.imageKey === candidate.imageKey) && image.parentImageId === (imageMeta.parentImageId ?? null) && image.shotIdentity === (detached ? null : scope.shotIdentity)) ?? await createGeneratedImage({
+      const image = existing.find(image => (provider === "local-palette" ? image.imageUrl === candidate.imageUrl : Boolean(candidate.imageKey) && image.imageKey === candidate.imageKey) && image.parentImageId === (imageMeta.parentImageId ?? null) && image.shotIdentity === imageShotIdentity) ?? await createGeneratedImage({
         ...imageMeta, projectId: story.projectId, storyId: scope.storyId, userId: scope.userId,
         shotNo: detached ? null : imageMeta.shotNo,
-        shotIdentity: detached ? null : scope.shotIdentity, imageUrl: candidate.imageUrl, imageKey: candidate.imageKey, isCurrent: false,
+        shotIdentity: imageShotIdentity, imageUrl: candidate.imageUrl, imageKey: candidate.imageKey, isCurrent: false,
       });
       candidates.push({ imageId: image.id, imageUrl: image.imageUrl, ...(dimensionChecks[image.imageUrl] ? { dimensionCheck: dimensionChecks[image.imageUrl] } : {}) });
     }

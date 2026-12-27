@@ -56,6 +56,28 @@ const undoByStory = new Map<number, CreationEditorUndoEntry[]>();
 const activeUndoEpochByStory = new Map<number, string>();
 const undoExecutorByStory = new Map<number, () => Promise<boolean>>();
 const pendingOperationsByStory = new Map<number, Set<Promise<unknown>>>();
+const undoListeners = new Set<() => void>();
+
+function notifyTimelineUndoListeners(): void {
+  for (const listener of undoListeners) listener();
+}
+
+export function subscribeTimelineUndo(listener: () => void): () => void {
+  undoListeners.add(listener);
+  return () => {
+    undoListeners.delete(listener);
+  };
+}
+
+export function hasTimelineUndo(
+  storyId: number | null | undefined
+): boolean {
+  return Boolean(
+    storyId != null &&
+      undoExecutorByStory.has(storyId) &&
+      (undoByStory.get(storyId)?.length ?? 0) > 0
+  );
+}
 
 function cloneTimelineItems(
   items: readonly StoryTimelineItem[]
@@ -144,6 +166,7 @@ export function recordTimelineUndoSnapshot(
     stack.splice(0, stack.length - MAX_UNDO_STEPS);
   }
   undoByStory.set(storyId, stack);
+  notifyTimelineUndoListeners();
 }
 
 /** 记一格服务端命令；真正的回退内容在服务端。 */
@@ -179,11 +202,13 @@ export function recordTimelineCommandUndo(
     stack.splice(0, stack.length - MAX_UNDO_STEPS);
   }
   undoByStory.set(storyId, stack);
+  notifyTimelineUndoListeners();
 }
 
 /** A newly committed Story session never inherits undo history from an older tab/session. */
 export function clearTimelineUndoForStory(storyId: number): void {
   undoByStory.delete(storyId);
+  notifyTimelineUndoListeners();
 }
 
 export function activateTimelineUndoSession(
@@ -193,6 +218,7 @@ export function activateTimelineUndoSession(
   if (activeUndoEpochByStory.get(storyId) === editorSessionEpoch) return;
   undoByStory.delete(storyId);
   activeUndoEpochByStory.set(storyId, editorSessionEpoch);
+  notifyTimelineUndoListeners();
 }
 
 export function recordInsertedStoryShotUndo(
@@ -205,6 +231,7 @@ export function recordInsertedStoryShotUndo(
     stack.splice(0, stack.length - MAX_UNDO_STEPS);
   }
   undoByStory.set(storyId, stack);
+  notifyTimelineUndoListeners();
 }
 
 export function takeCreationEditorUndoEntry(
@@ -214,6 +241,7 @@ export function takeCreationEditorUndoEntry(
   const entry = stack?.pop() ?? null;
   if (stack?.length === 0) undoByStory.delete(storyId);
   if (!entry) return null;
+  notifyTimelineUndoListeners();
   if (entry.kind === "timeline") {
     return {
       kind: "timeline",
@@ -247,6 +275,7 @@ export function takeTimelineUndoSnapshot(
   if (latest?.kind !== "timeline") return null;
   const snapshot = stack?.pop();
   if (stack?.length === 0) undoByStory.delete(storyId);
+  if (snapshot) notifyTimelineUndoListeners();
   return snapshot?.kind === "timeline"
     ? cloneTimelineItems(snapshot.items)
     : null;
@@ -278,9 +307,11 @@ export function registerTimelineUndoExecutor(
   executor: () => Promise<boolean>
 ): () => void {
   undoExecutorByStory.set(storyId, executor);
+  notifyTimelineUndoListeners();
   return () => {
     if (undoExecutorByStory.get(storyId) === executor) {
       undoExecutorByStory.delete(storyId);
+      notifyTimelineUndoListeners();
     }
   };
 }
@@ -323,4 +354,5 @@ export function clearTimelineUndoForTesting(): void {
   activeUndoEpochByStory.clear();
   undoExecutorByStory.clear();
   pendingOperationsByStory.clear();
+  notifyTimelineUndoListeners();
 }

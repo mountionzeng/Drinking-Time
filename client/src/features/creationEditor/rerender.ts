@@ -34,6 +34,9 @@ export type GenerateForMobileInput = {
   shotNo: number;
   prompt: string;
   imageProvider?: ImageProvider;
+  gptImageModel?: "gpt-image-2";
+  gptImageQuality?: "medium" | "high";
+  remixEdit?: boolean;
   explicitInstruction?: string;
   exactFrameEdit?: boolean;
   costConfirmation?: {
@@ -121,6 +124,8 @@ export function createGenerateForMobileInput(params: {
     estimatedCny: number; continueAfterUnknownRequestId?: string;
   };
   imageProvider?: ImageProvider;
+  gptImageQuality?: "medium" | "high";
+  remixEdit?: boolean;
   editMaskImageUrl?: string;
   multiFrameSlot?: number;
 }): GenerateForMobileInput {
@@ -128,17 +133,34 @@ export function createGenerateForMobileInput(params: {
     shot: params.shot,
     rows: params.rows,
   });
+  const isGptRemix =
+    params.imageProvider === "gpt-image" && Boolean(params.remixEdit);
+  const isGptDirect =
+    params.imageProvider === "gpt-image" && !params.reference?.referenceRevision;
+  const trimmedInstruction = params.explicitInstruction?.trim() || undefined;
   return {
     shotImageRequestId: crypto.randomUUID(),
     ...(params.multiFrameSlot ? { multiFrameSlot: params.multiFrameSlot } : {}),
-    renderReferences: params.reference?.selection,
+    ...(isGptDirect
+      ? {
+          gptImageModel: "gpt-image-2" as const,
+          gptImageQuality: params.gptImageQuality,
+        }
+      : {}),
+    ...(isGptRemix
+      ? {
+          remixEdit: true,
+        }
+      : {
+          renderReferences: params.reference?.selection,
+        }),
     referenceRevision: params.reference?.referenceRevision,
     conversationRevision: params.reference?.conversationRevision,
     storyId: params.storyId,
     shotNo: params.shot.shotNo,
     imageProvider: params.imageProvider ?? "midjourney",
-    prompt: basePrompt,
-    explicitInstruction: params.explicitInstruction?.trim() || undefined,
+    prompt: isGptDirect ? trimmedInstruction || basePrompt : basePrompt,
+    explicitInstruction: trimmedInstruction,
     exactFrameEdit: params.exactFrameEdit,
     costConfirmation: params.costConfirmation,
     styleHint: params.shot.styleRef || undefined,
@@ -170,6 +192,8 @@ export async function rerenderShotImage(params: {
     estimatedCny: number; continueAfterUnknownRequestId?: string;
   };
   imageProvider?: ImageProvider;
+  gptImageQuality?: "medium" | "high";
+  remixEdit?: boolean;
   editMaskImageUrl?: string;
   multiFrameSlot?: number;
   generate: (input: GenerateForMobileInput) => Promise<GenerateForMobileResult>;

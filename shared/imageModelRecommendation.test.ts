@@ -30,4 +30,20 @@ describe("recommendImageModel", () => {
     expect(fresh.option).toBe("midjourney");
     expect(fresh.provider).toBe("midjourney");
   });
+
+  it("recommends GPT Image for text-only prompts with complex human-object physics or elevation constraints", () => {
+    const physics = recommendImageModel({
+      instruction: "城垛守军用绳子垂下步枪捆，墙脚战士仰望接应",
+      referenceCount: 0,
+    });
+    expect(physics.provider).toBe("gpt-image");
+    expect(physics.option).toBe("gpt-medium");
+
+    const polishPhysics = recommendImageModel({
+      instruction: "精修高差俯视城墙垂绳放枪画面",
+      referenceCount: 0,
+    });
+    expect(polishPhysics.provider).toBe("gpt-image");
+    expect(polishPhysics.option).toBe("gpt-high");
+  });
 });

@@ -141,6 +141,8 @@ export function resolveImageEditRoute(imageUrl: string, prompt: string, options:
 
 /** Shot video profile for a render mode and the configured submit path. */
 export function resolveShotVideoProfileId(renderMode: ShotVideoRenderMode | undefined, submitPath: string): ShotVideoProfileId {
+  if (renderMode === "kling-4.5-480p") return "video.kling-4.5-preview-480p";
+  if (renderMode === "kling-4.5-1080p") return "video.kling-4.5-preview-1080p";
   if (renderMode === "wan-2.7") return "video.wan-2.7-i2v";
   if (renderMode === "economy") return "video.vidu-q2-pro-fast";
   return shotVideoPriceProfile(submitPath) === "mj-turbo" ? "video.mj-video" : "video.302-configured";

@@ -35,6 +35,26 @@ export const VIDEO_MODEL_CAPABILITIES: Record<ShotVideoRenderMode, VideoModelCap
     authorPromptBudgetChars: 1100,
     supportsEndFrame: true,
   },
+  "kling-4.5-480p": {
+    renderMode: "kling-4.5-480p",
+    label: "Kling 4.5 · 480p 草稿",
+    maxFramesPerCall: 2,
+    minDurationSec: 3,
+    maxDurationSec: 45,
+    maxTotalPromptChars: 20000,
+    authorPromptBudgetChars: 8000,
+    supportsEndFrame: true,
+  },
+  "kling-4.5-1080p": {
+    renderMode: "kling-4.5-1080p",
+    label: "Kling 4.5 · 1080p",
+    maxFramesPerCall: 2,
+    minDurationSec: 3,
+    maxDurationSec: 45,
+    maxTotalPromptChars: 20000,
+    authorPromptBudgetChars: 8000,
+    supportsEndFrame: true,
+  },
   existing: {
     renderMode: "existing",
     label: "MJ / 现有档",
@@ -52,6 +72,8 @@ export function getVideoModelCapability(
 ): VideoModelCapability {
   if (renderMode === "economy") return VIDEO_MODEL_CAPABILITIES.economy;
   if (renderMode === "wan-2.7") return VIDEO_MODEL_CAPABILITIES["wan-2.7"];
+  if (renderMode === "kling-4.5-480p") return VIDEO_MODEL_CAPABILITIES["kling-4.5-480p"];
+  if (renderMode === "kling-4.5-1080p") return VIDEO_MODEL_CAPABILITIES["kling-4.5-1080p"];
   return VIDEO_MODEL_CAPABILITIES.existing;
 }
 

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { resolveVideoEdition } from "./videoEdition";
+import { matchesWorkingTimeline, resolveVideoEdition } from "./videoEdition";
 
 const source = (number: number) => ({
   id: "book-" + number,
@@ -63,4 +63,100 @@ it("honors explicit videoId=current when bookId is omitted even if liveSource ex
   expect(
     resolveVideoEdition({ ...input, bookId: "", videoId: "cut-a", workingMatches: false })
   ).toBe("cut-a");
+});
+
+it("matches exact 1:1 working chapter and live timeline shot IDs", () => {
+  expect(
+    matchesWorkingTimeline({
+      workingShotIds: ["s1", "s2"],
+      timelineDraftShotIds: ["s1", "s2"],
+      hasBook: true,
+      liveSource: source(13),
+      isMainWorkingChapter: true,
+    })
+  ).toBe(true);
+});
+
+it("keeps current edition when live timeline has added manual/transition/split shots overlapping working chapter", () => {
+  const workingMatches = matchesWorkingTimeline({
+    workingShotIds: ["s1", "s2", "s3"],
+    timelineDraftShotIds: ["s1", undefined, "s2", undefined, "s3"],
+    hasBook: true,
+    liveSource: undefined,
+    isMainWorkingChapter: true,
+  });
+  expect(workingMatches).toBe(true);
+  expect(
+    resolveVideoEdition({
+      bookId: "",
+      videoId: "",
+      reading: "",
+      liveSource: undefined,
+      versions: [],
+      workingMatches,
+    })
+  ).toBe("current");
+});
+
+it("previews manuscript when switching to a secondary chapter that does not overlap the live timeline", () => {
+  const workingMatches = matchesWorkingTimeline({
+    workingShotIds: ["other-1", "other-2"],
+    timelineDraftShotIds: ["s1", undefined, "s2"],
+    hasBook: true,
+    liveSource: undefined,
+    isMainWorkingChapter: false,
+  });
+  expect(workingMatches).toBe(false);
+  expect(
+    resolveVideoEdition({
+      bookId: "",
+      videoId: "",
+      reading: "",
+      liveSource: undefined,
+      versions: [],
+      workingMatches,
+    })
+  ).toBe("manuscript");
+});
+
+it("keeps current when liveSource is set and live timeline still overlaps working chapter, and returns false for disjoint shots", () => {
+  expect(
+    matchesWorkingTimeline({
+      workingShotIds: ["s1", "s2"],
+      timelineDraftShotIds: ["s1", undefined, "s2"],
+      hasBook: true,
+      liveSource: source(13),
+      isMainWorkingChapter: true,
+    })
+  ).toBe(true);
+  expect(
+    matchesWorkingTimeline({
+      workingShotIds: ["other-1", "other-2"],
+      timelineDraftShotIds: ["s1", undefined, "s2"],
+      hasBook: true,
+      liveSource: source(13),
+      isMainWorkingChapter: false,
+    })
+  ).toBe(false);
+});
+
+it("keeps main working chapter on current when live timeline only contains manual shots", () => {
+  expect(
+    matchesWorkingTimeline({
+      workingShotIds: ["s1", "s2"],
+      timelineDraftShotIds: [undefined, undefined],
+      hasBook: true,
+      liveSource: undefined,
+      isMainWorkingChapter: true,
+    })
+  ).toBe(true);
+  expect(
+    matchesWorkingTimeline({
+      workingShotIds: ["s1", "s2"],
+      timelineDraftShotIds: [undefined, undefined],
+      hasBook: true,
+      liveSource: undefined,
+      isMainWorkingChapter: false,
+    })
+  ).toBe(false);
 });

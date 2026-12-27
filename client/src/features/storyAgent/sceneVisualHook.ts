@@ -1,3 +1,4 @@
+import { explicitReferenceShotNumber } from "@shared/chatFrameReference";
 import type { ShotVideoCameraPlan } from "@shared/shotVideoCameraPlan";
 import { isWholeFilmDialogueRewriteRequest } from "./dialogueHookPipeline";
 import { parseShotSpeedIntent } from "./shotSpeedChat";
@@ -35,6 +36,7 @@ export type PlannedKeyframeSlot = {
   label: string;
   summary: string;
   imagePrompt: string;
+  cameraAngleRationale?: string;
   timelineFrame: number;
   atSec: number;
   imageId?: number | null;
@@ -81,6 +83,10 @@ export type SceneVisualHookState = {
   targetImageUrl?: string | null;
   styleReferenceImageUrl?: string | null;
   filmStyleImageId?: number | null;
+  spatialAnchorImageId?: number | null;
+  spatialAnchorSource?: "user" | "auto-widest" | "none";
+  spatialAnchorLabel?: string;
+  worldStageMap?: string;
   baseCandidateImageId?: number | null;
   pinnedReferenceImageIds?: number[];
   styleLabel?: string;
@@ -136,7 +142,7 @@ export function isSceneVisualRequest(
     return false;
   }
   const hasVisualIntent =
-    /希望看到|想看到|我想看|画成|重画|重新画|补(?:一个|个)?画面|(?:再|新|多)?(?:加|添|插|插入|新增|补)(?:一|个|一个|段|一段)?(?:镜头|画面|场景|分镜)|换成.*(?:画面|情景|场景)|的情景|的画面|这一幕.*(?:看到|画|拍|表现|呈现)/.test(
+    /希望看到|想看到|我想看|画成|重画|重新画|补(?:一个|个)?画面|(?:先|重新|再)?出(?:一|几|\d+)?张.{0,8}图|重新出图|出一张|(?:先|重新|再)?(?:画|出|生成).{0,12}放[在到进].{0,10}(?:第\s*[\d一二两三四五六七八九十]+\s*(?:个)?镜|镜头|开头|片头)|(?:再|新|多)?(?:加|添|插|插入|新增|补)(?:一|个|一个|段|一段)?(?:镜头|画面|场景|分镜)|换成.*(?:画面|情景|场景)|的情景|的画面|这一幕.*(?:看到|画|拍|表现|呈现)/.test(
       text
     );
   if (hasVisualIntent) return true;
@@ -179,6 +185,52 @@ export function stripInlineImageRefTokens(raw: string): string {
     .replace(/\n{2,}/g, "\n")
     .trim();
   return cleaned.replace(/\s*时间线图$/, "").trim();
+}
+
+function parseShotNoToken(raw: string): number | null {
+  const normalized = raw.trim().replace(/两/g, "二");
+  if (/^\d+$/.test(normalized)) {
+    const n = Number(normalized);
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  }
+  const digits = "零一二三四五六七八九";
+  if (normalized.includes("十")) {
+    const [tensRaw, onesRaw] = normalized.split("十");
+    const tens = tensRaw ? digits.indexOf(tensRaw) : 1;
+    const ones = onesRaw ? digits.indexOf(onesRaw) : 0;
+    if (tens < 0 || ones < 0) return null;
+    const value = tens * 10 + ones;
+    return value > 0 ? value : null;
+  }
+  const idx = digits.indexOf(normalized);
+  return idx > 0 ? idx : null;
+}
+
+/**
+ * Extracts an explicit destination shot number from natural generation/placement
+ * requests (e.g. "先出一张风景图，我想放在第一个镜头里面" -> 1, "放到片头" -> 1).
+ * Destination clauses take priority over any referenced source shot number.
+ */
+export function extractExplicitTargetShotNo(raw: string): number | null {
+  const text = stripInlineImageRefTokens(raw);
+  if (!text) return null;
+  const destMatch =
+    /(?:放[在到进回]|插[在到入进]|给|用于|作为|替换|改到|加[到在进]|设[为成]).{0,10}(?:第\s*)?([0-9零一二两三四五六七八九十]+)\s*(?:个)?镜(?:头)?/u.exec(
+      text
+    );
+  if (destMatch) {
+    const parsed = parseShotNoToken(destMatch[1]);
+    if (parsed != null) return parsed;
+  }
+  if (/(?:放[在到进回]|插[在到入进]|加[到在进]|用于|作为).{0,6}(?:片头|开头|最前面|开场)/u.test(text)) {
+    return 1;
+  }
+  try {
+    const n = explicitReferenceShotNumber(text);
+    return n != null && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

@@ -229,12 +229,19 @@ export function DialogueHookTodoCard({
       {(narrationStep?.status === "awaiting_confirm" ||
         narrationStep?.status === "error") &&
         state.narrationQuote && (() => {
+          const wf = state.narrationQuote.wholeFilm;
           const isError = narrationStep.status === "error";
           const remainingItems = state.narrationQuote.items.filter(it => !it.placed);
-          const pendingCount = remainingItems.length || state.narrationQuote.items.length;
-          const remainingCny = (
-            remainingItems.length > 0 ? remainingItems : state.narrationQuote.items
-          ).reduce((sum, it) => sum + (it.assetId ? 0 : it.estimatedCny), 0);
+          const pendingCount = wf
+            ? wf.lineCount
+            : remainingItems.length || state.narrationQuote.items.length;
+          const remainingCny = wf
+            ? wf.estimatedCny
+            : (
+                remainingItems.length > 0
+                  ? remainingItems
+                  : state.narrationQuote.items
+              ).reduce((sum, it) => sum + (it.assetId ? 0 : it.estimatedCny), 0);
           return (
             <div
               className={`space-y-2 rounded-lg border p-2.5 ${
@@ -246,8 +253,12 @@ export function DialogueHookTodoCard({
               <div className="flex items-center justify-between text-xs font-medium text-foreground">
                 <span>
                   {isError
-                    ? `重配旁白未完成（${pendingCount} 镜待处理）`
-                    : `重配旁白报价（${state.narrationQuote.items.length} 镜 · 男声）`}
+                    ? wf
+                      ? `全片连贯旁白未完成（${pendingCount} 句待处理）`
+                      : `重配旁白未完成（${pendingCount} 镜待处理）`
+                    : wf
+                      ? `全片连贯旁白报价（${wf.lineCount} 句 · ${wf.charCount} 字 · 男声）`
+                      : `重配旁白报价（${state.narrationQuote.items.length} 镜 · 男声）`}
                 </span>
                 {!isError && <span>¥{state.narrationQuote.totalCny.toFixed(2)}</span>}
               </div>
@@ -256,7 +267,9 @@ export function DialogueHookTodoCard({
                   ? state.narrationSubmissionUnknown
                     ? "上一次请求结果未确认，系统不会自动重试以避免重复扣费；可稍后在素材库核对，或先跳过进入音画核对。"
                     : "本次未扣费。你可以重新尝试重配，或先跳过旁白直接核对配乐与画面。"
-                  : "字幕已同步完成。确认后将逐镜重配新旁白并自动挂轨，随后核对配乐与画面时长。"}
+                  : wf
+                    ? "确认后将单次连续合成整片旁白，本地执行 -16 LUFS 母带响度、Whisper 字幕对齐与跨切点气口挂轨，保持音色与音量完全一致。"
+                    : "字幕已同步完成。确认后将逐镜重配新旁白并自动挂轨，随后核对配乐与画面时长。"}
               </p>
               <div className="flex items-center justify-end gap-2">
                 <button

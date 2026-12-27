@@ -1,4 +1,10 @@
-import React, { type ReactNode } from "react";
+import React, {
+  useCallback,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { toast } from "sonner";
 import {
   subtitleMergeAvailability,
   subtitleSplitAvailability,
@@ -10,8 +16,6 @@ import {
   type AudioClip,
   type AudioTrack,
 } from "@shared/timelineAudioModel";
-import { timelineImageClipStartFrame } from "@shared/storyMaterial";
-import { imageClipId, shotClipId } from "@shared/visualClipModel";
 import type { VisualObjectCommand } from "@shared/visualObjectCapabilities";
 import type { VisualObjectRef } from "@shared/visualObject";
 import { effectiveItemVisualLayer } from "@shared/timelineLayout";
@@ -20,13 +24,12 @@ import { TimelineVideoSpeedControl } from "./TimelineVideoSpeedControl";
 import { timelineMediaKindProfile } from "../timelineMedia/timelineMediaCapabilities";
 import { sendPlayheadFrameToChat } from "../frameNavigation";
 import {
-  storyboardOwnedClipNudgeBase,
-  type StoryboardEditAction,
-} from "../storyboardEditRow";
-import type {
-  StoryboardEditShot,
-  StoryboardTimelineAnchor,
-} from "./StoryboardVisualLayerRow";
+  executeTimelineUndo,
+  hasTimelineUndo,
+  subscribeTimelineUndo,
+} from "../timelineUndoStore";
+import type { StoryboardEditAction } from "../storyboardEditRow";
+import type { StoryboardEditShot } from "./StoryboardVisualLayerRow";
 
 export type TimelineContextBarSelectionDomain = "visual" | "subtitle" | "audio";
 
@@ -84,47 +87,6 @@ export function findTimelineContextGap(
     };
   }
   return null;
-}
-
-export function visualObjectLayerNudgeInput(
-  shots: readonly StoryboardEditShot[],
-  object: VisualObjectRef,
-  deltaVisualLayers: number
-) {
-  if (object.type === "story-shot") {
-    const shot = shots.find(s => s.stableShotId === object.stableShotId);
-    if (!shot) return null;
-    return {
-      clipId: shotClipId(shot.stableShotId),
-      startVisualLayer: Math.max(0, shot.timelineItem?.visualLayer ?? 0),
-      deltaVisualLayers,
-      startFrame: shot.timing.startFrame,
-      deltaFrames: 0,
-    };
-  }
-  const owner = shots.find(s => s.stableShotId === object.ownerStableShotId);
-  if (!owner) return null;
-  if (object.type === "image-clip") {
-    const clip = owner.timelineItem?.imageClips?.find(c => c.id === object.clipId);
-    if (!clip) return null;
-    return {
-      clipId: imageClipId(clip.id),
-      startVisualLayer: Math.max(0, clip.visualLayer),
-      deltaVisualLayers,
-      startFrame: timelineImageClipStartFrame(clip, owner.timing.startFrame),
-      deltaFrames: 0,
-    };
-  }
-  const clip = owner.timelineItem?.visualClips?.find(c => c.id === object.clipId);
-  if (!clip) return null;
-  return {
-    ...storyboardOwnedClipNudgeBase({
-      ownerStartFrame: owner.timing.startFrame,
-      clip,
-    }),
-    deltaVisualLayers,
-    deltaFrames: 0,
-  };
 }
 
 export function resolveTimelineContextBarDomain(input: {
@@ -217,14 +179,11 @@ export type TimelineContextActionBarProps = {
     command: VisualObjectCommand,
     context: { timelineFrame: number; visualLayer: number }
   ) => boolean;
-  onNudgeSelectedLayer?: (object: VisualObjectRef, deltaLayers: number) => void;
 
   canSplitAt?: (ms: number) => boolean;
   canExtractAt?: (ms: number) => boolean;
   canInsertShot?: boolean;
   canDeleteShot?: boolean;
-  anchorAtPlayhead?: StoryboardTimelineAnchor | null;
-  canAnchorAtPlayhead?: boolean;
   onRunShotAction?: (
     action: StoryboardEditAction,
     shot: StoryboardEditShot,
@@ -260,7 +219,42 @@ export type TimelineContextActionBarProps = {
   onPasteAtPlayhead?: () => void;
   canAddMusicTrack?: boolean;
   onAddMusicTrack?: () => void;
+  canUndo?: boolean;
+  undoPending?: boolean;
+  onUndo?: () => void;
 };
+
+export function useTimelineUndoAction(
+  storyId: number | null | undefined,
+  enabled: boolean
+): Pick<TimelineContextActionBarProps, "canUndo" | "undoPending" | "onUndo"> {
+  const canUndo = useSyncExternalStore(
+    subscribeTimelineUndo,
+    () => (enabled ? hasTimelineUndo(storyId) : false),
+    () => false
+  );
+  const [undoPending, setUndoPending] = useState(false);
+  const handleUndo = useCallback(() => {
+    if (storyId == null || undoPending) return;
+    setUndoPending(true);
+    void executeTimelineUndo(storyId)
+      .then(result => {
+        if (result === "undone") toast.success("已返回上一步剪辑");
+        else if (result === "empty") toast.info("当前没有可返回的剪辑");
+      })
+      .catch(error => {
+        toast.error(error instanceof Error ? error.message : "返回失败");
+      })
+      .finally(() => {
+        setUndoPending(false);
+      });
+  }, [storyId, undoPending]);
+  return {
+    canUndo,
+    undoPending,
+    onUndo: enabled && storyId != null ? handleUndo : undefined,
+  };
+}
 
 // 样式抄「基于当前内容生成」那类按钮（见 StudioCreateMenu）：圆角 pill、
 // 边框 --panel-border、文字 --nayin-accent，随五行风格切换。
@@ -316,12 +310,11 @@ export function renderTimelineContextActionBar(
   if (
     domain === "idle" &&
     !props.canPasteVisualObject &&
-    !props.canAddMusicTrack
+    !props.canAddMusicTrack &&
+    !props.onUndo
   ) {
     return null;
   }
-
-  const visualLayerCount = Math.max(1, props.visualLayerCount);
 
   const busy =
     props.batchPending ||
@@ -331,7 +324,8 @@ export function renderTimelineContextActionBar(
     props.subtitlePending ||
     props.audioPending ||
     props.gapPending ||
-    props.pastePending;
+    props.pastePending ||
+    Boolean(props.undoPending);
 
   const badge = (text: string) => (
     <span
@@ -737,34 +731,6 @@ export function renderTimelineContextActionBar(
             onChangeRate={props.onSetVideoPlaybackRate}
           />
         ) : null}
-        {props.onNudgeSelectedLayer && visualLayerCount > 1 ? (
-          <button
-            type="button"
-            data-testid={
-              layer > 0
-                ? "context-bar-visual-layer-down"
-                : "context-bar-visual-layer-up"
-            }
-            title={layer > 0 ? ui("移到下一层") : ui("移到上一层")}
-            className={BTN_CLASS}
-            disabled={busy}
-            onClick={() => props.onNudgeSelectedLayer?.(obj, layer > 0 ? -1 : 1)}
-          >
-            {layer > 0 ? ui("下移") : ui("上移")}
-          </button>
-        ) : null}
-        {props.onRunVisualCommand && can("set-anchor") ? (
-          <button
-            type="button"
-            data-testid="context-bar-visual-anchor"
-            title={ui("在播放头钉锚点")}
-            className={BTN_CLASS}
-            disabled={busy}
-            onClick={() => props.onRunVisualCommand?.(obj, "set-anchor", ctx)}
-          >
-            {ui("锚点")}
-          </button>
-        ) : null}
         {props.canDeleteSelectedVisualObjects ? (
           <button
             type="button"
@@ -919,53 +885,6 @@ export function renderTimelineContextActionBar(
             onChangeRate={props.onSetVideoPlaybackRate}
           />
         ) : null}
-        {props.onNudgeSelectedLayer && visualLayerCount > 1 ? (
-          // 这一镜只可能在上移和下移之间二选一（V1 只能上移，顶层只能下移），
-          // 所以合并为一个按钮。
-          <button
-            type="button"
-            data-testid={
-              shotLayer > 0
-                ? "context-bar-shot-layer-down"
-                : "context-bar-shot-layer-up"
-            }
-            title={shotLayer > 0 ? ui("移到下一层") : ui("移到上一层")}
-            className={BTN_CLASS}
-            disabled={busy}
-            onClick={() =>
-              props.onNudgeSelectedLayer?.(shotObj, shotLayer > 0 ? -1 : 1)
-            }
-          >
-            {shotLayer > 0 ? ui("下移") : ui("上移")}
-          </button>
-        ) : null}
-        {props.onRunShotAction && props.anchorAtPlayhead ? (
-          <button
-            type="button"
-            data-testid="context-bar-shot-remove-anchor"
-            title={ui("取消锚点")}
-            className={BTN_CLASS}
-            disabled={busy}
-            onClick={() =>
-              props.onRunShotAction?.("removeAnchor", shot, props.playheadMs)
-            }
-          >
-            {ui("取消锚点")}
-          </button>
-        ) : props.onRunShotAction && props.canAnchorAtPlayhead ? (
-          <button
-            type="button"
-            data-testid="context-bar-shot-add-anchor"
-            title={ui("在播放头钉锚点")}
-            className={BTN_CLASS}
-            disabled={busy}
-            onClick={() =>
-              props.onRunShotAction?.("addAnchor", shot, props.playheadMs)
-            }
-          >
-            {ui("锚点")}
-          </button>
-        ) : null}
         {props.onRunShotAction && props.canInsertShot ? (
           <button
             type="button"
@@ -1017,6 +936,18 @@ export function renderTimelineContextActionBar(
         data-own-horizontal-scroll=""
         className="sticky left-0 flex min-h-7 w-[100cqw] flex-nowrap items-center gap-1 overflow-x-auto overscroll-x-contain px-2 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
+        {showTrailingActions && props.onUndo ? (
+          <button
+            type="button"
+            data-testid="context-bar-undo"
+            title={ui("返回上一步（⌘Z）")}
+            className={BTN_CLASS}
+            disabled={busy || !props.canUndo}
+            onClick={() => props.onUndo?.()}
+          >
+            {ui("返回")}
+          </button>
+        ) : null}
         {domainControls}
         {showTrailingActions && props.canPasteVisualObject && props.onPasteAtPlayhead ? (
           <button

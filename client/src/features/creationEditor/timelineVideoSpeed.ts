@@ -112,7 +112,10 @@ export async function applyVisualObjectPlaybackRate(input: {
   const item = timelineItems.find(
     candidate => candidate.stableShotId === stableShotId
   );
-  const defaultTransform = item?.transform ?? DEFAULT_TIMELINE_TRANSFORM;
+  const defaultTransform: TimelineTransform = {
+    ...DEFAULT_TIMELINE_TRANSFORM,
+    ...(item?.transform ?? {}),
+  };
 
   if (target.type === "owned-video-clip") {
     const clip = item?.visualClips?.find(
@@ -130,7 +133,7 @@ export async function applyVisualObjectPlaybackRate(input: {
         ...clip.effects,
         playbackRate,
       },
-      transform: clip.transform ?? defaultTransform,
+      transform: { ...defaultTransform, ...(clip.transform ?? {}) },
     });
     return;
   }
@@ -148,7 +151,7 @@ export async function applyVisualObjectPlaybackRate(input: {
           ...clip.effects,
           playbackRate,
         },
-        transform: clip.transform ?? defaultTransform,
+        transform: { ...defaultTransform, ...(clip.transform ?? {}) },
       });
     }
     return;

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import type { VisualObjectRef } from "@shared/visualObject";
 import {
   Popover,
@@ -14,6 +15,16 @@ import {
   VIDEO_PLAYBACK_RATE_MIN,
   VIDEO_PLAYBACK_RATE_STEP,
 } from "../timelineVideoSpeed";
+
+function visualTargetKey(target: VisualObjectRef): string {
+  if (target.type === "owned-video-clip") {
+    return `clip:${target.ownerStableShotId}:${target.clipId}`;
+  }
+  if (target.type === "story-shot") {
+    return `shot:${target.stableShotId}`;
+  }
+  return `img:${target.ownerStableShotId}:${target.clipId}`;
+}
 
 export function TimelineVideoSpeedControl({
   target,
@@ -39,62 +50,174 @@ export function TimelineVideoSpeedControl({
     clampVideoPlaybackRate(playbackRate)
   );
   const [saving, setSaving] = useState(false);
+  const [popoverEl, setPopoverEl] = useState<HTMLDivElement | null>(null);
+
   const draggingRef = useRef(false);
-  const wheelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savingRef = useRef(false);
+  const queuedRateRef = useRef<number | null>(null);
+  const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastCommittedRef = useRef(clampVideoPlaybackRate(playbackRate));
   const pendingRateRef = useRef<number | null>(null);
+  const windowCleanupRef = useRef<(() => void) | null>(null);
+  const targetRef = useRef(target);
+  const onChangeRateRef = useRef(onChangeRate);
+  const disabledRef = useRef(disabled);
+
+  targetRef.current = target;
+  onChangeRateRef.current = onChangeRate;
+  disabledRef.current = disabled;
+
+  const targetKey = visualTargetKey(target);
+
+  const clearCommitTimer = useCallback(() => {
+    if (commitTimerRef.current != null) {
+      clearTimeout(commitTimerRef.current);
+      commitTimerRef.current = null;
+    }
+  }, []);
+
+  const detachWindowRelease = useCallback(() => {
+    if (windowCleanupRef.current) {
+      windowCleanupRef.current();
+      windowCleanupRef.current = null;
+    }
+  }, []);
+
+  const commitRate = useCallback(
+    (nextRaw: number) => {
+      const next = clampVideoPlaybackRate(nextRaw);
+      clearCommitTimer();
+      pendingRateRef.current = null;
+      setDraftRate(next);
+      if (savingRef.current) {
+        queuedRateRef.current = next;
+        return;
+      }
+      if (Math.abs(next - lastCommittedRef.current) < 0.005) return;
+
+      const prevCommitted = lastCommittedRef.current;
+      lastCommittedRef.current = next;
+      savingRef.current = true;
+      setSaving(true);
+
+      void Promise.resolve(onChangeRateRef.current(targetRef.current, next))
+        .catch(error => {
+          lastCommittedRef.current = prevCommitted;
+          setDraftRate(prevCommitted);
+          toast.error(
+            error instanceof Error ? error.message : ui("调整倍速失败")
+          );
+        })
+        .finally(() => {
+          savingRef.current = false;
+          const queued = queuedRateRef.current;
+          queuedRateRef.current = null;
+          if (
+            queued != null &&
+            Math.abs(queued - lastCommittedRef.current) >= 0.005
+          ) {
+            commitRate(queued);
+            return;
+          }
+          setSaving(false);
+        });
+    },
+    [clearCommitTimer, ui]
+  );
+
+  const scheduleCommit = useCallback(
+    (next: number, delayMs: number) => {
+      pendingRateRef.current = next;
+      clearCommitTimer();
+      commitTimerRef.current = setTimeout(() => {
+        commitTimerRef.current = null;
+        if (pendingRateRef.current != null) {
+          commitRate(pendingRateRef.current);
+        }
+      }, delayMs);
+    },
+    [clearCommitTimer, commitRate]
+  );
+
+  const finishDrag = useCallback(
+    (explicitValue?: number) => {
+      const wasDragging = draggingRef.current;
+      draggingRef.current = false;
+      detachWindowRelease();
+      const candidate =
+        explicitValue !== undefined ? explicitValue : pendingRateRef.current;
+      if (candidate != null) {
+        commitRate(candidate);
+      } else if (wasDragging) {
+        pendingRateRef.current = null;
+      }
+    },
+    [commitRate, detachWindowRelease]
+  );
+
+  const attachWindowRelease = useCallback(() => {
+    detachWindowRelease();
+    const handleRelease = () => finishDrag();
+    window.addEventListener("pointerup", handleRelease, { once: true });
+    window.addEventListener("mouseup", handleRelease, { once: true });
+    window.addEventListener("touchend", handleRelease, { once: true });
+    windowCleanupRef.current = () => {
+      window.removeEventListener("pointerup", handleRelease);
+      window.removeEventListener("mouseup", handleRelease);
+      window.removeEventListener("touchend", handleRelease);
+    };
+  }, [detachWindowRelease, finishDrag]);
 
   useEffect(() => {
     const normalized = clampVideoPlaybackRate(playbackRate);
-    lastCommittedRef.current = normalized;
-    if (!draggingRef.current && wheelTimerRef.current == null) {
+    if (
+      !draggingRef.current &&
+      commitTimerRef.current == null &&
+      pendingRateRef.current == null &&
+      !savingRef.current
+    ) {
+      lastCommittedRef.current = normalized;
       setDraftRate(normalized);
     }
-  }, [playbackRate, open]);
+  }, [targetKey, playbackRate, open]);
 
   useEffect(() => {
     return () => {
-      if (wheelTimerRef.current != null) {
-        clearTimeout(wheelTimerRef.current);
-      }
+      clearCommitTimer();
+      detachWindowRelease();
     };
-  }, []);
+  }, [clearCommitTimer, detachWindowRelease]);
 
-  const commitRate = (nextRaw: number) => {
-    const next = clampVideoPlaybackRate(nextRaw);
-    if (wheelTimerRef.current != null) {
-      clearTimeout(wheelTimerRef.current);
-      wheelTimerRef.current = null;
-    }
-    pendingRateRef.current = null;
-    setDraftRate(next);
-    if (Math.abs(next - lastCommittedRef.current) < 0.005) return;
-    lastCommittedRef.current = next;
-    setSaving(true);
-    void Promise.resolve(onChangeRate(target, next)).finally(() => {
-      setSaving(false);
-    });
-  };
-
-  const scheduleWheelCommit = (next: number) => {
-    pendingRateRef.current = next;
-    if (wheelTimerRef.current != null) {
-      clearTimeout(wheelTimerRef.current);
-    }
-    wheelTimerRef.current = setTimeout(() => {
-      wheelTimerRef.current = null;
-      if (pendingRateRef.current != null) {
-        commitRate(pendingRateRef.current);
-      }
-    }, 220);
-  };
+  useEffect(() => {
+    if (!open || !popoverEl) return;
+    const handleWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (disabledRef.current || event.deltaY === 0) return;
+      const step =
+        event.deltaY < 0 ? VIDEO_PLAYBACK_RATE_STEP : -VIDEO_PLAYBACK_RATE_STEP;
+      setDraftRate(current => {
+        const next = stepVideoPlaybackRate(current, step);
+        scheduleCommit(next, 220);
+        return next;
+      });
+    };
+    popoverEl.addEventListener("wheel", handleWheel, { passive: false });
+    return () => {
+      popoverEl.removeEventListener("wheel", handleWheel);
+    };
+  }, [open, popoverEl, scheduleCommit]);
 
   return (
     <Popover
       open={open}
       onOpenChange={nextOpen => {
-        if (!nextOpen && pendingRateRef.current != null) {
-          commitRate(pendingRateRef.current);
+        if (!nextOpen) {
+          if (draggingRef.current) {
+            finishDrag();
+          } else if (pendingRateRef.current != null) {
+            commitRate(pendingRateRef.current);
+          }
         }
         setOpen(nextOpen);
       }}
@@ -104,30 +227,22 @@ export function TimelineVideoSpeedControl({
           type="button"
           data-testid={testId}
           className={buttonClassName}
-          disabled={disabled || saving}
+          disabled={disabled}
+          aria-busy={saving || undefined}
           title={ui("点击打开倍速滑轮，支持拖动滑块或滚动滚轮调速")}
         >
           {ui(formatVideoSpeedButtonLabel(draftRate))}
         </button>
       </PopoverTrigger>
       <PopoverContent
+        ref={setPopoverEl}
         align="start"
-        side="bottom"
-        sideOffset={6}
+        side="top"
+        sideOffset={8}
+        collisionPadding={8}
         data-testid="context-bar-video-speed-popover"
         className="z-[120] w-56 rounded-lg border border-[var(--panel-border)] bg-background p-2.5 text-foreground shadow-lg"
         onPointerDown={event => event.stopPropagation()}
-        onWheel={event => {
-          event.preventDefault();
-          event.stopPropagation();
-          if (disabled || saving || event.deltaY === 0) return;
-          const step = event.deltaY < 0 ? VIDEO_PLAYBACK_RATE_STEP : -VIDEO_PLAYBACK_RATE_STEP;
-          setDraftRate(current => {
-            const next = stepVideoPlaybackRate(current, step);
-            scheduleWheelCommit(next);
-            return next;
-          });
-        }}
       >
         <div className="mb-2 flex items-center justify-between gap-2 text-[11px]">
           <span className="font-medium text-foreground">{ui("视频倍速")}</span>
@@ -158,22 +273,30 @@ export function TimelineVideoSpeedControl({
           max={VIDEO_PLAYBACK_RATE_MAX}
           step={VIDEO_PLAYBACK_RATE_STEP}
           value={draftRate}
-          disabled={disabled || saving}
+          disabled={disabled}
           className="h-2 w-full cursor-pointer accent-[var(--nayin-accent)]"
-          onPointerDown={() => {
+          onPointerDown={event => {
             draggingRef.current = true;
+            attachWindowRelease();
+            try {
+              event.currentTarget.setPointerCapture?.(event.pointerId);
+            } catch {
+              // Ignore browsers/tests that do not support pointer capture here.
+            }
           }}
           onChange={event => {
             const next = clampVideoPlaybackRate(Number(event.target.value));
             setDraftRate(next);
+            pendingRateRef.current = next;
+            if (!draggingRef.current) {
+              scheduleCommit(next, 120);
+            }
           }}
           onPointerUp={event => {
-            draggingRef.current = false;
-            commitRate(Number(event.currentTarget.value));
+            finishDrag(Number(event.currentTarget.value));
           }}
           onPointerCancel={() => {
-            draggingRef.current = false;
-            setDraftRate(lastCommittedRef.current);
+            finishDrag();
           }}
           onKeyUp={event => {
             if (

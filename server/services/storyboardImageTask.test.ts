@@ -373,3 +373,29 @@ it("restores the same cloud source, mask and feathering when retrieving an accep
   await runStoryboardImageTask(scope, submit);
   expect(m.resumeGpt).toHaveBeenCalledTimes(1);
 });
+
+it("strips :frame-N lock suffix when persisting recovered multi-frame candidates while keeping task locks isolated", async () => {
+  const { canonicalImageShotIdentity } = await import("./storyboardImageTask");
+  expect(canonicalImageShotIdentity("manual-sh09-abc:frame-1")).toBe("manual-sh09-abc");
+  expect(canonicalImageShotIdentity("manual-sh09-abc:frame-3")).toBe("manual-sh09-abc");
+  expect(canonicalImageShotIdentity("preview:batch1:sh01")).toBe("preview:batch1:sh01");
+
+  const slotScope = { ...scope, shotIdentity: "shot-a:frame-2", requestId: randomUUID() };
+  await runStoryboardImageTask(slotScope, async render => {
+    await render(async accepted => {
+      await accepted("legnext:slot2");
+      return { status: "error", providerTaskId: "legnext:slot2", message: "pending" };
+    }, meta);
+    return { status: "error" as const, providerTaskId: "legnext:slot2", error: "pending" };
+  });
+
+  m.resume.mockResolvedValue({
+    status: "ok",
+    candidates: [1, 2].map(n => ({ imageUrl: `/api/images/slot2-${n}.png`, imageKey: `generated/slot2-${n}.png` })),
+  });
+  const recovered = await runStoryboardImageTask(slotScope, vi.fn());
+  expect(recovered.status).toBe("ok");
+  const saved = await getStoryGeneratedImages(scope.storyId, scope.userId);
+  expect(saved).toHaveLength(2);
+  expect(saved.every(img => img.shotIdentity === "shot-a")).toBe(true);
+});

@@ -38,6 +38,10 @@ export function useDialogueHookPipeline(input: {
   const syncSubtitlesMut = trpc.timelineMedia.syncSubtitlesFromSource.useMutation();
   const quoteSoundMut = trpc.bookMedia.quoteShotSound.useMutation();
   const quoteNarrationMut = trpc.timelineMedia.quoteNarration.useMutation();
+  const quoteWholeFilmNarrationMut =
+    trpc.timelineMedia.quoteWholeFilmNarration.useMutation();
+  const genWholeFilmNarrationMut =
+    trpc.timelineMedia.generateWholeFilmNarration.useMutation();
   const genNarrationMut = trpc.timelineMedia.generateNarrationCandidate.useMutation();
   const placeSoundMut = trpc.bookMedia.placeShotSound.useMutation();
   const adoptNarrationMut = trpc.timelineMedia.adoptNarrationCandidate.useMutation();
@@ -426,16 +430,49 @@ export function useDialogueHookPipeline(input: {
       });
       setState(working);
 
-      // Step 4 free local quote for all changed shots (book-shot + standalone subtitle cues)
-      const quoteItems: NarrationQuoteItem[] = [];
-      let totalCny = 0;
+      // Step 4 free local quote: for 2+ changed shots, automatically use ONE
+      // continuous single-take whole-film master (consistent voice, -16 LUFS,
+      // Whisper-aligned C1 subtitles, J/L-cut phrasing) instead of N cold starts.
       const changedShots = working.proposals.filter(
         p => p.changed && p.newDialogue.trim()
       );
+      if (changedShots.length >= 2) {
+        const wfQuote = await quoteWholeFilmNarrationMut.mutateAsync({
+          storyId,
+          voiceGender: "male",
+        });
+        working = {
+          ...updateHookStep(working, "narration", {
+            status: "awaiting_confirm",
+            detail: `整片连贯重录 ${wfQuote.lineCount} 句（${wfQuote.charCount} 字 · 单次合成 + 母带响度 + 字幕对齐），预计 ¥${wfQuote.estimatedCny.toFixed(2)}，等待你确认`,
+          }),
+          narrationQuote: {
+            totalCny: wfQuote.estimatedCny,
+            items: [],
+            wholeFilm: {
+              quoteToken: wfQuote.quoteToken,
+              provider: wfQuote.provider,
+              voice: wfQuote.voice,
+              charCount: wfQuote.charCount,
+              lineCount: wfQuote.lineCount,
+              shotCount: wfQuote.shotCount,
+              estimatedCny: wfQuote.estimatedCny,
+              expiresAt: wfQuote.expiresAt,
+            },
+          },
+          narrationSubmissionUnknown: undefined,
+        };
+        setState(working);
+        return;
+      }
+
+      const quoteItems: NarrationQuoteItem[] = [];
+      let totalCny = 0;
       for (const row of changedShots) {
         const target = extractBookShotTarget(row.stableShotId);
         const endFrame = Math.max(60, Math.round((row.durationMs / 1000) * 30));
-        const startFrame = Math.min(30, Math.floor(endFrame / 4));
+        // Keep speech continuous without inserting an artificial 1s lead pause per shot.
+        const startFrame = 0;
         if (target) {
           const quoted = await quoteSingleNarrationItem(storyId, {
             shotNo: row.shotNo,
@@ -502,6 +539,7 @@ export function useDialogueHookPipeline(input: {
     deleteSubtitleMut,
     syncSubtitlesMut,
     quoteSingleNarrationItem,
+    quoteWholeFilmNarrationMut,
     utils,
     onSynced,
     runMediaCheck,
@@ -510,6 +548,104 @@ export function useDialogueHookPipeline(input: {
   const confirmNarration = useCallback(async () => {
     if (!storyId || !state?.narrationQuote || state.narrationSubmissionUnknown) return;
     setBusy(true);
+    const wholeFilm = state.narrationQuote.wholeFilm;
+    if (wholeFilm) {
+      const epoch = `hook_wf_tts_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      let activeQuote = wholeFilm;
+      try {
+        if (activeQuote.expiresAt <= Date.now() + 10_000) {
+          setState(
+            updateHookStep(state, "narration", {
+              status: "in_progress",
+              detail: "正在刷新全片旁白报价…",
+            })
+          );
+          const refreshed = await quoteWholeFilmNarrationMut.mutateAsync({
+            storyId,
+            voiceGender: "male",
+          });
+          activeQuote = {
+            quoteToken: refreshed.quoteToken,
+            provider: refreshed.provider,
+            voice: refreshed.voice,
+            charCount: refreshed.charCount,
+            lineCount: refreshed.lineCount,
+            shotCount: refreshed.shotCount,
+            estimatedCny: refreshed.estimatedCny,
+            expiresAt: refreshed.expiresAt,
+          };
+        }
+        setState({
+          ...updateHookStep(state, "narration", {
+            status: "in_progress",
+            detail: `正在单次合成全片旁白（${activeQuote.lineCount} 句）并执行母带响度与字幕对齐…`,
+          }),
+          narrationQuote: {
+            totalCny: activeQuote.estimatedCny,
+            items: [],
+            wholeFilm: activeQuote,
+          },
+          narrationSubmissionUnknown: undefined,
+          error: undefined,
+        });
+        const res = await genWholeFilmNarrationMut.mutateAsync({
+          storyId,
+          operation: { editorSessionEpoch: epoch, operationId: `${epoch}_wf` },
+          quoteToken: activeQuote.quoteToken,
+        });
+        if (res.status !== "ready") {
+          setState({
+            ...updateHookStep(state, "narration", {
+              status: "error",
+              detail: res.message,
+            }),
+            narrationQuote: {
+              totalCny: activeQuote.estimatedCny,
+              items: [],
+              wholeFilm: activeQuote,
+            },
+            narrationSubmissionUnknown:
+              res.status === "submission-unknown" || undefined,
+            error: res.message,
+          });
+          return;
+        }
+        await Promise.all([
+          utils.storyAgent.storyMaterialState.invalidate({ storyId }),
+          utils.timelineMedia.audioAssetLibrary.invalidate({ storyId }),
+        ]);
+        await onSynced?.();
+        const doneState: DialogueHookPipelineState = {
+          ...updateHookStep(state, "narration", {
+            status: "done",
+            detail: `已完成全片连贯母带合成与挂轨（${res.phraseCount} 段气口 / ${res.cueCount} 条字幕 · ¥${activeQuote.estimatedCny.toFixed(2)}）`,
+          }),
+          narrationQuote: {
+            totalCny: activeQuote.estimatedCny,
+            items: [],
+            wholeFilm: { ...activeQuote, assetId: res.assetId, placed: true },
+          },
+          narrationSubmissionUnknown: undefined,
+          error: undefined,
+        };
+        setState(doneState);
+        await runMediaCheck(doneState, storyId);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "全片旁白合成失败";
+        setState({
+          ...updateHookStep(state, "narration", { status: "error", detail: msg }),
+          narrationQuote: {
+            totalCny: activeQuote.estimatedCny,
+            items: [],
+            wholeFilm: activeQuote,
+          },
+          error: msg,
+        });
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     const retryingFromError =
       state.steps.find(s => s.id === "narration")?.status === "error";
     const items = state.narrationQuote.items.map(it => ({ ...it }));
@@ -667,6 +803,8 @@ export function useDialogueHookPipeline(input: {
     storyId,
     state,
     quoteSingleNarrationItem,
+    quoteWholeFilmNarrationMut,
+    genWholeFilmNarrationMut,
     genNarrationMut,
     placeSoundMut,
     adoptNarrationMut,

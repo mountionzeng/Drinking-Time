@@ -43,6 +43,13 @@ import {
   pasteImageClipboardSnapshot,
 } from "../../shared/visualObjectOperations";
 import { buildTimelineLayout } from "../../shared/timelineLayout";
+import { normalizeAudioState } from "../../shared/timelineAudioModel";
+import { loadVisualSyncedAudioAssetDurations } from "./storyAudioAssets";
+import {
+  restoreVisualLinkedAudioTracks,
+  syncVisualLinkedAudio,
+  type VisualAudioSplitHint,
+} from "../../shared/timelineVisualAudioSync";
 import {
   applyTimelineVideoEdit,
   splitOwnedTimelineVisualClip,
@@ -243,6 +250,8 @@ async function withVisualEditDocument(
     commandPayload?: unknown;
     lockHeld?: boolean;
     retryConflicts?: boolean;
+    splitHint?: VisualAudioSplitHint;
+    restoreExtensions?: Record<string, unknown>;
     normalizeLegacy?: (document: VisualEditDocument) => LegacyOverlayScope;
   },
   mutate: VisualEditMutation
@@ -371,12 +380,37 @@ async function withVisualEditDocument(
     }
 
     try {
+      const rawAudioTracks = row?.extensions?.audioTracks;
+      const syncedAudio =
+        !input.restoreExtensions && rawAudioTracks !== undefined
+          ? await (async () => {
+              const audioState = normalizeAudioState(rawAudioTracks);
+              const assetDurationFramesById = await loadVisualSyncedAudioAssetDurations(
+                { storyId: input.storyId, userId: input.userId },
+                audioState
+              );
+              return syncVisualLinkedAudio({
+                beforeItems: loaded.document.items,
+                afterItems: result.document.items,
+                audioState,
+                splitHint: input.splitHint,
+                assetDurationFramesById,
+                nextClipId: () => randomUUID(),
+              });
+            })()
+          : null;
+      const nextExtensions =
+        input.restoreExtensions ??
+        (syncedAudio?.changed
+          ? { audioTracks: syncedAudio.state }
+          : undefined);
       const saved = await saveStoryVisualTimelineCas({
         storyId: input.storyId,
         userId: input.userId,
         // 版本来自刚刚这次服务端读取，客户端不再持有版本号。
         expectedVersion: loaded.version,
         document: result.document,
+        ...(nextExtensions === undefined ? {} : { extensions: nextExtensions }),
       });
       if (input.recordUndo !== false) {
         // 写成功之后才记，否则失败的命令会在撤销栈里留下一格空转。
@@ -385,6 +419,7 @@ async function withVisualEditDocument(
           userId: input.userId,
           operation,
           before: loaded.document,
+          ...(syncedAudio?.changed ? { beforeAudioTracks: rawAudioTracks } : {}),
           beforeTimelineVersion: loaded.version,
           afterTimelineVersion: saved.version,
           commandDigest,
@@ -892,6 +927,12 @@ export async function splitOwnedVideoClipForStory(input: {
         kind: "sources",
         sourceStableShotIds: [input.ownerStableShotId],
       }),
+      splitHint: {
+        sourceStableShotId: input.ownerStableShotId,
+        rightStableShotId: input.ownerStableShotId,
+        cutFrame: input.cutFrame,
+        clipSplit: { sourceClipId: input.clipId, rightClipId },
+      },
     },
     document => {
       const plan = splitOwnedTimelineVisualClip({
@@ -1784,6 +1825,14 @@ export async function undoVisualEditForStory(input: {
           entry.afterStoryRevision + 1,
           story.body
         );
+        const restoredAudio =
+          entry.beforeAudioTracks !== undefined &&
+          current.extensions?.audioTracks !== undefined
+            ? restoreVisualLinkedAudioTracks(
+                normalizeAudioState(current.extensions.audioTracks),
+                normalizeAudioState(entry.beforeAudioTracks)
+              )
+            : undefined;
         const saved = await saveStoryVisualAggregateCas({
           storyId: input.storyId,
           userId: input.userId,
@@ -1797,6 +1846,9 @@ export async function undoVisualEditForStory(input: {
               ? {}
               : { visualLayerState: entry.before.visualLayerState }),
           },
+          ...(restoredAudio !== undefined
+            ? { extensions: { audioTracks: restoredAudio } }
+            : {}),
         });
         const storyRevision = getStoryRevision(saved.story.body);
         consumeVisualEditUndo(entry, {
@@ -1822,6 +1874,14 @@ export async function undoVisualEditForStory(input: {
         };
       }
     }
+    const restoredAudio =
+      entry.beforeAudioTracks !== undefined &&
+      current.extensions?.audioTracks !== undefined
+        ? restoreVisualLinkedAudioTracks(
+            normalizeAudioState(current.extensions.audioTracks),
+            normalizeAudioState(entry.beforeAudioTracks)
+          )
+        : undefined;
     const result = await withVisualEditDocument(
       {
         storyId: input.storyId,
@@ -1830,6 +1890,9 @@ export async function undoVisualEditForStory(input: {
         recordUndo: false,
         lockHeld: true,
         retryConflicts: false,
+        ...(restoredAudio !== undefined
+          ? { restoreExtensions: { audioTracks: restoredAudio } }
+          : {}),
       },
       () => ({ status: "ok", document: entry.before })
     );

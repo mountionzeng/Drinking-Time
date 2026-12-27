@@ -40,6 +40,28 @@ describe("renderViaGate（出图网关）", () => {
     expect(bookMjFramePrompt("rope --no text",false,false,[],["pipes"])).toMatch(/--no text, lettering,[^\n]*pipes$/u);
     expect(bookMjFramePrompt("original",true,false,[],["people"])).toBe("original");
   });
+  it("never appends Source observations or instruction-only spatial directives when isMidjourney is true", async () => {
+    const body = {
+      characters: [{ name: "战士", role: "1945年冀中满城，红军战士", oneLiner: "软布短檐帽，灰色粗布军装", confirmedAt: 1 }],
+      artDirection: { phase: "locked", recipe: { version: 1, style: ["墨线插画"], material: ["纸本"],
+        palette: ["赭石与青灰"], composition: [], light: [], negative: ["摄影写实"], system: { name: "墨线插画", confirmedAt: 1 } } },
+    };
+    const source = "图1图2 城头举起白旗，从城头向下望守军用绳子送下步枪";
+    const out = await renderViaGate(
+      {
+        prompt: source,
+        isMidjourney: true,
+        referenceImages: ["https://example.com/ref1.png"],
+        storyImage: { body, memory: storyMemoryImageContext(body), shot: { shotNo: 10 }, source, compact: false, aspectRatio: "1:1" },
+      },
+      async prompt => prompt
+    );
+    expect(out).not.toContain("Source observations:");
+    expect(out).not.toContain("COMPOSITION REBUILD");
+    expect(out).not.toContain("Multi-reference role lock");
+    expect(out).toContain("1945年冀中满城");
+    expect(out).toContain("软布短檐帽");
+  });
   it("keeps the story's palette, medium and default light when moving indoors without the earlier shot's lighting or staging", async () => {
     const body = {artDirection:{phase:"locked",recipe:{version:1,style:["套色木刻"],material:["印纸纤维"],
       palette:["靛蓝色与青灰色建筑块面"],composition:["俯拍码头"],light:[],negative:[],system:{name:"套色木刻",confirmedAt:1}}},

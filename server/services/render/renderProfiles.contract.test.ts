@@ -78,7 +78,7 @@ function capturingFetch() {
 }
 
 function providerCalls(calls: Captured[]) {
-  return calls.filter(call => /api\.302\.test|api\.legnext\.ai/.test(call.url));
+  return calls.filter(call => /api\.302\.test|api\.legnext\.ai|api-beijing\.klingai\.com|api\.kling\.test/.test(call.url));
 }
 
 beforeEach(() => {
@@ -87,6 +87,8 @@ beforeEach(() => {
   vi.stubEnv("LEGNEXT_API_KEY", "contract-legnext-key");
   ENV.api302Key = "contract-302-key";
   ENV.api302BaseUrl = BASE;
+  ENV.klingApiKey = "contract-kling-key";
+  ENV.klingBaseUrl = "https://api.kling.test";
   ENV.falApiKey = "";
   ENV.forgeApiUrl = "";
   ENV.forgeApiKey = "";
@@ -281,6 +283,43 @@ describe("render profile contracts (mock fetch, request body snapshot)", () => {
       duration: 5,
       resolution: "720p",
       aspect_ratio: "1:1",
+    });
+  });
+
+  it("video.kling-4.5-preview-480p", async () => {
+    const { calls, fetcher } = capturingFetch();
+    const result = await submitShotVideo({ prompt: "slow push in", sourceImage: "https://cdn.example/frame.png", durationSec: 5, renderMode: "kling-4.5-480p" }, { fetcher });
+    expect(result.status).toBe("error");
+    const submit = providerCalls(calls);
+    expect(submit).toHaveLength(1);
+    expect(submit[0].url).toBe("https://api.kling.test/image-to-video/kling-4.5-preview");
+    expect((fetcher.mock.calls[0]?.[1]?.headers as Record<string, string>)?.Authorization).toBe("Bearer contract-kling-key");
+    expect(submit[0].body).toEqual({
+      contents: [
+        { type: "prompt", text: `${VIDEO_ELEMENT_RULE} slow push in` },
+        { type: "first_frame", url: "https://cdn.example/frame.png" },
+      ],
+      settings: { duration: 5, resolution: "480p" },
+      options: { watermark_info: { enabled: false } },
+    });
+  });
+
+  it("video.kling-4.5-preview-1080p", async () => {
+    const { calls, fetcher } = capturingFetch();
+    const result = await submitShotVideo({ prompt: "slow push in", sourceImage: "https://cdn.example/frame.png", endImage: "https://cdn.example/end.png", durationSec: 12, renderMode: "kling-4.5-1080p" }, { fetcher });
+    expect(result.status).toBe("error");
+    const submit = providerCalls(calls);
+    expect(submit).toHaveLength(1);
+    expect(submit[0].url).toBe("https://api.kling.test/image-to-video/kling-4.5-preview");
+    expect((fetcher.mock.calls[0]?.[1]?.headers as Record<string, string>)?.Authorization).toBe("Bearer contract-kling-key");
+    expect(submit[0].body).toEqual({
+      contents: [
+        { type: "prompt", text: `${VIDEO_ELEMENT_RULE} slow push in` },
+        { type: "first_frame", url: "https://cdn.example/frame.png" },
+        { type: "last_frame", url: "https://cdn.example/end.png" },
+      ],
+      settings: { duration: 12, resolution: "1080p" },
+      options: { watermark_info: { enabled: false } },
     });
   });
 
@@ -507,6 +546,8 @@ describe("quote = profile price = existing imageRenderCost result", () => {
     "image.gpt-image.local-patch": () => estimateLocalImagePatchCost().estimatedCny,
     "video.vidu-q2-pro-fast": () => estimateShotVideoCost({ durationSec: 5, motion: "low", priceProfile: "vidu-economy" }).estimatedCny,
     "video.wan-2.7-i2v": () => estimateShotVideoCost({ durationSec: 5, motion: "low", priceProfile: "wan-2.7" }).estimatedCny,
+    "video.kling-4.5-preview-480p": () => estimateShotVideoCost({ durationSec: 5, motion: "low", priceProfile: "kling-4.5-480p" }).estimatedCny,
+    "video.kling-4.5-preview-1080p": () => estimateShotVideoCost({ durationSec: 5, motion: "low", priceProfile: "kling-4.5-1080p" }).estimatedCny,
     "video.mj-video": () => estimateShotVideoCost({ durationSec: 5, motion: "low", priceProfile: "mj-turbo" }).estimatedCny,
     "video.302-configured": () => estimateShotVideoCost({ durationSec: 5, motion: "low", priceProfile: "legacy" }).estimatedCny,
     "video.seedance-pro-fast": () => 0.20,

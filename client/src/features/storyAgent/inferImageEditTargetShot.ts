@@ -4,6 +4,7 @@ import {
   shotExplicitImageIds,
 } from "@/features/creationEditor/warehouseShotMedia";
 import type { StoryMaterialState } from "@shared/storyMaterial";
+import { extractExplicitTargetShotNo } from "./sceneVisualHook";
 
 export type InferredEditTargetShot = {
   stableShotId: string;
@@ -25,6 +26,7 @@ export function inferImageEditTargetShot(input: {
   activeStableShotId?: string | null;
   activeSelectionImageId?: number | null;
   warehouseStableShotId?: string | null;
+  instruction?: string;
 }): InferredEditTargetShot | null {
   const {
     refImageIds,
@@ -33,6 +35,7 @@ export function inferImageEditTargetShot(input: {
     activeStableShotId,
     activeSelectionImageId,
     warehouseStableShotId,
+    instruction,
   } = input;
 
   const shotById = new Map<string, CreationEditorShot>();
@@ -110,6 +113,23 @@ export function inferImageEditTargetShot(input: {
     }
     return false;
   };
+
+  // 1.5 Explicit target shot named in instruction ("放在第一个镜头里面") takes priority.
+  if (instruction) {
+    const explicitShotNo = extractExplicitTargetShotNo(instruction);
+    if (explicitShotNo != null) {
+      const explicitShot = shots.find(
+        shot => shot.shotNo === explicitShotNo && Boolean(shot.stableShotId ?? shot.shotIdentity)
+      );
+      if (explicitShot) {
+        return {
+          stableShotId: (explicitShot.stableShotId ?? explicitShot.shotIdentity)!,
+          shotNo: explicitShot.shotNo,
+          reason: `明确指定第 ${String(explicitShot.shotNo).padStart(2, "0")} 镜`,
+        };
+      }
+    }
+  }
 
   // 2. If user currently selected a shot and all referenced images belong to it (or its co-located V1 base), keep it.
   if (activeStableShotId && shotById.has(activeStableShotId)) {

@@ -439,6 +439,32 @@ export function useTimelineMediaController(
               : "新增音乐轨未完成，请稍后重试。",
         };
       }
+      if (intent.type === "flow-speech") {
+        return {
+          handled: true,
+          reply: succeeded
+            ? result?.status === "ok" && result.changed
+              ? intent.flowContinuous
+                ? "已免费整理人声与字幕组：将人声与对应字幕精确对齐并压缩机械停顿，跨视频切点自然连贯；也可以说“撤销”。"
+                : "已免费将字幕与真实人声起止对齐并绑定成组；也可以说“撤销”。"
+              : "当前人声与字幕已经对齐连贯，无需修改。"
+            : result?.status === "error"
+              ? `人声与字幕对齐未完成：${result.error}`
+              : "人声与字幕对齐未完成，请稍后重试。",
+        };
+      }
+      if (intent.type === "align-sfx-video") {
+        return {
+          handled: true,
+          reply: succeeded
+            ? result?.status === "ok" && result.changed
+              ? "已免费将音效绑定到对应视频镜头并收口对齐，后续移动、裁剪、拆分或删除视频时会同步联动；也可以说“撤销”。"
+              : "当前音效已与对应视频镜头对齐，无需修改。"
+            : result?.status === "error"
+              ? `音效与视频对齐未完成：${result.error}`
+              : "音效与视频对齐未完成，请稍后重试。",
+        };
+      }
       return { handled: true, reply: succeeded
         ? result?.status === "ok" && result.changed
           ? "已调整当前视频的声音，保存了新的声音子版本；旧版本可以在版本菜单恢复，也可以说“撤销”。"

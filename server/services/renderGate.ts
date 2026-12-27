@@ -2,6 +2,10 @@ import { pictureDirections } from "../../shared/stillVisualDescription";
 import { bookExposureDirection, overridesBookExposure, type BookExposure } from "../../shared/bookExposure";
 import { frameSetting, frameSpaceGuidance } from "../../shared/bookFrameBlocking";
 import { extractSpatialRelationsGuidance } from "../../shared/shotSceneDirection";
+import {
+  formatStoryWorldContinuityBlock,
+  resolveStoryWorldContinuity,
+} from "./characterContinuity";
 import { pictureSourcePages } from "../../shared/pictureSourcePages";
 import { activeArtSystemRecipe, storyImageStyleOverride } from "../../shared/artSystem";
 import { normalizeStoryArtDirection } from "../../shared/artDirection";
@@ -142,6 +146,8 @@ export type RenderContext = {
   referenceEditPrompt?: string;
   /** Immutable user-confirmed asset facts; these outrank inferred art direction. */
   lockedVisualAssets?: LockedVisualAssetPromptContract;
+  /** Skip vision Source observations and instruction-only spatial directives for Midjourney. */
+  isMidjourney?: boolean;
   /** 测试/重放时固定“当下”的日期；运行时默认使用上海时区当天。 */
   currentDate?: string;
 };
@@ -466,10 +472,22 @@ function compileStoryImage(ctx: RenderContext, budget: number): CompiledImagePro
   const currentPicture = corrected(frame.pictureDescription ?? (frame.descriptionFirst ? ctx.prompt : ""));
   const setting = frameSetting(currentPicture);
   const rawSpace = currentPicture && frameSpaceGuidance(currentPicture, setting);
-  const spatialDirectives = !ctx.strictReferenceFidelity
-    ? extractSpatialRelationsGuidance(
-        [original, currentPicture, frame.instruction].filter(Boolean).join("\n")
-      ).promptDirectives.join(" ")
+  const spatialDirectives =
+    !ctx.strictReferenceFidelity && !ctx.isMidjourney
+      ? extractSpatialRelationsGuidance(
+          [original, currentPicture, frame.instruction].filter(Boolean).join("\n")
+        ).promptDirectives.join(" ")
+      : "";
+  const worldContinuityVisual = ctx.isMidjourney
+    ? formatStoryWorldContinuityBlock(
+        resolveStoryWorldContinuity({
+          body: frame.body,
+          shotNo: frame.shot?.shotNo ?? undefined,
+          promptText: original,
+          explicitInstruction: frame.instruction,
+        }),
+        "midjourney"
+      )
     : "";
   const space = [rawSpace, spatialDirectives].filter(Boolean).join(" ");
   const applicable = memory.decisions.filter(decision => {
@@ -547,6 +565,9 @@ function compileStoryImage(ctx: RenderContext, budget: number): CompiledImagePro
     layer.intent ? [layer.intent.mediumDirections.art || layer.intent.raw] : []).join("；");
   const essentials = [
     visualPhrases(applied, 220),
+    worldContinuityVisual && !original.includes(worldContinuityVisual.slice(0, 16))
+      ? worldContinuityVisual
+      : "",
     ...stylePhrases,
     visualPhrases(emotion || tone, 130),
     ctx.lockedVisualAssets && visualPhrases(ctx.lockedVisualAssets.promptContract, 180),
@@ -960,7 +981,7 @@ export async function renderViaGate<R>(
     ctx = { ...ctx, prompt: clean, userInstructions: ctx.userInstructions?.map(stillProviderText).filter(Boolean) };
   }
   let observations = "";
-  if (!ctx.storyImage?.compact) {
+  if (!ctx.storyImage?.compact && !ctx.isMidjourney) {
     const read = renderSourceDirection(ctx.referenceImages ?? [], ctx.sourceOwnerId, ctx.outputPurpose === "book-illustration" ? "illustration" : "edit");
     if (!ctx.storyImage) observations = await read;
     else observations = await withDeadline(read, 3_000, "source observations timed out").catch(() => "");

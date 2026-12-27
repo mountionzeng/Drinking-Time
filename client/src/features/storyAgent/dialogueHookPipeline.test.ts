@@ -139,7 +139,7 @@ it("tracks Todo step transitions, option switching, and inline proposal edits cl
   });
 });
 
-it("detects blank visual slots, blank gaps, and V1-vs-subtitle misalignment by real timelineStartFrame", () => {
+it("detects blank visual slots, speech-subtitle misalignment, and long mechanical speech gaps while allowing cross-cut narration", () => {
   const rows = evaluateTimelineAlignment({
     items: [
       { stableShotId: "s1", timelineStartFrame: 0, plannedDurationMs: 5000 },
@@ -148,10 +148,14 @@ it("detects blank visual slots, blank gaps, and V1-vs-subtitle misalignment by r
     ],
     shotVisualIds: new Set(["s1", "s3"]),
     subtitleCues: [
-      { startFrame: 30, provenance: { kind: "shot-dialogue", stableShotId: "s1" } },
-      { startFrame: 420, provenance: { kind: "shot-dialogue", stableShotId: "s4" } },
+      // Aligned with s1 narration even though narration runs past the s1 video cut (L-cut)
+      { startFrame: 30, durationFrames: 180, provenance: { kind: "shot-dialogue", stableShotId: "s1" } },
+      // Missing subtitle matching s3 narration at [420, 510)
     ],
-    narrationClips: [{ timelineStartFrame: 30, durationFrames: 90 }],
+    narrationClips: [
+      { timelineStartFrame: 30, durationFrames: 180 },
+      { timelineStartFrame: 420, durationFrames: 90 },
+    ],
     musicClips: [
       { timelineStartFrame: 0, durationFrames: 150 },
       { timelineStartFrame: 240, durationFrames: 150 },
@@ -171,9 +175,10 @@ it("detects blank visual slots, blank gaps, and V1-vs-subtitle misalignment by r
     "misaligned",
   ]);
   expect(rows[0].status).toBe("ok");
+  expect(rows[0].note).toContain("跨镜连贯");
   expect(rows[1].note).toContain("空白");
   expect(rows[2].note).toContain("空白");
-  expect(rows[3].note).toContain("错位");
+  expect(rows[3].note).toContain("未对齐");
 });
 
 it("resolves narration generation results cleanly across ready, error, unknown, pending, and malformed payloads", () => {

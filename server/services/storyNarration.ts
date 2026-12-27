@@ -55,6 +55,7 @@ import {
   StoryVoice302Error,
   type StoryVoice302Result,
 } from "./storyVoice302";
+import { masterNarrationAudioBytes } from "./narrationMastering";
 import {
   adoptNarrationCandidateForStory,
   type TimelineMediaCommandResult,
@@ -63,7 +64,7 @@ import { withVisualEditServiceLock } from "./visualClipEditing";
 
 const NARRATION_OPERATION_TYPE = "tts.narration";
 const NARRATION_PRICE_VERSION = "tts-302-cny-v1";
-function narrationPriceVersion(provider: string): string {
+export function narrationPriceVersion(provider: string): string {
   const model = narrationModelForProvider(provider);
   return model
     ? `tts-302-${model}-cny-v1${provider === "elevenlabs" ? `-${sha256(JSON.stringify(ELEVENLABS_NARRATION_SETTINGS)).slice(0, 12)}` : ""}`
@@ -162,6 +163,9 @@ type StoryNarrationDependencies = {
   materializeRemote: (
     input: MaterializeRemoteAudioInput
   ) => ReturnType<typeof materializeRemoteAudio>;
+  masterAudioBytes?: (
+    bytes: Buffer
+  ) => Promise<{ bytes: Buffer; mastered: boolean }>;
   importBytes: (
     input: ImportAudioBytesInput
   ) => ReturnType<typeof importAudioBytes>;
@@ -175,6 +179,10 @@ const defaultDependencies: StoryNarrationDependencies = {
   now: Date.now,
   generateVoice: generateStoryVoice302,
   materializeRemote: materializeRemoteAudio,
+  masterAudioBytes: async bytes =>
+    process.env.VITEST
+      ? { bytes, mastered: false }
+      : masterNarrationAudioBytes(bytes),
   importBytes: importAudioBytes,
   reserve: reserveForOperation,
   settle: settleOperation,
@@ -751,17 +759,24 @@ export async function generateStoryNarrationCandidate(input: {
     ? `有声书-${cue.text.slice(0, 16)}.mp3`
     : `旁白-${input.subtitleCueId}.mp3`;
   const assetOpId = `tts-asset-${sha256(input.operationId).slice(0, 48)}`;
+  const mastered =
+    voice.audioBytes && voice.audioBytes.length > 0 && dependencies.masterAudioBytes
+      ? await dependencies.masterAudioBytes(voice.audioBytes)
+      : null;
+  const importedProvenance = mastered?.mastered
+    ? { ...provenance, mastered: "lufs-16-hp75" }
+    : provenance;
   const imported =
     voice.audioBytes && voice.audioBytes.length > 0
       ? await dependencies.importBytes({
           scope: { storyId: input.storyId, userId: input.userId },
           operationId: assetOpId,
           sourceKind: "tts",
-          bytes: voice.audioBytes,
+          bytes: mastered ? mastered.bytes : voice.audioBytes,
           displayName,
           sourceKey: input.operationId,
           mediaKind: "narration",
-          provenance,
+          provenance: importedProvenance,
         })
       : await dependencies.materializeRemote({
           scope: { storyId: input.storyId, userId: input.userId },

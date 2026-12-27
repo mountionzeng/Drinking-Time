@@ -21,6 +21,7 @@ import type {
   VisualEditReceipt,
 } from "../../shared/visualEditReceipt";
 import { splitTimelineItem } from "../../shared/timelineEditing";
+import type { VisualAudioSplitHint } from "../../shared/timelineVisualAudioSync";
 import { buildTimelineLayout } from "../../shared/timelineLayout";
 import { splitStoryShotAtIndex } from "../../shared/storyShotEditing";
 import { shotIdentityFromShot } from "../../shared/shotIdentity";
@@ -262,6 +263,7 @@ type AggregateCommandInput = {
   failureMessage: string;
   legacyOverlays?: readonly LegacyOverlayCommandTarget[];
   lockHeld?: boolean;
+  splitHint?: VisualAudioSplitHint;
   planner: (context: StoryTimelineCommandContext) =>
     | { status: "error"; message: string }
     | {
@@ -338,6 +340,7 @@ async function runAggregateCommandUnlocked(
       ...(input.legacyOverlays?.length
         ? { legacyOverlays: input.legacyOverlays }
         : {}),
+      ...(input.splitHint ? { splitHint: input.splitHint } : {}),
     },
     input.planner
   );
@@ -361,6 +364,11 @@ async function runAggregateCommandUnlocked(
     operation: input.operation,
     beforeStoryBody: command.facts.before.storyBody,
     before: command.facts.before.document,
+    ...(command.facts.before.audioTracks !== undefined &&
+    JSON.stringify(command.facts.before.audioTracks) !==
+      JSON.stringify(command.facts.after.audioTracks)
+      ? { beforeAudioTracks: command.facts.before.audioTracks }
+      : {}),
     beforeStoryRevision: command.facts.before.storyRevision,
     afterStoryRevision: command.facts.after.storyRevision,
     beforeTimelineVersion: command.facts.before.timelineVersion,
@@ -660,6 +668,11 @@ async function splitStoryVisualShotUnlocked(input: {
     },
     failureMessage: "镜头拆分失败",
     legacyOverlays,
+    splitHint: {
+      sourceStableShotId: input.stableShotId,
+      rightStableShotId,
+      cutFrame: input.cutFrame,
+    },
     planner: context => {
       const shots = shotsOf(context.storyBody);
       const baseDocument = materializeAbsolutePlacements(context.document);

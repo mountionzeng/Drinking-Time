@@ -22,6 +22,22 @@ describe("videoModelCapabilities", () => {
       maxTotalPromptChars: 2000,
       supportsEndFrame: true,
     });
+    const kling480 = getVideoModelCapability("kling-4.5-480p");
+    expect(kling480).toMatchObject({
+      maxFramesPerCall: 2,
+      minDurationSec: 3,
+      maxDurationSec: 45,
+      maxTotalPromptChars: 20000,
+      supportsEndFrame: true,
+    });
+    const kling1080 = getVideoModelCapability("kling-4.5-1080p");
+    expect(kling1080).toMatchObject({
+      maxFramesPerCall: 2,
+      minDurationSec: 3,
+      maxDurationSec: 45,
+      maxTotalPromptChars: 20000,
+      supportsEndFrame: true,
+    });
     const mj = getVideoModelCapability("existing");
     expect(mj).toMatchObject({
       maxFramesPerCall: 1,

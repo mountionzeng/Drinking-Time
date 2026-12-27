@@ -19,7 +19,7 @@ import { bookProductionChapters } from "@shared/bookShotFormat";
 import EditingNleWorkspace from "../creationEditor/views/EditingNleWorkspace";
 import { manuscriptTimeline, savedEditionTimeline } from "./editionTimeline";
 import { prepareMountedBook } from "./bookPreparation";
-import { resolveVideoEdition } from "./videoEdition";
+import { matchesWorkingTimeline, resolveVideoEdition } from "./videoEdition";
 import { shotSoundSelection } from "@shared/bookShotSound";
 import { ShotSoundOrder } from "./ShotSoundOrder";
 import { sendShotSoundChat, VideoShotSoundContext } from "./shotSoundChat";
@@ -133,20 +133,20 @@ export function VideoEditionWorkspace({
     [workingPages]
   );
   const links = shots.map(s => s.publishingVideo?.draftShotId);
-  const matchesTimeline = (rows: typeof workingShots) =>
-    rows.length > 0 &&
-    rows.length === links.length &&
-    rows.every((row, i) => row.id === links[i]);
-  const workingMatches = matchesTimeline(workingShots);
+  const workingMatches = matchesWorkingTimeline({
+    workingShotIds: workingShots.map(row => row.id),
+    timelineDraftShotIds: links,
+    hasBook,
+    liveSource: source,
+    isMainWorkingChapter: !working || working.id === main?.id,
+  });
   const edition = resolveVideoEdition({
     videoId,
     bookId,
     reading,
     liveSource: source,
     versions: saved,
-    workingMatches:
-      workingMatches ||
-      (!source && (!hasBook || (!workingShots.length && !links.some(Boolean)))),
+    workingMatches,
   });
   const selected = saved.find(v => v.id === edition);
   const current = edition === "current";

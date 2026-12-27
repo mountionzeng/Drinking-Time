@@ -56,6 +56,30 @@ function rows(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.map(fields) : [];
 }
 
+/** 单次视频渲染/执行指令（含具体镜号或图片编号）不应污染后续镜头的创作记忆。 */
+export function isSingleTakeExecutionTurn(text: string): boolean {
+  const value = textOf(text);
+  if (!value) return false;
+  if (/(?:全片|整部|后续(?:镜头)?|所有镜头|默认)/u.test(value)) return false;
+  return (
+    /用第\s*\d+\s*镜.*(?:渲染|生成|制作|做成)视频/u.test(value) ||
+    /(?:用|把|按|拿).{0,24}#\d+.{0,24}(?:渲染|生成|制作|做成)视频/u.test(value)
+  );
+}
+
+const REUSABLE_LIGHTING_QUALITY_RE =
+  /暖|冷|金|黄|蓝|青|红|橙|柔|硬|暗|亮|明|逆|侧|顶|背|散|漫|自然|戏剧|电影|窗|日|月|夕阳|黄昏|清晨|黎明|夜|烛|火|油灯|霓虹|高反差|低饱和|微弱|强烈|灰调|高调|低调/u;
+
+/** 仅保留带有可复用光学/色调特征的光线决定，过滤“保持林间步道的光线”这类绑定旧场景的脏记忆。 */
+export function isReusableLightingDecision(value: string): boolean {
+  const trimmed = textOf(value);
+  if (!trimmed) return false;
+  if (/^(?:沿用|保持)/u.test(trimmed) && !REUSABLE_LIGHTING_QUALITY_RE.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
+
 /** 确认算力、闲聊口误等不应进入故事记忆，也不能冲掉已确认设定。 */
 export function isNonCreativeUserTurn(text: string): boolean {
   const value = textOf(text);
@@ -202,7 +226,7 @@ function decisionsFromClause(
   const lighting =
     lightingChange || text.match(/(?:光线|灯光|照明)(?:再|稍微)?((?:调亮|调暗|提亮|压暗)(?:一点|一些)?)/u)?.[1] ||
     (lightingPhrase && !/报价|算力/.test(lightingPhrase) ? lightingPhrase.trim() : "");
-  if (lighting)
+  if (lighting && isReusableLightingDecision(lighting))
     pushDecision(decisions, {
       kind: "lighting",
       value: lighting,
@@ -308,7 +332,7 @@ export function extractCreativeDecisions(input: {
     if (!text) continue;
     const mentioned = mentionedShotNo(text);
     if (role !== "user" || turn.ephemeral || turn.source === "inherited-story" || turn.source === "story-context-share") continue;
-    if (isNonCreativeUserTurn(text)) continue;
+    if (isNonCreativeUserTurn(text) || isSingleTakeExecutionTurn(text)) continue;
     const stamp = turn.timestamp ?? turn.createdAt;
     const at = typeof stamp === "number" ? stamp : Date.parse(String(stamp));
     if (pendingRecipe && at > styleAt) { decisions.push(...savedRecipe); pendingRecipe = false; }
@@ -362,6 +386,7 @@ export function inheritedDecisionsForShot(
   const chosen = new Map<CreativeDecisionKind, CreativeDecision>();
   for (const decision of decisions) {
     if (isLaterShot(decision, shot)) continue;
+    if (decision.kind === "lighting" && !isReusableLightingDecision(decision.value)) continue;
     chosen.set(decision.kind, decision);
   }
   return [...chosen.values()];
@@ -398,6 +423,53 @@ export function imageCreativeDecisions(
   const local = shot ? decisions.filter(decision => sameShot(decision, shot)) : [];
   const round = instruction ? decisionsFromUserText(instruction, shot?.shotNo ?? undefined, "round") : [];
   return filmInheritedDecisions([...inherited, ...local, ...round]);
+}
+
+/** Infer default storyboard aspect ratio from story format/book frames before falling back to 16:9/3:4. */
+export function inferStoryboardFallbackRatio(
+  storyBody: Record<string, unknown>,
+  isStoryboardTask: boolean
+): string {
+  const frames = storyBody.bookImageFrames;
+  if (frames && typeof frames === "object" && !Array.isArray(frames)) {
+    const counts = new Map<string, number>();
+    for (const val of Object.values(frames as Record<string, unknown>)) {
+      if (isBookImageRatio(val)) {
+        counts.set(val, (counts.get(val) ?? 0) + 1);
+      }
+    }
+    let bestRatio = "";
+    let bestCount = 0;
+    for (const [ratio, count] of counts.entries()) {
+      if (count > bestCount) {
+        bestRatio = ratio;
+        bestCount = count;
+      }
+    }
+    if (bestRatio) return bestRatio;
+  }
+  if (
+    storyBody.bookWorkflow ||
+    storyBody.videoWorkflow ||
+    Array.isArray(storyBody.bookVideoRecords)
+  ) {
+    return "1:1";
+  }
+  return isStoryboardTask ? "16:9" : "3:4";
+}
+
+/** Derive a clean aspect ratio string from reference image dimensions (square tolerance ±4px). */
+export function aspectRatioFromImageDimensions(
+  size: { width?: number; height?: number } | null | undefined
+): string | undefined {
+  const w = Math.round(Number(size?.width ?? 0));
+  const h = Math.round(Number(size?.height ?? 0));
+  if (w <= 0 || h <= 0) return undefined;
+  if (Math.abs(w - h) <= 4) return "1:1";
+  let a = w;
+  let b = h;
+  while (b) [a, b] = [b, a % b];
+  return `${w / a}:${h / a}`;
 }
 
 /** Per-round canvas changes outrank the saved per-shot and film settings. */
@@ -452,6 +524,9 @@ export function filmInheritedDecisions(
   decisions: readonly CreativeDecision[]
 ): CreativeDecision[] {
   const chosen = new Map<CreativeDecisionKind, CreativeDecision>();
-  for (const decision of decisions) chosen.set(decision.kind, decision);
+  for (const decision of decisions) {
+    if (decision.kind === "lighting" && !isReusableLightingDecision(decision.value)) continue;
+    chosen.set(decision.kind, decision);
+  }
   return [...chosen.values()];
 }

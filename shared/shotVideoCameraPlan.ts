@@ -1,5 +1,6 @@
 import { formatComputeQuote } from "./computeMoney";
-import { estimateShotVideoCost } from "./shotDirector";
+import { estimateShotVideoCost, shotVideoPriceProfileForMode } from "./shotDirector";
+import { getVideoModelCapability } from "./videoModelCapabilities";
 
 export type ShotVideoSegmentMode = "start_end" | "single_start";
 export type ShotVideoTransitionKind = "continuous" | "cut_on_action";
@@ -283,19 +284,24 @@ export function cameraPlanMatchesFrames(
 
 export function estimateShotVideoCameraPlanCost(input: {
   segments: ReadonlyArray<{ durationSec: number }>;
-  renderMode: "wan-2.7" | "economy";
+  renderMode: "wan-2.7" | "economy" | "kling-4.5-480p" | "kling-4.5-1080p";
 }): {
   segmentCosts: number[];
   totalDurationSec: number;
   totalEstimatedCny: number;
   label: string;
 } {
-  const priceProfile = input.renderMode === "economy" ? "vidu-economy" : "wan-2.7";
+  const priceProfile = shotVideoPriceProfileForMode(input.renderMode);
+  const cap = getVideoModelCapability(input.renderMode);
+  const maxSegSec = cap.maxDurationSec > 10 ? cap.maxDurationSec : 8;
   const segmentCosts: number[] = [];
   let totalDurationSec = 0;
   let totalEstimatedCny = 0;
   for (const seg of input.segments) {
-    const durationSec = Math.max(2, Math.min(8, Math.round(seg.durationSec)));
+    const durationSec = Math.max(
+      cap.minDurationSec,
+      Math.min(maxSegSec, Math.round(seg.durationSec))
+    );
     const est = estimateShotVideoCost({
       durationSec,
       motion: "low",

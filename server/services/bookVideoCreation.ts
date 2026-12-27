@@ -106,7 +106,7 @@ export async function importBookStoryboard(input: Owner & { id: string; chapterI
         const narration = preparedAudio.narration;
         const assetPath = (id: number) => `(/api/story-audio-asset/${input.storyId}/${id})`;
         if (narration && line.includes(assetPath(narration.sourceAssetId)))
-          return line.replace("（待对齐）", "（0.9倍速，已对齐字幕）").replace(assetPath(narration.sourceAssetId), assetPath(narration.assetId));
+          return line.replace("（待对齐）", "（连贯母带原速，已对齐字幕）").replace(assetPath(narration.sourceAssetId), assetPath(narration.assetId));
         const music = preparedAudio.music.find(music => line.includes(assetPath(music.sourceAssetId)));
         return music ? line.replace("声音：", "配乐（已延长至全片）：").replace(assetPath(music.sourceAssetId), assetPath(music.assetId)) : line;
       }).join("\n"),
@@ -121,7 +121,7 @@ export async function importBookStoryboard(input: Owner & { id: string; chapterI
     record = getRecord(await mutateRecords(input, records => records.map(item => item.id === input.id
       ? { ...item, preview: generated.preview!, preparedAudio,
           ...(preparedAudio && item.brief ? { brief: { ...item.brief, duration: `${(preparedAudio.durationFrames / 30).toFixed(2)}秒（按旁白与分镜节奏调整）`,
-            narration: preparedAudio.narration ? "原台词0.9倍速，保留音色并增加停顿；字幕按实际语音逐句对齐" : item.brief.narration } } : {}),
+            narration: preparedAudio.narration ? "原速连贯母带旁白（-16 LUFS，保留音色与自然气口）；字幕按实际语音逐句对齐" : item.brief.narration } } : {}),
           status: "ready", revision: item.revision + 1 } : item)), input.id);
   }
   const adopted = await adoptBookVideo({ ...input, reviewedRevision: record.revision });

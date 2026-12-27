@@ -47,6 +47,8 @@ export const RENDER_PROFILE_IDS = [
   "image.local-erase",
   "video.vidu-q2-pro-fast",
   "video.wan-2.7-i2v",
+  "video.kling-4.5-preview-480p",
+  "video.kling-4.5-preview-1080p",
   "video.mj-video",
   "video.302-configured",
   ...bookMotionProfiles,
@@ -94,7 +96,7 @@ export type RenderProfile = {
   adapter: RenderAdapterKind;
   label: string;
   /** Who we pay. "302" is the 302.ai gateway; the vendor model is in `model`. */
-  provider: "302" | "legnext" | "fal" | "forge" | "local";
+  provider: "302" | "kling" | "legnext" | "fal" | "forge" | "local";
   model: string;
   /** Path on the provider base URL; `{channel}`-style variables are already resolved per profile. */
   endpoint: string;
@@ -333,6 +335,26 @@ const PROFILES: Record<RenderProfileId, RenderProfile> = {
     allowedParams: ["durationSec", "fetcher"],
     price: { source: "shared/shotDirector.ts#estimateShotVideoCost(wan-2.7)", estimateCny: input => estimateShotVideoCost({ durationSec: input.durationSec ?? 5, motion: "low", priceProfile: "wan-2.7" }).estimatedCny },
     maxPromptChars: 2000, overLimit: "reject", outputCount: 1, enabled: true,
+  },
+  "video.kling-4.5-preview-480p": {
+    id: "video.kling-4.5-preview-480p", media: "video", operation: "video", adapter: "shot-video",
+    label: "Kling 4.5 Preview 图生视频（480p 草稿 · 原生音频）", provider: "kling", model: "kling-4.5-preview", endpoint: "/image-to-video/kling-4.5-preview",
+    configurableBy: ["KLING_API_KEY", "KLING_BASE_URL"],
+    fixedParams: { resolution: "480p", audio: "native", pollPath: "/tasks?task_ids={taskId}" },
+    allowedParams: ["durationSec", "endImage", "fetcher"],
+    price: { source: "shared/shotDirector.ts#estimateShotVideoCost(kling-4.5-480p)", estimateCny: input => estimateShotVideoCost({ durationSec: input.durationSec ?? 5, motion: "low", priceProfile: "kling-4.5-480p" }).estimatedCny },
+    maxPromptChars: 20000, overLimit: "reject", outputCount: 1, enabled: true,
+    note: "官方直连国内北京站（默认 https://api-beijing.klingai.com，可由 KLING_BASE_URL 覆盖）。4.5-preview 无 settings.audio 字段，默认原生音频并由提示词引导。",
+  },
+  "video.kling-4.5-preview-1080p": {
+    id: "video.kling-4.5-preview-1080p", media: "video", operation: "video", adapter: "shot-video",
+    label: "Kling 4.5 Preview 图生视频（1080p · 原生音频）", provider: "kling", model: "kling-4.5-preview", endpoint: "/image-to-video/kling-4.5-preview",
+    configurableBy: ["KLING_API_KEY", "KLING_BASE_URL"],
+    fixedParams: { resolution: "1080p", audio: "native", pollPath: "/tasks?task_ids={taskId}" },
+    allowedParams: ["durationSec", "endImage", "fetcher"],
+    price: { source: "shared/shotDirector.ts#estimateShotVideoCost(kling-4.5-1080p)", estimateCny: input => estimateShotVideoCost({ durationSec: input.durationSec ?? 5, motion: "low", priceProfile: "kling-4.5-1080p" }).estimatedCny },
+    maxPromptChars: 20000, overLimit: "reject", outputCount: 1, enabled: true,
+    note: "官方直连国内北京站（默认 https://api-beijing.klingai.com，可由 KLING_BASE_URL 覆盖）。4.5-preview 无 settings.audio 字段，默认原生音频并由提示词引导。",
   },
   "video.mj-video": {
     id: "video.mj-video", media: "video", operation: "video", adapter: "shot-video",

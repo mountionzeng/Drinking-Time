@@ -24,6 +24,7 @@ import { resolveManagedAudioPath } from "./audioMedia";
 import { getStoryById } from "../repositories/stories";
 import { getStoryTimeline } from "../repositories/timelines";
 import { videoMediaHistoryAssetIds } from "../../shared/videoMediaVersions";
+import type { TimelineAudioState } from "../../shared/timelineAudioModel";
 
 export type StoryAudioAssetScope = { storyId: number; userId: number };
 
@@ -169,4 +170,36 @@ export async function discardReadyStoryAudioAsset(input: {
   if (!failed) return false;
   await removeManagedAudioFiles([asset.storageKey]);
   return true;
+}
+
+/**
+ * Resolve ready audio asset durations (in 30fps frames) only for clips that
+ * can be synchronized with visual timeline edits (`sfx`, `source`, or
+ * explicitly linked `ambience`). Returns an empty map with zero I/O when none exist.
+ */
+export async function loadVisualSyncedAudioAssetDurations(
+  scope: StoryAudioAssetScope,
+  audioState: TimelineAudioState
+): Promise<Map<number, number>> {
+  const needed = new Set<number>();
+  for (const track of audioState.tracks) {
+    if (track.kind !== "sfx" && track.kind !== "source" && track.kind !== "ambience") {
+      continue;
+    }
+    for (const clip of track.clips) {
+      if (track.kind === "ambience" && !clip.linkedVisualSourceId && !clip.linkedShotId) {
+        continue;
+      }
+      needed.add(clip.assetId);
+    }
+  }
+  const map = new Map<number, number>();
+  if (needed.size === 0) return map;
+  const assets = await listOwnedStoryAudioAssets(scope);
+  for (const asset of assets) {
+    if (asset.status === "ready" && needed.has(asset.id)) {
+      map.set(asset.id, Math.max(1, asset.durationFrames ?? 1));
+    }
+  }
+  return map;
 }

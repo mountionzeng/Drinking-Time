@@ -45,11 +45,17 @@ export function bookVoiceLines(text: string) {
     .filter(Boolean);
 }
 
+export type BookAudioPacingOptions = {
+  flowMode?: "shot-locked" | "continuous";
+  breathGapFrames?: number;
+};
+
 /** Keep each shot's requested time when it fits; never cut or accelerate speech to fit it. */
 export function planBookAudioPacing(
   shots: BookAudioShot[],
   aligned: AlignedBookLine[],
-  speed = 0.9
+  speed = 0.9,
+  options?: BookAudioPacingOptions
 ): BookAudioPacing {
   if (!Number.isFinite(speed) || speed < 0.75 || speed > 1)
     throw new Error("Invalid narration speed");
@@ -78,6 +84,47 @@ export function planBookAudioPacing(
       throw new Error("Narration alignment is incomplete or uncertain");
     previousEnd = line.cutEnd;
   }
+
+  if (options?.flowMode === "continuous") {
+    const breathGap = Math.max(0, Math.round(options.breathGapFrames ?? 18));
+    const result: BookAudioPacing = {
+      speed,
+      durationFrames: 0,
+      shots: shots.map(shot => ({
+        draftShotId: shot.draftShotId,
+        durationFrames: Math.max(1, Math.round((shot.durationSec ?? 5) * 30)),
+      })),
+      lines: [],
+    };
+    const visualTotal = result.shots.reduce((sum, s) => sum + s.durationFrames, 0);
+    let cursor = 12;
+    let lineIndex = 0;
+    for (const shot of shots) {
+      const count = bookVoiceLines(shot.voiceText).length;
+      const lines = aligned.slice(lineIndex, lineIndex + count);
+      lineIndex += count;
+      for (const line of lines) {
+        const audioFrames = Math.ceil(((line.cutEnd - line.cutStart) / speed) * 30);
+        const startFrame =
+          cursor + Math.round(((line.start - line.cutStart) / speed) * 30);
+        const endFrame =
+          cursor + Math.round(((line.end - line.cutStart) / speed) * 30);
+        result.lines.push({
+          ...line,
+          draftShotId: shot.draftShotId,
+          audioStartFrame: cursor,
+          audioFrames,
+          startFrame,
+          durationFrames: Math.max(1, endFrame - startFrame),
+        });
+        cursor += audioFrames + breathGap;
+      }
+    }
+    const speechEnd = result.lines.length > 0 ? cursor - breathGap + 18 : 0;
+    result.durationFrames = Math.max(visualTotal, speechEnd);
+    return result;
+  }
+
   let offset = 0,
     lineIndex = 0;
   const result: BookAudioPacing = {
@@ -146,4 +193,17 @@ export function planBookAudioPacing(
   }
   result.durationFrames = offset;
   return result;
+}
+
+/** Convenience wrapper for continuous speech flow decoupled from video cuts (J-cut / L-cut). */
+export function planContinuousBookAudioPacing(
+  shots: BookAudioShot[],
+  aligned: AlignedBookLine[],
+  speed = 0.9,
+  breathGapFrames = 18
+): BookAudioPacing {
+  return planBookAudioPacing(shots, aligned, speed, {
+    flowMode: "continuous",
+    breathGapFrames,
+  });
 }

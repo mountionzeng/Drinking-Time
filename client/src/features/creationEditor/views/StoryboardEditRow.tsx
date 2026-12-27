@@ -135,7 +135,7 @@ import {
   findTimelineContextAudio,
   findTimelineContextGap,
   renderTimelineContextActionBar,
-  visualObjectLayerNudgeInput,
+  useTimelineUndoAction,
   type TimelineContextBarSelectionDomain,
 } from "./TimelineContextActionBar";
 import { storyboardVisualClipArrowMove } from "../storyboardVisualObjectInteraction";
@@ -3255,10 +3255,16 @@ export function StoryboardEditRow({
     timeline.playheadMs,
     Boolean(timeline.onCreateGapTransition)
   );
-  const nudgeObjectLayer = (object: VisualObjectRef, deltaLayers: number) => {
-    const input = visualObjectLayerNudgeInput(shots, object, deltaLayers);
-    if (input) nudgeVisualClip(input);
-  };
+  const canEditVisuals = Boolean(
+    timeline.onMoveTimelineShot ||
+      timeline.onMoveVisualClip ||
+      timeline.onTrimTimelineEdge ||
+      timeline.onDeleteSelectedVisualObjects
+  );
+  const undoAction = useTimelineUndoAction(
+    timeline.audio?.storyId ?? collaborationStoryId ?? null,
+    canEditVisuals
+  );
   function peerDropTarget(target: EventTarget) {
     if (!peerDrag.current || !(target instanceof Element)) return null;
     return target.closest<HTMLElement>(peerDrag.current.clipId.startsWith("asset:audio:") ? "[data-storyboard-audio-layer]" : "[data-storyboard-visual-layer]");
@@ -3439,29 +3445,18 @@ export function StoryboardEditRow({
           onSelectVisualObject?.(null);
           onSelectShot(null);
         },
-        canEditVisuals: Boolean(
-          timeline.onMoveTimelineShot ||
-            timeline.onMoveVisualClip ||
-            timeline.onTrimTimelineEdge ||
-            timeline.onDeleteSelectedVisualObjects
-        ),
+        canEditVisuals,
         onOpenInCurrentCut: timeline.onOpenInCurrentCut,
         onRunVisualCommand: timeline.onVisualObjectCommand
           ? (object, command, context) =>
               void runVisualObjectCommand(object, command, context)
           : undefined,
         isVisualCommandAvailable: timeline.isVisualObjectCommandAvailable,
-        onNudgeSelectedLayer: timeline.onMoveVisualClip ? nudgeObjectLayer : undefined,
         canSplitAt: timeline.canSplitAt,
         canExtractAt: timeline.canExtractAt,
         canInsertShot: Boolean(shotActions?.onInsertShotAfter),
         canDeleteShot: Boolean(shotActions?.onDeleteShot),
-        anchorAtPlayhead: anchorAt(timeline.playheadMs),
-        canAnchorAtPlayhead: Boolean(
-          timeline.onAddAnchor &&
-            storyboardEditTimingAt(timings, timeline.playheadMs) != null &&
-            anchorAt(timeline.playheadMs) == null
-        ),
+        ...undoAction,
         onRunShotAction: (action, shot, atMs) => runAction(action, shot, atMs, null),
         subtitleState: timeline.subtitle
           ? {

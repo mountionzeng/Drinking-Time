@@ -371,3 +371,13 @@ it("recognizes trailing-gap continuation intents without hijacking single-image 
   expect(extractContinuationAnchorShotNo("顺着第08镜往后做")).toBe(8);
   expect(extractContinuationAnchorShotNo("我希望就这个角度开始制作后面的镜头")).toBeNull();
 });
+
+it("extracts explicit destination shot numbers and detects single-image creation requests", async () => {
+  const { extractExplicitTargetShotNo } = await import("./sceneVisualHook");
+  expect(extractExplicitTargetShotNo("先出一张风景图，我想放在第一个镜头里面")).toBe(1);
+  expect(extractExplicitTargetShotNo("参考第 7 镜的色调，放在第一个镜头里面")).toBe(1);
+  expect(extractExplicitTargetShotNo("放到第 03 镜")).toBe(3);
+  expect(extractExplicitTargetShotNo("放到片头")).toBe(1);
+  expect(extractExplicitTargetShotNo("画面再亮一点")).toBeNull();
+  expect(isSceneVisualRequest("先出一张风景图，我想放在第一个镜头里面", false)).toBe(true);
+});

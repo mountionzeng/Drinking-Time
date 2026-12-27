@@ -174,4 +174,23 @@ describe("inferImageEditTargetShot", () => {
       shotNo: 5,
     });
   });
+
+  it("prioritizes an explicit destination shot in the instruction over active or reference shots", () => {
+    const materialState = makeMaterial();
+    const allShots = [
+      { stableShotId: "book-v1-sh01", shotNo: 1, subject: "开场风景" },
+      ...shots,
+    ] as CreationEditorShot[];
+    const inferred = inferImageEditTargetShot({
+      refImageIds: [2750],
+      shots: allShots,
+      materialState,
+      activeStableShotId: "manual-v2-sh03",
+      instruction: "先出一张风景图，我想放在第一个镜头里面",
+    });
+    expect(inferred).toMatchObject({
+      stableShotId: "book-v1-sh01",
+      shotNo: 1,
+    });
+  });
 });
