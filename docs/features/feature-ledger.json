@@ -47,7 +47,9 @@
         "git:shiguang-jiayi-hackathon:tests/web-workspace.test.ts",
         "git:shiguang-jiayi-hackathon:tests/page-handlers.test.ts",
         "git:shiguang-jiayi-hackathon:tests/story-desktop-access.test.js",
-        "docs/handoff/2026-12-26-wechat-story-sync.md"
+        "docs/handoff/2026-12-26-wechat-story-sync.md",
+        "client/src/features/publishingAlbum/ChapterWorkspace.test.tsx",
+        "git:shiguang-jiayi-hackathon:tests/web-shelf.test.ts"
       ],
       "invariants": [
         "仅由签名云上下文和已验证微信身份解析当前账号。不得按标题、微信名或邮箱猜测归属。",
@@ -65,11 +67,13 @@
       ],
       "replaces": [],
       "knownGaps": [
-        "测试站《满城》已验证跨作者字幕更新和撤回，两个客户端当前登录不同账号，待同账号真机双向互改。",
-        "本人非受限自建原稿的扫码写授权需网页、两个云函数与客户端共同支持。旧凭据不提权，独立副本不迁移。",
-        "第二测试云可读取网页稿和视频。扫码出码通过，原稿 HTTPS 路由返回 INVALID_PATH。已获准设置测试开关，待控制台登录和真机核验。"
+        "同账号真机双向互改待用户本人扫码体验；模拟器已通过，不等同真机验收。",
+        "协作者独立版本只读核对通过（未采用时摘要不变）；主动采用与撤权需可恢复的专用测试稿，现有《满城》协作稿不用于破坏性验证。",
+        "人生之书里网页作品暂为只读入口，不提供删除；书籍版与视频版仍分在正文、视频与素材两个页签，尚未合并为单页切换。",
+        "本人非受限自建原稿的扫码写授权需网页、两个云函数与客户端共同支持。旧凭据不提权，独立副本不迁移。小程序原生自建故事同步单独验收。"
       ],
       "history": [
+        {"date":"2026-12-27","kind":"feature","summary":"微信 #1 与《满城》（storyId 1）在测试站完成同账号双向文字同步：网页写入后手机读到，手机模拟器改写后网页约 15 秒内自动更新，时间线 v1 与协作者 v8 摘要不变。网页打开故事不再自动建空白章节。书架返回 updatedAt，小程序首页与人生之书共用同一作品列表并按最近修改混排。真机未验。"},
         {
           "date": "2026-12-27",
           "kind": "fix",
