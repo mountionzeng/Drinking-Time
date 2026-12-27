@@ -2,7 +2,14 @@
 
 **隔离测试站和第二测试云已联通，跨作者验证通过，同账号真机互改待验收。** 两仓功能分支均为 `codex/wechat-story-sync`。网页基线 `fix/mc-invite` 的 `9da3b66b` 含 `48420ee7`，小程序基线 main `afeeddd`。未合并账号、迁移、改钱包、改 VPN 或发布正式环境。
 
-## 12 月 27 日测试站实测（最新）
+## 12 月 27 日原稿权限复核
+
+- 用户已同意开启第二测试云和测试站的原稿同步权限。核实测试站为 9ff6826b，独立测试库和目标域名均匹配，未切换任何开关。微信工具重新下载的两个云函数与上轮部署后副本一致。正常同源扫码请求成功生成有效二维码，未登录、未绑定。小程序当前身份仍可读故事 1 和两条视频。
+- 从测试站空请求核实签名保护。扫码路由返回 401，原稿所需的 POST /v1/web-import 返回网关 404 INVALID_PATH。单本路径 /v1/story/read、/v1/story/write 同样缺失。云内直调原稿和单本读取均为 404。HTTP 入口和函数开关要分别验证。仅开启网页开关会使原稿访问失败。微信开发工具标示的是开通腾讯云环境，已取消该操作，改走已有腾讯云控制台。
+- 网页修复了将全部 404 映射到撤权的分支。网关未配置、功能关闭或未知响应只报服务不可用，继续拒绝访问。仅明确撤权或禁止访问时走原撤权流程。新增用例在修复前重现 3 项失败，修复后含撤权响应、扫码、原稿与邮箱共 8 个文件 91 项通过。独立树类型检查通过，待发布测试站。
+- 登录后仅管理 comfortable-takin-d5drwpd8253c4d。核实授权、主体、修订、回执及 nonce 集合的私有规则，核实原稿路由指向 storyDesktopAccess 并透传完整路径。原稿列出、读取、图片和写回共用 /v1/web-import。两函数核对 WEB_STORY_IMPORT_ENABLED，分别核对 STORY_DESKTOP_AUTHORITY_ENABLED（桥接）与 STORY_DESKTOP_ACCESS_ENABLED（原稿）。保留旧密钥和扫码配置，未授权的其他能力保持原状。先验未签名 401、签名拒绝无授权，再在隔离测试站设置 WECHAT_BOOK_IMPORT_ENABLED、CHAPTER_PACKAGE_ENABLED、SHIGUANG_STORY_AUTHORITY_ENABLED，验证扫码客户端实际指向 QA，最后同一微信用户双向实测。
+
+## 12 月 27 日测试站实测（上一轮）
 
 - 用户确认第二测试云 `comfortable-takin-d5drwpd8253c4d`。测试站 `9ff6826b`，前端 `4a94494f-13b8-4dc6-8ac4-1af365c5d822`，测试库 `drinking_time_mobile_staging_collab_1129`。部署前后检查 207 项产物，5 项差异。沿用旧测试服务配置和独立库，3001 仅监听本机。外部 ready，未签名请求 401。构建安全回归 88 项。审计清单、备份及日志在 `/private/tmp/sg-qa-1227-sync`，不提交。
 - 服务位于 `/opt/Drinking-Time-mobile-staging/.collab-1129-test`。回退时先核实当前进程、版本及测试锁，若仍为本版，仅停止 `dt-collab-qa-9ff6826b`，再启动保留的 `dt-collab-qa-9da3b66b`，验证旧前端 14126dfc、ready 和签名拦截。未更改 PM2 全局持久化快照。不要回滚故事库。

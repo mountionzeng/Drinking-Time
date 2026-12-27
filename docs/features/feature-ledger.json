@@ -14,6 +14,7 @@
       ],
       "owners": [
         "server/services/wechatWorkspace.ts",
+        "server/services/shiguangStoryAuthorityClient.ts",
         "server/services/webLogin.ts",
         "server/routers/wechatBookImport.ts",
         "git:shiguang-jiayi-hackathon:cloudfunctions/drinkingTimeBridge/egress.js",
@@ -34,6 +35,7 @@
       ],
       "evidence": [
         "server/_core/storyMailboxNative.test.ts",
+        "server/services/shiguangStoryAuthorityClient.test.ts",
         "server/storyMailboxCollaborationFlow.test.ts",
         "server/integration/storyMailbox.mysql.test.ts",
         "server/integration/wechatBookImport.mysql.test.ts",
@@ -65,9 +67,14 @@
       "knownGaps": [
         "测试站《满城》已验证跨作者字幕更新和撤回，两个客户端当前登录不同账号，待同账号真机双向互改。",
         "本人非受限自建原稿的扫码写授权需网页、两个云函数与客户端共同支持。旧凭据不提权，独立副本不迁移。",
-        "第二测试云可读取网页稿和视频。云端原稿与测试站章节、导入开关未启用，长稿、真机键盘与不同机型播放待验证。"
+        "第二测试云可读取网页稿和视频。扫码出码通过，原稿 HTTPS 路由返回 INVALID_PATH。已获准设置测试开关，待控制台登录和真机核验。"
       ],
       "history": [
+        {
+          "date": "2026-12-27",
+          "kind": "fix",
+          "summary": "原稿接口网关未配置或函数未开放时保留有效绑定，仅在云端明确返回权限失效时撤销。91 项专项通过，修复待测试站部署。"
+        },
         {
           "date": "2026-12-27",
           "kind": "feature",

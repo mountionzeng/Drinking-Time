@@ -30,8 +30,17 @@ describe("拾光权威故事客户端",()=>{
     await expect(readShiguangAuthoritativeStory(binding,{enabled:true,baseUrl:"https://authority.example",secret:"s".repeat(32),fetcher:async()=>{throw new Error("offline");},now:()=>1789711200000,nonce:()=>"abcdefghijklmnop"})).rejects.toThrow("story_authority_unavailable");
   });
 
-  it("撤销响应不会回退到旧的导入快照",async()=>{
-    await expect(readShiguangAuthoritativeStory(binding,{enabled:true,baseUrl:"https://authority.example",secret:"s".repeat(32),fetcher:async()=>json({error:"story_access_revoked"},404),now:()=>1789711200000,nonce:()=>"abcdefghijklmnop"})).rejects.toThrow("story_access_revoked");
+  it.each([
+    [{error:"story_access_revoked"}, "story_access_revoked"],
+    [{error:"STORY_FORBIDDEN"}, "story_access_revoked"],
+    [{code:"INVALID_PATH"}, "story_authority_unavailable"],
+    [{error:"not_found"}, "story_authority_unavailable"],
+    [null, "story_authority_unavailable"],
+  ] as const)("404 仅在云端确认授权失效时撤销绑定，拒绝回退到旧快照 %j",async(body,expected)=>{
+    await expect(readShiguangAuthoritativeStory(binding,{
+      enabled:true,baseUrl:"https://authority.example",secret:"s".repeat(32),
+      fetcher:async()=>json(body,404),
+    })).rejects.toThrow(expected);
   });
 
   it("拒绝响应类型或超长响应时会取消剩余流",async()=>{
