@@ -22,9 +22,7 @@ import {
   markMailboxRead,
   removeMailboxContact,
   resolveMailboxContact,
-  requireMailboxPair,
 } from "../repositories/storyMailbox";
-import { getDb } from "../repositories/runtime";
 import { nativeMailboxDocument } from "../services/storyMailboxNativeView";
 import {
   previewMailboxStory,
@@ -74,14 +72,13 @@ export const storyMailboxRouter = router({
       const web = await webFriendInvitation(input);
       if (web) {
         const own = web.userId === ctx.user.id;
-        if (!own) await requireMailboxPair(await getDb(), web.userId, ctx.user.id);
+        const copyStoryId = own ? null : await existingCollaboratorCopy(web, ctx.user.id, Boolean(web.snapshot.shareCollaboration));
         return { title: web.snapshot.title, partial: Boolean(web.snapshot.selection), own, ...(own ? { sourceStoryId: web.sourceStoryId } : {}), canEdit: Boolean(web.snapshot.shareCollaboration),
-          copyStoryId: !own && web.snapshot.shareCollaboration ? await existingCollaboratorCopy(await getDb(), web, ctx.user.id) : null,
+          copyStoryId,
           document: nativeMailboxDocument(web, false) };
       }
       const { row } = await authorizeMailboxCollaboration(ctx.user.id, input);
-      await requireMailboxPair(await getDb(), row.userId, ctx.user.id);
-      const copyStoryId = await existingCollaboratorCopy(await getDb(), row, ctx.user.id);
+      const copyStoryId = await existingCollaboratorCopy(row, ctx.user.id);
       return { title: row.snapshot.title, partial: Boolean(row.snapshot.selection), ...(copyStoryId ? { copyStoryId } : {}) };
     }),
   joinCollaboration: protectedProcedure.input(mailboxCollaborationInvite)

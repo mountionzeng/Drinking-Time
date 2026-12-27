@@ -142,6 +142,14 @@ describeMysql("story mailbox MySQL transactions", () => {
           const {books}=await phone({op:"shelf"});
           expect(books).toHaveLength(1);
           const {ref}=books[0];
+          // Compare absolute instants even with a non-UTC database and a UTC worker.
+          const epoch = 1798362751;
+          await db.execute("UPDATE story_timelines SET updatedAt=FROM_UNIXTIME(?) WHERE storyId=? AND userId=?", [epoch - 30, joins[0].storyId, b]);
+          await db.execute("UPDATE stories SET updatedAt=FROM_UNIXTIME(?) WHERE id=? AND userId=?", [epoch - 60, joins[0].storyId, b]);
+          await db.execute("UPDATE story_chapters SET updatedAt=FROM_UNIXTIME(?) WHERE storyId=? AND userId=?", [epoch, joins[0].storyId, b]);
+          expect((await phone({op:"shelf"})).books[0]).toMatchObject({
+            ref, updatedAt: new Date(epoch * 1000).toISOString(),
+          });
           const {chapters:[chapter]}=await phone({op:"read",ref});
           const {preferences:[{threadId}]}=await phone({op:"updates",ref});
           expect(await phone({op:"prefs",ref,threadId,field:"push",enabled:false})).toMatchObject({status:"ok"});

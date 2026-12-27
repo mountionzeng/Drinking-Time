@@ -295,44 +295,40 @@ export async function listUserStorySummariesPage(
   const start = Math.max(0, Math.trunc(offset));
   const trashed = await readTrashedStories(userId);
   const db = await getDb();
-  let rows: Array<Pick<Story, "id" | "title" | "updatedAt">>;
+  let page: Array<Pick<Story, "id" | "title" | "updatedAt">>;
   if (db) {
-    const owned = await db
-      .select({ id: stories.id, title: stories.title, updatedAt: stories.updatedAt })
+    // MySQL TIMESTAMP is session-local. Compare epochs before mysql2/Drizzle
+    // can reinterpret that wall time as UTC. Sort before taking the page.
+    const editedAt = sql<number>`greatest(
+      unix_timestamp(${stories.updatedAt}),
+      coalesce(max(unix_timestamp(${storyChapters.updatedAt})), 0),
+      coalesce(max(unix_timestamp(${storyTimelines.updatedAt})), 0)
+    )`.mapWith(Number).as("shelf_updated_sec");
+    const hidden = Object.keys(trashed).map(Number);
+    const rows = await db
+      .select({ id: stories.id, title: stories.title, editedAt })
       .from(stories)
-      .where(and(eq(stories.userId, userId),
-        Object.keys(trashed).length ? notInArray(stories.id, Object.keys(trashed).map(Number)) : undefined));
-    const ids = owned.map(row => row.id);
-    const chapterEdits = ids.length ? await db
-      .select({ storyId: storyChapters.storyId, at: sql<Date | null>`max(${storyChapters.updatedAt})`.mapWith(storyChapters.updatedAt) })
-      .from(storyChapters)
-      .where(and(eq(storyChapters.userId, userId), inArray(storyChapters.storyId, ids)))
-      .groupBy(storyChapters.storyId) : [];
-    const timelineEdits = ids.length ? await db
-      .select({ storyId: storyTimelines.storyId, at: sql<Date | null>`max(${storyTimelines.updatedAt})`.mapWith(storyTimelines.updatedAt) })
-      .from(storyTimelines)
-      .where(and(eq(storyTimelines.userId, userId), inArray(storyTimelines.storyId, ids)))
-      .groupBy(storyTimelines.storyId) : [];
-    const chapterAt = new Map(chapterEdits.map(row => [row.storyId, row.at]));
-    const timelineAt = new Map(timelineEdits.map(row => [row.storyId, row.at]));
-    rows = owned.map(row => ({
-      ...row,
-      updatedAt: latestEdit(row.updatedAt, chapterAt.get(row.id), timelineAt.get(row.id)),
-    }));
+      .leftJoin(storyChapters, and(eq(storyChapters.storyId, stories.id), eq(storyChapters.userId, stories.userId)))
+      .leftJoin(storyTimelines, and(eq(storyTimelines.storyId, stories.id), eq(storyTimelines.userId, stories.userId)))
+      .where(and(eq(stories.userId, userId), hidden.length ? notInArray(stories.id, hidden) : undefined))
+      .groupBy(stories.id, stories.title, stories.updatedAt)
+      .orderBy(desc(editedAt), desc(stories.id))
+      .limit(pageSize + 1)
+      .offset(start);
+    page = rows.map(({ id, title, editedAt }) => ({ id, title, updatedAt: new Date(editedAt * 1000) }));
   } else {
-    rows = memoryState.stories
+    const edits = new Map<number, Date>();
+    for (const rows of [memoryState.storyChapters, memoryState.storyTimelines]) {
+      for (const row of rows) {
+        if (row.userId === userId) edits.set(row.storyId, latestEdit(edits.get(row.storyId), row.updatedAt));
+      }
+    }
+    page = memoryState.stories
       .filter(story => story.userId === userId && !Object.hasOwn(trashed, String(story.id)))
-      .map(({ id, title, updatedAt }) => ({
-        id, title,
-        updatedAt: latestEdit(
-          updatedAt,
-          ...memoryState.storyChapters.filter(row => row.storyId === id && row.userId === userId).map(row => row.updatedAt),
-          ...memoryState.storyTimelines.filter(row => row.storyId === id && row.userId === userId).map(row => row.updatedAt)
-        ),
-      }));
+      .map(({ id, title, updatedAt }) => ({ id, title, updatedAt: latestEdit(updatedAt, edits.get(id)) }))
+      .sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime() || right.id - left.id)
+      .slice(start, start + pageSize + 1);
   }
-  rows.sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime() || right.id - left.id);
-  const page = rows.slice(start, start + pageSize + 1);
   const hasMore = page.length > pageSize;
   return {
     stories: page.slice(0, pageSize),
