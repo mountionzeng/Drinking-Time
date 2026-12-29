@@ -41,6 +41,35 @@ const style = replaceModule(original, 0, {
 });
 
 describe("passive layout operation memory", () => {
+  it("withdraws a resize trend when a module returns to its original size", () => {
+    const b = { ...image, id: "second" };
+    const start = { ...original, pages: [{ label: "封面", modules: [image, b] }] };
+    const enlarge = (module: typeof image) => ({
+      ...module, rect: { ...module.rect, width: module.rect.width + 10 },
+    });
+    const one = replaceModule(start, 0, enlarge(image));
+    const two = replaceModule(one, 0, enlarge(b));
+    const first = recordLayoutOperation([], "s", start, one, { kind: "resize", moduleId: image.id, page: 0 });
+    const action = { kind: "resize" as const, moduleId: b.id, page: 0 };
+    const both = recordLayoutOperation(first, "s", one, two, action);
+    expect(layoutMemoryDescription(layoutMemoryContext(both, 7, "s"))).toContain("图片面积增加");
+    const reset = recordLayoutOperation(both, "s", two, one, action);
+    expect(layoutMemoryDescription(layoutMemoryContext(reset, 7, "s"))).not.toContain("重复调整");
+  });
+  it("counts net shortening across different active modules only", () => {
+    const b = { ...text, id: "second" };
+    const start = { ...original, pages: [{ label: "封面", modules: [text, b] }] };
+    const one = replaceModule(start, 0, { ...text, text: "甲" });
+    const two = replaceModule(one, 0, { ...b, text: "乙" });
+    const first = recordLayoutOperation([], "s", start, one, { kind: "text", moduleId: text.id, page: 0 });
+    const both = recordLayoutOperation(first, "s", one, two, { kind: "text", moduleId: b.id, page: 0 });
+    const describeChanges = (events: typeof both, scope = "s") =>
+      layoutMemoryDescription(layoutMemoryContextSchema.parse(layoutMemoryContext(events, 7, scope)));
+    expect(describeChanges(both)).toContain("2个不同模块的字数减少");
+    expect(describeChanges([...first, ...first])).not.toContain("重复调整");
+    expect(describeChanges(both, "other")).not.toContain("重复调整");
+    expect(describeChanges(markLayoutOperation(both, "s", two, one, true))).not.toContain("重复调整");
+  });
   it("records completed actions without chatting and survives reload in an account/story key", () => {
     const events = recordLayoutOperation([], "source1", original, style, {
       kind: "style",

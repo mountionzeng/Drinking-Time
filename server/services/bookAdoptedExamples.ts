@@ -36,6 +36,7 @@ type Scope = {
   preferShotPalette?: boolean;
 };
 type Example = {
+  manuallySelected: boolean;
   imageId: number;
   chapterId: number;
   moduleId: string;
@@ -81,6 +82,7 @@ export function selectBookExamples(
     if (image && caption.trim())
       examples.push({
         imageId: image.id,
+        manuallySelected: image.status === "selected",
         url: image.imageUrl,
         caption: compact(caption),
         title: compact(title),
@@ -298,10 +300,26 @@ export async function readBookAdoptedExamples(
 }
 
 type Samples = Awaited<ReturnType<typeof readBookAdoptedExamples>>;
+function repeatedPalette(samples: Samples) {
+  const choices = new Map<number, number>();
+  for (const sample of samples) {
+    if (!sample.manuallySelected) continue;
+    const mid = sample.palette.split(" / ")[1];
+    if (!mid || !/^#[\da-f]{6}$/i.test(mid)) continue;
+    const [red, green, blue] = [1, 3, 5].map(i => parseInt(mid.slice(i, i + 2), 16));
+    choices.set(sample.imageId, green > Math.max(red, blue) ? 0 : red - blue);
+  }
+  const values = [...choices.values()];
+  if (values.length < 2) return "";
+  const tint = values.every(n => n >= 20) ? "暖" : values.every(n => n <= -20) ? "冷" : "";
+  return tint ? "本作品相关手选插图中，" + values.length + "张中间调均偏" + tint +
+    "。仅供配色参考，不推断人物情绪或长期偏好。" : "";
+}
 export function adoptedWritingContext(samples: Samples) {
   if (!samples.length) return "";
   return [
     "本故事已采用插图配对的书稿原文。可据此衔接人物、地点和叙述口吻。每段动作属于标注的原镜头，本轮更正优先。图中配色是美术参考，不能据此补写情节。",
+    repeatedPalette(samples),
     ...samples.map(s =>
       JSON.stringify({
         图: s.imageId,
@@ -311,14 +329,14 @@ export function adoptedWritingContext(samples: Samples) {
         ...(s.palette && { 暗中亮色样: s.palette }),
       })
     ),
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 }
 export function adoptedVisualContext(samples: Samples) {
   const sample = samples.find(s => s.palette);
   return sample
     ? "本故事已采用插图的暗部、中间调、亮部色样依次为 " +
         sample.palette + (sample.accent ? "，保留原画的重点色 " + sample.accent : "") +
-        "。作为配色参考，已确认的影调、本镜首图和作者本轮指定的光色优先。"
+        "。作为配色参考，已确认的影调、本镜首图和作者本轮指定的光色优先。" + repeatedPalette(samples)
     : "";
 }
 export function adoptedVideoContext(samples: Samples, imageId: number) {

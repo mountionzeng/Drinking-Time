@@ -20,6 +20,15 @@ vi.mock("./imageAssets", async orig => ({
   localImagePathForUrl: (url: string) => paths.get(url),
 }));
 const scope = { storyId: 4, userId: 6, chapterId: 11, moduleId: "b1" };
+it("only summarizes consistent tones across distinct manually selected illustrations", () => {
+  const a = { imageId: 1, chapterId: 11, moduleId: "a", title: "", caption: "屋檐",
+    manuallySelected: true, palette: "#101010 / #c08352 / #ffffff" };
+  const b = { ...a, imageId: 2, moduleId: "b" };
+  expect(adoptedVisualContext([a,b])).toContain("2张中间调均偏暖");
+  expect(adoptedWritingContext([a,b])).toContain("2张中间调均偏暖");
+  for (const other of [a, { ...b, manuallySelected: false }, { ...b, palette: "#101010 / #527acc / #ffffff" }])
+    expect(adoptedVisualContext([a,other])).not.toContain("均偏");
+});
 const url = (id: number) => "/api/images/" + id + ".png";
 const asset = (
   id: number

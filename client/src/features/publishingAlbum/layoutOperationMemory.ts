@@ -2,6 +2,7 @@ import { z } from "zod";
 import { selectionContentFingerprint } from "@shared/selectionContext";
 import {
   layoutOperationKindSchema,
+  layoutChangeSchema,
   type LayoutMemoryContext,
   type LayoutOperationKind,
 } from "@shared/layoutOperationMemory";
@@ -16,6 +17,7 @@ const eventSchema = z.object({
   before: z.string(),
   after: z.string(),
   undone: z.boolean(),
+  change: layoutChangeSchema.optional(),
 });
 export type LayoutOperation = z.infer<typeof eventSchema>;
 export type LayoutAction = {
@@ -108,6 +110,20 @@ export function recordLayoutOperation(
   const beforeId = fingerprint(before),
     afterId = fingerprint(after);
   if (beforeId === afterId) return events;
+  const { moduleId, kind } = action;
+  let change;
+  if (moduleId && moduleId.length <= 200 && (kind === "text" || kind === "resize")) {
+    const a = find(before, moduleId)?.module;
+    const b = find(after, moduleId)?.module;
+    if (a && b && a.kind === b.kind) {
+      if (kind === "text" && a.kind === "text" && b.kind === "text") {
+        change = { moduleId, metric: "字数" as const, delta: [...b.text.trim()].length - [...a.text.trim()].length };
+      } else if (kind === "resize") {
+        change = { moduleId, metric: a.kind === "image" ? "图片面积" as const : "文字框面积" as const,
+          delta: b.rect.width * b.rect.height - a.rect.width * a.rect.height };
+      }
+    }
+  }
   return [
     ...events,
     {
@@ -116,6 +132,7 @@ export function recordLayoutOperation(
       at: Date.now(),
       kind: action.kind,
       summary: describeLayoutOperation(before, after, action),
+      ...(change && { change }),
       before: beforeId,
       after: afterId,
       undone: false,
@@ -162,6 +179,7 @@ export function layoutMemoryContext(
       undone: item.undone,
       at: item.at,
       sameSource: item.scope === scope,
+      ...(item.change && { change: item.change }),
     })),
   };
 }
