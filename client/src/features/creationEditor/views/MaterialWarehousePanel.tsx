@@ -54,7 +54,7 @@ import { displayImageMentions } from "@/features/storyAgent/views/shotImageNames
 import { formatHumanFrameLabel, keyframesByImage } from "@shared/storyKeyframes";
 import type { SelectionContext } from "@shared/selectionContext";
 import type { StoryMaterialState } from "@shared/storyMaterial";
-import type { VideoTakeAsset } from "@shared/videoAsset";
+import { videoSourceNotice, type VideoTakeAsset } from "@shared/videoAsset";
 import {
   displayShotCode,
   normalizeShotIdentity,
@@ -1178,15 +1178,15 @@ export default function MaterialWarehousePanel({
     setPanelError(null);
     try {
       if (imageMatchesShot(image, currentStableShotId)) {
-        await promoteStoryImage(image.id);
-        toast.success(`已设为 ${shotLabel(currentShot)} 当前首帧`);
+        await promoteStoryImage(image.id, currentStableShotId);
       } else {
         await assignStoryImageToShot({
           imageId: image.id,
           targetStableShotId: currentStableShotId,
         });
-        toast.success(`已绑定到 ${shotLabel(currentShot)}`);
       }
+      toast.success(`已设为 ${shotLabel(currentShot)} 当前首帧 #${image.id}。` +
+        videoSourceNotice(image.id, currentMaterial?.currentVideo));
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "图片绑定失败";
       setPanelError(message);

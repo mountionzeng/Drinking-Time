@@ -1992,7 +1992,7 @@ export function StoryAgentProvider({
         }
 
         if (!isCurrent()) return false;
-        if (emotionCommand && !(requestStoryId && requestStoryId > 0)) {
+        if (emotionCommand && emotionCommand.action !== "adjust" && !(requestStoryId && requestStoryId > 0)) {
           requestStoryId = await ensureActiveStoryPersisted();
           if (!isCurrent()) return false;
         }

@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { replaceTimelineImageReference } from "./timelineImageReferences";
+import { DEFAULT_TIMELINE_TRANSFORM } from "@shared/storyMaterial";
+import { storyboardAutomaticVideoShot } from "../storyAgent/views/storyboardReviewModel";
 import {
   applyTimelineImageReferences,
   mergeCanonicalStoryShots,
@@ -194,6 +197,26 @@ describe("creation editor route and shell", () => {
     expect(merged).toHaveLength(3);
     expect(merged[1].imageUrl).toBe("/api/images/8.png");
     expect(merged[0].imageUrl).toBeUndefined();
+  });
+
+  it("uses the adopted frame on the next video after renumbering without changing other clips", () => {
+    const original = { stableShotId: "target", position: 0, included: true,
+      referencedImageId: 2825, plannedDurationMs: 4000, transform: DEFAULT_TIMELINE_TRANSFORM,
+      visualClips: [], durationFrames: 120 };
+    const neighbor = { ...original, stableShotId: "neighbor", position: 1 };
+    const items = [original, neighbor];
+    const next = replaceTimelineImageReference(items, "target", 2827)!;
+    expect(next[0]).toEqual({ ...original, referencedImageId: 2827 });
+    expect(next[1]).toBe(neighbor);
+    expect(original.referencedImageId).toBe(2825);
+    expect(replaceTimelineImageReference(next, "target", 2827)).toBeNull();
+    expect(() => replaceTimelineImageReference(items, "removed", 2827)).toThrow();
+    const images = [2825, 2827, 2828].map(id => ({ id, shotNo: 13, imageUrl: "/" + id + ".png" }));
+    const render = (rows: typeof items | typeof next) => storyboardAutomaticVideoShot(
+      applyTimelineImageReferences([shot(14, { stableShotId: "target", cameraMove: "缓推" })], images, rows)[0]
+    );
+    expect(render(items).imageId).toBe(2825);
+    expect(render(next)).toMatchObject({ imageId: 2827, imageUrl: "/2827.png", cameraMove: "缓推" });
   });
 
   it("shows one shared image on a new shot without removing it from the source shot", () => {

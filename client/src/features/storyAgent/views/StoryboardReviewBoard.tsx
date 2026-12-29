@@ -2965,8 +2965,8 @@ export function StoryboardReviewBoard({
         await confirmImageCost(
           plan.renderDecision.strategy === "local-transform"
             ? `${label} 已判断为简单缩放、平移或定格：${plan.renderDecision.reason} 将在本机免费生成，0.00 算力，不会请求 302；会创建新 Take 并保留旧版本。确认生成？`
-            : `${label} 已先保存本镜文字，视频模型会收到：\n${intentSummary || "当前镜头表格中的动作与运镜"}\n\n${videoMode(effectiveShot) === "economy" ? "Vidu Q2 Pro Fast · 720p · 生成1条视频" : videoPriceProfile(effectiveShot) === "mj-turbo" ? "MJ · 一次生成4条候选，每条5秒" : "当前配置的视频模型"}。总计约${formatComputeQuote(plan.estimatedCny).replace(/算力$/, _ui("算力"))}，${plan.durationSec}秒。人物版本：${continuityChoice?.label ?? "当前镜头"}。会保留旧版本，生成后由你选择采用。确认提交？`,
-          `第 ${label} 镜将按最新要求生成${videoPriceProfile(effectiveShot) === "mj-turbo" ? " 4 条候选" : " 1 条视频"}，每条 ${plan.durationSec} 秒，预计 ${formatComputeQuote(plan.estimatedCny)}。\n生成后在这里预览，再决定是否放入镜头，旧版本保留。`
+            : `${label} 已先保存本镜文字，首帧 #${effectiveShot.imageId}，视频模型会收到：\n${intentSummary || "当前镜头表格中的动作与运镜"}\n\n${videoMode(effectiveShot) === "economy" ? "Vidu Q2 Pro Fast · 720p · 生成1条视频" : videoPriceProfile(effectiveShot) === "mj-turbo" ? "MJ · 一次生成4条候选，每条5秒" : "当前配置的视频模型"}。总计约${formatComputeQuote(plan.estimatedCny).replace(/算力$/, _ui("算力"))}，${plan.durationSec}秒。人物版本：${continuityChoice?.label ?? "当前镜头"}。会保留旧版本，生成后由你选择采用。确认提交？`,
+          `第 ${label} 镜将用首帧 #${effectiveShot.imageId} 按最新要求生成${videoPriceProfile(effectiveShot) === "mj-turbo" ? " 4 条候选" : " 1 条视频"}，每条 ${plan.durationSec} 秒，预计 ${formatComputeQuote(plan.estimatedCny)}。\n生成后在这里预览，再决定是否放入镜头，旧版本保留。`
         );
       if (!confirmed || options.isCurrent?.() === false) {
         toast.info(`${label} 已取消视频生成，未产生费用`);

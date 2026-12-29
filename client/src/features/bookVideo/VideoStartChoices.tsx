@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { videoSourceNotice } from "@shared/videoAsset";
 import { ShotScenePreparation } from "./ShotScenePreparation";
 import type { SceneAllowance } from "@shared/shotSceneDirection";
 import type { StoryMaterialState } from "@shared/storyMaterial";
@@ -125,7 +126,7 @@ export function VideoStartChoices({ storyId, material, cues, candidates, shotLab
               <button type="button" disabled={working || shot.currentImage?.id === image.id} className={button} onClick={async () => {
                 if (lock.current) return;
                 lock.current = true; setWorking(true);
-                try { await adoptImage(image.id, shot.stableShotId); setMessage(`第 ${shot.shotNo} 镜已采用图片 #${image.id}。`); }
+                try { await adoptImage(image.id, shot.stableShotId); setMessage(`第 ${shot.shotNo} 镜已采用图片 #${image.id}。` + videoSourceNotice(image.id, shot.currentVideo)); }
                 catch (cause) { setMessage(cause instanceof Error ? cause.message : "图片尚未采用。"); }
                 finally { lock.current = false; setWorking(false); }
               }}>{shot.currentImage?.id === image.id ? "当前画面" : "确认采用这张"}</button>

@@ -1,4 +1,5 @@
-import { applyTimelineImageReferences } from "./timelineImageReferences";
+import { toast } from "sonner";
+import { applyTimelineImageReferences, replaceTimelineImageReference } from "./timelineImageReferences";
 import { notifyVideoAudioSeparation } from "./timelineMedia/videoAudioSeparationFeedback";
 export { applyTimelineImageReferences } from "./timelineImageReferences";
 import { createShotSelection } from "./shotSelectionStore";
@@ -366,7 +367,7 @@ type CreationEditorContextValue = {
     parentImageId?: number;
     quadrant?: FrameQuadrant;
   }) => Promise<{ imageId: number; imageUrl: string }>;
-  promoteStoryImage: (imageId: number) => Promise<void>;
+  promoteStoryImage: (imageId: number, targetStableShotId?: string) => Promise<void>;
   useImageOnTimelineShot: (imageId: number, stableShotId: string) => Promise<void>;
   assignStoryImageToShot: (input: {
     imageId: number;
@@ -2039,6 +2040,7 @@ export function CreationEditorProvider({
               : { visualLayerState: options.visualLayerState }),
           });
           if (result.status !== "ok") throw new Error(result.error);
+          if ("pictureWarning" in result && result.pictureWarning) toast.warning(result.pictureWarning);
           const changed =
             JSON.stringify(previousItems) !== JSON.stringify(normalized) ||
             (options.visualLayerState !== undefined &&
@@ -2083,10 +2085,8 @@ export function CreationEditorProvider({
 
   // The timeline can use a book or warehouse image without moving the original.
   const useImageOnTimelineShot = useCallback(async (imageId: number, stableShotId: string) => {
-    if (!timelineItems.some(item => item.stableShotId === stableShotId))
-      throw new Error("当前时间线中找不到这个镜头，请重新选择。");
-    await saveTimelineItems(timelineItems.map(item => item.stableShotId === stableShotId
-      ? { ...item, referencedImageId: imageId } : item), { throwOnError: true });
+    const next = replaceTimelineImageReference(timelineItems, stableShotId, imageId);
+    if (next) await saveTimelineItems(next, { throwOnError: true });
   }, [saveTimelineItems, timelineItems]);
 
   const timelineResolverShots = useMemo(
@@ -3058,13 +3058,26 @@ export function CreationEditorProvider({
     }
   };
 
-  const promoteStoryImage = async (imageId: number) => {
+  const syncAdoptedFrame = async (imageId: number, target?: string) => {
+    // An existing timeline reference wins over the shot's primary image on reload.
+    // Do not pin a new reference on shots that already follow their primary image.
+    const id = target ?? storyMaterialQuery.data?.warehouseImages?.find(image => image.id === imageId)?.shotIdentity;
+    if (!id || !timelineItems.some(item => item.stableShotId === id && item.referencedImageId != null)) return;
+    try {
+      await useImageOnTimelineShot(imageId, id);
+    } catch (error) {
+      throw new Error("图片已采用，剪辑线首帧未同步，请刷新后重试。" + (error instanceof Error ? error.message : ""));
+    }
+  };
+
+  const promoteStoryImage = async (imageId: number, targetStableShotId?: string) => {
     if (activeId == null) throw new Error("故事尚未加载，无法选择图片");
     const result = await promoteStoryImageMut.mutateAsync({
       storyId: activeId,
       imageId,
     });
     if (result.status !== "ok") throw new Error(result.error || "图片选择失败");
+    await syncAdoptedFrame(imageId, targetStableShotId);
     await Promise.all([
       storyImagesQuery.refetch(),
       storyMaterialQuery.refetch(),
@@ -3083,6 +3096,7 @@ export function CreationEditorProvider({
     if (result.status !== "ok") {
       throw new Error(result.error || "图片绑定失败");
     }
+    await syncAdoptedFrame(input.imageId, input.targetStableShotId);
     await Promise.all([
       storyImagesQuery.refetch(),
       storyVideoAssetsQuery.refetch(),

@@ -1,3 +1,4 @@
+import { emotionStateSchema, formatExpressionDirections, scopeKey } from "./creationEmotion";
 import { stripAssistantReasoning } from "./assistantReplyText";
 import { creativeInstructionClauses } from "./creativeInstructions";
 import { archivedBookPages, compactSourcePassage, matchPagePassage, SOURCE_EXCERPT_LENGTH } from "./bookPageReading";
@@ -163,6 +164,17 @@ export function storyMemoryMarkdown(
 ) {
   const body = fields(bodyValue);
   const intent = fields(body.confirmedIntent);
+  const emotion = emotionStateSchema.safeParse(body.creationEmotion);
+  const current = new Map<string, string>();
+  if (emotion.success) {
+    for (const { scope, intent, revision } of emotion.data.history) {
+      if (compact && scope.kind !== "story") continue;
+      const key = scopeKey(scope);
+      if (!intent) current.delete(key);
+      else current.set(key, (scope.kind === "story" ? "作品" : key) +
+        " E" + revision + "：" + intent.raw + formatExpressionDirections(intent.mediumDirections));
+    }
+  }
   const decisions: string[] = [];
   const aliases = new Map<string,string>();
   const removed = new Set<string>();
@@ -287,6 +299,7 @@ export function storyMemoryMarkdown(
   return (
     [
       "# 故事创作笔记",
+      current.size ? section("当前情绪与表达手法（优先于旧对话）", [...current.values()]) : "",
       section("已确认的创作意图与版本", clips(decisions, 6)),
       formatInheritedDecisionsSection(
         filmInheritedDecisions(documentDecisions(body, turns))

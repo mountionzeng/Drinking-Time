@@ -51,7 +51,8 @@ import { estimateMjOriginalEditCost, mjEditSupplier, fluxKontextEditModel, isFlu
 import { visualEditUnderstandingRouter } from "./visualEditUnderstanding";
 import { visualEditPrompt, preparedReferenceEditPrompt } from "../services/visualEditUnderstanding";
 import { creationEmotionRouter } from "./creationEmotion";
-import { handleCreationEmotionChat, storyEmotion } from "../services/creationEmotion";
+import { handleCreationEmotionChat, saveCreationEmotion, storyEmotion } from "../services/creationEmotion";
+import { expressionLearningContext } from "../services/expressionLearning";
 import { jsonRecord } from "../repositories/storyValues";
 import { recordShotConversationMedia } from "../services/shotConversationMedia";
 import { readChatImageRevisions, decideChatImageRevision } from "../services/chatImageRevision";
@@ -469,7 +470,10 @@ export const storyAgentRouter = router({
       if (input.uiContext && input.uiContext.storyId !== (input.storyId ?? null)) throw new TRPCError({ code: "BAD_REQUEST", message: "界面上下文不属于当前故事 / Interface context belongs to another story" });
       const inlineContent = hasInlineChatImages(input.message) ? await inlineChatImageContent(input.message, input.storyId, ctx.user.id) : undefined;
       if (story && !inlineContent) {
-        const emotionReply = await handleCreationEmotionChat({ storyId: story.id, userId: ctx.user.id, message: input.message });
+        const emotionReply = await handleCreationEmotionChat({
+          storyId: story.id, userId: ctx.user.id, message: input.message,
+          hasLocalContext: Boolean(input.photoUrl || input.writingContext || input.uiContext?.selection),
+        });
         if (emotionReply) return emotionReply;
         if (!input.photoUrl && asksForCreationGapReview(input.message)) {
           const review = await reviewCreationGaps(
@@ -530,7 +534,21 @@ export const storyAgentRouter = router({
           throw error;
         }
       }
+      const learning = story && !inlineContent && !input.photoUrl && !input.uiContext?.selection &&
+        input.interactionMode !== "publishing"
+        ? expressionLearningContext(story.body, input.message) : undefined;
       const agent = await replyFromStoryAgent({
+        expressionLearning: learning && story ? {
+          prompt: learning.prompt,
+          data: learning.data,
+          async receive(value) {
+            const update = learning.understand(value);
+            if (update) await saveCreationEmotion({
+              storyId: story.id, userId: ctx.user.id, scope: { kind: "story" },
+              expectedRevision: learning.expectedRevision, ...update,
+            });
+          },
+        } : undefined,
         streamExtraction: input.streamExtraction,
         referenceContext: reference,
         storyMemory,

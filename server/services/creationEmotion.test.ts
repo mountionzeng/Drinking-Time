@@ -10,6 +10,7 @@ import {
 } from "./creationEmotion";
 import { prepareStoryBody } from "./storySync";
 import { compileCreationEmotion } from "../../shared/creationEmotion";
+import { storyMemoryMarkdown } from "../../shared/storyMemoryDocument";
 beforeEach(() => resetMemoryStateForTesting());
 async function seed() {
   const story = await createStory({
@@ -24,6 +25,61 @@ async function seed() {
   return { storyId: story.id, userId: 71 };
 }
 describe("persisted work intent and conversation", () => {
+  it("translates feedback without replacing authored details or leaking local changes", async () => {
+    const owner = await seed();
+    const chat = (message: string, hasLocalContext = false) =>
+      handleCreationEmotionChat({ ...owner, message, hasLocalContext });
+    const feedback = "太煽情了，我希望更含蓄一点";
+    expect(await chat(feedback)).toBeNull();
+    await chat("作品情绪设为温暖怀念");
+    await chat("作品画面表达方式改为保留暖色");
+    expect(await chat(feedback, true)).toBeNull();
+    const first = await chat(feedback);
+    expect(first?.reply).toContain("减薄配器");
+    await chat(feedback);
+    expect((await getCreationEmotion(owner)).revision).toBe(3);
+    await chat("画面再直接一点");
+    await chat("第1镜情绪设为平静");
+    await chat("第1镜配乐多留白", true);
+    const body = (await getStoryById(owner.storyId, owner.userId))!.body;
+    const snapshot = storyEmotion(body);
+    expect(snapshot?.layers[0].intent?.raw).toBe("温暖怀念");
+    const art = compileCreationEmotion(snapshot, "art");
+    expect(art).toContain("保留暖色");
+    expect(art).toContain("明暗对比");
+    expect(art).not.toContain("弱化戏剧光比");
+    expect(compileCreationEmotion(snapshot, "text")).toContain("已有动作");
+    expect(compileCreationEmotion(snapshot, "music")).toContain("减薄配器");
+    expect(storyMemoryMarkdown(body, [], true)).not.toContain("拉开乐句间隔");
+    expect(storyMemoryMarkdown(body)).toContain("拉开乐句间隔");
+  });
+  it("updates only the requested technique in the shared snapshot and memory", async () => {
+    const owner = await seed();
+    const chat = (message: string) => handleCreationEmotionChat({ ...owner, message });
+    await chat("作品情绪设为怀旧");
+    await chat("作品文字表达方式改为只写动作");
+    await chat("作品画面表达方式改为窗边逆光");
+    await chat("作品音乐表达方式改为断奏");
+    await chat("作品画面表达方式改为正午硬光");
+    await chat("作品情绪改为释怀");
+    await chat("第1镜情绪设为平静");
+    await chat("第1镜画面表现手法改为局部特写");
+    const body = (await getStoryById(owner.storyId, owner.userId))!.body;
+    const snapshot = storyEmotion(body);
+    expect(snapshot?.layers[0].intent).toEqual({
+      raw: "释怀", mediumDirections: { text: "只写动作", art: "正午硬光", music: "断奏" },
+    });
+    expect(compileCreationEmotion(snapshot, "art")).toContain("正午硬光");
+    expect(compileCreationEmotion(snapshot, "music")).toContain("断奏");
+    expect(compileCreationEmotion(snapshot, "text")).toContain("只写动作");
+    expect(storyMemoryMarkdown(body)).toContain("局部特写");
+    const compact = storyMemoryMarkdown(body, [], true);
+    expect(compact).toContain("正午硬光");
+    expect(compact).not.toMatch(/窗边逆光|局部特写/);
+    await chat("作品画面表达方式改为恢复默认");
+    expect((await getCreationEmotion(owner)).history.at(-1)?.intent?.mediumDirections)
+      .toEqual({ text: "只写动作", music: "断奏" });
+  });
   it("persists immutable revisions across reload, prevents stale autosave and rejects foreign access", async () => {
     const owner = await seed();
     const first = await saveCreationEmotion({

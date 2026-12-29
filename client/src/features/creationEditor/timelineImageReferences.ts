@@ -2,6 +2,16 @@ import type { StoryTimelineItem } from "@shared/storyMaterial";
 import { creationTimelineShotId } from "./timelineShotIdentity";
 import type { CreationEditorShot, CreationEditorImage } from "./types";
 
+/** Only the shot explicitly targeted by the user may change its borrowed frame. */
+export function replaceTimelineImageReference(
+  items: readonly StoryTimelineItem[], stableShotId: string, imageId: number
+) {
+  const target = items.find(item => item.stableShotId === stableShotId);
+  if (!target) throw new Error("当前时间线中找不到这个镜头，请重新选择。");
+  if (target.referencedImageId === imageId) return null;
+  return items.map(item => item === target ? { ...item, referencedImageId: imageId } : item);
+}
+
 /** Apply non-owning image references without mutating asset ownership. */
 export function applyTimelineImageReferences(
   shots: readonly CreationEditorShot[],

@@ -498,12 +498,15 @@
         "server/services/videoPromptEngineering.ts",
         "server/services/bookWorkflow.ts",
         "server/services/creationEmotion.ts",
+        "server/services/expressionLearning.ts",
+        "server/archive/storyReply.ts",
         "server/services/textDraftPrompt.ts",
         "server/services/textDraftHistory.ts",
         "server/services/renderGate.ts",
         "server/services/storyAudioGeneration.ts",
         "server/services/storySync.ts",
         "shared/creationEmotionChat.ts",
+        "shared/storyMemoryDocument.ts",
         "client/src/features/storyAgent/StoryAgentContext.tsx",
         "client/src/features/storyAgent/views/StoryAgentChat.tsx",
         "server/services/bookImageComposition.ts",
@@ -524,6 +527,7 @@
         "server/services/videoPromptDirector.test.ts",
         "server/services/writingCompanion.test.ts",
         "server/services/creationEmotion.test.ts",
+        "server/services/expressionLearning.test.ts",
         "server/services/textDraftHistory.test.ts",
         "server/services/storyAudioGeneration.test.ts",
         "server/routers.storyAgent.test.ts",
@@ -558,7 +562,7 @@
       "replaces": [],
       "knownGaps": [
         "真实付费生成与文字/画面/听感人工比较未执行；测试请求差异不等于作品质量通过。",
-        "自然语言提交仅覆盖明确作品/镜头情绪句式，普通自由讨论不自动保存；其他语言、手机独立对话需继续接入。",
+        "开放语义学习限已设作品情绪的普通故事文字聊天，需后台抽取成功。单镜仍支持明确句式；选区、写作、发布、附件、手机独立对话、隐式操作和跨作品档案未接入开放学习。模拟模型验证，不代表真实审美判断质量。",
         "章节文字与书页模块/合成图、封面/插图/底纹/画册背景已接入并通过模拟请求测试；章节情绪自然语言设置与本轮浏览器点击生成尚未验收，严格原图和preservePrompt维持原锁定。",
         "无来源旧媒体标记untracked，不倒推情绪版本；无镜头身份的候选可能无法发现后来新增的本镜覆盖。",
         "渲染前信息包已接入图片/视频/音乐/文字四个入口并通过最终请求文本验证；旁白 TTS 通道只有文本+音色，没有提示词入口，信息包只能进报价与回执（等用户确认做法）。",
@@ -566,6 +570,11 @@
         "付费改图报价里的『渲染依据』只有测试级证据（服务端报价断言 + 前端消息文本断言）；浏览器级截图未取得：聊天里的图片引用 chip 位于很长会话的上方，脚本三次尝试都无法稳定把它滚进视口后点击（chip 在 DOM 存在但点击前不在视口内）。需要人工选中一次图片后再抓，或改进聊天列表的滚动定位。"
       ],
       "history": [
+        {
+          "date": "2026-12-29",
+          "kind": "fix",
+          "summary": "沿用共享情绪修订保存文字、画面、音乐表达反馈，修复聊天改情绪丢失手法。MEMORY.md 展示最新范围设定，整篇摘要不引入单镜覆盖。故事聊天复用后台抽取，区分原话与建议，按媒介累积、反转或撤销作品内偏好，旧版本回包不覆盖新设定。见 server/services/expressionLearning.test.ts、server/services/creationEmotion.test.ts 和 shared/creationEmotionChat.test.ts。"
+        },
         {
           "date": "2026-12-22",
           "kind": "fix",
@@ -1843,6 +1852,10 @@
       ],
       "owners": [
         "client/src/features/creationEditor/rerender.ts",
+        "client/src/features/creationEditor/CreationEditorContext.tsx",
+        "client/src/features/creationEditor/timelineImageReferences.ts",
+        "client/src/features/storyAgent/shotProgressSummary.ts",
+        "shared/videoAsset.ts",
         "server/repositories/imageChoices.ts",
         "server/repositories/images.ts",
         "server/routers/storyAgent.ts",
@@ -1877,6 +1890,8 @@
       ],
       "evidence": [
         "client/src/features/creationEditor/rerender.test.ts",
+        "client/src/features/creationEditor/creationEditor.routing.test.tsx",
+        "client/src/features/storyAgent/shotProgressSummary.test.ts",
         "server/db.personalMemoryAdoption.test.ts",
         "server/routers.storyAgent.test.ts",
         "server/services/imageAssets.test.ts",
@@ -1945,6 +1960,11 @@
         "旧图片和旧对话缺少镜头身份时无法完整自动归档；新结果已保存关联，旧无归属图保留在折叠区。单镜音乐分段编辑尚未接入，已保护单镜请求不会误改全片；不宣称任意自由意图已全部执行。"
       ],
       "history": [
+        {
+          "date": "2026-12-29",
+          "kind": "fix",
+          "summary": "主仓编辑器明确采用主图后同步本镜已有时间线引用；聊天视频工作台排除未指定的历史图片，保留显式首尾帧和已放置片段。显示当前首帧与在播单段视频源图差异。旧剪辑与付费确认保留，未实购视频。"
+        },
         {
           "date": "2026-12-05",
           "kind": "fix",

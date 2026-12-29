@@ -8,7 +8,7 @@ import {
   findTrailingVisualGapForShot,
   type TimelineVisualGap,
 } from "@shared/timelineVisualGaps";
-import type { VideoTakeAsset } from "@shared/videoAsset";
+import { videoSourceNotice, type VideoTakeAsset } from "@shared/videoAsset";
 import type { CreationEditorShot } from "@/features/creationEditor/types";
 import { overlappingBaseShotIds } from "@/features/creationEditor/warehouseShotMedia";
 import {
@@ -210,8 +210,16 @@ export function buildShotProgressSummary(input: {
     reference: "中间参考",
     last: "尾帧",
   };
-  const boardFrames = storyboardShotFrameImages(shot as CreationEditorShot);
-  const roleCfg = storyboardFrameRoleConfig(shot.generationParams, boardFrames);
+  const materialShot = materialState?.shots.find(s => s.stableShotId === stableShotId);
+  const candidates = storyboardShotFrameImages(shot as CreationEditorShot);
+  const roleCfg = storyboardFrameRoleConfig(shot.generationParams, candidates);
+  // Version order is not a first/last-frame instruction. Preserve authored
+  // roles and placed clips, but never turn superseded stills into end frames.
+  const refImgId = timelineItem?.referencedImageId ?? materialShot?.currentImage?.id ?? shot.imageId;
+  const configured = new Set([roleCfg.firstImageId, roleCfg.lastImageId, ...roleCfg.referenceImageIds]);
+  const boardFrames = refImgId
+    ? candidates.filter(img => configured.has(img.id) || (!roleCfg.firstImageId && img.id === refImgId))
+    : candidates;
   const resolvedFrames: ShotReadyFrame[] = boardFrames.map(img => {
     const role = storyboardFrameRoleForImage(shot.generationParams, boardFrames, img.id);
     return {
@@ -236,28 +244,8 @@ export function buildShotProgressSummary(input: {
     }
     return a.imageId - b.imageId;
   });
-  const ownClipIds = new Set((timelineItem?.imageClips ?? []).map(c => c.id));
-  for (const clip of syncedKeyframes) {
-    if (!clip.onTimeline || !clip.imageId || !clip.imageUrl) continue;
-    // Only merge live imageClips actually belonging to this shot; never pull neighbor clips.
-    if (ownClipIds.size > 0 && !ownClipIds.has(clip.clipId)) continue;
-    if (ownClipIds.size === 0) continue;
-    if (resolvedFrames.some(f => f.imageId === clip.imageId)) continue;
-    const role: "first" | "reference" | "last" =
-      resolvedFrames.length === 0
-        ? "first"
-        : resolvedFrames.length === 1 && !resolvedFrames.some(f => f.role === "last")
-          ? "last"
-          : "reference";
-    resolvedFrames.push({
-      imageId: clip.imageId,
-      imageUrl: clip.imageUrl,
-      role,
-      roleLabel: ROLE_LABEL[role],
-    });
-  }
-  const refImgId = timelineItem?.referencedImageId;
   if (
+    !roleCfg.firstImageId &&
     typeof refImgId === "number" &&
     refImgId > 0 &&
     !resolvedFrames.some(f => f.imageId === refImgId)
@@ -281,6 +269,25 @@ export function buildShotProgressSummary(input: {
         roleLabel: "首帧",
       });
     }
+  }
+  const ownClipIds = new Set((timelineItem?.imageClips ?? []).map(c => c.id));
+  for (const clip of syncedKeyframes) {
+    if (!clip.onTimeline || !clip.imageId || !clip.imageUrl) continue;
+    // Only merge live imageClips actually belonging to this shot; never pull neighbor clips.
+    if (!ownClipIds.has(clip.clipId)) continue;
+    if (resolvedFrames.some(f => f.imageId === clip.imageId)) continue;
+    const role: "first" | "reference" | "last" =
+      resolvedFrames.length === 0
+        ? "first"
+        : resolvedFrames.length === 1 && !resolvedFrames.some(f => f.role === "last")
+          ? "last"
+          : "reference";
+    resolvedFrames.push({
+      imageId: clip.imageId,
+      imageUrl: clip.imageUrl,
+      role,
+      roleLabel: ROLE_LABEL[role],
+    });
   }
   const firstFrameImageId =
     resolvedFrames.find(f => f.role === "first")?.imageId ??
@@ -307,9 +314,6 @@ export function buildShotProgressSummary(input: {
   );
 
   // Video takes belonging to this shot (including multi-segment visualClips)
-  const materialShot = materialState?.shots.find(
-    s => s.stableShotId === stableShotId
-  );
   const adoptedVisualClips = (timelineItem?.visualClips ?? []).filter(
     clip =>
       !isBookPacingVisualClip(clip) &&
@@ -364,6 +368,14 @@ export function buildShotProgressSummary(input: {
   } else if (succeededTakes.length > 0) {
     videoStatus = "candidates_ready";
     videoSummary = `${succeededTakes.length} 条备选成片待采用`;
+  }
+
+  if (adoptedTakeId && adoptedVisualClips.length < 2) {
+    const notice = videoSourceNotice(
+      firstFrameImageId ?? refImgId,
+      takeMap.get(adoptedTakeId)
+    );
+    if (notice) videoSummary += " · " + notice;
   }
 
   const isImageOnlyShot =

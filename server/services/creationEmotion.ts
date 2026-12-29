@@ -1,4 +1,5 @@
 import { parseCreationEmotionChat } from "../../shared/creationEmotionChat";
+import { applyExpressionFeedback, type Learning } from "./expressionLearning";
 import { getStoryGeneratedImages } from "../repositories/images";
 import { listStoryAudioAssetRows } from "../repositories/audioAssets";
 import { readTextDraftHistory } from "../../shared/textDraftHistory";
@@ -15,6 +16,7 @@ import {
 } from "./storyBodyPersistence";
 import {
   analyzeCreationEmotion,
+  formatExpressionDirections,
   emotionIntentSchema,
   readCreationEmotion,
   resolveCreationEmotion,
@@ -58,6 +60,7 @@ export async function saveCreationEmotion(input: {
   storyId: number;
   userId: number;
   expectedRevision: number;
+  learning?: Learning;
   scope: EmotionScope;
   intent: {
     raw: string;
@@ -116,6 +119,13 @@ export async function saveCreationEmotion(input: {
         code: "BAD_REQUEST",
         message: "作品情绪修订已达500条，旧记录保留",
       });
+    const learning = { ...(input.learning ?? latest?.learning) };
+    if (!input.learning) {
+      for (const key of ["text", "art", "music"] as const) {
+        if (!intent || intent.mediumDirections[key] !== latest?.intent?.mediumDirections[key])
+          delete learning[key];
+      }
+    }
     const next: CreationEmotionState = {
       schemaVersion: 1,
       revision: state.revision + 1,
@@ -123,6 +133,7 @@ export async function saveCreationEmotion(input: {
         ...state.history,
         {
           revision: state.revision + 1,
+          ...(Object.keys(learning).length ? { learning } : {}),
           scope: input.scope,
           intent,
           reading,
@@ -148,14 +159,33 @@ export async function saveCreationEmotion(input: {
   throw new TRPCError({ code: "CONFLICT" });
 }
 
-/** Only an explicit work-scoped command commits. Personal feelings are never auto-applied. */
+const techniques = {
+  restrained: {
+    text: "用已有动作代替情绪判断，删去句末解释。",
+    art: "让情绪落在已有物件和人物间距上，弱化戏剧光比。",
+    music: "减薄配器，收住渐强，让句尾自然消退。",
+  },
+  direct: {
+    text: "在转折处用短句点明感受，保留作者口吻。",
+    art: "用明暗对比突出承载情绪的主体和动作。",
+    music: "让主旋律靠前，在转折处逐步加强力度。",
+  },
+  space: {
+    text: "在关键动作后断段，省去解释。",
+    art: "将主体偏置，留出连续的负空间。",
+    music: "拉开乐句间隔，把停顿留给环境声。",
+  },
+};
+
 export async function handleCreationEmotionChat(input: {
   storyId: number;
   userId: number;
   message: string;
+  hasLocalContext?: boolean;
 }) {
   const command = parseCreationEmotionChat(input.message);
   if (!command) return null;
+  if (command.action === "adjust" && input.hasLocalContext && !command.explicitScope) return null;
   const show = command.action === "show";
   const state = await getCreationEmotion(input);
   let scope: EmotionScope = { kind: "story" };
@@ -173,15 +203,40 @@ export async function handleCreationEmotionChat(input: {
       });
     scope = { kind: "shot", id };
   }
-  const next =
-    command.action === "set"
-      ? await saveCreationEmotion({
-          ...input,
-          expectedRevision: state.revision,
-          scope,
-          intent: { raw: command.raw },
-        })
-      : state;
+  let next = state;
+  if (command.action !== "show") {
+    const prior = [...state.history].reverse().find(r => scopeKey(r.scope) === scopeKey(scope));
+    const previous = prior?.intent;
+    const raw = command.action === "set" ? command.raw : previous?.raw;
+    if (!raw && command.action === "adjust") return null;
+    if (!raw)
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: "请先设置同一范围的情绪，再调整表达手法，例如“作品情绪设为温暖怀念”。",
+      });
+    let adjusted;
+    if (command.action === "adjust" && prior) {
+      const updates = Object.fromEntries(
+        Object.entries(techniques[command.style])
+          .filter(([key]) => !command.medium || key === command.medium)
+          .map(([key, suggestion]) => [key, { relation: "new", suggestion }])
+      );
+      adjusted = applyExpressionFeedback(prior, updates, input.message.trim());
+      if (!adjusted) return null;
+    }
+    const mediumDirections = { ...previous?.mediumDirections };
+    if (command.action === "direct") {
+      if (command.direction) mediumDirections[command.medium] = command.direction;
+      else delete mediumDirections[command.medium];
+    }
+    next = await saveCreationEmotion({
+      ...input,
+      expectedRevision: state.revision,
+      scope,
+      intent: { raw, mediumDirections },
+      ...adjusted,
+    });
+  }
   const snapshot = resolveCreationEmotion(
     next,
     scope.kind === "shot" ? { shotId: scope.id } : {}
@@ -240,13 +295,13 @@ export async function handleCreationEmotionChat(input: {
           .slice(-12)
           .map(
             entry =>
-              `E${entry.revision} · ${historyScopeLabel(entry.scope)} · ${entry.createdAt} · ${entry.intent?.raw ?? "恢复继承"}`
+              `E${entry.revision} · ${historyScopeLabel(entry.scope)} · ${entry.createdAt} · ${entry.intent?.raw ?? "恢复继承"}${entry.intent ? formatExpressionDirections(entry.intent.mediumDirections) : ""}`
           )
           .join("\n")}`
       : "";
   const reply =
     (latest
-      ? `${scopeLabel} E${latest.revision}：${latest.intent!.raw}\n文字、美术和音乐的新生成将共用这份意图，各自表达。已有内容保留原样，并未重新生成。可继续说“把${scope.kind === "shot" ? `第${String(command.shotNo).padStart(2, "0")}镜` : "作品"}情绪改为……”修正。`
+      ? `${scopeLabel} E${latest.revision}：${latest.intent!.raw}${formatExpressionDirections(latest.intent!.mediumDirections)}\n文字、美术和音乐的新生成将共用这份意图，各自表达。已有内容保留原样，并未重新生成。可继续说“把${scope.kind === "shot" ? `第${String(command.shotNo).padStart(2, "0")}镜` : "作品"}情绪改为……”修正。也可以说“${scope.kind === "shot" ? `第${command.shotNo}镜` : "作品"}画面表达方式改为用逆光留白”。`
       : `${scopeLabel}尚未设置。可以直接说“把作品情绪设为：有一点失落，但并不绝望，最后慢慢释怀。”`) +
     historyText;
 

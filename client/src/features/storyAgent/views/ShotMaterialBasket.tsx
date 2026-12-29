@@ -461,7 +461,7 @@ export default function ShotMaterialBasket({
     );
     const estimate = estimateShotVideoCost({ durationSec, motion, priceProfile: shotVideoPriceProfile(shotVideoProviderStatus?.submitPath) });
     const confirmed = window.confirm(
-      `预计费用 ${formatComputeQuote(estimate.estimatedCny).replace(/算力$/, _ui("算力"))}。确认后才会提交 302 生成 ${durationSec} 秒、1:1 视频。是否继续？`
+      `首帧 #${shot.imageId}，预计费用 ${formatComputeQuote(estimate.estimatedCny).replace(/算力$/, _ui("算力"))}。确认后才会提交 302 生成 ${durationSec} 秒、1:1 视频。是否继续？`
     );
     if (!confirmed) return;
     try {
@@ -799,9 +799,10 @@ export default function ShotMaterialBasket({
               <span className="inline-flex items-center gap-1 text-nayin-bright">
                 <Check className="h-3 w-3" />
                 {_ui("已采用")}</span>
-            ) : stale ? (
+            ) : null}
+            {stale ? (
               <span className="text-amber-700">{_ui("基于旧主图")}</span>
-            ) : !activeSlot ? (
+            ) : !take.isTimelineSelected && !activeSlot ? (
               <span className="text-muted-foreground">{_ui("不占位")}</span>
             ) : null}
             {canMarkUnusable ? (

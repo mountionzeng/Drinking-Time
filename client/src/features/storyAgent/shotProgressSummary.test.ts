@@ -183,6 +183,27 @@ function baseMaterialState(): StoryMaterialState {
 }
 
 describe("buildShotProgressSummary", () => {
+  it("keeps the edit and distinguishes the adopted video source from the newly chosen frame", () => {
+    const materialState = baseMaterialState();
+    const item = materialState.timeline.items[0];
+    item.imageClips = [];
+    item.referencedImageId = 2740;
+    const take = materialState.shots[0].videoTakes[0];
+    take.sourceImageId = 2739;
+    const progress = () => buildShotProgressSummary({
+      shot: { stableShotId: item.stableShotId, shotNo: 14,
+        imageVersions: [2739, 2740, 2741].map(id => ({ id, shotNo: 13, imageUrl: "/" + id + ".png" })) },
+      materialState,
+    });
+    expect(progress().keyframes.readyFrames.map(f => f.imageId)).toEqual([2740]);
+    const read = () => progress().video;
+    expect(read().adoptedTakeId).toBe(1761);
+    expect(read().summary).toContain("当前首帧 #2740，视频仍用图 #2739");
+    take.sourceImageId = 2740;
+    expect(read().summary).not.toContain("重新生成");
+    take.sourceImageId = null;
+    expect(read().summary).not.toContain("重新生成");
+  });
   it("computes V2 track, timestamps, placed keyframes, adopted video, tracks, and excludes failed media", () => {
     const summary = buildShotProgressSummary({
       shot: {

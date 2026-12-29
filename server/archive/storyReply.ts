@@ -187,6 +187,7 @@ export function isReadOnlyStoryChatRequest(message: string): boolean {
 const WEB_NEXT_STEP = "用户明确要做作品或操作时，根据这次实际进展给出一个可以马上做的具体下一步。一句就够。已有确认、预览或重试入口时指向该操作；缺少决定时只问一个具体问题。只描述当前已知可用的操作。用户明确收尾时尊重他的决定。";
 
 export async function replyFromStoryAgent(params: {
+  expressionLearning?: { prompt: string; data: string; receive: (value: unknown) => Promise<void> };
   streamExtraction?: boolean;
   message: string;
   history?: ChatTurn[];
@@ -428,6 +429,10 @@ export async function replyFromStoryAgent(params: {
         allowStoryTitleSuggestion
       ),
     },
+    ...(params.expressionLearning ? [
+      { role: "system" as const, content: params.expressionLearning.prompt },
+      { role: "user" as const, content: params.expressionLearning.data },
+    ] : []),
     ...(params.referenceContext ? [{ role: "system" as const, content: INHERITED_STORY_REFERENCE_RULE }] : []),
     ...turns,
     { role: "user", content: userContent }, // 对方这一轮（带图时含图）
@@ -436,6 +441,7 @@ export async function replyFromStoryAgent(params: {
       content:
         "（以上是刚刚的对话。请只针对对方最后这一轮，按系统提示输出严格 JSON：{ read, card, suggestedTitle, suggestedTitleAnchor" +
         (params.enableImageGen || hasProposeTool ? ", toolCalls" : "") +
+        (params.expressionLearning ? ", expressionFeedback" : "") +
         " }。）",
     },
   ];
@@ -493,6 +499,7 @@ export async function replyFromStoryAgent(params: {
         if (!extractionResult.ok) throw extractionResult.error;
         const { text: extractionText } = extractionResult.result;
         const parsed = parseJsonLoose<{
+          expressionFeedback?: unknown;
           card?: Record<string, unknown> | null;
           read?: { trait?: unknown; note?: unknown } | null;
           toolCalls?: Array<{
@@ -505,6 +512,12 @@ export async function replyFromStoryAgent(params: {
           suggestedTitle?: unknown;
           suggestedTitleAnchor?: unknown;
         }>(extractionText);
+
+        if (params.expressionLearning && parsed.expressionFeedback) {
+          await params.expressionLearning.receive(parsed.expressionFeedback).catch(() => {
+            console.warn("[storyAgent] 作品表达反馈未保存，保留原有设定");
+          });
+        }
 
         if (allowStoryTitleSuggestion) {
           suggestedTitle = validateExtractedTitle({

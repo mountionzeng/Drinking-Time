@@ -9,6 +9,15 @@ export const VIDEO_TAKE_STATUSES = [
 
 export type VideoTakeStatus = (typeof VIDEO_TAKE_STATUSES)[number];
 
+export function videoSourceNotice(
+  imageId: number | null | undefined,
+  take?: Pick<VideoTakeAsset, "sourceImageId"> | null
+) {
+  const source = take?.sourceImageId;
+  if (!imageId || !source || source === imageId) return "";
+  return `当前首帧 #${imageId}，视频仍用图 #${source}。需重新生成并采用新视频才能更新画面。`;
+}
+
 export type VideoTakeRange = {
   id: number;
   takeId: number;

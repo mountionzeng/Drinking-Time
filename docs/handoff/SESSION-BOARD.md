@@ -1,5 +1,13 @@
 # 会话看板 · 谁正在动什么
 
+2026-12-29 主仓镜头首帧采用、时间线引用与旧视频提示，保留原剪辑和付费确认。
+
+2026-12-29 已释放。作品内审美学习：故事聊天后台语义抽取、共享情绪版本与测试，不涉及发布。
+
+2026-12-29 已释放。共享情绪自然反馈：聊天解析、同范围手法调整与回归，不涉及发布。
+
+2026-12-29 已释放。作品共享情绪意图：聊天反馈、媒介手法与 MEMORY.md 投影及测试，不涉及发布。
+
 2026-12-28 正式双仓上线完成，释放发布窗口。网页及共享后端（Drinking-Time）线上提交 9230625a（app-release 92d810ca-3b2f-4640-b10f-c02aa27c3691，回滚基线 b4d39bec），已备份 MySQL 并应用仅扩展迁移 0046_pending_mailbox_copies（id=48，30 账号/37 故事完好），STORY_WEB_PEOPLE_ENABLED 保持关闭，/healthz、/readyz、HTTPS 跳转、bundle 200 与匿名 401 均通过。微信小程序（shiguang-jiayi-hackathon）经 PR #21 合入 origin/main e77e9a8（含 1fe0249/f5ba550，排除 QA 2b5f2c9），CI 2246/2246 绿灯；正式云环境 cloud1-d5ghzk30ve609f544 已部署 storyBooks、drinkingTimeBridge、storyDesktopAccess 且 Active + 回下载字节一致（备份在 /tmp/sg-prod-cf-backup-20261228）；客户端 0.1.1228（主包 2,062,491 B）已上传微信后台待设体验版/提审。Codex 三工作树与线上 dt-collab-qa-8efd83fa-pilot 均未触碰。
 
 2026-12-27 codex/wechat-story-sync 测试发布候选。仅接入人物授权的单版成片保留到本人剪辑，涉及 storyMailboxNative 和独立副本仓库。仅限隔离测试站与第二测试云，网站 STORY_WEB_PEOPLE_USER_IDS 和云端严格家庭白名单均需匹配，禁止全量开放。

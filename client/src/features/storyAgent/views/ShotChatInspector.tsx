@@ -385,7 +385,7 @@ export function ShotChatInspector({
                         </p>
                         {recommendedStep === 3 && recommendedBadge}
                       </div>
-                      <p className="truncate text-[10px] text-muted-foreground">
+                      <p className="whitespace-normal text-[10px] text-muted-foreground">
                         {adopted
                           ? progress.video.summary
                           : rendering

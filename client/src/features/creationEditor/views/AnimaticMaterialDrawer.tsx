@@ -25,7 +25,7 @@ type Props = {
   selectedStableShotId: string | null;
   onClose: () => void;
   onSelectShot: (shotNo: number) => void;
-  onPromoteImage: (imageId: number) => Promise<void>;
+  onPromoteImage: (imageId: number, targetStableShotId: string) => Promise<void>;
   onAdoptVideo: (input: {
     stableShotId: string;
     takeId: number;
@@ -178,7 +178,7 @@ export default function AnimaticMaterialDrawer({
                           type="button"
                           disabled={current || savingKey === key}
                           onClick={() =>
-                            void run(key, () => onPromoteImage(image.id))
+                            void run(key, () => onPromoteImage(image.id, shot.stableShotId))
                           }
                           className="h-6 rounded px-1.5 text-[10px] font-medium text-primary transition hover:bg-primary/10 disabled:text-muted-foreground"
                         >
