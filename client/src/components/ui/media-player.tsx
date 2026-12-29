@@ -16,7 +16,7 @@ export function MediaPlayer(props: Props) {
   return (
     <>
       {kind === "video"
-        ? <video {...(rest as VideoHTMLAttributes<HTMLVideoElement>)} onError={handleError} />
+        ? <video preload="none" {...(rest as VideoHTMLAttributes<HTMLVideoElement>)} onError={handleError} />
         : <audio {...(rest as AudioHTMLAttributes<HTMLAudioElement>)} onError={handleError} />}
       {failed && <p role="alert" className="text-xs text-destructive">{errorText ?? MEDIA_PLAY_ERROR_TEXT}</p>}
     </>

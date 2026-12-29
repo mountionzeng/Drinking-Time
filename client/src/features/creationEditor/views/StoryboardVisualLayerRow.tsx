@@ -35,6 +35,8 @@ import type { PlayheadVisualGap } from "@shared/timelineVisualGaps";
 import type {
   StoryTimelineItem,
   StoryTimelineOverlay,
+  TimelineJoinTransition,
+  TimelineTransitionKind,
 } from "@shared/storyMaterial";
 import { timelineImageClipStartFrame } from "@shared/storyMaterial";
 import {
@@ -58,6 +60,7 @@ import {
   msToPx,
   pxToFrame,
   pxToMs,
+  pxToSnappedMs,
   type TimelineViewport,
 } from "@shared/timelineViewport";
 import {
@@ -163,6 +166,13 @@ export type StoryboardBoardTimeline = {
     requestedBoundaryFrame: number;
   }) => Promise<{ applied: boolean; reason?: string }>;
   magneticJoins?: readonly StoryboardMagneticJoin[];
+  /** 首尾相接、能放转场的接缝；和吸附滚动用的 magneticJoins 各管各的。 */
+  transitionSeams?: readonly StoryboardTransitionSeam[];
+  onSetTimelineTransition?: (input: {
+    leftStableShotId: string;
+    rightStableShotId: string;
+    transition: TimelineJoinTransition | null;
+  }) => Promise<{ applied: boolean; reason?: string }>;
   onRollTimelineJoin?: (
     input: StoryboardMagneticJoin & {
       requestedBoundaryFrame: number;
@@ -574,6 +584,28 @@ export type StoryboardMagneticJoin = {
   rightStableShotId: string;
   boundaryFrame: number;
 };
+
+export type StoryboardTransitionSeam = StoryboardMagneticJoin & {
+  kind?: TimelineTransitionKind;
+  disabledReason: string | null;
+};
+
+/** 右键落点附近（阈值帧内）、属于这个镜头的那条接缝。 */
+export function seamNearFrame<T extends StoryboardMagneticJoin>(
+  seams: readonly T[] | undefined,
+  stableShotId: string,
+  atFrame: number,
+  thresholdFrames: number
+): T | null {
+  return (
+    (seams ?? []).find(
+      seam =>
+        (seam.leftStableShotId === stableShotId ||
+          seam.rightStableShotId === stableShotId) &&
+        Math.abs(seam.boundaryFrame - atFrame) <= thresholdFrames
+    ) ?? null
+  );
+}
 
 export type StoryboardTimelineAnchor = {
   id: string;
@@ -1101,6 +1133,7 @@ type MenuState = {
   clientX: number;
   clientY: number;
   magneticJoin: StoryboardMagneticJoin | null;
+  transitionSeam: StoryboardTransitionSeam | null;
 };
 
 const FRAME_THUMBNAIL_WIDTH_PX = 40;
@@ -2056,7 +2089,7 @@ export function StoryboardVisualLayerRow({
   const seekFromClientX = (clientX: number) => {
     const rect = trackRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0) return;
-    timeline.onSeek(Math.min(totalMs, pxToMs(viewport, clientX - rect.left)));
+    timeline.onSeek(Math.min(totalMs, pxToSnappedMs(viewport, clientX - rect.left)));
   };
   const startClipPointerDrag = (
     event: ReactPointerEvent<HTMLElement>,
@@ -2739,6 +2772,7 @@ export function StoryboardVisualLayerRow({
                       clientX: rect.left + rect.width / 2,
                       clientY: rect.top + rect.height / 2,
                       magneticJoin: null,
+                      transitionSeam: null,
                     });
                   }}
                   onContextMenu={event => {
@@ -2771,20 +2805,25 @@ export function StoryboardVisualLayerRow({
                     const thresholdFrames = storyboardMagnetThresholdFrames({
                       viewport,
                     });
-                    const magneticJoin =
-                      (timeline.magneticJoins ?? []).find(
-                        join =>
-                          (join.leftStableShotId === shot.stableShotId ||
-                            join.rightStableShotId === shot.stableShotId) &&
-                          Math.abs(join.boundaryFrame - atFrame) <=
-                            thresholdFrames
-                      ) ?? null;
+                    const magneticJoin = seamNearFrame(
+                      timeline.magneticJoins,
+                      shot.stableShotId,
+                      atFrame,
+                      thresholdFrames
+                    );
+                    const transitionSeam = seamNearFrame(
+                      timeline.transitionSeams,
+                      shot.stableShotId,
+                      atFrame,
+                      thresholdFrames
+                    );
                     onOpenMenu({
                       shot,
                       atMs,
                       clientX: event.clientX,
                       clientY: event.clientY,
                       magneticJoin,
+                      transitionSeam,
                     });
                   }}
                   onDragOver={event => {

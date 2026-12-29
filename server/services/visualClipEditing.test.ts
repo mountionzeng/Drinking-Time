@@ -34,6 +34,7 @@ import {
   replaceVisualImageClipImageForStory,
   removeTimelineAnchorForStory,
   rollingTrimForStory,
+  setTimelineTransitionForStory,
   splitOwnedVideoClipForStory,
   trimShotForStory,
 } from "./visualClipEditing";
@@ -159,6 +160,38 @@ async function seedStory() {
 
 async function persistedVersion(storyId: number) {
   return (await getStoryTimeline(storyId, USER_ID))?.version ?? 0;
+}
+
+/** 两个首尾相接、各自带显式起点的镜头，转场命令只关心这对接缝。 */
+async function seedTouchingPair() {
+  const story = await createStory({
+    userId: USER_ID,
+    title: "接缝",
+    body: {
+      shots: [
+        { shotNo: 1, stableShotId: "sh-01" },
+        { shotNo: 2, stableShotId: "sh-02" },
+      ],
+    },
+  });
+  await updateStoryTimeline({
+    storyId: story.id,
+    userId: USER_ID,
+    expectedVersion: 0,
+    items: [0, 1].map(index => ({
+      stableShotId: `sh-0${index + 1}`,
+      included: true,
+      position: index,
+      plannedDurationMs: 4000,
+      durationFrames: 120,
+      timelineStartFrame: index * 120,
+      visualLayer: 0,
+      transform: TRANSFORM,
+    })),
+    overlays: [],
+    visualLayerState: { count: 1, hidden: [] },
+  });
+  return story.id;
 }
 
 /** 直接从库里重新读一遍，证明位置是真的落库了，而不是只活在返回值里。 */
@@ -1410,6 +1443,107 @@ describe("planner 系列命令（U3）", () => {
       ((await getStoryTimeline(storyId, USER_ID))?.overlays as unknown[])
         ?.length
     ).toBe(1);
+  });
+
+  it("转场写在右镜头上，落库后能读回，去掉后字段消失", async () => {
+    const storyId = await seedTouchingPair();
+    const set = await setTimelineTransitionForStory({
+      storyId,
+      userId: USER_ID,
+      leftStableShotId: "sh-01",
+      rightStableShotId: "sh-02",
+      transition: { kind: "blink", durationFrames: 12 },
+    });
+    expect(set.status === "error" ? set.error : "ok").toBe("ok");
+    const withTransition = (await getStoryTimeline(storyId, USER_ID))
+      ?.items as { stableShotId: string; joinTransition?: unknown }[];
+    expect(
+      withTransition.find(item => item.stableShotId === "sh-02")?.joinTransition
+    ).toEqual({ kind: "blink", durationFrames: 12 });
+    expect(
+      withTransition.find(item => item.stableShotId === "sh-01")?.joinTransition
+    ).toBeUndefined();
+
+    const cleared = await setTimelineTransitionForStory({
+      storyId,
+      userId: USER_ID,
+      leftStableShotId: "sh-01",
+      rightStableShotId: "sh-02",
+      transition: null,
+    });
+    expect(cleared.status).toBe("ok");
+    const after = (await getStoryTimeline(storyId, USER_ID))?.items as {
+      stableShotId: string;
+      joinTransition?: unknown;
+    }[];
+    expect(
+      after.find(item => item.stableShotId === "sh-02")?.joinTransition
+    ).toBeUndefined();
+  });
+
+  it("没有衔接的两个镜头不能放转场，且不写库", async () => {
+    const storyId = await seedTouchingPair();
+    const version = await persistedVersion(storyId);
+    const result = await setTimelineTransitionForStory({
+      storyId,
+      userId: USER_ID,
+      leftStableShotId: "sh-02",
+      rightStableShotId: "sh-01",
+      transition: { kind: "crossfade", durationFrames: 18 },
+    });
+    expect(result.status).toBe("error");
+    if (result.status !== "error") return;
+    expect(result.error).toContain("衔接");
+    expect(await persistedVersion(storyId)).toBe(version);
+  });
+
+  it("存盘的时间线行还没有某个镜头时，也按编辑器看到的时间线判定接缝", async () => {
+    // 编辑器读取时会按故事镜头补齐缺失的条目，用户右键的就是补齐后的接缝；
+    // 服务端若只看存盘行，会回答「没有衔接在一起」。
+    const story = await createStory({
+      userId: USER_ID,
+      title: "缺镜头",
+      body: {
+        shots: [
+          { shotNo: 1, stableShotId: "sh-01" },
+          { shotNo: 2, stableShotId: "sh-02" },
+        ],
+      },
+    });
+    await updateStoryTimeline({
+      storyId: story.id,
+      userId: USER_ID,
+      expectedVersion: 0,
+      items: [
+        {
+          stableShotId: "sh-01",
+          included: true,
+          position: 0,
+          plannedDurationMs: 4000,
+          durationFrames: 120,
+          timelineStartFrame: 0,
+          visualLayer: 0,
+          transform: TRANSFORM,
+        },
+      ],
+      overlays: [],
+      visualLayerState: { count: 1, hidden: [] },
+    });
+    const result = await setTimelineTransitionForStory({
+      storyId: story.id,
+      userId: USER_ID,
+      leftStableShotId: "sh-01",
+      rightStableShotId: "sh-02",
+      transition: { kind: "dipBlack", durationFrames: 18 },
+    });
+    expect(result.status).toBe("ok");
+    const items = (await getStoryTimeline(story.id, USER_ID))?.items as {
+      stableShotId: string;
+      joinTransition?: unknown;
+    }[];
+    expect(
+      items.find(item => item.stableShotId === "sh-02")?.joinTransition
+    ).toEqual({ kind: "dipBlack", durationFrames: 18 });
   });
 
   it("镜头不在时间轴上时，修剪返回可见错误且不写库", async () => {

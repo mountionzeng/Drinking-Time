@@ -96,10 +96,13 @@ import {
   storyboardVisualClipShotTimingPreview,
   storyboardVisualObjectMenuFocusIndex,
   storyboardVisualObjectShortcutRoute,
+  TRANSITION_LABELS,
   type StoryboardEditAction,
   type StoryboardEditRange,
   type StoryboardShotTimingPreview,
 } from "../storyboardEditRow";
+import type { TimelineTransitionKind } from "@shared/storyMaterial";
+import { defaultTransitionFrames } from "@shared/timelineTransition";
 import { StoryboardAudioTrack } from "./StoryboardAudioWaveform";
 import { StoryboardOwnedVideoClipBlock } from "./StoryboardOwnedVideoClipBlock";
 import {
@@ -121,8 +124,10 @@ import {
   type StoryboardBoardTimeline,
   type StoryboardEditShotActions,
   type StoryboardEditShot,
+  seamNearFrame,
   type StoryboardMagneticJoin,
   type StoryboardTimelineAnchor,
+  type StoryboardTransitionSeam,
   type VisualPasteMenuState,
 } from "./StoryboardVisualLayerRow";
 import {
@@ -226,6 +231,7 @@ type MenuState = {
   clientX: number;
   clientY: number;
   magneticJoin: StoryboardMagneticJoin | null;
+  transitionSeam: StoryboardTransitionSeam | null;
 };
 
 type GapMenuState = {
@@ -314,6 +320,7 @@ function StoryboardEditContextMenu({
   canDelete,
   anchorState,
   magneticJoin,
+  transitionSeam,
   pendingAction,
   writePending,
   onOpenInCurrentCut,
@@ -332,6 +339,7 @@ function StoryboardEditContextMenu({
     removableAnchorLabel: string | null;
   };
   magneticJoin: StoryboardMagneticJoin | null;
+  transitionSeam: StoryboardTransitionSeam | null;
   pendingAction: StoryboardEditAction | null;
   writePending: boolean;
   onOpenInCurrentCut?: () => void;
@@ -350,6 +358,9 @@ function StoryboardEditContextMenu({
     canDelete,
     anchors: anchorState,
     canDetachMagnet: magneticJoin != null,
+    canSetTransition: transitionSeam != null,
+    transitionKind: transitionSeam?.kind,
+    transitionDisabledReason: transitionSeam?.disabledReason ?? null,
   });
   return (
     <TimelineClipMenu x={menu.clientX} y={menu.clientY} onClose={onClose}
@@ -1725,6 +1736,7 @@ function StoryboardEditTrack({
                   clientX: rect.left + rect.width / 2,
                   clientY: rect.top + rect.height / 2,
                   magneticJoin: null,
+                  transitionSeam: null,
                 });
               }}
               onContextMenu={event => {
@@ -1745,19 +1757,25 @@ function StoryboardEditTrack({
                 const thresholdFrames = storyboardMagnetThresholdFrames({
                   viewport,
                 });
-                const magneticJoin =
-                  (timeline.magneticJoins ?? []).find(
-                    join =>
-                      (join.leftStableShotId === shot.stableShotId ||
-                        join.rightStableShotId === shot.stableShotId) &&
-                      Math.abs(join.boundaryFrame - atFrame) <= thresholdFrames
-                  ) ?? null;
+                const magneticJoin = seamNearFrame(
+                  timeline.magneticJoins,
+                  shot.stableShotId,
+                  atFrame,
+                  thresholdFrames
+                );
+                const transitionSeam = seamNearFrame(
+                  timeline.transitionSeams,
+                  shot.stableShotId,
+                  atFrame,
+                  thresholdFrames
+                );
                 onOpenMenu({
                   shot,
                   atMs,
                   clientX: event.clientX,
                   clientY: event.clientY,
                   magneticJoin,
+                  transitionSeam,
                 });
               }}
               onDragOver={event => {
@@ -2082,6 +2100,12 @@ const ACTION_LABELS: Record<StoryboardEditAction, string> = {
   addAnchor: "打标中…",
   removeAnchor: "取消锚点…",
   detachMagnet: "取消吸附…",
+  "transition:crossfade": "设置转场…",
+  "transition:dipBlack": "设置转场…",
+  "transition:dipWhite": "设置转场…",
+  "transition:blink": "设置转场…",
+  "transition:slide": "设置转场…",
+  "transition:none": "去掉转场…",
   split: "切割中…",
   extract: "提帧中…",
   selectShot: "选中中…",
@@ -2864,7 +2888,8 @@ export function StoryboardEditRow({
     action: StoryboardEditAction,
     shot: StoryboardEditShot | null,
     atMs: number,
-    magneticJoin: StoryboardMagneticJoin | null = null
+    magneticJoin: StoryboardMagneticJoin | null = null,
+    transitionSeam: StoryboardTransitionSeam | null = null
   ) => {
     if (action === "addAnchor") {
       closeMenu();
@@ -2875,6 +2900,49 @@ export function StoryboardEditRow({
       closeMenu();
       const anchor = anchorAt(atMs);
       if (anchor) removeAnchor(anchor);
+      return;
+    }
+    if (action.startsWith("transition:")) {
+      closeMenu();
+      if (
+        !transitionSeam ||
+        !timeline.onSetTimelineTransition ||
+        pendingAction ||
+        timeline.writePending
+      ) {
+        return;
+      }
+      const picked = action.slice("transition:".length);
+      const transition =
+        picked === "none"
+          ? null
+          : {
+              kind: picked as TimelineTransitionKind,
+              durationFrames: defaultTransitionFrames(
+                picked as TimelineTransitionKind
+              ),
+            };
+      setPendingAction(action);
+      const sessionToken = renderedStorySessionToken;
+      void timeline
+        .onSetTimelineTransition({
+          leftStableShotId: transitionSeam.leftStableShotId,
+          rightStableShotId: transitionSeam.rightStableShotId,
+          transition,
+        })
+        .then(result => {
+          if (!isStorySessionTokenCurrent(sessionToken)) return;
+          setStatusMessage(
+            result.applied
+              ? transition
+                ? `已设置转场：${TRANSITION_LABELS[transition.kind]}`
+                : "已去掉转场"
+              : (result.reason ?? "设置转场失败")
+          );
+        })
+        .finally(() => {
+          if (isStorySessionTokenCurrent(sessionToken)) setPendingAction(null);
+        });
       return;
     }
     if (action === "detachMagnet") {
@@ -3450,6 +3518,8 @@ export function StoryboardEditRow({
         canDeleteShot: Boolean(shotActions?.onDeleteShot),
         ...undoAction,
         onRunShotAction: (action, shot, atMs) => runAction(action, shot, atMs, null),
+        transitionSeams: timeline.transitionSeams,
+        onSetTransition: timeline.onSetTimelineTransition ? (seam, kind) => runAction(kind ? `transition:${kind}` : "transition:none", activeShot, timeline.playheadMs, null, seam) : undefined,
         subtitleState: timeline.subtitle
           ? {
               tracks: timeline.subtitle.tracks
@@ -3899,11 +3969,18 @@ export function StoryboardEditRow({
               : undefined
           }
           magneticJoin={menu.magneticJoin}
+          transitionSeam={menu.transitionSeam}
           pendingAction={pendingAction}
           writePending={timeline.writePending === true}
           onOpenInCurrentCut={timeline.onOpenInCurrentCut}
           onPick={action =>
-            runAction(action, menu.shot, menu.atMs, menu.magneticJoin)
+            runAction(
+              action,
+              menu.shot,
+              menu.atMs,
+              menu.magneticJoin,
+              menu.transitionSeam
+            )
           }
           onClose={closeMenu}
         />

@@ -5,6 +5,7 @@ import type { StoryboardTimingRow } from "@/features/storyAgent/storyboardTiming
 
 import {
   consumeStoryboardVisualPasteContextMenu,
+  STORYBOARD_EDIT_ARROW_SEEK_MS,
   STORYBOARD_EDIT_FRAME_MS,
   createStoryboardVisualClipNudgeQueue,
   focusStoryboardClipForDrag,
@@ -367,6 +368,14 @@ describe("storyboard edit track", () => {
     expect(storyboardEditTrackMs({ ...input, clientX: 999 })).toBe(8_000);
   });
 
+  it("lands the track pointer on a whole frame", () => {
+    const input = { trackLeft: 100, viewport: viewport() };
+    for (const clientX of [103, 117, 163, 191]) {
+      const ms = storyboardEditTrackMs({ ...input, clientX });
+      expect(Math.abs((ms * 30) / 1000 - Math.round((ms * 30) / 1000))).toBeLessThan(0.02);
+    }
+  });
+
   it("sizes blocks by duration share, so a long shot is a wide block", () => {
     expect(storyboardEditBlocks(timings, viewport())).toEqual([
       expect.objectContaining({ leftPx: 0, widthPx: 80 }),
@@ -658,14 +667,15 @@ describe("storyboard edit shortcuts", () => {
     expect(press("s", { isComposing: true })).toBeNull();
   });
 
-  it("steps one second with the arrows and one frame with shift", () => {
+  it("steps five seconds with the arrows and one frame with shift", () => {
+    expect(STORYBOARD_EDIT_ARROW_SEEK_MS).toBe(5000);
     expect(press("ArrowRight")).toEqual({
       kind: "seekBy",
-      deltaMs: 1000,
+      deltaMs: 5000,
     });
     expect(press("ArrowLeft")).toEqual({
       kind: "seekBy",
-      deltaMs: -1000,
+      deltaMs: -5000,
     });
     expect(press("ArrowRight", { shiftKey: true })).toEqual({
       kind: "seekBy",
@@ -942,6 +952,40 @@ describe("storyboard edit context menu", () => {
       disabledReason: null,
     });
     expect(menu(base).some(item => item.action === "detachMagnet")).toBe(false);
+  });
+
+  it("offers the five transitions only on a magnetic seam, marking the current one", () => {
+    expect(menu(base).some(item => item.action.startsWith("transition:"))).toBe(false);
+    const items = menu({ ...base, canSetTransition: true, transitionKind: "blink" });
+    expect(
+      items.filter(item => item.action.startsWith("transition:")).map(item => item.action)
+    ).toEqual([
+      "transition:crossfade",
+      "transition:dipBlack",
+      "transition:dipWhite",
+      "transition:blink",
+      "transition:slide",
+      "transition:none",
+    ]);
+    expect(items.find(item => item.action === "transition:blink")).toMatchObject({
+      label: "✓ 眨眼",
+    });
+    expect(items.find(item => item.action === "transition:crossfade")?.label).toBe("交叉淡化");
+  });
+
+  it("hides the remove-transition item when the seam has none", () => {
+    const items = menu({ ...base, canSetTransition: true });
+    expect(items.some(item => item.action === "transition:none")).toBe(false);
+    expect(items.filter(item => item.action.startsWith("transition:"))).toHaveLength(5);
+  });
+
+  it("explains why a transition is unavailable when the seam is too short", () => {
+    const items = menu({ ...base, canSetTransition: true, transitionDisabledReason: "镜头太短，放不下转场" });
+    expect(
+      items.filter(item => item.action.startsWith("transition:")).every(
+        item => item.disabledReason === "镜头太短，放不下转场"
+      )
+    ).toBe(true);
   });
 
   it("explains why cutting is unavailable rather than failing silently", () => {

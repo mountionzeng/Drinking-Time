@@ -9,6 +9,7 @@ import {
   msToPx,
   pxToFrame,
   pxToMs,
+  pxToSnappedMs,
   pxDeltaToFrame,
   pxDeltaToMs,
   tickSeconds,
@@ -85,5 +86,29 @@ describe("时间线视口", () => {
     expect(formatTimelineTimecode(69_170)).toBe("01:09");
     expect(formatTimelineTimecode(3_600_000)).toBe("01:00:00");
     expect(formatTimelineTimecode(-5)).toBe("00:00");
+  });
+});
+
+describe("pxToSnappedMs", () => {
+  it("落到最近一帧，结果总能被 30fps 整除", () => {
+    const v = viewport(60_000, 16);
+    for (const px of [0, 1, 7, 13.4, 99, 250.5, 511, 959]) {
+      const ms = pxToSnappedMs(v, px);
+      const frames = (ms * 30) / 1000;
+      expect(Math.abs(frames - Math.round(frames))).toBeLessThan(0.02);
+    }
+  });
+
+  it("和按帧换算的 pxToFrame 指向同一帧", () => {
+    const v = viewport(60_000, 16);
+    for (const px of [3, 41, 123.4, 800]) {
+      expect(Math.round((pxToSnappedMs(v, px) * 30) / 1000)).toBe(pxToFrame(v, px));
+    }
+  });
+
+  it("钳在 0 和片长之间", () => {
+    const v = viewport(10_000, 16);
+    expect(pxToSnappedMs(v, -50)).toBe(0);
+    expect(pxToSnappedMs(v, 99_999)).toBe(10_000);
   });
 });

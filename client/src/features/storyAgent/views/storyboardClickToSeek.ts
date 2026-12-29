@@ -1,4 +1,4 @@
-import { pxToMs, type TimelineViewport } from "@shared/timelineViewport";
+import { pxToSnappedMs, type TimelineViewport } from "@shared/timelineViewport";
 
 /** 按下和松开之间移动超过这个距离就算拖动，不落播放头。 */
 export const CLICK_TO_SEEK_MAX_MOVE_PX = 4;
@@ -31,9 +31,8 @@ export function storyboardClickSeekMs(input: {
   if (!target || target.closest(CLICK_TO_SEEK_EXCLUDE)) return null;
   const x = clientX - contentLeft;
   if (!Number.isFinite(x) || x < 0 || x > viewport.contentWidth + 0.5) return null;
-  const raw = pxToMs(viewport, x);
-  if (!Number.isFinite(raw)) return null;
-  return Math.max(0, Math.min(Math.max(0, viewport.totalMs), Math.round(raw)));
+  const ms = pxToSnappedMs(viewport, x);
+  return Number.isFinite(ms) ? ms : null;
 }
 
 /**

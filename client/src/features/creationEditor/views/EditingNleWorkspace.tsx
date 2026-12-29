@@ -40,6 +40,8 @@ import {
   timelineOffsetMsToFrames,
 } from "@shared/storyMaterial";
 import { DEFAULT_TIMELINE_VIDEO_EFFECTS } from "@shared/storyMaterial";
+import { resolveTimelineTransitions, timelineMagneticJoins } from "@shared/timelineCommands";
+import { MIN_TRANSITION_FRAMES } from "@shared/timelineTransition";
 import {
   buildTimelineLayout,
   overlayVisualLayer,
@@ -48,11 +50,9 @@ import {
   timelineImageBeatsVisualSource,
 } from "@shared/timelineLayout";
 
-import {
-  ResizableHandle,
-  ResizablePanel,
-  ResizablePanelGroup,
-} from "@/components/ui/resizable";
+import type { ImperativePanelGroupHandle } from "react-resizable-panels";
+import { UnifiedResizableHandle } from "@/components/ui/pane-seam-resizer";
+import { ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { useStoryAgentActions } from "@/features/storyAgent/StoryAgentContext";
 import { readStoryImageDragPayload } from "@/features/storyAgent/storyImageDrag";
 import { readVideoTakeDragPayload } from "@/features/storyAgent/views/videoTakeDrag";
@@ -134,6 +134,7 @@ import {
   type TimelineAudioCreationRequest,
 } from "../timelineMedia/TimelineAudioCreationDialog";
 import {
+  STORYBOARD_EDIT_ARROW_SEEK_FRAMES,
   storyboardEditSelectionSummary,
   type StoryboardEditRange,
 } from "../storyboardEditRow";
@@ -856,7 +857,7 @@ export default function EditingNleWorkspace({
   onMusicRequestHandled?: () => void;
 }) {
   const _ui = useDesktopUiText();
-  const liveEditor = useCreationEditor();
+  const liveEditor = useCreationEditor({ observeShotSelection: false });
   const [editionShotNo, selectEditionShot] = useState<number | null>(null);
   const creationEditor = edition ? { ...liveEditor, ...edition, activeStoryId: null, materialState: null,
     selectedShotNo: editionShotNo, setSelectedShotNo: selectEditionShot, chatCutTimeline: null,
@@ -882,7 +883,6 @@ export default function EditingNleWorkspace({
     activeStoryId,
     shots,
     timelineShotIds,
-    selectedShotNo,
     setSelectedShotNo,
     chatCutTimeline,
     importStoryMaterial,
@@ -912,6 +912,7 @@ export default function EditingNleWorkspace({
     trimTimelineItemEdge,
     rollTimelineJoin,
     detachTimelineMagnet,
+    setTimelineTransition,
     timelineWritePending,
     initialStoryLoading,
   } = creationEditor;
@@ -960,6 +961,8 @@ export default function EditingNleWorkspace({
     };
   } | null>(null);
   const keyboardShortcutZoneRef = useRef(false);
+  const storyboardSplitRef = useRef<ImperativePanelGroupHandle | null>(null);
+  const storyboardPaneRef = useRef<HTMLDivElement | null>(null);
   const timelineShots = useMemo(
     () => resolveTimelineShots(shots, timelineShotIds),
     [shots, timelineShotIds]
@@ -982,7 +985,7 @@ export default function EditingNleWorkspace({
     storyId: activeStoryId,
     editorSessionEpoch: creationEditor.editorSessionEpoch,
     extensions: edition ? edition.extensions : creationEditor.materialState?.timeline.extensions,
-    onChanged: () => creationEditor.refetch(),
+    onChanged: creationEditor.refetch,
   });
   const localAudioInputRef = useRef<HTMLInputElement | null>(null);
   const [localAudioKind, setLocalAudioKind] = useState<
@@ -1284,6 +1287,26 @@ export default function EditingNleWorkspace({
     width: chatCutTimeline?.width ?? 1024,
     height: chatCutTimeline?.height ?? 1024,
   });
+  /**
+   * 转场专用的接缝清单：首尾相接的两个镜头，不依赖吸附滚动那份 magneticJoins。
+   * 右键命中接缝时据此给出转场选项。
+   */
+  const transitionSeams = useMemo(() => {
+    const rows = buildTimelineLayout(timelineItems);
+    const byId = new Map(rows.map(row => [row.item.stableShotId, row] as const));
+    return timelineMagneticJoins(rows, timelineVisualLayerState.hidden).map(join => {
+      const left = byId.get(join.leftStableShotId);
+      const right = byId.get(join.rightStableShotId);
+      const tooShort =
+        Math.min(left?.durationFrames ?? 0, right?.durationFrames ?? 0) <
+        MIN_TRANSITION_FRAMES;
+      return {
+        ...join,
+        kind: right?.item.joinTransition?.kind,
+        disabledReason: tooShort ? "镜头太短，放不下转场" : null,
+      };
+    });
+  }, [timelineItems, timelineVisualLayerState.hidden]);
   /** 时间尺上要画的位置锚点，按绝对帧排好。 */
   const timelineAnchors = useMemo(
     () =>
@@ -1300,11 +1323,7 @@ export default function EditingNleWorkspace({
     () => new Map(timings.map(timing => [timing.shotNo, timing])),
     [timings]
   );
-  const selectedShot =
-    shots.find(shot => shot.shotNo === selectedShotNo) ??
-    timelineShots[0] ??
-    shots[0] ??
-    null;
+  const defaultShotNo = timelineShots[0]?.shotNo ?? shots[0]?.shotNo ?? null;
   const previewPlayheadMs = playbackClock.playheadMs;
 
   const activeTimelineVisualFrame = useMemo(
@@ -1340,6 +1359,10 @@ export default function EditingNleWorkspace({
   );
   const nextBoundaryIndex = videoBoundaries.findIndex(time => time > previewPlayheadMs);
   const activeVideoKey = activeTimelineVideoSource ? previewVideoKey(activeTimelineVideoSource) : null;
+  const previewTransitions = useMemo(
+    () => resolveTimelineTransitions(timelineItems, timelineVisualLayerState.hidden),
+    [timelineItems, timelineVisualLayerState.hidden]
+  );
   const upcomingVideo = useMemo(
     () => nextPreviewVideo(videoBoundaries, nextBoundaryIndex, activeVideoKey, resolveActiveVideoSource),
     [videoBoundaries, nextBoundaryIndex, activeVideoKey, resolveActiveVideoSource]
@@ -1407,10 +1430,9 @@ export default function EditingNleWorkspace({
     [activeTimelineVisualFrame]
   );
   useEffect(() => {
-    if (selectedShotNo == null && selectedShot) {
-      setSelectedShotNo(selectedShot.shotNo);
-    }
-  }, [selectedShot, selectedShotNo, setSelectedShotNo]);
+    const current = edition ? editionShotNo : liveEditor.selectedShotNo;
+    if (current == null && defaultShotNo != null) setSelectedShotNo(defaultShotNo);
+  }, [activeStoryId, defaultShotNo, edition, editionShotNo, liveEditor, setSelectedShotNo]);
   useBookCutSeek({
     enabled: !suspended && presentation === "editing" && !videoEditorHandoffTarget,
     loadingBookPictures, shots, timings, seek: playbackClock.seek, setSelectedShotNo,
@@ -1442,9 +1464,7 @@ export default function EditingNleWorkspace({
     },
     [
       activeStoryId,
-      playbackClock.playheadMs,
-      playbackClock.seek,
-      playbackClock.setPlaying,
+      playbackClock,
       setActiveSelection,
       setSelectedShotNo,
       shots,
@@ -2145,7 +2165,7 @@ export default function EditingNleWorkspace({
         timelineMedia.clearError(); setAudioCreationRequest({ kind, targetFrame: frame, ...(sfxHint ? { initialIntent: sfxHint } : {}) });
       }
     },
-    [playbackClock.playheadMs, shots, subtitleCandidates, timelineMedia, timings]
+    [generateSubtitlesFromCurrentText, playbackClock, shots, timelineMedia, timings]
   );
 
   const startSoundDirector = useCallback(() => {
@@ -2211,9 +2231,15 @@ export default function EditingNleWorkspace({
       if (imported) toast.success("声音已加入当前播放头位置");
       else toast.error("音频未加入，请按提示重试");
     },
-    [localAudioKind, playbackClock.playheadMs, timelineMedia]
+    [localAudioKind, playbackClock, timelineMedia]
   );
 
+  const canGenerateNarrationAtPlayhead = Boolean(
+    timelineMedia.selectedCueId ||
+      timelineMedia.activeCuesAtFrame(
+        Math.max(0, Math.round((playbackClock.playheadMs * 30) / 1_000))
+      )[0]
+  );
   // 故事版看板的「剪辑」行和底部时间线共用同一份播放状态与同一批剪辑动作，
   // 所以折叠底部时间线之后，看板里依然能走带、切割、修剪和重排。
   const boardTimeline = useMemo<StoryboardBoardTimeline>(
@@ -2286,10 +2312,7 @@ export default function EditingNleWorkspace({
           (subtitleCandidates.length > 0 || shots.length > 0)
             ? (["subtitle-from-text"] as const)
             : []),
-          ...(timelineMedia.selectedCueId ||
-          timelineMedia.activeCuesAtFrame(
-            Math.max(0, Math.round((playbackClock.playheadMs * 30) / 1_000))
-          )[0]
+          ...(canGenerateNarrationAtPlayhead
             ? (["narration-from-subtitle"] as const)
             : []),
           "import-music",
@@ -2323,6 +2346,7 @@ export default function EditingNleWorkspace({
       onPlaceExternalVisual: placeExternalVisual,
       writePending: timelineWritePending,
       magneticJoins: [],
+      transitionSeams,
       previewGroupMove: ({ stableShotId, direction }) =>
         previewTimelineGroup(stableShotId, direction),
       onMoveTimelineGroup: async ({ stableShotId, direction, deltaFrames }) => {
@@ -2566,6 +2590,20 @@ export default function EditingNleWorkspace({
         if (!result.applied && result.reason) toast.error(result.reason);
         return result;
       },
+      onSetTimelineTransition: async ({
+        leftStableShotId,
+        rightStableShotId,
+        transition,
+      }) => {
+        const result = await setTimelineTransition(
+          leftStableShotId,
+          rightStableShotId,
+          transition
+        );
+        if (!isEditingStorySessionCurrent()) return result;
+        if (!result.applied && result.reason) toast.error(result.reason);
+        return result;
+      },
       onSplitAt: async (playheadMs, stableShotId) => {
         try {
           await splitAtPlayhead(playheadMs, stableShotId);
@@ -2625,6 +2663,8 @@ export default function EditingNleWorkspace({
       boardSelectedRange,
       extractFrameAtPlayhead,
       detachTimelineMagnet,
+      setTimelineTransition,
+      transitionSeams,
       moveTimelineGroup,
       manageTimelineVisualLayer,
       moveTimelineShot,
@@ -2646,6 +2686,7 @@ export default function EditingNleWorkspace({
       splitAtPlayhead,
       timelineAnchors,
       playbackClock,
+      canGenerateNarrationAtPlayhead,
       timelineItems,
       timelineVisualLayerState,
       timelineShotIds,
@@ -2758,6 +2799,7 @@ export default function EditingNleWorkspace({
   }
 
   return (
+    
     <div
       className="relative flex h-full min-h-0 flex-col"
       data-testid="editing-nle-workspace"
@@ -2767,8 +2809,8 @@ export default function EditingNleWorkspace({
         event.preventDefault(); event.stopPropagation();
         const frozen = playbackClock.pauseAtCurrentFrame();
         if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-          // 与时间轴快捷键一致：左右一次一秒（30 帧）。逐帧微调在时间轴上用 Shift+←/→。
-          playbackClock.seek(Math.max(0, frozen.timelineFrame + (event.key === "ArrowLeft" ? -30 : 30)) * 1000 / 30);
+          // 与时间轴快捷键一致：左右一次 5 秒，步长只在 storyboardEditRow 里定义。
+          playbackClock.seek(Math.max(0, frozen.timelineFrame + (event.key === "ArrowLeft" ? -STORYBOARD_EDIT_ARROW_SEEK_FRAMES : STORYBOARD_EDIT_ARROW_SEEK_FRAMES)) * 1000 / 30);
           return;
         }
         if (event.repeat) return;
@@ -2790,6 +2832,7 @@ export default function EditingNleWorkspace({
       }}
     >
       <ResizablePanelGroup
+        ref={storyboardSplitRef}
         direction="horizontal"
         autoSaveId="editing-storyboard-preview-widths-v3"
         className="min-h-0 flex-1 overflow-hidden"
@@ -2803,7 +2846,8 @@ export default function EditingNleWorkspace({
           maxSize={68}
           className={presentation === "manuscript" ? "min-w-0 !flex-[1_1_0%]" : "min-w-0"}
         >
-          {edition ? <EditionStoryboardPanel edition={edition} selectedShotNo={selectedShotNo}
+          <div ref={storyboardPaneRef} className="h-full min-h-0 min-w-0">
+          {edition ? <EditionStoryboardPanel edition={edition} selectedShotNo={editionShotNo}
             boardTimeline={editionBoardTimeline(boardTimeline, timelineMedia, edition.storyId)}
             onSelectShot={setSelectedShotNo} onSelectImageForChat={selectImageForChat} /> : <EditingStoryboardPanel
             presentation={presentation}
@@ -2819,13 +2863,14 @@ export default function EditingNleWorkspace({
             onPasteVideo={pasteVideo}
             videoClipboardLabel={videoClipboard?.label ?? null}
           />}
+          </div>
         </ResizablePanel>
-        <ResizableHandle
-          withHandle
-          className={`creation-board-resize-handle !w-2 after:!w-2 ${presentation === "manuscript" ? "!hidden" : ""}`}
+        <UnifiedResizableHandle
+          panelGroupRef={storyboardSplitRef} leftPaneRef={storyboardPaneRef} leftMinPct={30} leftMaxPct={68}
+          className={`creation-board-resize-handle ${presentation === "manuscript" ? "!hidden" : ""}`}
           disabled={presentation === "manuscript"}
           aria-label="Resize Storyboard and Preview"
-          title="Resize Storyboard and Preview"
+          title={_ui("左右拖动调整分镜与预览宽度，上下拖动滑块滚动")}
         />
         <ResizablePanel
           id="editing-preview"
@@ -2846,6 +2891,7 @@ export default function EditingNleWorkspace({
             sourceClip={previewSourceClip}
             timelineVideoSource={activeTimelineVideoSource}
             upcomingVideo={upcomingVideo}
+            transitions={previewTransitions}
             position={playbackClock.position}
             resolveVideoAt={resolveActiveVideoSource}
             timelineImageSource={previewTimelineImageSource}
@@ -2996,5 +3042,6 @@ export default function EditingNleWorkspace({
         />
       ) : null}
     </div>
+    
   );
 }

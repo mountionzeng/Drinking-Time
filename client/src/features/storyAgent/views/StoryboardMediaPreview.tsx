@@ -79,7 +79,7 @@ export function StoryboardVideoThumbnail({
       loop
       playsInline
       autoPlay={active}
-      preload={active ? "auto" : "metadata"}
+      preload={active ? "auto" : poster ? "none" : "metadata"}
       className={className}
       aria-label={label}
       data-storyboard-video-preview="true"

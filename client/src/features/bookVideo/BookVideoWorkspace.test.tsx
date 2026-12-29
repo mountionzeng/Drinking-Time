@@ -27,6 +27,7 @@ vi.mock("react", async importOriginal => {
 import {
   BookVideoWorkspace,
   BookVideoWorkspaceProvider,
+  openVideoEditingEvent,
   openVideoStoryboardEvent,
   useBookVideoWorkspace,
 } from "./BookVideoWorkspace";
@@ -127,6 +128,11 @@ it("only routes editor focus events for the current story", () => {
     expect(state.setView).toHaveBeenCalledWith("editing");
     window.dispatchEvent(new CustomEvent(openVideoStoryboardEvent, { detail: 1 }));
     expect(state.setView).toHaveBeenLastCalledWith("plan");
+    state.setView.mockClear();
+    window.dispatchEvent(new CustomEvent(openVideoEditingEvent, { detail: 2 }));
+    expect(state.setView).not.toHaveBeenCalled();
+    window.dispatchEvent(new CustomEvent(openVideoEditingEvent, { detail: 1 }));
+    expect(state.setView).toHaveBeenLastCalledWith("editing");
   } finally {
     cleanups.forEach(cleanup => {
       if (typeof cleanup === "function") cleanup();

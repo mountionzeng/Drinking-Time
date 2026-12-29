@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import type { TimelineVisualLayerAction } from "@shared/timelineVisualLayers";
 import type {
   StoryTimelineImageTextOverlay,
+  TimelineJoinTransition,
   TimelineTransform,
   TimelineVideoEffects,
 } from "@shared/storyMaterial";
@@ -69,6 +70,7 @@ export function useTimelineCommands(deps: TimelineCommandDeps) {
   const moveShotSingleMut = trpc.creationAgent.moveShotSingle.useMutation();
   const rollingTrimMut = trpc.creationAgent.rollingTrimTimeline.useMutation();
   const detachMagnetMut = trpc.creationAgent.detachTimelineMagnet.useMutation();
+  const transitionMut = trpc.creationAgent.setTimelineTransition.useMutation();
   const addAnchorMut = trpc.creationAgent.addTimelineAnchor.useMutation();
   const removeAnchorMut = trpc.creationAgent.removeTimelineAnchor.useMutation();
   const trimShotMut = trpc.creationAgent.trimShot.useMutation();
@@ -267,6 +269,25 @@ export function useTimelineCommands(deps: TimelineCommandDeps) {
         "取消吸附失败"
       ),
     [detachMagnetMut, run]
+  );
+
+  const setTimelineTransition = useCallback(
+    (
+      leftStableShotId: string,
+      rightStableShotId: string,
+      transition: TimelineJoinTransition | null
+    ) =>
+      run(
+        storyId =>
+          transitionMut.mutateAsync({
+            storyId,
+            leftStableShotId,
+            rightStableShotId,
+            transition,
+          }),
+        "设置转场失败"
+      ),
+    [transitionMut, run]
   );
 
   const manageTimelineVisualLayer = useCallback(
@@ -510,5 +531,6 @@ export function useTimelineCommands(deps: TimelineCommandDeps) {
     trimTimelineItemEdge,
     rollTimelineJoin,
     detachTimelineMagnet,
+    setTimelineTransition,
   };
 }

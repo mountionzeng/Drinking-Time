@@ -798,8 +798,8 @@ export function useVisualObjectEditingSession(input: {
     ]
   );
 
-  return {
-    deleteSelectedVisualObjects: async (objects: VisualObjectRef[], visualLayer: number) => {
+  const deleteSelectedVisualObjects = useCallback(
+    async (objects: VisualObjectRef[], visualLayer: number) => {
       if (!isEditingStorySessionCurrent()) throw new Error("剪辑会话已切换，请重新选择");
       const intentKey = `batch:${visualLayer}:${objects.map(visualObjectRefKey).sort().join("|")}`;
       const operation = visualDeleteIntentRef.current.get(intentKey) ?? newVisualOperation();
@@ -808,6 +808,11 @@ export function useVisualObjectEditingSession(input: {
       clearVisualIntentIfCurrent(visualDeleteIntentRef.current, intentKey, operation);
       if (isEditingStorySessionCurrent()) toast.success("所选画面已删除，可撤销或从历史版本恢复");
     },
+    [input.editor.deleteSelectedVisualObjects, isEditingStorySessionCurrent, newVisualOperation]
+  );
+
+  return {
+    deleteSelectedVisualObjects,
     editingStorySessionKey,
     isEditingStorySessionCurrent,
     visualClipboard,

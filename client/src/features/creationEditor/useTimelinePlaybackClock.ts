@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   advanceTimelinePlayhead,
   clampTimelinePlayheadMs,
@@ -177,6 +177,9 @@ export function createTimelinePlaybackRuntime(input: {
     },
     seek: (requestedMs: number) => {
       const playheadMs = clampTimelinePlayheadMs(requestedMs, totalMs);
+      // 同一次点击会被片段自己的 onClick 和整条时间线的点击落点各调一次；
+      // 暂停时落在同一位置没有新信息，再提交只会白白让整块看板重渲染一遍。
+      if (!state.isPlaying && state.playheadMs === playheadMs) return state;
       const next = commit({ ...state, playheadMs });
       onPlayheadCommit?.(playheadMs);
       return next;
@@ -308,14 +311,17 @@ export function useTimelinePlaybackClock(input: {
     };
   }, [playbackRunId, runtime, state.isPlaying]);
 
-  return {
-    position: runtime.position,
-    get playheadMs() { return runtime.getState().playheadMs; },
-    get playheadFrame() { return timelinePlaybackFrame(runtime.getState().playheadMs); },
-    isPlaying: state.isPlaying,
-    seek,
-    setPlaying,
-    togglePlaying,
-    pauseAtCurrentFrame,
-  };
+  return useMemo(
+    () => ({
+      position: runtime.position,
+      get playheadMs() { return runtime.getState().playheadMs; },
+      get playheadFrame() { return timelinePlaybackFrame(runtime.getState().playheadMs); },
+      isPlaying: state.isPlaying,
+      seek,
+      setPlaying,
+      togglePlaying,
+      pauseAtCurrentFrame,
+    }),
+    [runtime, state.isPlaying, seek, setPlaying, togglePlaying, pauseAtCurrentFrame]
+  );
 }

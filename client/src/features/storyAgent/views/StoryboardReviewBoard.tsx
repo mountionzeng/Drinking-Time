@@ -904,19 +904,54 @@ export function StoryboardReviewBoard({
   }, [shouldShow, viewMode]);
 
   useStoryboardPlaybackFollow(
-    viewMode === "full" && !simplifiedDisplay,
+    viewMode === "full",
     boardTimeline,
     boardScrollRef,
     boardRef,
     manualBoardScrollUntilRef,
   );
 
+  // 用户正按着时间线（点击、拖播放头、拖镜头）时，选中镜头或展开列的变化不能把视图拽走，
+  // 否则落点或被拖的镜头会离开光标，整条剪辑栏横向跳一下。松手后再留一小段，等重渲染稳定。
+  const trackPointerRef = useRef({ downAt: 0, releasedAt: 0, down: false });
+  // 播放刚停（按空格）时播放头已经钉在中间，选中镜头的滚入视野不能在这一刻把视图拽回去。
+  const playbackStoppedAtRef = useRef(0);
+  const wasPlayingRef = useRef(false);
+  const isBoardPlaying = Boolean(boardTimeline?.isPlaying);
+  useLayoutEffect(() => {
+    if (wasPlayingRef.current && !isBoardPlaying) playbackStoppedAtRef.current = Date.now();
+    wasPlayingRef.current = isBoardPlaying;
+  }, [isBoardPlaying]);
+  const userHoldingTrack = () => {
+    const state = trackPointerRef.current;
+    const now = Date.now();
+    if (now - playbackStoppedAtRef.current < 1500) return true;
+    if (state.down) return now - state.downAt < 60_000;
+    return now - state.releasedAt < 1500;
+  };
+  useEffect(() => {
+    const onDown = (event: Event) => {
+      const scroller = boardScrollRef.current;
+      if (!scroller || !(event.target instanceof Node) || !scroller.contains(event.target)) return;
+      trackPointerRef.current = { downAt: Date.now(), releasedAt: 0, down: true };
+    };
+    const onRelease = () => {
+      const state = trackPointerRef.current;
+      if (state.down) trackPointerRef.current = { ...state, down: false, releasedAt: Date.now() };
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    for (const type of ["pointerup", "pointercancel", "dragend", "drop"]) window.addEventListener(type, onRelease, true);
+    return () => {
+      window.removeEventListener("pointerdown", onDown, true);
+      for (const type of ["pointerup", "pointercancel", "dragend", "drop"]) window.removeEventListener(type, onRelease, true);
+    };
+  }, []);
   useEffect(() => {
     if (selectedShotNo == null || boardTimeline?.isPlaying) return;
     let nestedFrame = 0;
     const frame = window.requestAnimationFrame(() => {
       nestedFrame = window.requestAnimationFrame(() => {
-        if (Date.now() < manualBoardScrollUntilRef.current) return;
+        if (Date.now() < manualBoardScrollUntilRef.current || userHoldingTrack()) return;
         const target = boardRef.current?.querySelector<HTMLElement>(
           `[data-storyboard-shot-no="${selectedShotNo}"]`
         );
@@ -954,7 +989,7 @@ export function StoryboardReviewBoard({
     const keepSelectedShotVisible = () => {
       window.cancelAnimationFrame(frame);
       frame = window.requestAnimationFrame(() => {
-        if (Date.now() < manualBoardScrollUntilRef.current) return;
+        if (Date.now() < manualBoardScrollUntilRef.current || userHoldingTrack()) return;
         const target = boardRef.current?.querySelector<HTMLElement>(
           `[data-storyboard-shot-no="${selectedShotNo}"]`
         );
@@ -1636,8 +1671,16 @@ export function StoryboardReviewBoard({
     observer.observe(scroller);
     return () => observer.disconnect();
   }, [viewMode, shots.length, presentation]);
-  const expandedShotNo = simplifiedDisplay
+  // 简化显示里时间条总宽 = 镜头数 × 72 + 展开列多出的宽度。播放头落在空档时如果不展开任何一列，
+  // 总宽会少 124 像素，点击按旧宽度换算、落点后宽度变回来，播放头就偏离光标。空档时保持上一个展开的镜头。
+  const lastExpandedShotNoRef = useRef<number | null>(null);
+  const winnerShotNo = simplifiedDisplay
     ? storyboardTimingWinnerAt(storyboardTimingRows, boardTimeline?.playheadMs ?? 0, boardTimeline?.visualLayerState?.hidden)?.shotNo ?? null
+    : null;
+  if (winnerShotNo != null) lastExpandedShotNoRef.current = winnerShotNo;
+  const expandedShotNo = simplifiedDisplay
+    ? winnerShotNo ??
+      (shots.some(shot => shot.shotNo === lastExpandedShotNoRef.current) ? lastExpandedShotNoRef.current : shots[0]?.shotNo ?? null)
     : compactExpandedShotNo;
   const {
     viewport: zoomedStoryboardViewport,
@@ -1664,6 +1707,34 @@ export function StoryboardReviewBoard({
     onZoom: next => { setTimelineScale(next); setCompactShots(false); setSimplifiedDisplay(false); },
     onInteraction: () => { manualBoardScrollUntilRef.current = Date.now() + MANUAL_BOARD_SCROLL_GRACE_MS; },
   });
+  // 滑块和 ± 缩放：以播放头（不在视野里就以视野中心）为锚，缩放前后它在屏幕上的位置不变。
+  // 捏合手势自己有锚点；这里没有的话 scrollLeft 不动、总宽变化，视野会飘到完全别的时间。
+  const zoomAnchorRef = useRef<{ scale: number; timeSec: number; x: number } | null>(null);
+  const changeTimelineScale = (next: number) => {
+    const scroller = boardScrollRef.current;
+    const from = storyboardViewport;
+    const nextViewport = storyboardZoomViewport(from.totalMs, boardAvailableWidth, next);
+    if (scroller && next > 0 && from.scale > 0) {
+      const visibleWidth = Math.max(1, scroller.clientWidth - STORYBOARD_TRACK_HEADER_WIDTH);
+      const playheadMs = boardTimeline?.playheadMs ?? 0;
+      const playheadX = (playheadMs / 1000) * from.scale - scroller.scrollLeft;
+      const x = playheadX >= 0 && playheadX <= visibleWidth ? playheadX : visibleWidth / 2;
+      zoomAnchorRef.current = { scale: nextViewport.scale, timeSec: (scroller.scrollLeft + x) / from.scale, x };
+    } else {
+      zoomAnchorRef.current = null;
+    }
+    setTimelineScale(next);
+    setCompactShots(false);
+    setSimplifiedDisplay(false);
+    if (next === 0 && scroller) scroller.scrollLeft = 0;
+  };
+  useLayoutEffect(() => {
+    const target = zoomAnchorRef.current;
+    const scroller = boardScrollRef.current;
+    if (!target || !scroller || Math.abs(target.scale - storyboardViewport.scale) > 1e-6) return;
+    scroller.scrollLeft = Math.max(0, target.timeSec * target.scale - target.x);
+    zoomAnchorRef.current = null;
+  }, [storyboardViewport.scale]);
   // 编辑视图里点到时间轴任何位置（空轨道、片段、字幕、音频、剧情带），播放头都落到这一点。
   const clickSeekLive = useRef({ viewport: storyboardViewport, onSeek: boardTimeline?.onSeek, blocked: Boolean(shotTimingPreview) });
   clickSeekLive.current = { viewport: storyboardViewport, onSeek: boardTimeline?.onSeek, blocked: Boolean(shotTimingPreview) };
@@ -1679,7 +1750,9 @@ export function StoryboardReviewBoard({
     });
   }, [clickSeekEnabled, storyId]);
   useLayoutEffect(() => {
-    if (!simplifiedDisplay || expandedShotNo == null) return;
+    // 播放时由 useStoryboardPlaybackFollow 把播放头钉在中间，这里不能再拽一次。
+    if (!simplifiedDisplay || expandedShotNo == null || boardTimeline?.isPlaying) return;
+    if (userHoldingTrack()) return;
     const scroller = boardScrollRef.current;
     const header = scroller?.querySelector<HTMLElement>(`[data-storyboard-shot-no="${expandedShotNo}"]`);
     if (!scroller || !header) return;
@@ -1687,7 +1760,7 @@ export function StoryboardReviewBoard({
     const cell = header.getBoundingClientRect();
     if (cell.left < bounds.left + STORYBOARD_TRACK_HEADER_WIDTH) scroller.scrollLeft += cell.left - bounds.left - STORYBOARD_TRACK_HEADER_WIDTH;
     else if (cell.right > bounds.right) scroller.scrollLeft += cell.right - bounds.right;
-  }, [simplifiedDisplay, expandedShotNo]);
+  }, [simplifiedDisplay, expandedShotNo, boardTimeline?.isPlaying]);
   const matrixShotEntries = useMemo(() => {
     const entries = shots.map((shot, originalIndex) => ({
       shot,
@@ -3211,12 +3284,7 @@ export function StoryboardReviewBoard({
               inline
               viewport={storyboardViewport}
               scale={timelineScale}
-              onScaleChange={next => {
-                setTimelineScale(next);
-                setCompactShots(false);
-                setSimplifiedDisplay(false);
-                if (next === 0 && boardScrollRef.current) boardScrollRef.current.scrollLeft = 0;
-              }}
+              onScaleChange={changeTimelineScale}
               simplified={simplifiedDisplay}
               onSimplifiedChange={setSimplifiedDisplay}
             />
@@ -3333,12 +3401,7 @@ export function StoryboardReviewBoard({
               <StoryboardTimelineZoomBar
                 viewport={storyboardViewport}
                 scale={timelineScale}
-                onScaleChange={next => {
-                  setTimelineScale(next);
-                  setCompactShots(false);
-                  setSimplifiedDisplay(false);
-                  if (next === 0 && boardScrollRef.current) boardScrollRef.current.scrollLeft = 0;
-                }}
+                onScaleChange={changeTimelineScale}
                 simplified={simplifiedDisplay}
                 onSimplifiedChange={setSimplifiedDisplay}
               />
@@ -4416,7 +4479,7 @@ export function StoryboardReviewBoard({
                                     <StoryboardVideoThumbnail
                                       src={clip.videoUrl}
                                       poster={poster}
-                                      active={clipSelected}
+                                      active={!isBoardPlaying && clipSelected}
                                       label={`${displayShotCode(shot)} ${clip.label}`}
                                       className="h-full w-full object-cover"
                                     />
@@ -4682,11 +4745,7 @@ export function StoryboardReviewBoard({
                                     <StoryboardVideoThumbnail
                                       src={take.videoUrl}
                                       poster={poster}
-                                      active={
-                                        takeMediaSelected ||
-                                        (selected &&
-                                          (selectedTake || previewSelected))
-                                      }
+                                      active={!isBoardPlaying && (takeMediaSelected || (selected && (selectedTake || previewSelected)))}
                                       label={`${displayShotCode(shot)} Take ${take.id}`}
                                       className="h-full w-full object-cover"
                                     />

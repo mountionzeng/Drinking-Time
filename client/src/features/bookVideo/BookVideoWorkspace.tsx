@@ -40,6 +40,7 @@ type VideoWorkspace = {
 const Context = createContext<VideoWorkspace | null>(null);
 export const useBookVideoWorkspace = () => useContext(Context);
 export const openVideoStoryboardEvent = "dt:open-video-storyboard";
+export const openVideoEditingEvent = "dt:open-video-editing";
 
 /** Only the presentation moves. BookVideoChat remains the single owner of the review draft. */
 export function BookVideoWorkspaceProvider({
@@ -98,11 +99,16 @@ export function BookVideoWorkspaceProvider({
     const openStoryboard = (event: Event) => {
       if ((event as CustomEvent<number>).detail === storyId) setView("plan");
     };
+    const openEditing = (event: Event) => {
+      if ((event as CustomEvent<number>).detail === storyId) setView("editing");
+    };
     window.addEventListener("dt:creation-flow-focus", focus);
     window.addEventListener(openVideoStoryboardEvent, openStoryboard);
+    window.addEventListener(openVideoEditingEvent, openEditing);
     return () => {
       window.removeEventListener("dt:creation-flow-focus", focus);
       window.removeEventListener(openVideoStoryboardEvent, openStoryboard);
+      window.removeEventListener(openVideoEditingEvent, openEditing);
     };
   }, [storyId, setView]);
   const value = useMemo(

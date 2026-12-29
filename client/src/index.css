@@ -611,25 +611,132 @@
   }
 
   .creation-board-resize-handle {
-    width: 2px;
-    background: transparent;
-    transition: background 160ms ease;
+    width: 1px;
+    background: var(--panel-border);
+    transition: background-color 160ms ease;
   }
 
   .creation-board-resize-handle::after {
     width: 1px;
-    background: var(--panel-border);
+    background: transparent;
   }
 
   .creation-board-resize-handle:hover,
-  .creation-board-resize-handle[data-resize-handle-active] {
+  .creation-board-resize-handle[data-resize-handle-active],
+  .creation-board-resize-handle[data-seam-active="resize"] {
     background: var(--nayin-accent-dim);
   }
 
-  .creation-board-resize-handle > div {
-    border-color: var(--panel-border);
-    background: var(--panel-header);
-    color: var(--muted-foreground);
+  /* 统一竖向分界线：把滚动条、左右拉宽热区与分隔线合并为同一条 1px 接缝 */
+  .pane-seam-resizer {
+    position: relative;
+    z-index: 20;
+    width: 1px;
+    flex: 0 0 1px;
+    height: 100%;
+    background: var(--panel-border);
+    cursor: col-resize;
+    touch-action: none;
+    outline: none;
+  }
+
+  .pane-seam-resizer::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 50%;
+    width: 1px;
+    transform: translateX(-50%);
+    pointer-events: none;
+    background: transparent;
+    transition:
+      width 150ms ease,
+      background-color 150ms ease;
+  }
+
+  .pane-seam-resizer:hover::before,
+  .pane-seam-resizer:focus-visible::before,
+  .pane-seam-resizer[data-seam-active="resize"]::before {
+    width: 2px;
+    background: color-mix(in oklab, var(--nayin-accent) 62%, transparent);
+  }
+
+  .pane-seam-resizer[data-disabled="true"] {
+    cursor: default;
+    pointer-events: none;
+  }
+
+  .pane-seam-hit-area {
+    position: absolute;
+    inset: 0 -5.5px;
+    cursor: col-resize;
+  }
+
+  .pane-seam-thumb-track {
+    position: absolute;
+    left: 50%;
+    width: 12px;
+    transform: translateX(-50%);
+    pointer-events: none;
+    overflow: visible;
+  }
+
+  .pane-seam-thumb {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: 4px;
+    transform: translate(-50%, 0);
+    border-radius: 999px;
+    pointer-events: auto;
+    cursor: grab;
+    opacity: 0;
+    background: color-mix(in oklab, var(--nayin-accent) 34%, transparent);
+    transition:
+      width 150ms ease,
+      opacity 180ms ease;
+  }
+
+  .pane-seam-thumb::after {
+    content: "";
+    position: absolute;
+    inset: 0 -4px;
+  }
+
+  .pane-seam-thumb[data-visible="true"] {
+    opacity: 1;
+  }
+
+  .pane-seam-thumb[data-visible="false"] {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .pane-seam-thumb:hover,
+  .pane-seam-resizer[data-seam-active="scroll"] .pane-seam-thumb {
+    width: 5px;
+  }
+
+  .pane-seam-resizer[data-seam-active="scroll"] .pane-seam-thumb {
+    cursor: ns-resize;
+  }
+
+  .pane-seam-resizer[data-seam-active="resize"] .pane-seam-thumb {
+    cursor: col-resize;
+  }
+
+  .workspace-chat-column .story-chat-scroll-surface {
+    padding-right: 0.75rem;
+  }
+
+  [data-editing-surface="storyboard"] .creation-board-panel-body {
+    padding: 0.75rem 0 0.75rem 0.5rem;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pane-seam-resizer::before,
+    .pane-seam-thumb {
+      transition: none;
+    }
   }
 
   /* Nayin color strip */
@@ -2544,14 +2651,6 @@ select option {
   );
 }
 
-.workspace-chat-paper-seam {
-  display: none;
-}
-
-[data-visual-theme="shiguang"] .workspace-chat-column {
-  border-right-color: transparent !important;
-}
-
 [data-visual-theme="shiguang"] .workspace-chat-column .monitor-panel {
   border-right-color: transparent;
   box-shadow: inset 1px 0 rgba(255, 255, 248, 0.85);
@@ -2575,42 +2674,33 @@ select option {
     0 2px 8px rgba(83, 95, 73, 0.035);
 }
 
-[data-visual-theme="shiguang"] .workspace-chat-paper-seam {
-  position: relative;
-  z-index: 12;
-  display: block;
-  width: 14px;
-  height: 100%;
-  margin-right: -14px;
-  flex: 0 0 14px;
-  pointer-events: none;
-  background: var(--shiguang-paper) 42% center / 720px auto;
-  filter: drop-shadow(1px 0 0.8px rgba(82, 99, 75, 0.16));
-  clip-path: polygon(
-    0 0,
-    73% 0,
-    91% 6%,
-    65% 11%,
-    88% 16%,
-    62% 21%,
-    93% 26%,
-    67% 31%,
-    90% 36%,
-    63% 41%,
-    92% 46%,
-    68% 51%,
-    94% 56%,
-    66% 61%,
-    91% 66%,
-    64% 71%,
-    90% 76%,
-    69% 81%,
-    95% 86%,
-    65% 91%,
-    88% 96%,
-    71% 100%,
-    0 100%
+[data-visual-theme="shiguang"] .pane-seam-resizer {
+  background: rgba(119, 138, 109, 0.22);
+}
+
+[data-visual-theme="shiguang"] .pane-seam-resizer:hover::before,
+[data-visual-theme="shiguang"] .pane-seam-resizer:focus-visible::before,
+[data-visual-theme="shiguang"] .pane-seam-resizer[data-seam-active="resize"]::before {
+  background: rgba(79, 127, 107, 0.55);
+}
+
+[data-visual-theme="shiguang"] .pane-seam-thumb {
+  background-color: transparent;
+  background-image: linear-gradient(
+    var(--ink-dir-y, to bottom),
+    color-mix(in oklab, oklch(0.6 0.075 160 / 56%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 0%)) 0%,
+    color-mix(in oklab, oklch(0.73 0.075 85 / 44%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 16%)) 14%,
+    color-mix(in oklab, oklch(0.65 0.06 235 / 34%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 26%)) 28%,
+    color-mix(in oklab, oklch(0.56 0.055 160 / 28%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 28%)) 50%,
+    color-mix(in oklab, oklch(0.65 0.06 235 / 20%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 26%)) 72%,
+    color-mix(in oklab, oklch(0.65 0.06 235 / 0%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 16%)) 86%,
+    oklch(0.5 0.04 160 / 0%) 100%
   );
+}
+
+[data-visual-theme="shiguang"] .pane-seam-thumb:hover,
+[data-visual-theme="shiguang"] .pane-seam-resizer[data-seam-active="scroll"] .pane-seam-thumb {
+  background-color: rgba(79, 127, 107, 0.24);
 }
 
 [data-visual-theme="shiguang"] .monitor-panel,
@@ -2632,49 +2722,6 @@ select option {
   );
   border-bottom: 1px solid rgba(136, 150, 117, 0.18);
   box-shadow: 0 2px 0 rgba(255, 255, 247, 0.55);
-}
-
-[data-visual-theme="shiguang"] .creation-board-resize-handle {
-  background: url("/shiguang/home-paper.jpg") center / 720px auto;
-  box-shadow:
-    inset 1px 0 rgba(255, 255, 250, 0.85),
-    inset -1px 0 rgba(118, 136, 101, 0.15);
-}
-
-[data-visual-theme="shiguang"] .creation-board-resize-handle::after {
-  pointer-events: none;
-  background: rgba(141, 159, 126, 0.15);
-  clip-path: polygon(
-    42% 0,
-    63% 8%,
-    38% 17%,
-    58% 27%,
-    35% 39%,
-    61% 52%,
-    40% 65%,
-    64% 77%,
-    38% 89%,
-    55% 100%,
-    75% 100%,
-    58% 89%,
-    84% 77%,
-    60% 65%,
-    81% 52%,
-    55% 39%,
-    78% 27%,
-    58% 17%,
-    83% 8%,
-    62% 0
-  );
-}
-
-[data-visual-theme="shiguang"] .creation-board-resize-handle:hover,
-[data-visual-theme="shiguang"]
-  .creation-board-resize-handle[data-resize-handle-active],
-[data-visual-theme="shiguang"] .creation-board-resize-handle:focus-visible {
-  background-color: #dceadb;
-  background-blend-mode: multiply;
-  outline: 1px solid rgba(79, 127, 107, 0.45);
 }
 
 /* 首次使用引导：压暗整屏，只留当前这一块亮着。 */
@@ -3419,4 +3466,34 @@ select option {
     color-mix(in oklab, oklch(0.65 0.06 235 / 0%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 18%)) 72%,
     color-mix(in oklab, oklch(0.65 0.06 235 / 0%) calc(var(--ink-k) * 100%), oklch(0.5 0.04 160 / 11%)) 86%,
     oklch(0.5 0.04 160 / 0%) 100%);
+}
+
+/* 统一接缝左侧面板：在未分层末尾压过主题通配滚动条规则，去掉重复的原生竖向滚动条，
+   分镜区只把竖向 width 置 0，保留底部横向时间轴滚动条（height: 10px）。 */
+.workspace-chat-column .story-chat-scroll-surface,
+.workspace-chat-column .monitor-panel-body.overflow-y-auto {
+  scrollbar-width: none;
+}
+
+.workspace-chat-column .story-chat-scroll-surface::-webkit-scrollbar,
+.workspace-chat-column .monitor-panel-body.overflow-y-auto::-webkit-scrollbar {
+  width: 0;
+}
+
+.workspace-chat-column .story-chat-scroll-surface::-webkit-scrollbar-thumb:vertical,
+.workspace-chat-column .monitor-panel-body.overflow-y-auto::-webkit-scrollbar-thumb:vertical {
+  background: none;
+}
+
+[data-editing-surface="storyboard"] [data-testid="storyboard-scroll-viewport"]::-webkit-scrollbar,
+[data-editing-surface="storyboard"] .creation-board-panel-body::-webkit-scrollbar,
+[data-editing-surface="storyboard"] .creation-board-panel::-webkit-scrollbar {
+  width: 0;
+  height: 10px;
+}
+
+[data-editing-surface="storyboard"] [data-testid="storyboard-scroll-viewport"]::-webkit-scrollbar-thumb:vertical,
+[data-editing-surface="storyboard"] .creation-board-panel-body::-webkit-scrollbar-thumb:vertical,
+[data-editing-surface="storyboard"] .creation-board-panel::-webkit-scrollbar-thumb:vertical {
+  background: none;
 }

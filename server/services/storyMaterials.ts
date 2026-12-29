@@ -23,6 +23,7 @@ import {
   type TimelineVideoEffects,
 } from "../../shared/storyMaterial";
 import { normalizePersistedVisualLayerState } from "../../shared/timelineVisualLayers";
+import { normalizeTimelineTransition } from "../../shared/timelineTransition";
 import {
   normalizeFinishedProductImageSnapshot,
   normalizeFinishedProductVideoSnapshot,
@@ -739,6 +740,7 @@ export function normalizeTimelineItems(
       } satisfies StoryTimelineItem;
     }
     const anchors = timelineAnchors(item.anchors);
+    const joinTransition = normalizeTimelineTransition(item.joinTransition);
     return {
       stableShotId: entry.stableShotId,
       included: item.included !== false,
@@ -755,6 +757,7 @@ export function normalizeTimelineItems(
       item.detachedFromPreviousShotId.trim()
         ? { detachedFromPreviousShotId: item.detachedFromPreviousShotId.trim() }
         : {}),
+      ...(joinTransition ? { joinTransition } : {}),
       ...(anchors.length > 0 ? { anchors } : {}),
       transform: transform(item.transform),
       primaryVideoEdit: primaryVideoEdit(item.primaryVideoEdit),

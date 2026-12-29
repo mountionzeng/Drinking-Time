@@ -47,6 +47,8 @@ import {
   previewObjectMaskReducer,
 } from "../previewObjectMaskEditing";
 import { previewPathToSourcePolygon } from "../previewObjectMaskGeometry";
+import { previewTransitionLayers } from "../previewTransitionStyle";
+import type { ResolvedTimelineTransition } from "@shared/timelineTransition";
 import {
   PREVIEW_CANVAS_INSET_PX,
   VIDEO_END_HOLD_EPSILON_SECONDS,
@@ -73,6 +75,7 @@ export default function ShotPreview({
   position,
   resolveVideoAt,
   upcomingVideo,
+  transitions,
   timelineImageSource,
   editorPreview,
   suppressDefaultVideo,
@@ -102,6 +105,8 @@ export default function ShotPreview({
   position?: TimelinePosition;
   resolveVideoAt?: (ms: number) => TimelineVideoSource | null;
   upcomingVideo?: TimelineVideoSource | null;
+  /** 镜头接缝上的转场，窗口内按进度把前后两镜叠在一起预览。 */
+  transitions?: readonly ResolvedTimelineTransition[];
   timelineImageSource?: {
     opacity?: number;
     opacityAtFrame?: (frame: number) => number;
@@ -284,6 +289,34 @@ export default function ShotPreview({
   const standbyRef = useRef<HTMLVideoElement>(null);
   const heldFrame = useRef<HTMLCanvasElement>(null);
   const holdWhilePlaying = useRef(false);
+  // 转场窗口：接缝前半段是旧镜头在播、新镜头首帧（standby）叠上来；
+  // 后半段是新镜头在播、旧镜头冻结的最后一帧（heldFrame）还留在上面。
+  const transitionFrame = playheadFrame ?? timelinePlaybackFrame(playheadMs);
+  const activeTransition =
+    !editorPreview && timelineVideoSource
+      ? ((transitions ?? []).find(join => {
+          if (transitionFrame < join.boundaryFrame - join.durationFrames / 2) return false;
+          if (transitionFrame >= join.boundaryFrame + join.durationFrames / 2) return false;
+          return transitionFrame < join.boundaryFrame
+            ? timelineVideoSource.stableShotId === join.leftStableShotId &&
+                standby?.stableShotId === join.rightStableShotId
+            : timelineVideoSource.stableShotId === join.rightStableShotId;
+        }) ?? null)
+      : null;
+  const transitionLayers = activeTransition
+    ? previewTransitionLayers(activeTransition, transitionFrame)
+    : null;
+  const outgoingIsMain = activeTransition != null && transitionFrame < activeTransition.boundaryFrame;
+  const holdingTransition = transitionLayers != null && !outgoingIsMain;
+  const transitionHoldRef = useRef(false);
+  transitionHoldRef.current = holdingTransition;
+  // 交叉淡化：下层保持不透明，只让上层淡入/淡出，才是线性混合而不是中间发暗。
+  const layerStyle = (layer: "main" | "top") => {
+    if (!transitionLayers) return undefined;
+    const own = (layer === "main") === outgoingIsMain ? transitionLayers.outgoing : transitionLayers.incoming;
+    const opacity = layer === "main" && activeTransition?.kind === "crossfade" ? 1 : own.opacity;
+    return { opacity, translate: `${own.translateXPercent}% 0` };
+  };
   const setActiveVideo = useCallback((node: HTMLVideoElement | null) => {
     if (!node && holdWhilePlaying.current && videoRef.current && heldFrame.current) {
       holdOutgoingVideo(videoRef.current, heldFrame.current);
@@ -297,13 +330,16 @@ export default function ShotPreview({
     video.currentTime = time;
   }, []);
   const revealDecodedFrame = (video: HTMLVideoElement) => {
-    if (videoRef.current === video && heldFrame.current && !video.seeking && video.readyState >= 2) {
-      heldFrame.current.hidden = true;
+    if (videoRef.current === video && heldFrame.current && !transitionHoldRef.current && !video.seeking && video.readyState >= 2) {
+      if (!heldFrame.current.hidden) heldFrame.current.hidden = true;
     }
   };
   useLayoutEffect(() => {
     if (standby && standbyRef.current) prepareStandbyVideo(standbyRef.current, standby.sourceTimeSec);
   }, [standby]);
+  useLayoutEffect(() => {
+    if (!holdingTransition && videoRef.current) revealDecodedFrame(videoRef.current);
+  }, [holdingTransition]);
 
   const attachVideoFrame = useReviewVideoFrame(videoRef, activeKey);
   const visibleImageUrl =
@@ -806,7 +842,7 @@ export default function ShotPreview({
 
   useLayoutEffect(() => {
     holdWhilePlaying.current = timelinePlaying && !editorPreview;
-    if (!holdWhilePlaying.current && heldFrame.current) heldFrame.current.hidden = true;
+    if (!holdWhilePlaying.current && heldFrame.current && !heldFrame.current.hidden) heldFrame.current.hidden = true;
     const video = videoRef.current;
     if (!video || video.readyState < HTMLMediaElement.HAVE_METADATA) return;
     const maximumTime = Math.max(0, video.duration - 0.001);
@@ -992,19 +1028,19 @@ export default function ShotPreview({
                 {line.text}
               </p>;
             })}
-            {videoUrl ? (
+            {videoUrl || standby ? (
               <div
-                className="relative h-full w-full"
-                data-testid="editing-preview-video-stack"
+                className={videoUrl ? "relative h-full w-full" : "pointer-events-none absolute inset-0 opacity-0"}
+                data-testid={videoUrl ? "editing-preview-video-stack" : undefined}
               >
                 <div
                   className="h-full w-full"
-                  style={videoMotionStyle}
+                  style={videoUrl ? videoMotionStyle : undefined}
                   data-testid={
-                    videoMotionStyle ? "editing-preview-heartbeat" : undefined
+                    videoUrl && videoMotionStyle ? "editing-preview-heartbeat" : undefined
                   }
                 >
-                  <video
+                  {videoUrl ? <video
                     key={activeKey}
                     ref={setActiveVideo}
                     src={videoUrl}
@@ -1056,12 +1092,16 @@ export default function ShotPreview({
                       event.currentTarget.playbackRate = playbackRate;
                       event.currentTarget.volume = sourceVolume;
                       event.currentTarget.muted = sourceMuted;
+                      const liveSource = timelinePlaying && position && resolveVideoAt && !editorPreview
+                        ? resolveVideoAt(position.getPlaybackTimeMs()) : null;
                       const targetTime = shouldHoldLastFrame
                         ? Math.max(
                             sourceStartSeconds,
                             sourceEndSeconds - VIDEO_END_HOLD_EPSILON_SECONDS
                           )
-                        : targetVideoTimeSeconds;
+                        : liveSource && previewVideoKey(liveSource) === activeKey
+                          ? liveSource.sourceTimeSec
+                          : targetVideoTimeSeconds;
                       const time = Math.min(targetTime, maximumTime);
                       if (Math.abs(event.currentTarget.currentTime - time) > 0.004) {
                         programmaticSeekAtRef.current = Date.now();
@@ -1145,12 +1185,15 @@ export default function ShotPreview({
                     }}
                     className="h-full w-full object-contain"
                     style={
-                      videoTransform
-                        ? timelineTransformStyle(videoTransform)
+                      videoTransform || transitionLayers
+                        ? {
+                            ...(videoTransform ? timelineTransformStyle(videoTransform) : null),
+                            ...layerStyle("main"),
+                          }
                         : undefined
                     }
                     aria-label={_ui("{0} 视频预览", [shot ? shotLabel(shot) : _ui("当前镜头")])}
-                  />
+                  /> : null}
                   {standby && (
                     <video
                       key={previewVideoKey(standby)}
@@ -1161,12 +1204,35 @@ export default function ShotPreview({
                       preload="auto"
                       aria-hidden="true"
                       tabIndex={-1}
-                      className="pointer-events-none absolute inset-0 h-full w-full opacity-0"
+                      className={`pointer-events-none absolute inset-0 z-[1] h-full w-full bg-black object-contain ${
+                        outgoingIsMain && transitionLayers ? "" : "opacity-0"
+                      }`}
+                      style={outgoingIsMain ? layerStyle("top") : undefined}
+                      data-testid={outgoingIsMain && transitionLayers ? "editing-preview-transition-incoming" : undefined}
                       onLoadedMetadata={event => prepareStandbyVideo(event.currentTarget, standby.sourceTimeSec)}
                     />
                   )}
-                  <canvas hidden ref={heldFrame} data-handoff-hold
-                    className="pointer-events-none absolute inset-0 z-[1] h-full w-full bg-black object-contain" />
+                  {videoUrl ? <canvas hidden ref={heldFrame} data-handoff-hold
+                    className="pointer-events-none absolute inset-0 z-[1] h-full w-full bg-black object-contain"
+                    style={holdingTransition ? layerStyle("top") : undefined} /> : null}
+                  {videoUrl && transitionLayers?.veil ? (
+                    <div
+                      aria-hidden="true"
+                      data-testid="editing-preview-transition-veil"
+                      className="pointer-events-none absolute inset-0 z-[2]"
+                      style={{ backgroundColor: transitionLayers.veil.color, opacity: transitionLayers.veil.opacity }}
+                    />
+                  ) : null}
+                  {videoUrl && transitionLayers && transitionLayers.lids > 0 ? (
+                    <>
+                      <div aria-hidden="true" data-testid="editing-preview-transition-lid"
+                        className="pointer-events-none absolute inset-x-0 top-0 z-[2] bg-black"
+                        style={{ height: `${transitionLayers.lids * 50}%` }} />
+                      <div aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-0 bottom-0 z-[2] bg-black"
+                        style={{ height: `${transitionLayers.lids * 50}%` }} />
+                    </>
+                  ) : null}
                 </div>
                 {overlayImageUrl ? (
                   <img
@@ -1184,7 +1250,8 @@ export default function ShotPreview({
                   />
                 ) : null}
               </div>
-            ) : standaloneImageUrl ? (
+            ) : null}
+            {videoUrl ? null : standaloneImageUrl ? (
               <>
                 <img
                   src={standaloneImageUrl}

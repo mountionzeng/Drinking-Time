@@ -35,6 +35,12 @@ describe("preview video handoff", () => {
     expect(resolve).toHaveBeenCalledTimes(1);
   });
 
+  it("preloads the next video while the playhead is inside a gap", () => {
+    const resolve = vi.fn().mockReturnValueOnce(null).mockReturnValueOnce(source);
+    expect(nextPreviewVideo([0, 1000, 2000], 1, null, resolve)).toBe(source);
+    expect(resolve.mock.calls).toEqual([[1000], [2000]]);
+  });
+
   it("seeks silently to the actual entry time and caps a reversed start at the last frame", () => {
     const video = { currentTime: 0, duration: 5, readyState: 4, paused: false, muted: false, pause: vi.fn() };
     prepareStandbyVideo(video as unknown as HTMLVideoElement, 2.25);

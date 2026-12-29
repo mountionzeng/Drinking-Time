@@ -122,7 +122,7 @@ export function StoryboardManuscriptSection(props: Props) {
           className="overflow-hidden rounded-sm bg-muted focus-visible:ring-2 focus-visible:ring-primary">
           <img src={frame.imageUrl} alt={displayShotCode(entry.shot)} loading="lazy" className="aspect-video w-full object-contain" />
         </button>)}{frames.length === 0 && <span className="col-span-2 text-xs text-muted-foreground">{t("暂无图片")}</span>}
-          {(shot?.videoTakes ?? []).filter(take => take.videoUrl).map(take => <video key={take.id} src={take.videoUrl!} controls preload="none" aria-label={`${displayShotCode(entry.shot)} · Take ${take.id}`} className="col-span-2 aspect-video w-full rounded-sm" />)}
+          {visible && (shot?.videoTakes ?? []).filter(take => take.videoUrl).map(take => <video key={take.id} src={take.videoUrl!} controls preload="none" aria-label={`${displayShotCode(entry.shot)} · Take ${take.id}`} className="col-span-2 aspect-video w-full rounded-sm" />)}
           {videoFailure && <p role="alert" className="col-span-2 text-xs text-destructive">{videoFailure}</p>}
         </div>;
       }}

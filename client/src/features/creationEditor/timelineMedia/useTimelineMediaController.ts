@@ -269,7 +269,70 @@ export function readAudioFileBase64(file: File): Promise<string> {
   });
 }
 
+const NO_NARRATION_CANDIDATES: TimelineNarrationCandidate[] = [];
+const NO_AUDIO_ASSETS: TimelineAudioAssetLibraryItem[] = [];
+
+/**
+ * 这些函数的结果取决于状态(字幕/音频文档)，它们在 live 控制器里已经按真实依赖
+ * 做了 useCallback，身份只在状态变化时才变，所以原样透传，保证下游 useMemo 能感知变化。
+ */
+const PASSTHROUGH_MEMBERS: ReadonlySet<string> = new Set([
+  "activeCuesAtFrame",
+  "activeAudioAtFrame",
+  "selectCue",
+  "selectAudioClip",
+  "clearError",
+]);
+
+/**
+ * 对外返回引用稳定的控制器：react-query 的 mutation 对象每次渲染都换身份，
+ * live 控制器里几十个 useCallback 因此每次渲染都是新函数，导致依赖它的整块
+ * 分镜板在每次播放头提交时整体重渲染。这里让命令函数委托给“最新的 live 控制器”，
+ * 自身身份保持不变；数据字段只在值真正变化时才产生新对象。
+ */
 export function useTimelineMediaController(
+  input: TimelineMediaControllerInput
+): TimelineMediaController {
+  const live = useLiveTimelineMediaController(input);
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  const wrappersRef = useRef(new Map<string, (...args: unknown[]) => unknown>());
+
+  const mediaVersions = useMemo<VideoMediaVersionBinding>(
+    () => ({
+      history: live.mediaVersions.history,
+      pending: live.mediaVersions.pending,
+      onRestore: (...args) => liveRef.current.mediaVersions.onRestore(...args),
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [live.mediaVersions.history, live.mediaVersions.pending]
+  );
+
+  const entries = Object.entries(live).filter(([key]) => key !== "mediaVersions");
+  const dataDeps = entries.map(([key, value]) =>
+    typeof value === "function" && !PASSTHROUGH_MEMBERS.has(key) ? null : value
+  );
+  return useMemo(() => {
+    const stable: Record<string, unknown> = { mediaVersions };
+    for (const [key, value] of entries) {
+      if (typeof value !== "function" || PASSTHROUGH_MEMBERS.has(key)) {
+        stable[key] = value;
+        continue;
+      }
+      let wrapper = wrappersRef.current.get(key);
+      if (!wrapper) {
+        wrapper = (...args: unknown[]) =>
+          (liveRef.current as unknown as Record<string, (...a: unknown[]) => unknown>)[key](...args);
+        wrappersRef.current.set(key, wrapper);
+      }
+      stable[key] = wrapper;
+    }
+    return stable as unknown as TimelineMediaController;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mediaVersions, ...dataDeps]);
+}
+
+function useLiveTimelineMediaController(
   input: TimelineMediaControllerInput
 ): TimelineMediaController {
   const { storyId, editorSessionEpoch, extensions, onChanged } = input;
@@ -939,8 +1002,8 @@ export function useTimelineMediaController(
         storyId,
       ]
     ),
-    narrationCandidates: narrationCandidatesQuery.data ?? [],
-    audioAssets: audioAssetsQuery.data ?? [],
+    narrationCandidates: narrationCandidatesQuery.data ?? NO_NARRATION_CANDIDATES,
+    audioAssets: audioAssetsQuery.data ?? NO_AUDIO_ASSETS,
     discardAudioAsset: useCallback(async assetId => {
       if (storyId == null) return false;
       setPendingCount(count => count + 1);
