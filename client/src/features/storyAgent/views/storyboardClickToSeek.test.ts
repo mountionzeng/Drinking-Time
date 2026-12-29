@@ -16,6 +16,20 @@ describe("storyboardClickSeekMs", () => {
     expect(storyboardClickSeekMs({ target: within(), clientX: 300, contentLeft: 50, viewport })).toBe(2500);
   });
 
+  it("snaps the clicked time to the nearest 30fps frame", () => {
+    // 253px = 2530ms = 75.9 帧，落到第 76 帧 = 2533ms。
+    expect(storyboardClickSeekMs({ target: within(), clientX: 303, contentLeft: 50, viewport })).toBe(2533);
+    // 7696ms 这类不在帧上的值不应再出现。
+    for (const x of [17, 123, 251, 407, 653, 911]) {
+      const ms = storyboardClickSeekMs({ target: within(), clientX: x + 50, contentLeft: 50, viewport })!;
+      expect(Math.abs(ms - Math.round((ms * 30) / 1000) * (1000 / 30))).toBeLessThan(1);
+    }
+  });
+
+  it("never snaps past the end of the film", () => {
+    expect(storyboardClickSeekMs({ target: within(), clientX: 1050, contentLeft: 50, viewport })).toBe(10_000);
+  });
+
   it("ignores headers, the action bar, the ruler and form controls", () => {
     for (const area of [
       '[role="rowheader"]',
@@ -57,7 +71,8 @@ describe("bindStoryboardClickToSeek", () => {
     fire("pointerdown", { clientX: 420 });
     fire("pointerup", { clientX: 421 });
     await new Promise(r => setTimeout(r, 0));
-    expect(onSeek).toHaveBeenCalledWith(4210);
+    // 421px = 4210ms = 126.3 帧，落到第 126 帧 = 4200ms。
+    expect(onSeek).toHaveBeenCalledWith(4200);
   });
 
   it("does not seek after a drag or a modified click", async () => {

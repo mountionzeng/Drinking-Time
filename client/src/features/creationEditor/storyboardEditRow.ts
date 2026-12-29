@@ -1,3 +1,5 @@
+import type { TimelineTransitionKind } from "@shared/storyMaterial";
+import { TIMELINE_TRANSITION_KINDS } from "@shared/timelineTransition";
 import {
   timelineOffsetMsToFrames,
   type StoryTimelineVisualClip,
@@ -14,7 +16,7 @@ import {
   msToPx,
   pxDeltaToFrame,
   pxDeltaToMs,
-  pxToMs,
+  pxToSnappedMs,
   type TimelineViewport,
 } from "@shared/timelineViewport";
 
@@ -31,6 +33,10 @@ const STORYBOARD_EDIT_MIN_SELECTION_MS = 80;
 
 /** 走带和微调时长的最小步长，按 30fps 算一帧。 */
 export const STORYBOARD_EDIT_FRAME_MS = 1000 / 30;
+
+/** 左右方向键一次走多远：5 秒，整数帧，时间条和整个编辑区共用这一个值。 */
+export const STORYBOARD_EDIT_ARROW_SEEK_FRAMES = 150;
+export const STORYBOARD_EDIT_ARROW_SEEK_MS = (STORYBOARD_EDIT_ARROW_SEEK_FRAMES * 1000) / 30;
 const STORYBOARD_MAGNET_THRESHOLD_PX = 8;
 
 export type StoryboardVisualClipNudge = {
@@ -364,10 +370,7 @@ export function storyboardEditTrackMs(input: {
   viewport: TimelineViewport;
 }): number {
   if (!(input.viewport.totalMs > 0)) return 0;
-  return Math.min(
-    input.viewport.totalMs,
-    Math.round(pxToMs(input.viewport, input.clientX - input.trackLeft))
-  );
+  return pxToSnappedMs(input.viewport, input.clientX - input.trackLeft);
 }
 
 /**
@@ -743,11 +746,22 @@ export function storyboardGroupDragSummary(input: {
   return `${input.direction === "left" ? "向左" : "向右"}整体移动 ${extent} · ${sign}${deltaSec}s${boundary}`;
 }
 
+export const TRANSITION_LABELS: Record<TimelineTransitionKind, string> = {
+  crossfade: "交叉淡化",
+  dipBlack: "闪黑",
+  dipWhite: "闪白",
+  blink: "眨眼",
+  slide: "推移",
+};
+
 /** 右键菜单里能做的事。 */
+export type StoryboardTransitionAction = `transition:${TimelineTransitionKind | "none"}`;
+
 export type StoryboardEditAction =
   | "addAnchor"
   | "removeAnchor"
   | "detachMagnet"
+  | StoryboardTransitionAction
   | "split"
   | "extract"
   | "selectShot"
@@ -797,6 +811,12 @@ export function storyboardEditMenuItems(input: {
   };
   /** The context click landed on an enabled magnetic seam. */
   canDetachMagnet?: boolean;
+  /** The context click landed on a seam between two adjacent shots that can carry a transition. */
+  canSetTransition?: boolean;
+  /** 这条接缝现在用的转场；没有就不传。 */
+  transitionKind?: TimelineTransitionKind;
+  /** 接缝放不下转场时写明原因，五个转场项一起变灰。 */
+  transitionDisabledReason?: string | null;
 }): StoryboardEditMenuItem[] {
   const noVideo = input.canSplitHere
     ? null
@@ -831,6 +851,28 @@ export function storyboardEditMenuItems(input: {
       danger: false,
       groupStart: false,
     });
+  }
+  if (input.canSetTransition) {
+    for (const [index, kind] of TIMELINE_TRANSITION_KINDS.entries()) {
+      items.push({
+        action: `transition:${kind}`,
+        label: `${input.transitionKind === kind ? "✓ " : ""}${TRANSITION_LABELS[kind]}`,
+        shortcut: "",
+        disabledReason: input.transitionDisabledReason ?? null,
+        danger: false,
+        groupStart: index === 0 && items.length > 0,
+      });
+    }
+    if (input.transitionKind) {
+      items.push({
+        action: "transition:none",
+        label: "去掉转场",
+        shortcut: "",
+        disabledReason: null,
+        danger: false,
+        groupStart: false,
+      });
+    }
   }
   if (input.canDetachMagnet) {
     items.push({
@@ -1083,7 +1125,7 @@ export function storyboardVisualObjectShortcutRoute(input: {
 }
 
 /**
- * 快捷键照搬主流剪辑软件：空格走带、JKL、左右一秒（Shift 一帧）、上下跳切点、
+ * 快捷键照搬主流剪辑软件：空格走带、JKL、左右 5 秒（Shift 一帧）、上下跳切点、
  * I/O 打入出点、S 切割、⌫ 删除。按键路由层负责避让聊天框等文字输入。
  */
 export function storyboardEditShortcut(event: {
@@ -1125,16 +1167,16 @@ export function storyboardEditShortcut(event: {
   switch (event.key) {
     case " ":
       return { kind: "togglePlay" };
-    // 左右一次走一秒，逐帧太窄；需要微调时按住 Shift 逐帧。
+    // 左右一次走 5 秒，一秒太窄；需要微调时按住 Shift 逐帧。
     case "ArrowLeft":
       return {
         kind: "seekBy",
-        deltaMs: event.shiftKey ? -STORYBOARD_EDIT_FRAME_MS : -1000,
+        deltaMs: event.shiftKey ? -STORYBOARD_EDIT_FRAME_MS : -STORYBOARD_EDIT_ARROW_SEEK_MS,
       };
     case "ArrowRight":
       return {
         kind: "seekBy",
-        deltaMs: event.shiftKey ? STORYBOARD_EDIT_FRAME_MS : 1000,
+        deltaMs: event.shiftKey ? STORYBOARD_EDIT_FRAME_MS : STORYBOARD_EDIT_ARROW_SEEK_MS,
       };
     case "ArrowUp":
       return { kind: "seekEdge", direction: "prev" };

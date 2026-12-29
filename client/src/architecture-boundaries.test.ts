@@ -538,14 +538,20 @@ describe("architecture boundaries", () => {
     //
     // 到期条件：底部时间线（EditingNleWorkspace，4425 行）删除后，本文件会
     // 接手它的部分职责或一并瘦身，届时重新丈量并把基线压回去。
-    "client/src/features/storyAgent/views/StoryboardReviewBoard.tsx": 5632,
+    // 2026-12-29：5632 → 5680。指针/播放头打磨（缩放锚点、点击后不自动滑、
+    // 按住/暂停后的滚动守卫、间隙不收缩展开列）都是这个板内部的滚动与视口
+    // 状态，和 scrollRef/视口耦合，暂时抽不出去。到期条件：下次拆分板时压回。
+    "client/src/features/storyAgent/views/StoryboardReviewBoard.tsx": 5680,
     "client/src/features/storyAgent/StoryAgentContext.tsx": 4528,
     // 2026-08-24：4425 → 3014。删除 MultiTrackTimeline（1282 行）后的实测值。
     // 上一版曾临时上调到 4464 放行时钟接线，到期条件就是这次删除——现在兑现，
     // 直接压到实际行数，不许退回 4425。
-    "client/src/features/creationEditor/views/EditingNleWorkspace.tsx": 3014,
+    // 2026-12-29：3014 → 3050。镜头转场（接缝列表接线、导出/预览参数）与
+    // 方向键步长接线的最小成本。
+    "client/src/features/creationEditor/views/EditingNleWorkspace.tsx": 3050,
     "client/src/features/creationEditor/CreationEditorContext.tsx": 4329,
-    "client/src/features/creationEditor/views/StoryboardEditRow.tsx": 3992,
+    // 2026-12-29：3992 → 4030。镜头转场的接缝控件与点击落帧吸附接线。
+    "client/src/features/creationEditor/views/StoryboardEditRow.tsx": 4030,
     "client/src/features/publishingDraft/PublishingDraftWorkspace.tsx": 3305,
   };
 

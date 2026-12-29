@@ -85,6 +85,7 @@ import {
   setShotIncludedForStory,
   insertVisualImageClipForStory,
   magnetDetachForStory,
+  setTimelineTransitionForStory,
   moveShotGroupForStory,
   moveShotSingleForStory,
   moveVisualClipForStory,
@@ -2009,6 +2010,12 @@ export const creationAgentRouter = router({
             visualLayer: z.number().int().min(0).optional(),
             referencedImageId: z.number().int().positive().optional(),
             detachedFromPreviousShotId: z.string().min(1).max(160).optional(),
+            joinTransition: z
+              .object({
+                kind: z.enum(["crossfade", "dipBlack", "dipWhite", "blink", "slide"]),
+                durationFrames: z.number().int().min(6).max(60),
+              })
+              .optional(),
             anchors: z
               .array(
                 z.object({
@@ -2433,6 +2440,31 @@ export const creationAgentRouter = router({
         userId: ctx.user.id,
         leftStableShotId: input.leftStableShotId,
         rightStableShotId: input.rightStableShotId,
+      })
+    ),
+
+  /** 设置或清除两个衔接镜头之间的转场。 */
+  setTimelineTransition: protectedProcedure
+    .input(
+      z.object({
+        storyId: z.number(),
+        leftStableShotId: z.string().min(1).max(240),
+        rightStableShotId: z.string().min(1).max(240),
+        transition: z
+          .object({
+            kind: z.enum(["crossfade", "dipBlack", "dipWhite", "blink", "slide"]),
+            durationFrames: z.number().int().min(6).max(60),
+          })
+          .nullable(),
+      })
+    )
+    .mutation(async ({ ctx, input }) =>
+      setTimelineTransitionForStory({
+        storyId: input.storyId,
+        userId: ctx.user.id,
+        leftStableShotId: input.leftStableShotId,
+        rightStableShotId: input.rightStableShotId,
+        transition: input.transition,
       })
     ),
 

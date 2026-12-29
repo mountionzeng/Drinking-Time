@@ -35,9 +35,13 @@ export function nextPreviewVideo(
   boundaries: readonly number[], nextIndex: number, currentKey: string | null,
   resolve: (timeMs: number) => TimelineVideoSource | null,
 ) {
-  if (nextIndex < 0 || !currentKey) return null;
+  if (nextIndex < 0) return null;
   for (let i = nextIndex; i < boundaries.length; i++) {
     const next = resolve(boundaries[i]);
+    if (!currentKey) {
+      if (next) return next;
+      continue;
+    }
     if (!next || previewVideoKey(next) !== currentKey) return next;
   }
   return null;

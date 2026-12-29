@@ -29,6 +29,12 @@ import {
   resolveSelectedVideoReverse,
 } from "../timelineVideoSpeed";
 import { TimelineVideoSpeedControl } from "./TimelineVideoSpeedControl";
+import {
+  defaultTransitionSeamSide,
+  resolveShotTransitionSeams,
+  TimelineTransitionControl,
+} from "./TimelineTransitionControl";
+import type { TimelineTransitionKind } from "@shared/storyMaterial";
 import { timelineMediaKindProfile } from "../timelineMedia/timelineMediaCapabilities";
 import { sendPlayheadFrameToChat } from "../frameNavigation";
 import {
@@ -43,7 +49,10 @@ import {
   subscribeTimelineUndo,
 } from "../timelineUndoStore";
 import type { StoryboardEditAction } from "../storyboardEditRow";
-import type { StoryboardEditShot } from "./StoryboardVisualLayerRow";
+import type {
+  StoryboardEditShot,
+  StoryboardTransitionSeam,
+} from "./StoryboardVisualLayerRow";
 
 export type TimelineContextBarSelectionDomain = "visual" | "subtitle" | "audio";
 
@@ -205,6 +214,11 @@ export type TimelineContextActionBarProps = {
     action: StoryboardEditAction,
     shot: StoryboardEditShot,
     atMs: number
+  ) => void;
+  transitionSeams?: readonly StoryboardTransitionSeam[];
+  onSetTransition?: (
+    seam: StoryboardTransitionSeam,
+    kind: TimelineTransitionKind | null
   ) => void;
 
   subtitleState: TimelineSubtitleState | null;
@@ -1124,6 +1138,37 @@ export function renderTimelineContextActionBar(
           >
             {ui("抽帧")}
           </button>
+        ),
+      });
+    }
+    const shotSeams =
+      props.onSetTransition && props.transitionSeams
+        ? resolveShotTransitionSeams(
+            shot,
+            props.shots ?? [shot],
+            props.transitionSeams
+          )
+        : null;
+    if (shotSeams && (shotSeams.incoming || shotSeams.outgoing)) {
+      shotActions.push({
+        id: "transition",
+        node: (
+          <TimelineTransitionControl
+            key="transition"
+            seams={shotSeams}
+            defaultSide={defaultTransitionSeamSide(
+              shotSeams,
+              shot.timing,
+              props.playheadMs
+            )}
+            disabled={busy}
+            buttonClassName={BTN_CLASS}
+            activeButtonClassName={BTN_ACTIVE_CLASS}
+            onSelectTransition={(seam, kind) => {
+              recordContextBarActionUsage("shot", "transition");
+              props.onSetTransition?.(seam, kind);
+            }}
+          />
         ),
       });
     }

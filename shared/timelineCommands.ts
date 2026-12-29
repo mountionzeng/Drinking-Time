@@ -2,6 +2,7 @@ import type {
   StoryTimelineAnchor,
   StoryTimelineItem,
   StoryTimelineOverlay,
+  TimelineJoinTransition,
   TimelineTransform,
   TimelineVideoEffects,
 } from "./storyMaterial";
@@ -20,6 +21,12 @@ import {
   selectSingleShot,
   type TimelineLayoutRow,
 } from "./timelineLayout";
+import {
+  MIN_TRANSITION_FRAMES,
+  evenFloor,
+  normalizeTimelineTransition,
+  type ResolvedTimelineTransition,
+} from "./timelineTransition";
 import {
   hiddenVisualLayerSet,
   normalizeVisualLayer,
@@ -117,6 +124,29 @@ function clearStaleMagneticDetachments(
     const { detachedFromPreviousShotId: _removed, ...rest } = item;
     return rest;
   });
+}
+
+/** A transition lives on a magnetic seam; once the neighbours stop touching it is stale. */
+function clearStaleTransitions(
+  items: readonly StoryTimelineItem[]
+): StoryTimelineItem[] {
+  const liveRightIds = new Set(
+    timelineMagneticJoins(buildTimelineLayout(items)).map(
+      join => join.rightStableShotId
+    )
+  );
+  return items.map(item => {
+    if (!item.joinTransition || liveRightIds.has(item.stableShotId)) return item;
+    const { joinTransition: _removed, ...rest } = item;
+    return rest;
+  });
+}
+
+/** Drops opt-outs and transitions whose seam no longer exists after a move or trim. */
+function clearStaleSeamState(
+  items: readonly StoryTimelineItem[]
+): StoryTimelineItem[] {
+  return clearStaleTransitions(clearStaleMagneticDetachments(items));
 }
 
 export function snappedTimelineSingleMove(input: {
@@ -390,7 +420,7 @@ export function planTimelineGroupMove(input: {
   if (moved.appliedDeltaFrames === 0) {
     return { kind: "blocked", reason: "已经到达时间轴起点" };
   }
-  return { kind: "ok", items: clearStaleMagneticDetachments(moved.items) };
+  return { kind: "ok", items: clearStaleSeamState(moved.items) };
 }
 
 /**
@@ -427,7 +457,7 @@ export function planTimelineSingleMove(input: {
   if (moved.appliedDeltaFrames === 0) {
     return { kind: "blocked", reason: "已经到达时间轴起点" };
   }
-  return { kind: "ok", items: clearStaleMagneticDetachments(moved.items) };
+  return { kind: "ok", items: clearStaleSeamState(moved.items) };
 }
 
 /** One rolling-edit gesture updates both sides of a magnetic seam atomically. */
@@ -525,6 +555,86 @@ export function planTimelineMagnetDetach(input: {
   };
 }
 
+export function planTimelineTransitionSet(input: {
+  items: readonly StoryTimelineItem[];
+  leftStableShotId: string;
+  rightStableShotId: string;
+  /** null removes the transition. */
+  transition: TimelineJoinTransition | null;
+  /** Must match what the editor used to find the seam, or the two disagree on what touches. */
+  hiddenVisualLayers?: readonly number[];
+}): TimelinePlan {
+  const rows = buildTimelineLayout(input.items);
+  const join = timelineMagneticJoins(rows, input.hiddenVisualLayers).find(
+    candidate =>
+      candidate.leftStableShotId === input.leftStableShotId &&
+      candidate.rightStableShotId === input.rightStableShotId
+  );
+  if (!join) return { kind: "blocked", reason: "这两个镜头没有衔接在一起" };
+  if (input.transition === null) {
+    return {
+      kind: "ok",
+      items: input.items.map(item => {
+        if (item.stableShotId !== input.rightStableShotId) return item;
+        const { joinTransition: _removed, ...rest } = item;
+        return rest;
+      }),
+    };
+  }
+  const transition = normalizeTimelineTransition(input.transition);
+  if (!transition) return { kind: "blocked", reason: "不支持这种转场" };
+  const shorter = Math.min(
+    ...rows
+      .filter(row =>
+        [input.leftStableShotId, input.rightStableShotId].includes(row.item.stableShotId)
+      )
+      .map(row => row.durationFrames)
+  );
+  if (shorter < MIN_TRANSITION_FRAMES) {
+    return { kind: "blocked", reason: "镜头太短，放不下转场" };
+  }
+  return {
+    kind: "ok",
+    items: input.items.map(item =>
+      item.stableShotId === input.rightStableShotId
+        ? { ...item, joinTransition: transition }
+        : item
+    ),
+  };
+}
+
+/**
+ * Transitions that actually apply: only on live magnetic joins, and never longer
+ * than the shorter neighbour. A shot may carry one transition on each side, so
+ * `duration <= shot length` keeps the two half-windows from overlapping.
+ */
+export function resolveTimelineTransitions(
+  items: readonly StoryTimelineItem[],
+  hiddenVisualLayers: readonly number[] = []
+): ResolvedTimelineTransition[] {
+  const rows = buildTimelineLayout(items);
+  const byId = new Map(rows.map(row => [row.item.stableShotId, row] as const));
+  return timelineMagneticJoins(rows, hiddenVisualLayers).flatMap(join => {
+    const right = byId.get(join.rightStableShotId);
+    const left = byId.get(join.leftStableShotId);
+    const transition = normalizeTimelineTransition(right?.item.joinTransition);
+    if (!left || !right || !transition) return [];
+    const durationFrames = evenFloor(
+      Math.min(transition.durationFrames, left.durationFrames, right.durationFrames)
+    );
+    if (durationFrames < MIN_TRANSITION_FRAMES) return [];
+    return [
+      {
+        leftStableShotId: join.leftStableShotId,
+        rightStableShotId: join.rightStableShotId,
+        boundaryFrame: join.boundaryFrame,
+        kind: transition.kind,
+        durationFrames,
+      },
+    ];
+  });
+}
+
 /**
  * One anchor per (shot, frame) is exactly the uniqueness rule, so a deterministic
  * id makes a repeated `M` at the same frame a no-op instead of a second anchor.
@@ -590,7 +700,7 @@ export function planTimelineAnchorRemove(input: {
   if (result.kind !== "ok") return { kind: "blocked", reason: result.reason };
   return {
     kind: "ok",
-    items: clearStaleMagneticDetachments(
+    items: clearStaleSeamState(
       input.items.map(item =>
         item.stableShotId === input.stableShotId ? result.item : item
       )
@@ -630,7 +740,7 @@ export function planTimelineTrim(input: {
   }
   return {
     kind: "ok",
-    items: clearStaleMagneticDetachments(
+    items: clearStaleSeamState(
       input.items.map(item =>
         item.stableShotId === input.stableShotId ? result.item : item
       )

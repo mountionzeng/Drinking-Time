@@ -4979,7 +4979,9 @@
         "client/src/features/storyAgent/views/useStoryboardViewportGestures.test.ts",
         "docs/qa/2026-11-14-storyboard-gestures.md",
         "docs/qa/2026-11-15-release-gap-audit.md",
-        "docs/qa/2026-11-17-space-playback.md"
+        "docs/qa/2026-11-17-space-playback.md",
+        "client/src/features/creationEditor/useTimelinePlaybackClock.test.ts",
+        "client/src/features/creationEditor/previewVideoHandoff.test.ts"
       ],
       "invariants": [
         "所有结构性时间统一走 30fps 整数帧，毫秒只是显示投影。",
@@ -5142,6 +5144,38 @@
           "evidence": [
             "docs/qa/2026-11-17-space-playback.md",
             "client/src/features/creationEditor/storyboardEditRow.test.ts"
+          ]
+        },
+        {
+          "date": "2026-12-28",
+          "kind": "note",
+          "summary": "核对发现 EditingNleWorkspace.tsx 的 boardTimeline 里 magneticJoins 为空数组（提交 00c193e6 清空），磁吸接缝在这条线上实际没有生效。转场功能用独立的 transitionSeams，不恢复磁吸。本次未改动磁吸行为。",
+          "evidence": [
+            "client/src/features/creationEditor/views/EditingNleWorkspace.tsx"
+          ]
+        },
+        {
+          "date": "2026-12-28",
+          "kind": "fix",
+          "summary": "左右方向键一次走 5 秒（150 帧，storyboardEditRow 里统一定义，时间条与编辑区共用），Shift+方向键仍逐帧。此前是 1 秒。3001 实测右键 0→5→10 秒、Shift+右键 +1 帧；左键 -5 秒仅由单元测试覆盖。播放居中：此前简化显示（默认开启）下跟随被 !simplifiedDisplay 关掉，播放时指针从 48 慢慢走到 160 像素，scrollLeft 一直是 0；现在简化显示也启用跟随，并让简化显示的展开列滚动在播放时让开。3001 播放采样：指针到中间后固定在 188 像素（目标 184），滚动位置随播放增加。点击落点：点击、标尺、剪辑轨指针和顶部播放头拖动统一吸附到整帧（pxToSnappedMs），此前会落在两帧之间；简化显示下点击后选中镜头和展开列的滚动补偿会把视图横向拽走（scrollLeft 0→203），现在点击/拖动 3 秒内不再自动滚动，3001 实测点 x=460、x=380 时播放头中心与光标相差不到 0.5 像素、scrollLeft 保持 0。移动镜头时剪辑栏跳动：按下镜头的瞬间，选中镜头滚入视野的补偿会把视图横向拽走（3001 实测 scrollLeft 300→419，镜头整体左移 119 像素），现在改为指针按下期间及松手后 1.5 秒内不做这类自动滚动，同样条件下 scrollLeft 保持 300。按空格暂停：播放时播放头钉在中间，暂停瞬间选中镜头的滚入视野补偿会把视图拽回播放前的位置（3001 实测 scrollLeft 36→131，播放头 x 545→450），现在暂停后 1.5 秒内不做自动滚动，同条件下 scrollLeft 保持 36、播放头不动。点击落点：简化显示下播放头落在空档（没有任何镜头覆盖的时间）时，展开列消失，时间条总宽少 124 像素，点击按旧宽度换算、落点后宽度变回，播放头偏离光标约 22 像素（3001 点击 V3 轨 x=508，播放头在 486，轨道宽 1347 变 1223）；现在空档时保持上一个展开的镜头，总宽不变，同样点击播放头 508、宽度 1347，另两处点击也落准（669、441）。点击后播放头在沙盒里约 0.3 秒更新，预览视频换素材约 1.1 秒才出画，点击延迟优化：同一次点击会触发两路 seek（片段自己的 onClick 和整条时间线的点击落点），现在暂停时落在同一帧的重复 seek 直接忽略，少一次整块看板提交；useTimelineMediaController 返回值改为引用稳定（命令函数委托给最新实现，空数组用常量，mediaVersions 记忆化），此前它每次渲染都是新对象，使 subtitleBinding 和 boardTimeline 在每次播放头提交时全部重算。3001 实测一次点击现在只有两次看板提交（播放头/选中镜头变化，再一次 creationEditor 刷新），探针里 timelineMedia 和 subtitleBinding 不再每次提交都变；整体延迟的改善幅度没有单独量化。预览视频换素材的延迟和片段衔接处卡顿未解决。预览画面与播放头逐帧对应经 3001 步进测量未见错位。缩放漂移：用分镜表缩放滑块和 ± 按钮缩放时 scrollLeft 不跟着调整，总宽变化后视野飘到完全不同的时间（3001 实测播放头从屏幕 x=602 飘到 420，再到 1001、1892，已经出了视野）；捏合和 Ctrl+滚轮本来就有锚点，锚点下时间漂移约 26 毫秒（不到一帧），无需修改。现在滑块和 ± 以播放头为锚（播放头不在视野里就以视野中心为锚），缩放前后它在屏幕上的位置不变：实测缩放 0→10→20→30→40 再退回，播放头一直在 x=551 上下一像素，退回 0 时整片适应窗口、滚动归零。",
+          "evidence": [
+            "client/src/features/creationEditor/storyboardEditRow.test.ts"
+          ]
+        },
+        {
+          "date": "2026-12-29",
+          "kind": "refactor",
+          "summary": "点击响应与引用稳定化收敛（零新增可见控件）：(1) useTimelinePlaybackClock 返回对象改为 useMemo，playheadMs/playheadFrame 保持 getter，暂停下 seek 引用不变、isPlaying 切换才更新，补单测。(2) useFillTimelineGapShot 解构稳定 mutateAsync；useVisualObjectEditingSession 将 deleteSelectedVisualObjects 包进 useCallback。(3) EditingNleWorkspace 将 onChanged 改为直接传 creationEditor.refetch，在 boardTimeline 前提取 canGenerateNarrationAtPlayhead，合并 selectShot/pickTimelineMedia/importLocalTimelineAudio 对 playbackClock 的依赖，并改为 useCreationEditor({ observeShotSelection: false }) 移除冗余 selectedShotNo/selectedShot 订阅。(4) CreationEditorContext 将 error 按 message 记忆化、从 10 个 query 对象提取标量/数据依赖、非透传命令函数通过 liveCommandsRef + 严格类型委托稳定化（保持 previewTimelineGroup/resolveTimelineFrameSource/setActiveStoryId/setSelectedShotNo 原样透传），useCreationEditor 支持 observeShotSelection 选项。3001 同页面同坐标（storyId=1226，839×681）实测：跨镜头点击（500,395，Shot 05→08）基线 12 条提交（6 board + 6 workspace，每次均变 playbackClock/boardTimeline/fillGapWithShot/deleteSelectedVisualObjects，5/6 变 creationEditor）→ 阶段 1 为 10 条（playbackClock/selectShot 归零）→ 阶段 2 点击本身仅触发选镜（workspace changed:[]、board boardTimelineChanged:false）与 seek（[boardTimeline, playheadMs]）及后续一次无关后台轮询（+1968ms），creationEditor/playbackClock/fillGapWithShot/deleteSelectedVisualObjects/selectShot 全程零抖动；同镜头点击（555,395，Shot 08 内）基线 4 条 → 阶段 1 为 4 条 → 阶段 2 仅 2 条（1 board + 1 workspace，仅 [boardTimeline, playheadMs]）。3001 实点回归通过：跨镜头选镜与右侧预览切换、简读卡片点击切换（workspace changed:[]）、左右方向键 ±5s、Shift+右逐帧 +0.033s、空格播放/暂停。仅类型检查与单测覆盖但未手工点击：CreationEditorContext 下各写命令、导入、生成与撤销入口。",
+          "evidence": [
+            "client/src/features/creationEditor/useTimelinePlaybackClock.test.ts"
+          ]
+        },
+        {
+          "date": "2026-12-29",
+          "kind": "fix",
+          "summary": "基于本机 Chrome DevTools Performance Trace（3001 storyId=1226，00:00→00:20 跨 take-1687→1700→1791→1792）定位并修复交界停顿 P0+P1（零新增可见控件）：(1) previewVideoHandoff.ts 的 nextPreviewVideo 在 currentKey 为空（空档/纯图片段）时继续向后预热下一段视频（有 currentKey 且下一段为空档仍返回 null 不跨空档残留画面），补单测。(2) ShotPreview.tsx 在 videoUrl || standby 时保持视频槽位容器挂载以便空档→视频直接复用已解码的 standby 节点不重建；消除每帧冗余写 heldFrame.current.hidden=true；onLoadedMetadata 在播放中优先使用实时 resolveVideoAt 的 sourceTimeSec 避免二次 seek。(3) media-player.tsx 默认 preload=\"none\"；StoryboardManuscriptSection.tsx 在 visible=false 时不挂载隐藏的 <video>；StoryboardMediaPreview.tsx 有 poster 且非激活态时 preload=\"none\"；StoryboardReviewBoard.tsx 播放期间禁止缩略图后台抢播。同脚本 Chrome Trace 前后对比：页面 <video> 总数 53→29，后台 readyState=4 视频 28→1，canvas[data-handoff-hold] 切换 127→6；take-1700 预热到 rs=4 并原地升级（seek 2621ms→12.5ms，冻帧 8933.7ms→1754.2ms 仅剩空档本身）；take-1792 预热 rs=4 并 0ms 升级；CrRendererMain RunTask 18509ms→14361ms（max 713.7ms→509.3ms，>=50ms 38→29），Layerize 4543ms→3055ms（max 28.7ms→8.0ms），UpdateLayoutTree max 278.1ms→102.9ms，react-dom >=20ms 调用 4798ms→3443ms。剩余可优化项（P2）：播放中 t+11.4s 仍有后台批量报价/抽帧请求风暴与 3.4s 主线程 React 提交，且 13.5s→15.3s 空档处预热命中 take-1792 而非 take-1791。",
+          "evidence": [
+            "client/src/features/creationEditor/previewVideoHandoff.test.ts"
           ]
         }
       ]
@@ -6303,7 +6337,8 @@
         "client/src/features/creationEditor/spine-bridge.test.ts",
         "client/src/pages/editingStudioWorkspace.test.ts",
         "client/src/pages/storyWorkspacePreference.test.ts",
-        "docs/qa/2026-11-10-story-view-restore.md"
+        "docs/qa/2026-11-10-story-view-restore.md",
+        "client/src/features/bookVideo/BookVideoWorkspace.test.tsx"
       ],
       "invariants": [
         "最近故事沿用服务端按 updatedAt 倒序返回的第一条，不在客户端另造排序口径。",
@@ -6357,6 +6392,14 @@
           "date": "2026-11-10",
           "kind": "fix",
           "summary": "按用户要求恢复上次界面；按账户和故事分别记录书/视频工作区及视频分镜稿/剪辑子视图，保持首次无记录时原默认规则和显式跳转。主仓3000实测书页、视频剪辑与分镜稿分别刷新恢复；35项专项和类型通过，无付费生成，详见QA。"
+        },
+        {
+          "date": "2026-12-29",
+          "kind": "fix",
+          "summary": "顶栏点击「视频」（resumeVideo=true）不再在无历史快照时派发 openVideoStoryboardEvent 强制切到「分镜表」，改为派发 openVideoEditingEvent（dt:open-video-editing）默认切到「剪辑与预览」，且保留已有历史视频快照选择（openCurrent=false）。聊天触发打开视频分镜与来源单元格跳转（resumeVideo=false）仍切到「分镜表」，刷新恢复既有偏好规则不变。零新增可见控件；BookVideoWorkspace.test.tsx 补单测并通过 4 套 35 项专项测试。",
+          "evidence": [
+            "client/src/features/bookVideo/BookVideoWorkspace.test.tsx"
+          ]
         }
       ]
     },
@@ -9091,7 +9134,8 @@
         "client/public/shiguang/nav-book-watercolor.webp",
         "client/public/shiguang/nav-warehouse-watercolor.webp",
         "client/src/features/storyAgent/views/desktopCompanion.css",
-        "client/src/features/storyAgent/views/StoryAgentChat.tsx"
+        "client/src/features/storyAgent/views/StoryAgentChat.tsx",
+        "client/src/components/ui/pane-seam-resizer.tsx"
       ],
       "evidence": [
         "client/src/features/nayin/visualTheme.test.ts",
@@ -9104,6 +9148,7 @@
         "client/src/app/shell/StoryLogoMenu.test.tsx",
         "client/src/features/storyAgent/spine/selectors.test.ts",
         "client/src/features/storyAgent/views/ChatAssistantAvatar.test.tsx",
+        "client/src/components/ui/pane-seam-resizer.test.ts",
         "shared/publishingDraft.test.ts",
         "server/routers.storyAgent.test.ts",
         "docs/qa/2026-10-11-mobile-me.md",
@@ -9269,6 +9314,11 @@
           "date": "2026-11-10",
           "kind": "refactor",
           "summary": "删除无入口的旧MobileFormPicker副本，现用MobileMePage/NayinContext主题选择与持久偏好保持。 引用核对/验证和保留缺口见全系统冗余清理QA；未提交、未部署。"
+        },
+        {
+          "date": "2026-12-29",
+          "kind": "improvement",
+          "summary": "编辑台两处竖向分界（聊天↔分镜、分镜↔预览）统一收敛为单一 1px 接缝组件 PaneSeamResizer / UnifiedResizableHandle：把竖向水彩滚动滑块、左右拖拽调整栏宽热区与分隔线合三为一。移除 14px 锯齿纸边、8px 纸条分栏柄、6 点手柄药丸、聊天右框线、分镜右侧 16px 留白与两条重复原生竖向滚动条（保留分镜横向时间轴滚动条）。随后修复未分层主题规则 [data-visual-theme=shiguang] *::-webkit-scrollbar 覆盖 @layer 内隐藏规则导致分镜区并存两条竖向滑块的问题：删除无效 @layer 规则，改为在 index.css 末尾未分层处将两处竖向原生滚动条 width 置 0、background 置 none（分镜区保留 height: 10px 横向滚动条）。聊天列支持 260–560px 拉宽并本机持久保存，折叠/展开正常。pnpm check、189 个单测文件 1242 项测试与 3001 本地 Chrome 计算样式/缩放截图复核通过（两处 ::-webkit-scrollbar width=0px，分镜 height=10px 且横向 scrollLeft=200 正常，接缝上仅剩一条竖向滑块）。architecture-boundaries 25/26 通过（未触动的 WechatOriginals/CollaborationReviewDialog 旧 invalidate 失败保持不动）。未提交、未部署。"
         }
       ]
     },
@@ -17811,6 +17861,87 @@
       ],
       "name": "对话框语意识别修改镜头字段",
       "userValue": "用户直接在对话框说「把第3镜的情绪改成压抑」，系统自动识别并落库，不用手动找字段"
+    },
+    {
+      "id": "timeline-shot-transitions",
+      "name": "相邻镜头转场（交叉淡化/闪黑/闪白/眨眼/推移）",
+      "status": "observing",
+      "userValue": "两个紧挨着的视频镜头之间，右键接缝可选 5 种转场之一或去掉；转场存进时间线，预览播放和导出成片一致，总片长不变。",
+      "entryPoints": [
+        "client/src/features/creationEditor/views/StoryboardEditRow.tsx",
+        "client/src/features/creationEditor/views/StoryboardVisualLayerRow.tsx",
+        "client/src/features/creationEditor/views/EditingNleWorkspace.tsx",
+        "client/src/features/creationEditor/views/TimelineContextActionBar.tsx",
+        "client/src/features/creationEditor/views/TimelineTransitionControl.tsx"
+      ],
+      "owners": [
+        "shared/timelineTransition.ts",
+        "shared/timelineCommands.ts",
+        "shared/storyMaterial.ts",
+        "server/services/visualClipEditing.ts",
+        "server/routers/creationAgent.ts",
+        "server/services/storyMaterials.ts",
+        "server/services/videoExport.ts",
+        "server/services/videoExportTransitions.ts",
+        "client/src/features/creationEditor/storyboardEditRow.ts",
+        "client/src/features/creationEditor/previewTransitionStyle.ts",
+        "client/src/features/creationEditor/useTimelineCommands.ts",
+        "client/src/features/creationEditor/CreationEditorContext.tsx",
+        "client/src/features/creationEditor/views/ShotPreview.tsx",
+        "client/src/features/creationEditor/views/TimelineContextActionBar.tsx",
+        "client/src/features/creationEditor/views/TimelineTransitionControl.tsx"
+      ],
+      "evidence": [
+        "shared/timelineTransition.test.ts",
+        "shared/timelineCommands.test.ts",
+        "server/services/videoExportTransitions.test.ts",
+        "server/services/videoExport.test.ts",
+        "server/services/videoExport.integration.test.ts",
+        "server/services/visualClipEditing.test.ts",
+        "client/src/features/creationEditor/previewTransitionStyle.test.ts",
+        "client/src/features/creationEditor/storyboardEditRow.test.ts",
+        "client/src/features/creationEditor/views/ShotPreview.test.tsx",
+        "client/src/features/creationEditor/views/StoryboardEditRow.test.tsx",
+        "client/src/features/creationEditor/views/TimelineContextActionBar.test.tsx"
+      ],
+      "invariants": [
+        "转场记在接缝右侧镜头的 joinTransition 上，窗口以接缝为中心，总片长不变。",
+        "只有左右两侧都是视频时才混合；图片和空档不混合。",
+        "预览与导出共用 transitionProgress，ffmpeg 用 xfade（眨眼为自定义表达式）。",
+        "接缝列表独立于磁吸接缝：不依赖 magneticJoins，也不恢复磁吸吸附。",
+        "服务端按故事投影后的时间线判定接缝（projectFromStory），与编辑器所见一致。"
+      ],
+      "dependencies": [
+        "storyboard-position-anchors",
+        "publishing-video-storyboard",
+        "stable-shot-identity"
+      ],
+      "replaces": [],
+      "knownGaps": [
+        "图片镜头和空档两侧不做转场混合。",
+        "没有调整转场时长的界面，只用各类型默认值（闪黑/交叉/闪白/推移18帧，眨眼12帧）。",
+        "聊天智能体还没有设置转场的原语。",
+        "只在隔离的 3001 沙盒数据上验证；交叉淡化、闪白、眨眼、推移四种的预览画面和界面触发的真实导出未逐一目视复验。"
+      ],
+      "history": [
+        {
+          "date": "2026-12-28",
+          "kind": "feature",
+          "summary": "新增 5 种镜头转场：右键接缝设置，存入时间线，预览与导出一致。3001 沙盒中设置眨眼、闪黑成功，预览遮罩和定格层按窗口出现；真实 ffmpeg 集成测试确认混合后片长不变。未提交部署。",
+          "evidence": [
+            "server/services/videoExport.integration.test.ts",
+            "server/services/visualClipEditing.test.ts"
+          ]
+        },
+        {
+          "date": "2026-12-29",
+          "kind": "feature",
+          "summary": "应用户要求将转场入口接入时间线情境操作栏（TimelineContextActionBar，复用 TimelineVideoSpeedControl 同款 Popover）。新增 TimelineTransitionControl.tsx：仅当所选镜头存在精确相邻接缝（incoming/outgoing）时按需浮现单颗纯中文 pill 按钮（转场 / 转场·闪黑 / 转场(2)），双侧都有接缝时 Popover 内支持入场/出场切换（默认取离播放头更近的一侧），复用 runAction → onSetTimelineTransition 单一权威链路，保留原右键接缝菜单。TimelineContextActionBar.test.tsx 21/21 通过，pnpm check 通过，StoryboardEditRow.tsx 为 4030 行（未超上限）。3001 storyId=1226 实测第 13 镜（16→13 接缝）：按钮与 Popover 排版正常，眨眼→闪黑→恢复眨眼均已落库（version 611→613）。",
+          "evidence": [
+            "client/src/features/creationEditor/views/TimelineContextActionBar.test.tsx"
+          ]
+        }
+      ]
     }
   ],
   "schemaVersion": 1,

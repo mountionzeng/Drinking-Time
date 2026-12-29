@@ -29,8 +29,8 @@ export function useFillTimelineGapShot(params: {
     isEditingStorySessionCurrent,
   } = params;
   const utils = trpc.useUtils();
-  const insertShotMut = trpc.storyAgent.insertStoryShotAfter.useMutation();
-  const renumberShotsMut = trpc.storyAgent.renumberShotsByTimeline.useMutation();
+  const { mutateAsync: insertShot } = trpc.storyAgent.insertStoryShotAfter.useMutation();
+  const { mutateAsync: renumberShots } = trpc.storyAgent.renumberShotsByTimeline.useMutation();
 
   return useCallback(
     async (
@@ -65,7 +65,7 @@ export function useFillTimelineGapShot(params: {
           : "空白补位镜头";
 
       try {
-        const inserted = await insertShotMut.mutateAsync({
+        const inserted = await insertShot({
           storyId,
           stableShotId: anchorStableShotId,
           timelineFrame: startFrame,
@@ -82,7 +82,7 @@ export function useFillTimelineGapShot(params: {
           return { applied: false, reason };
         }
         const newShotId = inserted.insertedStableShotId;
-        const renumbered = await renumberShotsMut.mutateAsync({ storyId });
+        const renumbered = await renumberShots({ storyId });
         const finalShotNo =
           renumbered.order.find(o => o.stableShotId === newShotId)?.shotNo ??
           inserted.insertedShotNo;
@@ -109,10 +109,10 @@ export function useFillTimelineGapShot(params: {
     },
     [
       commitInsertedTimelineShotUndo,
-      insertShotMut,
+      insertShot,
       isEditingStorySessionCurrent,
       onSeek,
-      renumberShotsMut,
+      renumberShots,
       setSelectedShotNo,
       shots,
       storyId,

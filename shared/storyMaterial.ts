@@ -153,6 +153,14 @@ export type StoryTimelineAnchor = {
   sourceTimeSec: number | null;
 };
 
+export type TimelineTransitionKind = "crossfade" | "dipBlack" | "dipWhite" | "blink" | "slide";
+
+/** 从前一个镜头进入本镜头的转场；只对仍然吸附的相邻两镜生效。 */
+export type TimelineJoinTransition = {
+  kind: TimelineTransitionKind;
+  durationFrames: number;
+};
+
 export type StoryTimelineItem = {
   stableShotId: string;
   included: boolean;
@@ -177,6 +185,8 @@ export type StoryTimelineItem = {
    * from accidentally carrying the opt-out to a different neighbour.
    */
   detachedFromPreviousShotId?: string;
+  /** Transition from the shot on the left into this one. */
+  joinTransition?: TimelineJoinTransition;
   anchors?: StoryTimelineAnchor[];
   transform: TimelineTransform;
   /** Per-storyboard-frame transforms. The legacy item transform remains the fallback. */

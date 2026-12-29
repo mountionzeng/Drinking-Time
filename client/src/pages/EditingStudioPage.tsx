@@ -92,9 +92,10 @@ import type { StoryPanel } from "@/features/analysis/storyPanels";
 import { CreationEditorProvider } from "@/features/creationEditor/CreationEditorContext";
 import AnimaticPanel from "@/features/creationEditor/views/AnimaticPanel";
 import { VideoVersionHistory } from "@/features/creationEditor/VideoVersionHistory";
-import { BookVideoWorkspace, BookVideoWorkspaceProvider, openVideoStoryboardEvent, useBookVideoWorkspace } from "@/features/bookVideo/BookVideoWorkspace";
+import { BookVideoWorkspace, BookVideoWorkspaceProvider, openVideoEditingEvent, openVideoStoryboardEvent, useBookVideoWorkspace } from "@/features/bookVideo/BookVideoWorkspace";
 import EditingNleWorkspace from "@/features/creationEditor/views/EditingNleWorkspace";
 import MaterialWarehousePanel from "@/features/creationEditor/views/MaterialWarehousePanel";
+import { PaneSeamResizer, clampPaneWidth } from "@/components/ui/pane-seam-resizer";
 import { ThumbnailPreviewScope } from "@/components/ui/thumbnail-preview";
 import {filmShotFocusEvent,visibleFilmShot,type FilmShotFocus} from "@/features/publishingAlbum/bookFilmFocus";
 import { useBookWarehouse } from "@/features/creationEditor/bookWarehouse";
@@ -240,6 +241,17 @@ function EditingStudioBody({
     setConfirmedIntent,
   } = useStoryAgentActions();
   const [chatCollapsed, setChatCollapsed] = useState(false);
+  const [chatWidth, setChatWidth] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem("dt:editing-chat-column-width-v1"));
+      return Number.isFinite(saved) && saved > 0 ? clampPaneWidth(saved, 260, 560) : 340;
+    } catch {
+      return 340;
+    }
+  });
+  const [chatResizing, setChatResizing] = useState(false);
+  const chatColumnRef = useRef<HTMLDivElement | null>(null);
+  const chatWidthStartRef = useRef(340);
   type WarehouseFocus = { storyId: number; bookShot?:FilmShotFocus; groupId: string | null; takeId?: number; tab?: "images" | "videos" | "music"; bookPicture?:WarehouseRenderJob["bookPicture"] };
   const [previewFocus, setPreviewFocus] = useState<WarehouseFocus>();
   const [requestedFocus, setRequestedFocus] = useState<WarehouseFocus>();
@@ -602,11 +614,11 @@ function EditingStudioBody({
       <ThumbnailPreviewScope key={activeStoryId} data-story-activity={activeStoryId} className="flex h-full min-h-0">
         {/* 左：聊聊创作对话（与工作区同一折叠交互） */}
         <div
+          ref={chatColumnRef}
           data-tour="chat-column"
-          className="workspace-chat-column relative h-full shrink-0 overflow-hidden border-r transition-[width] duration-200"
+          className={`workspace-chat-column relative h-full shrink-0 overflow-hidden ${chatResizing ? "" : "transition-[width] duration-200"}`}
           style={{
-            width: chatCollapsed ? 48 : "min(340px, 38vw)",
-            borderColor: "var(--nayin-border)",
+            width: chatCollapsed ? 48 : `min(${chatWidth}px, 48vw)`,
           }}
         >
           <div className="absolute right-2 top-2 z-20 flex flex-col gap-2">
@@ -649,7 +661,36 @@ function EditingStudioBody({
             )}
           </div>
         </div>
-        <span className="workspace-chat-paper-seam" aria-hidden="true" />
+        <PaneSeamResizer
+          leftPaneRef={chatColumnRef}
+          className="workspace-chat-paper-seam"
+          ariaLabel={_ui("调整聊聊与工作区宽度，或上下拖动滚动聊天")}
+          title={_ui("左右拖动调整宽度，上下拖动滑块滚动")}
+          disabled={chatCollapsed}
+          onResizeStart={() => {
+            chatWidthStartRef.current = chatColumnRef.current?.getBoundingClientRect().width ?? chatWidth;
+            setChatResizing(true);
+          }}
+          onResizeDelta={deltaX => {
+            const maxW = Math.max(260, Math.min(560, Math.floor(window.innerWidth * 0.48)));
+            setChatWidth(clampPaneWidth(chatWidthStartRef.current + deltaX, 260, maxW));
+          }}
+          onResizeEnd={() => {
+            setChatResizing(false);
+            try {
+              const next = chatColumnRef.current ? Math.round(chatColumnRef.current.getBoundingClientRect().width) : chatWidth;
+              localStorage.setItem("dt:editing-chat-column-width-v1", String(clampPaneWidth(next, 260, 560)));
+            } catch {}
+          }}
+          onResizeStep={dir => {
+            const maxW = Math.max(260, Math.min(560, Math.floor(window.innerWidth * 0.48)));
+            setChatWidth(prev => {
+              const next = clampPaneWidth(prev + dir * 20, 260, maxW);
+              try { localStorage.setItem("dt:editing-chat-column-width-v1", String(next)); } catch {}
+              return next;
+            });
+          }}
+        />
 
         {/* 右：文字稿、五个故事面板与剪辑台共享同一 Story。 */}
         <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -972,8 +1013,14 @@ export default function EditingStudioPage() {
         storyId, accountId: scope.accountId, kind, openChapterId: chapter?.id ?? null,
       }}));
     }
-    if (format === "video" && !(resumeVideo && selectedVideoVersion(scope.accountId, storyId)))
-      window.dispatchEvent(new CustomEvent(openVideoStoryboardEvent, { detail: storyId }));
+    if (format === "video") {
+      window.dispatchEvent(
+        new CustomEvent(
+          resumeVideo ? openVideoEditingEvent : openVideoStoryboardEvent,
+          { detail: storyId }
+        )
+      );
+    }
     const next = format === "video" ? "editing" : "publishing";
     saveStoryView(browserStoryViewStorage(), scope.accountId, storyId, "workspace", next);
     setWorkspace(next);

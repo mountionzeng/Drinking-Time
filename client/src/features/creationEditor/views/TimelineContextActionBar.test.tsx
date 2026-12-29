@@ -15,6 +15,11 @@ import {
   type TimelineContextActionBarProps,
 } from "./TimelineContextActionBar";
 import type { StoryboardEditShot } from "./StoryboardVisualLayerRow";
+import {
+  defaultTransitionSeamSide,
+  formatTransitionButtonLabel,
+  resolveShotTransitionSeams,
+} from "./TimelineTransitionControl";
 
 const ui = (
   key: string,
@@ -969,5 +974,111 @@ describe("renderTimelineContextActionBar", () => {
     expect(renderToStaticMarkup(tree as React.ReactElement)).toContain(
       "第 03 镜 · 01段 · V1"
     );
+  });
+});
+
+describe("shot transition control in context action bar", () => {
+  const shot2: StoryboardEditShot = {
+    ...shot1,
+    shotNo: 2,
+    shotLabel: "02",
+    stableShotId: "shot-2",
+    timing: {
+      ...shot1.timing,
+      stableShotId: "shot-2",
+      shotNo: 2,
+      position: 1,
+      startMs: 4000,
+      endMs: 8000,
+      startFrame: 120,
+    },
+  };
+  const shot3: StoryboardEditShot = {
+    ...shot1,
+    shotNo: 3,
+    shotLabel: "03",
+    stableShotId: "shot-3",
+    timing: {
+      ...shot1.timing,
+      stableShotId: "shot-3",
+      shotNo: 3,
+      position: 2,
+      startMs: 8000,
+      endMs: 12000,
+      startFrame: 240,
+    },
+  };
+
+  it("resolves incoming/outgoing seams, nearest default side, and labels", () => {
+    const incoming = {
+      leftStableShotId: "shot-1",
+      rightStableShotId: "shot-2",
+      boundaryFrame: 120,
+      kind: "dipBlack" as const,
+      disabledReason: null,
+    };
+    const outgoing = {
+      leftStableShotId: "shot-2",
+      rightStableShotId: "shot-3",
+      boundaryFrame: 240,
+      disabledReason: null,
+    };
+    const seams = resolveShotTransitionSeams(shot2, [shot1, shot2, shot3], [incoming, outgoing]);
+    expect(seams.incoming?.leftLabel).toBe("01");
+    expect(seams.incoming?.rightLabel).toBe("02");
+    expect(seams.outgoing?.leftLabel).toBe("02");
+    expect(seams.outgoing?.rightLabel).toBe("03");
+    expect(defaultTransitionSeamSide(seams, shot2.timing, 4500)).toBe("incoming");
+    expect(defaultTransitionSeamSide(seams, shot2.timing, 7600)).toBe("outgoing");
+    expect(formatTransitionButtonLabel({ incoming: null, outgoing: seams.outgoing! })).toBe("转场");
+    expect(formatTransitionButtonLabel(seams)).toBe("转场·闪黑");
+    expect(
+      formatTransitionButtonLabel({
+        incoming: { ...seams.incoming!, seam: { ...incoming, kind: "dipBlack" } },
+        outgoing: { ...seams.outgoing!, seam: { ...outgoing, kind: "dipBlack" } },
+      })
+    ).toBe("转场·闪黑");
+    expect(
+      formatTransitionButtonLabel({
+        incoming: { ...seams.incoming!, seam: { ...incoming, kind: "dipBlack" } },
+        outgoing: { ...seams.outgoing!, seam: { ...outgoing, kind: "slide" } },
+      })
+    ).toBe("转场(2)");
+  });
+
+  it("renders 转场 button only when the selected shot has an adjacent seam", () => {
+    const withoutSeam = renderTimelineContextActionBar(
+      baseProps({
+        shots: [shot1, shot2],
+        activeShot: shot2,
+        playheadMs: 5000,
+        transitionSeams: [],
+        onSetTransition: vi.fn(),
+      })
+    );
+    expect(renderToStaticMarkup(withoutSeam as React.ReactElement)).not.toContain(
+      "context-bar-shot-transition"
+    );
+
+    const withSeam = renderTimelineContextActionBar(
+      baseProps({
+        shots: [shot1, shot2],
+        activeShot: shot2,
+        playheadMs: 5000,
+        transitionSeams: [
+          {
+            leftStableShotId: "shot-1",
+            rightStableShotId: "shot-2",
+            boundaryFrame: 120,
+            kind: "dipBlack",
+            disabledReason: null,
+          },
+        ],
+        onSetTransition: vi.fn(),
+      })
+    );
+    const html = renderToStaticMarkup(withSeam as React.ReactElement);
+    expect(html).toContain("context-bar-shot-transition");
+    expect(html).toContain("转场·闪黑");
   });
 });

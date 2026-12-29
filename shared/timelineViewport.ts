@@ -94,6 +94,17 @@ export function pxToFrame(viewport: TimelineViewport, px: number): number {
   return Math.round((pxToMs(viewport, px) / 1000) * TIMELINE_FPS);
 }
 
+/**
+ * 指针位置→播放头毫秒，落到最近一帧并钳在片长内。
+ * 播放头定位的所有入口（点击、标尺、拖动）都走这里，否则会停在帧与帧之间，
+ * 预览画面、切割点和时间码指向的就不是同一处。
+ */
+export function pxToSnappedMs(viewport: TimelineViewport, px: number): number {
+  const frame = Math.round((pxToMs(viewport, px) / 1000) * TIMELINE_FPS);
+  const ms = Math.round((Math.max(0, frame) * 1000) / TIMELINE_FPS);
+  return Math.max(0, Math.min(Math.max(0, viewport.totalMs), ms));
+}
+
 /** 拖动像素增量→有符号帧增量。 */
 export function pxDeltaToFrame(
   viewport: TimelineViewport,

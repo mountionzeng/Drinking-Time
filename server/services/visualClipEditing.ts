@@ -20,6 +20,7 @@ import type {
   StoryTimelineItem,
   StoryTimelineOverlay,
   StoryTimelineVisualClip,
+  TimelineJoinTransition,
   TimelineTransform,
 } from "../../shared/storyMaterial";
 import {
@@ -70,6 +71,7 @@ import {
   planTimelineMagnetDetach,
   planTimelineRollingTrim,
   planTimelineSingleMove,
+  planTimelineTransitionSet,
   planTimelineTrim,
   resolveTimelineFrameSource,
   type TimelinePlan,
@@ -244,12 +246,32 @@ async function normalizeLegacyWorkingSet(input: {
   return { status: "ok", document, changed: document !== input.document };
 }
 
+function editableDocument(projected: {
+  items: VisualEditDocument["items"];
+  overlays?: VisualEditDocument["overlays"];
+  visualLayerState?: VisualEditDocument["visualLayerState"];
+}): VisualEditDocument {
+  return {
+    items: projected.items,
+    ...(projected.overlays ? { overlays: projected.overlays } : {}),
+    ...(projected.visualLayerState
+      ? { visualLayerState: projected.visualLayerState }
+      : {}),
+  };
+}
+
 async function withVisualEditDocument(
   input: {
     storyId: number;
     userId: number;
     failureMessage: string;
     initializeFromStory?: boolean;
+    /**
+     * 按「编辑器看到的时间线」而不是存盘行来编辑：存盘行可能还没有某些镜头，
+     * 编辑器读取时会按故事镜头补齐。接缝必须在同一份时间线上判定，否则
+     * 用户看得到的接缝，服务端却说"没有衔接在一起"。
+     */
+    projectFromStory?: boolean;
     /** 撤销本身不进撤销栈，否则一次 Cmd+Z 会在两个状态之间来回跳。 */
     recordUndo?: boolean;
     operation?: VisualEditOperationRef;
@@ -343,7 +365,10 @@ async function withVisualEditDocument(
     }
     const story = aggregate.story;
     const row = aggregate.timeline;
-    const document = row ? visualDocumentFromTimeline(row)
+    const document = row
+      ? input.projectFromStory
+        ? editableDocument(projectStoryTimelineDocument(story, row))
+        : visualDocumentFromTimeline(row)
       : input.initializeFromStory ? projectStoryTimelineDocument(story, null) : null;
     const loaded:
       | { document: VisualEditDocument; version: number }
@@ -502,6 +527,7 @@ async function withTimelinePlan(
     storyId: number;
     userId: number;
     failureMessage: string;
+    projectFromStory?: boolean;
     /** 只有滚动剪辑、修剪和打标需要镜头素材时长；其余命令别白跑一次读取。 */
     needsShotMaterials?: boolean;
     normalizeLegacy?: (
@@ -520,6 +546,7 @@ async function withTimelinePlan(
       storyId: input.storyId,
       userId: input.userId,
       failureMessage: input.failureMessage,
+      ...(input.projectFromStory ? { projectFromStory: true } : {}),
       ...(input.normalizeLegacy
         ? {
             normalizeLegacy: (document: VisualEditDocument) =>
@@ -1279,6 +1306,37 @@ export async function magnetDetachForStory(input: {
         rows,
         leftStableShotId: input.leftStableShotId,
         rightStableShotId: input.rightStableShotId,
+      })
+  );
+}
+
+export async function setTimelineTransitionForStory(input: {
+  storyId: number;
+  userId: number;
+  leftStableShotId: string;
+  rightStableShotId: string;
+  transition: TimelineJoinTransition | null;
+}): Promise<VisualClipEditResult> {
+  return withTimelinePlan(
+    {
+      storyId: input.storyId,
+      userId: input.userId,
+      failureMessage: "设置转场失败",
+      projectFromStory: true,
+      normalizeLegacy: () => ({
+        kind: "sources",
+        sourceStableShotIds: [input.leftStableShotId, input.rightStableShotId],
+      }),
+    },
+    ({ document }) =>
+      planTimelineTransitionSet({
+        items: document.items,
+        leftStableShotId: input.leftStableShotId,
+        rightStableShotId: input.rightStableShotId,
+        transition: input.transition,
+        hiddenVisualLayers: Array.from(
+          hiddenTimelineVisualLayers(document.visualLayerState)
+        ),
       })
   );
 }

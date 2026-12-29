@@ -72,6 +72,7 @@ import {
   type StoryTimelineImageTextOverlay,
   type StoryTimelineOverlay,
   type StoryTimelineVisualLayerState,
+  type TimelineJoinTransition,
   type TimelineTransform,
   type TimelineVideoEffects,
 } from "@shared/storyMaterial";
@@ -260,6 +261,11 @@ type CreationEditorContextValue = {
   detachTimelineMagnet: (
     leftStableShotId: string,
     rightStableShotId: string
+  ) => Promise<{ applied: boolean; reason?: string }>;
+  setTimelineTransition: (
+    leftStableShotId: string,
+    rightStableShotId: string,
+    transition: TimelineJoinTransition | null
   ) => Promise<{ applied: boolean; reason?: string }>;
   resetTimelineShots: () => void;
   selectedShotNo: number | null;
@@ -615,6 +621,16 @@ type CreationEditorContextValue = {
   imageProviderStatus: ImageProviderStatus | null;
   refetch: () => void;
 };
+
+type CreationEditorCommandKey = {
+  [K in keyof CreationEditorContextValue]:
+    K extends "setActiveStoryId" | "setSelectedShotNo" | "previewTimelineGroup" | "resolveTimelineFrameSource"
+      ? never
+      : CreationEditorContextValue[K] extends (...args: never[]) => unknown
+        ? K
+        : never;
+}[keyof CreationEditorContextValue];
+type CreationEditorCommands = Pick<CreationEditorContextValue, CreationEditorCommandKey>;
 
 const CreationEditorContext = createContext<CreationEditorContextValue | null>(
   null
@@ -2145,6 +2161,7 @@ export function CreationEditorProvider({
     trimTimelineItemEdge,
     rollTimelineJoin,
     detachTimelineMagnet,
+    setTimelineTransition,
     setTimelineShotDuration,
     updateTimelineImageTransform,
     manageTimelineVisualLayer,
@@ -4038,10 +4055,94 @@ export function CreationEditorProvider({
     shotVideoProviderStatusQuery.error ??
     imageProviderStatusQuery.error ??
     null;
-  const error = rawError ? { message: rawError.message } : null;
+  const error = useMemo(
+    () => (rawError ? { message: rawError.message } : null),
+    [rawError?.message]
+  );
+  const materialState =
+    (storyMaterialQuery.data as StoryMaterialState | null | undefined) ?? null;
+  const promptLineageMode = promptLineageQuery.data?.mode ?? "legacy";
+  const promptProjection =
+    promptLineageQuery.data?.mode === "lineage"
+      ? promptLineageQuery.data.projection
+      : null;
+  const shotVideoProviderStatus = shotVideoProviderStatusQuery.data ?? null;
+  const imageProviderStatus = imageProviderStatusQuery.data ?? null;
+  const initialStoryLoading = resolveInitialStoryLoading({
+    activeId,
+    spineActiveStoryId,
+    spineRemoteStoryId: spineRemoteStoryId ?? null,
+  });
+  const isLoading =
+    storyListQuery.isLoading ||
+    storyQuery.isLoading ||
+    publishingDraftQuery.isLoading ||
+    storyboardCoverReferencesQuery.isLoading ||
+    storyImagesQuery.isLoading ||
+    storyVideoAssetsQuery.isLoading ||
+    storyMaterialQuery.isLoading ||
+    promptLineageQuery.isLoading ||
+    shotVideoProviderStatusQuery.isLoading ||
+    imageProviderStatusQuery.isLoading;
+  const isSaving =
+    updateStoryShotFieldsMut.isPending ||
+    updateStoryTimelineMut.isPending ||
+    moveVisualClipMut.isPending ||
+    extractTimelineFrameMut.isPending;
+
+  const liveCommands = {
+    addShotToTimeline, removeShotFromTimeline, moveShotInTimeline, reorderShotInTimeline,
+    moveTimelineShot, moveTimelineGroup, manageTimelineVisualLayer,
+    addTimelineAnchorAtFrame, removeTimelineAnchor: removeTimelineAnchorFromShot,
+    trimTimelineItemEdge, rollTimelineJoin, detachTimelineMagnet, setTimelineTransition,
+    resetTimelineShots, generateShotVoice, updateShotDuration,
+    updatePersistedShotField, updatePersistedShotFields, restoreStoryboardFieldVersion,
+    confirmPromptCandidate, rejectPromptCandidate, updatePromptOverride,
+    rerenderShot, promoteFrameCrop, promoteStoryImage, useImageOnTimelineShot,
+    assignStoryImageToShot, deleteStoryImage, deleteExtractedFrame,
+    importStoryMaterial, extractPhotoVisualFeatures, extractImageText,
+    attachChatCutXml, adviseStoryImages, applyStoryImageAdvice,
+    generateShotVideo, estimateStartEndShotVideo, generateStartEndShotVideo,
+    analyzeShotVideoDirection, conformVideoTakes, analyzeShotConsistency,
+    refreshShotVideoStatus, markVideoTakeUnusable,
+    insertPersistedShotAfter, insertTimelineShotAt, commitInsertedTimelineShotUndo,
+    discardPersistedShot, deletePersistedShot,
+    copyStoryVisualObject, pasteStoryVisualObject, deleteStoryVisualShot,
+    moveVideoTake: moveVideoTakeToShot, adoptVideoTake: adoptVideoTakeForShot, reuseVideoTake: reuseVideoTakeForShot,
+    appendTimelineVideoClip, undoTimeline, createVideoTakeRange,
+    splitTimelineVideoClip, splitOwnedVideoClip, addTimelineImageClip,
+    extractTimelineFrame, moveVisualClip, pasteVisualImage,
+    deleteVisualObject, deleteSelectedVisualObjects, restoreVisualRevision,
+    removeTimelineVideoClip, updateTimelineVideoEdit, updateTimelineImageTransform,
+    selectVideoTimelineSegment, clearVideoTimelineSegment,
+    createDerivedShotDraft, confirmDerivedShot: confirmDerivedShotFromDraft, undoStoryOperation,
+    refetch: () => {
+      void storyListQuery.refetch();
+      void storyQuery.refetch();
+      void storyImagesQuery.refetch();
+      void storyVideoAssetsQuery.refetch();
+      void storyMaterialQuery.refetch();
+      void promptLineageQuery.refetch();
+      void shotVideoProviderStatusQuery.refetch();
+      void imageProviderStatusQuery.refetch();
+    },
+  } satisfies CreationEditorCommands;
+  const liveCommandsRef = useRef(liveCommands);
+  liveCommandsRef.current = liveCommands;
+  // 命令函数委托给最新的 liveCommandsRef，避免每次渲染因为未 memo 的命令或
+  // react-query 对象换身份而让整棵编辑器消费树重建。
+  const stableCommands = useMemo<CreationEditorCommands>(() => {
+    const delegated = {} as Record<CreationEditorCommandKey, (...args: unknown[]) => unknown>;
+    for (const key of Object.keys(liveCommandsRef.current) as CreationEditorCommandKey[]) {
+      delegated[key] = (...args: unknown[]) =>
+        (liveCommandsRef.current[key] as (...callArgs: unknown[]) => unknown)(...args);
+    }
+    return delegated as CreationEditorCommands;
+  }, []);
 
   const value = useMemo<CreationEditorContextValue>(
     () => ({
+      ...stableCommands,
       editorSessionEpoch,
       visualEditSessionReady,
       stories,
@@ -4049,214 +4150,71 @@ export function CreationEditorProvider({
       setActiveStoryId,
       activeStory,
       publishingHandoff,
-      materialState:
-        (storyMaterialQuery.data as StoryMaterialState | null | undefined) ??
-        null,
+      materialState,
       chatCutTimeline,
-      promptLineageMode: promptLineageQuery.data?.mode ?? "legacy",
-      promptProjection:
-        promptLineageQuery.data?.mode === "lineage"
-          ? promptLineageQuery.data.projection
-          : null,
+      promptLineageMode,
+      promptProjection,
       storyboardFieldVersions,
       shots,
       timelineShotIds,
-      addShotToTimeline,
-      removeShotFromTimeline,
-      moveShotInTimeline,
-      reorderShotInTimeline,
-      moveTimelineShot,
-      moveTimelineGroup,
       timelineLayoutRows,
       timelineItems,
       timelineOverlays,
       timelineVisualLayerState,
-      manageTimelineVisualLayer,
       previewTimelineGroup,
       resolveTimelineFrameSource,
       timelineWritePending,
-      addTimelineAnchorAtFrame,
-      removeTimelineAnchor: removeTimelineAnchorFromShot,
-      trimTimelineItemEdge,
-      rollTimelineJoin,
-      detachTimelineMagnet,
-      resetTimelineShots,
       get selectedShotNo() { return shotSelection.read(); },
       setSelectedShotNo,
       get selectedShot() { return shots.find(shot => shot.shotNo === shotSelection.read()) ?? null; },
-      initialStoryLoading: resolveInitialStoryLoading({
-        activeId,
-        spineActiveStoryId,
-        spineRemoteStoryId: spineRemoteStoryId ?? null,
-      }),
-      isLoading:
-        storyListQuery.isLoading ||
-        storyQuery.isLoading ||
-        publishingDraftQuery.isLoading ||
-        storyboardCoverReferencesQuery.isLoading ||
-        storyImagesQuery.isLoading ||
-        storyVideoAssetsQuery.isLoading ||
-        storyMaterialQuery.isLoading ||
-        promptLineageQuery.isLoading ||
-        shotVideoProviderStatusQuery.isLoading ||
-        imageProviderStatusQuery.isLoading,
+      initialStoryLoading,
+      isLoading,
       error,
-      isSaving:
-        updateStoryShotFieldsMut.isPending ||
-        updateStoryTimelineMut.isPending ||
-        moveVisualClipMut.isPending ||
-        extractTimelineFrameMut.isPending,
+      isSaving,
       rerenderingShotNos,
       rerenderError,
       promotingFrameCropShotNo,
       generatingVideoShotNos,
       generatingVoiceShotIds,
-      generateShotVoice,
-      updateShotDuration,
-      updatePersistedShotField,
-      updatePersistedShotFields,
-      restoreStoryboardFieldVersion,
-      confirmPromptCandidate,
-      rejectPromptCandidate,
-      updatePromptOverride,
-      rerenderShot,
-      promoteFrameCrop,
-      promoteStoryImage,
-      useImageOnTimelineShot,
-      assignStoryImageToShot,
-      deleteStoryImage,
-      deleteExtractedFrame,
-      importStoryMaterial,
-      extractPhotoVisualFeatures,
-      extractImageText,
-      attachChatCutXml,
-      adviseStoryImages,
-      applyStoryImageAdvice,
-      generateShotVideo,
-      estimateStartEndShotVideo,
-      generateStartEndShotVideo,
-      analyzeShotVideoDirection,
-      conformVideoTakes,
-      analyzeShotConsistency,
-      refreshShotVideoStatus,
-      markVideoTakeUnusable,
-      insertPersistedShotAfter,
-      insertTimelineShotAt,
-      commitInsertedTimelineShotUndo,
-      discardPersistedShot,
-      deletePersistedShot,
-      copyStoryVisualObject,
-      pasteStoryVisualObject,
-      deleteStoryVisualShot,
-      moveVideoTake: moveVideoTakeToShot,
-      adoptVideoTake: adoptVideoTakeForShot,
-      reuseVideoTake: reuseVideoTakeForShot,
-      appendTimelineVideoClip,
-      undoTimeline,
-      createVideoTakeRange,
-      splitTimelineVideoClip,
-      splitOwnedVideoClip,
-      addTimelineImageClip,
-      extractTimelineFrame,
-      moveVisualClip,
-      pasteVisualImage,
-      deleteVisualObject,
-      deleteSelectedVisualObjects,
-      restoreVisualRevision,
-      removeTimelineVideoClip,
-      updateTimelineVideoEdit,
-      updateTimelineImageTransform,
-      selectVideoTimelineSegment,
-      clearVideoTimelineSegment,
-      createDerivedShotDraft,
-      confirmDerivedShot: confirmDerivedShotFromDraft,
-      undoStoryOperation,
-      shotVideoProviderStatus: shotVideoProviderStatusQuery.data ?? null,
-      imageProviderStatus: imageProviderStatusQuery.data ?? null,
-      refetch: () => {
-        void storyListQuery.refetch();
-        void storyQuery.refetch();
-        void storyImagesQuery.refetch();
-        void storyVideoAssetsQuery.refetch();
-        void storyMaterialQuery.refetch();
-        void promptLineageQuery.refetch();
-        void shotVideoProviderStatusQuery.refetch();
-        void imageProviderStatusQuery.refetch();
-      },
+      shotVideoProviderStatus,
+      imageProviderStatus,
     }),
     [
+      stableCommands,
       editorSessionEpoch,
       visualEditSessionReady,
+      stories,
       activeId,
+      setActiveStoryId,
       activeStory,
       publishingHandoff,
+      materialState,
       chatCutTimeline,
+      promptLineageMode,
+      promptProjection,
       storyboardFieldVersions,
-      error,
-      shotSelection,
-      setActiveStoryId,
-      promotingFrameCropShotNo,
-      generatingVideoShotNos,
-      generatingVoiceShotIds,
-      rerenderError,
-      rerenderingShotNos,
       shots,
-      stories,
       timelineShotIds,
-      addShotToTimeline,
-      removeShotFromTimeline,
-      moveShotInTimeline,
-      reorderShotInTimeline,
-      moveTimelineShot,
-      moveTimelineGroup,
       timelineLayoutRows,
       timelineItems,
       timelineOverlays,
       timelineVisualLayerState,
-      manageTimelineVisualLayer,
       previewTimelineGroup,
       resolveTimelineFrameSource,
       timelineWritePending,
-      addTimelineAnchorAtFrame,
-      removeTimelineAnchorFromShot,
-      trimTimelineItemEdge,
-      rollTimelineJoin,
-      detachTimelineMagnet,
-      resetTimelineShots,
-      insertPersistedShotAfter,
-      insertTimelineShotAt,
-      commitInsertedTimelineShotUndo,
-      discardPersistedShot,
-      deletePersistedShot,
-      copyStoryVisualObject,
-      pasteStoryVisualObject,
-      deleteStoryVisualShot,
-      markVideoTakeUnusable,
-      moveVideoTakeToShot,
-      reuseVideoTakeForShot,
-      assignStoryImageToShot,
-      useImageOnTimelineShot,
-      deleteStoryImage,
-      deleteExtractedFrame,
-      importStoryMaterial,
-      extractPhotoVisualFeatures,
-      extractImageText,
-      attachChatCutXml,
-      adviseStoryImages,
-      applyStoryImageAdvice,
-      updateStoryShotFieldsMut.isPending,
-      updateStoryTimelineMut.isPending,
-      storyImagesQuery,
-      storyVideoAssetsQuery,
-      storyMaterialQuery,
-      promptLineageQuery,
-      shotVideoProviderStatusQuery,
-      imageProviderStatusQuery,
-      storyListQuery,
-      storyQuery,
-      publishingDraftQuery,
-      storyboardCoverReferencesQuery,
-      splitOwnedVideoClip,
+      shotSelection,
+      setSelectedShotNo,
+      initialStoryLoading,
+      isLoading,
+      error,
+      isSaving,
+      rerenderingShotNos,
+      rerenderError,
+      promotingFrameCropShotNo,
+      generatingVideoShotNos,
+      generatingVoiceShotIds,
+      shotVideoProviderStatus,
+      imageProviderStatus,
     ]
   );
 
@@ -4267,8 +4225,8 @@ export function CreationEditorProvider({
   );
 }
 
-export function useCreationEditor() {
-  const ctx = useOptionalCreationEditor();
+export function useCreationEditor(options?: { observeShotSelection?: boolean }) {
+  const ctx = useOptionalCreationEditor(options);
   if (!ctx)
     throw new Error(
       "useCreationEditor must be used within CreationEditorProvider"

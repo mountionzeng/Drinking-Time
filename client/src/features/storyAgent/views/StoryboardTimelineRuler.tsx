@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   formatTimelineTimecode,
   msToPx,
-  pxToMs,
+  pxToSnappedMs,
   type TimelineViewport,
 } from "@shared/timelineViewport";
 
@@ -196,10 +196,8 @@ export function rulerMsFromClientX(
   rectLeft: number,
   viewport: TimelineViewport
 ): number {
-  const maxMs = Math.max(0, viewport.totalMs);
-  const raw = pxToMs(viewport, clientX - rectLeft);
-  if (!Number.isFinite(raw)) return 0;
-  return Math.max(0, Math.min(maxMs, Math.round(raw)));
+  const ms = pxToSnappedMs(viewport, clientX - rectLeft);
+  return Number.isFinite(ms) ? ms : 0;
 }
 
 /**

@@ -29,8 +29,15 @@ import {
   timelineImageClipStartFrame,
   type StoryMaterialState,
   type TimelineTransform,
+  type TimelineTransitionKind,
   type TimelineVideoEffects,
 } from "../../shared/storyMaterial";
+import { resolveTimelineTransitions } from "../../shared/timelineCommands";
+import {
+  buildTransitionMixGraph,
+  mergeTransitionSeams,
+  seamBodyRange,
+} from "./videoExportTransitions";
 import {
   buildAudioMixPlan,
   normalizeAudioState,
@@ -111,8 +118,18 @@ export type ExportPart =
       durationSec: number;
     };
 
+/** 两个相邻画面段之间的转场；窗口以接缝为中心，不改变任何段的时长。 */
+export type ExportTransition = {
+  leftPartIndex: number;
+  rightPartIndex: number;
+  boundaryFrame: number;
+  kind: TimelineTransitionKind;
+  durationFrames: number;
+};
+
 export type ExportPlan = {
   compositeImages?: CompositeImageInterval[];
+  transitions: ExportTransition[];
   /** 只含真有素材的段；旧调用点和旧测试仍按这个读。 */
   segments: ExportSegment[];
   /** 完整的区间序列，含空档与缺素材占位。 */
@@ -427,6 +444,41 @@ function continuous(previous: ExportSegment, next: ExportSegment): boolean {
  * 每个区间问一次共享 resolver「这一刻播的是谁」，因此预览里看到的 gap、
  * overlap 和锚点优先级，导出时会一模一样。
  */
+/**
+ * 只有接缝两侧都是视频段时才保留转场；空档、缺素材占位和静态图都不混合。
+ * 段起点从累计帧数推出，不依赖 coalesce 之前的帧号。
+ */
+function exportTransitions(
+  material: StoryMaterialState,
+  parts: readonly ExportPart[]
+): ExportTransition[] {
+  const resolved = resolveTimelineTransitions(
+    material.timeline.items.filter(item => item.included !== false),
+    material.timeline.visualLayerState?.hidden ?? []
+  );
+  if (resolved.length === 0) return [];
+  const startFrames: number[] = [];
+  let cursor = 0;
+  for (const part of parts) {
+    startFrames.push(cursor);
+    cursor += part.kind === "source" ? secondsToFrames(part.durationSec) : part.durationFrames;
+  }
+  // 预览里图片是独立的上层图片元素，不参与转场；导出只混合两侧都是视频的接缝，保证所见即所得。
+  const isVideo = (part: ExportPart | undefined) => part?.kind === "source";
+  return resolved.flatMap(join => {
+    const rightPartIndex = startFrames.findIndex(start => start === join.boundaryFrame);
+    if (rightPartIndex < 1) return [];
+    if (!isVideo(parts[rightPartIndex - 1]) || !isVideo(parts[rightPartIndex])) return [];
+    return [{
+      leftPartIndex: rightPartIndex - 1,
+      rightPartIndex,
+      boundaryFrame: join.boundaryFrame,
+      kind: join.kind,
+      durationFrames: join.durationFrames,
+    }];
+  });
+}
+
 export function buildExportPlan(
   material: StoryMaterialState,
   opts: {
@@ -464,7 +516,7 @@ export function buildExportPlan(
     }
     if (totalFrames>plan.totalFrames) plan.parts.push({ kind: "gap", startFrame: plan.totalFrames,
       durationFrames: totalFrames-plan.totalFrames, durationSec: framesToSec(totalFrames-plan.totalFrames) });
-    return { ...plan, totalFrames, totalSec: framesToSec(totalFrames), compositeImages: images };
+    return { ...plan, transitions: [], totalFrames, totalSec: framesToSec(totalFrames), compositeImages: images };
   }
   const byIdentity = new Map(
     material.shots.map(shot => [shot.stableShotId, shot] as const)
@@ -795,6 +847,7 @@ export function buildExportPlan(
 
   return {
     parts: coalesced,
+    transitions: exportTransitions(material, coalesced),
     segments: coalesced.flatMap(part =>
       part.kind === "source" ? [stripKind(part)] : []
     ),
@@ -906,6 +959,70 @@ function blackVideoArgs(input: {
     duration,
     input.output,
   ];
+}
+
+function partFrames(part: ExportPart): number {
+  return part.kind === "source" ? secondsToFrames(part.durationSec) : part.durationFrames;
+}
+
+/**
+ * 把有转场的接缝换成「段体、混合、段体」。每个段先各自裁掉被混合的那一半，
+ * 总帧数与没有转场时完全一致；没有转场时原样返回，不多跑任何 ffmpeg。
+ * 任何一个接缝失败都抛出，不会静默导出一个缺转场的半成品。
+ */
+export async function applyTransitionSeams(input: {
+  workDir: string;
+  plan: ExportPlan;
+  parts: readonly string[];
+  colorFinish: string;
+}): Promise<string[]> {
+  const seams = mergeTransitionSeams(
+    input.plan.parts.map((part, index) => ({ file: input.parts[index] ?? "", frames: partFrames(part) })),
+    input.plan.transitions
+  );
+  if (seams.length === 0) return [...input.parts];
+  const inboundOf = new Map(seams.map(seam => [seam.rightPartIndex, seam] as const));
+  const outboundOf = new Map(seams.map(seam => [seam.leftPartIndex, seam] as const));
+  const pieces: string[] = [];
+  for (let index = 0; index < input.parts.length; index += 1) {
+    const frames = partFrames(input.plan.parts[index]);
+    const { startFrame, endFrame } = seamBodyRange(frames, inboundOf.get(index), outboundOf.get(index));
+    if (startFrame === 0 && endFrame === frames) {
+      pieces.push(input.parts[index]);
+    } else {
+      const body = path.join(input.workDir, `body-${String(index).padStart(3, "0")}.mp4`);
+      await runFfmpeg(
+        [
+          "-y", "-i", input.parts[index],
+          "-vf", `trim=start_frame=${startFrame}:end_frame=${endFrame},setpts=PTS-STARTPTS,${input.colorFinish}`,
+          "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-an", body,
+        ],
+        120_000
+      );
+      pieces.push(body);
+    }
+    const seam = outboundOf.get(index);
+    if (!seam) continue;
+    const mix = path.join(input.workDir, `mix-${String(index).padStart(3, "0")}.mp4`);
+    await runFfmpeg(
+      [
+        "-y", "-i", input.parts[seam.leftPartIndex], "-i", input.parts[seam.rightPartIndex],
+        "-filter_complex",
+        buildTransitionMixGraph({
+          kind: seam.kind,
+          durationFrames: seam.durationFrames,
+          leftFrames: partFrames(input.plan.parts[seam.leftPartIndex]),
+          rightFrames: partFrames(input.plan.parts[seam.rightPartIndex]),
+          finish: input.colorFinish,
+        }),
+        "-map", "[o]", "-frames:v", String(seam.durationFrames),
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-an", mix,
+      ],
+      120_000
+    );
+    pieces.push(mix);
+  }
+  return pieces;
 }
 
 function runFfmpeg(args: string[], timeoutMs: number): Promise<void> {
@@ -1444,10 +1561,16 @@ export async function exportStoryTimeline(params: {
       return { status: "error", error: "所有镜头的本地文件都缺失，无法导出" };
     }
 
+    const joined = await applyTransitionSeams({
+      workDir,
+      plan,
+      parts,
+      colorFinish: standardVideoFormat,
+    });
     const listPath = path.join(workDir, "concat.txt");
     await fs.promises.writeFile(
       listPath,
-      parts.map(p => `file '${p.replace(/'/g, "'\\''")}'`).join("\n")
+      joined.map(p => `file '${p.replace(/'/g, "'\\''")}'`).join("\n")
     );
     await runFfmpeg(
       [

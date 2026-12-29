@@ -259,3 +259,61 @@ it("rejects missing material by default and does not silently omit image text", 
     error: expect.stringContaining("自定义文字层"),
   });
 });
+
+it("blends two joined shots with a real transition and keeps the film length", async () => {
+  execFileSync("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=green:s=160x90:r=30:d=2",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", path.join(fixture.directory, "green.mp4")], { stdio: "ignore" });
+  execFileSync("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=blue:s=160x90:r=30:d=2",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", path.join(fixture.directory, "blue2.mp4")], { stdio: "ignore" });
+  const take = (id: number, key: string) => ({
+    id, status: "available", videoKey: key, videoUrl: `/api/videos/${key}`, durationSec: 2, ranges: [],
+    selectedSelectionType: "full_take",
+  });
+  const exportWith = async (joinTransition?: { kind: string; durationFrames: number }) => {
+    fixture.material = {
+      storyId: 1,
+      shots: [
+        { stableShotId: "a", shotNo: 1, currentVideo: take(11, "green.mp4") },
+        { stableShotId: "b", shotNo: 2, currentVideo: take(12, "blue2.mp4") },
+      ],
+      timeline: {
+        storyId: 1, version: 1,
+        items: [
+          { stableShotId: "a", included: true, position: 0, timelineStartFrame: 0, durationFrames: 60, plannedDurationMs: 2000, transform },
+          { stableShotId: "b", included: true, position: 1, timelineStartFrame: 60, durationFrames: 60, plannedDurationMs: 2000, transform,
+            ...(joinTransition ? { joinTransition } : {}) },
+        ],
+      },
+    } as unknown as StoryMaterialState;
+    const { exportStoryTimeline } = await import("./videoExport");
+    const result = await exportStoryTimeline({ storyId: 1, userId: 1 });
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") throw new Error("export failed");
+    return path.join(fixture.directory, result.videoKey);
+  };
+  const frames = (file: string) =>
+    Number(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-count_frames",
+      "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", file], { encoding: "utf8" }).trim());
+  const pixel = async (file: string, frame: number) =>
+    Array.from(await sharp(execFileSync("ffmpeg", ["-v", "error", "-i", file, "-vf", `select=eq(n\\,${frame})`,
+      "-vsync", "0", "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"], { maxBuffer: 8_000_000 }))
+      .extract({ left: 80, top: 45, width: 1, height: 1 }).removeAlpha().raw().toBuffer());
+
+  const plain = await exportWith();
+  const blended = await exportWith({ kind: "crossfade", durationFrames: 18 });
+  expect(frames(blended)).toBe(frames(plain));
+  const [gr, gg, gb] = await pixel(blended, 40);
+  expect(gg).toBeGreaterThan(gr);
+  expect(gg).toBeGreaterThan(gb);
+  const [, , lateBlue] = await pixel(blended, 100);
+  expect(lateBlue).toBeGreaterThan(200);
+  // The seam centre (frame 60) is neither pure green nor pure blue.
+  const [mr, mg, mb] = await pixel(blended, 60);
+  expect(mg).toBeGreaterThan(40);
+  expect(mb).toBeGreaterThan(40);
+  expect(mr + mg + mb).toBeGreaterThan(0);
+  // A hard cut keeps the centre frame a pure shot colour.
+  const [, cutG, cutB] = await pixel(plain, 60);
+  expect(cutB).toBeGreaterThan(200);
+  expect(cutG).toBeLessThan(80);
+}, 180_000);

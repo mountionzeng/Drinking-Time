@@ -666,3 +666,50 @@ it("composites a transparent text image over the source video and respects hidde
   source.timeline.visualLayerState = { count: 2, hidden: [1] };
   expect(buildExportPlan(source).compositeImages).toEqual([]);
 });
+
+
+describe("transitions in the export plan", () => {
+  const item = (id: string, position: number, startFrame: number, extra: Record<string, unknown> = {}) => ({
+    stableShotId: id,
+    included: true,
+    position,
+    plannedDurationMs: 3_000,
+    durationFrames: 90,
+    timelineStartFrame: startFrame,
+    transform,
+    ...extra,
+  });
+  const shots = [
+    { stableShotId: "a", shotNo: 1, currentVideo: video(11) },
+    { stableShotId: "b", shotNo: 2, currentVideo: video(12) },
+  ];
+
+  it("lists the transition on its seam without changing any part or the total length", () => {
+    const withTransition = buildExportPlan(
+      material({
+        shots,
+        items: [item("a", 0, 0), item("b", 1, 90, { joinTransition: { kind: "crossfade", durationFrames: 18 } })],
+      })
+    );
+    const without = buildExportPlan(
+      material({ shots, items: [item("a", 0, 0), item("b", 1, 90)] })
+    );
+    expect(withTransition.transitions).toEqual([
+      { leftPartIndex: 0, rightPartIndex: 1, boundaryFrame: 90, kind: "crossfade", durationFrames: 18 },
+    ]);
+    expect(withTransition.parts).toEqual(without.parts);
+    expect(withTransition.totalFrames).toBe(without.totalFrames);
+    expect(without.transitions).toEqual([]);
+  });
+
+  it("drops a transition when one side of the seam is not a real picture", () => {
+    const plan = buildExportPlan(
+      material({
+        shots: [shots[0], { stableShotId: "b", shotNo: 2, currentVideo: null }],
+        items: [item("a", 0, 0), item("b", 1, 90, { joinTransition: { kind: "dipBlack", durationFrames: 18 } })],
+      }),
+      { missingSourceMode: "relaxed" }
+    );
+    expect(plan.transitions).toEqual([]);
+  });
+});

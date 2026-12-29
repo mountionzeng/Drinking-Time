@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   advanceTimelinePlayhead,
   clampTimelinePlayheadMs,
@@ -7,7 +7,40 @@ import {
   createTimelinePlaybackRuntime,
   resolvePlayRequest,
   timelinePlaybackFrame,
+  useTimelinePlaybackClock,
 } from "./useTimelinePlaybackClock";
+
+const hookHarness = vi.hoisted(() => ({
+  cursor: 0,
+  refs: [] as Array<{ current: unknown }>,
+  memos: [] as Array<{ value: unknown; deps: readonly unknown[] }>,
+  callbacks: [] as Array<{ fn: unknown; deps: readonly unknown[] }>,
+}));
+const sameDeps = (a: readonly unknown[], b: readonly unknown[]) =>
+  a.length === b.length && a.every((item, i) => Object.is(item, b[i]));
+vi.mock("react", async original => ({
+  ...(await original<typeof import("react")>()),
+  useRef: (initial: unknown) => hookHarness.refs[hookHarness.cursor++] ?? (hookHarness.refs[hookHarness.cursor - 1] = { current: initial }),
+  useEffect: () => {},
+  useState: (initial: unknown) => [initial, () => {}],
+  useCallback: (fn: unknown, deps: readonly unknown[]) => {
+    const slot = hookHarness.callbacks[hookHarness.cursor];
+    if (slot && sameDeps(slot.deps, deps)) { hookHarness.cursor++; return slot.fn; }
+    hookHarness.callbacks[hookHarness.cursor++] = { fn, deps };
+    return fn;
+  },
+  useMemo: (factory: () => unknown, deps: readonly unknown[]) => {
+    const slot = hookHarness.memos[hookHarness.cursor];
+    if (slot && sameDeps(slot.deps, deps)) { hookHarness.cursor++; return slot.value; }
+    const value = factory();
+    hookHarness.memos[hookHarness.cursor++] = { value, deps };
+    return value;
+  },
+  useSyncExternalStore: (subscribe: (cb: () => void) => () => void, getSnapshot: () => unknown) => {
+    subscribe(() => {});
+    return getSnapshot();
+  },
+}));
 
 /**
  * 时钟的同步事实在 runtime 中直接测试；这里同时守住它依赖的算术，
@@ -113,6 +146,17 @@ describe("播放时钟运行边界", () => {
     expect(queued).toHaveLength(0);
     expect(clock.getEditorState().playheadMs).toBe(205);
   });
+  it("暂停时重复 seek 到同一位置只提交一次（一次点击会触发两路 seek）", () => {
+    const commits: number[] = [];
+    const runtime = createTimelinePlaybackRuntime({ totalMs: 500, onPlayheadCommit: ms => commits.push(ms) });
+    runtime.seek(120);
+    const afterFirst = runtime.getEditorState();
+    runtime.seek(120);
+    expect(runtime.getEditorState()).toBe(afterFirst);
+    expect(commits).toEqual([120]);
+    runtime.seek(150);
+    expect(commits).toEqual([120, 150]);
+  });
   it("keeps frame updates local until a cut, seek, pause or the end", () => {
     let now = 100;
     const runtime = createTimelinePlaybackRuntime({ totalMs: 500, now: () => now });
@@ -174,5 +218,35 @@ describe("播放时钟运行边界", () => {
 
     expect(frozen).toEqual({ timelineFrame: 30, playheadMs: 1_000 });
     expect(resumed).toEqual({ playheadMs: 1_020, isPlaying: true });
+  });
+
+  it("暂停下 seek 保持返回对象引用稳定，getter 仍返回最新位置，切换播放态时更新对象", () => {
+    hookHarness.cursor = 0;
+    hookHarness.refs = [];
+    hookHarness.memos = [];
+    hookHarness.callbacks = [];
+    const render = () => {
+      hookHarness.cursor = 0;
+      return useTimelinePlaybackClock({
+        totalMs: 5_000,
+        boundaries: [],
+        canPresentBeforeEditor: () => true,
+      });
+    };
+    const first = render();
+    expect(first.playheadMs).toBe(0);
+    expect(first.isPlaying).toBe(false);
+
+    first.seek(1_000);
+    const afterSeek = render();
+    expect(afterSeek).toBe(first);
+    expect(afterSeek.playheadMs).toBe(1_000);
+    expect(afterSeek.playheadFrame).toBe(30);
+
+    afterSeek.setPlaying(true);
+    const afterPlay = render();
+    expect(afterPlay).not.toBe(afterSeek);
+    expect(afterPlay.isPlaying).toBe(true);
+    expect(afterPlay.playheadMs).toBe(1_000);
   });
 });
