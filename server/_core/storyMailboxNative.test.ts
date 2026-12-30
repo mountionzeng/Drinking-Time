@@ -583,3 +583,533 @@ it("keeps an explicitly received editable book and its film scoped to the accept
   const ownForward = await post({ action: "shareBookFilm", subject: friend, storyId: received.storyId, exportedAt: later }, randomUUID());
   expect(ownForward.status).toBe(200);
 }, 30_000);
+
+it("回传成片仅加入原作品素材库，保留原时间线，重复采用去重并拒绝错号或跨故事目标", async () => {
+  const owner = "shiguang:" + "a".repeat(64), peer = "shiguang:" + "b".repeat(64), stranger = "shiguang:" + "c".repeat(64);
+  const at = new Date();
+  for (const [i, subject] of [owner, peer, stranger].entries()) {
+    memoryState.users.push({ id: i + 1, name: `u${i + 1}` } as User);
+    memoryState.accountIdentities.push({ id: i + 1, userId: i + 1, provider: "wechat", subject, verifiedAt: at, createdAt: at, updatedAt: at });
+  }
+  const { id: ownerStoryId } = await createStory({ userId: 1, title: "周末", body: { shots: [{ stableShotId: "s1", shotNo: 1 }] } });
+  const { id: peerStoryId } = await createStory({ userId: 2, title: "小陈的周末", body: { shots: [{ stableShotId: "p1", shotNo: 1 }] } });
+  const { id: strangerStoryId } = await createStory({ userId: 3, title: "第三人的周末", body: {} });
+  memoryState.storyTimelines.push({
+    id: 1, storyId: ownerStoryId, userId: 1, version: 4,
+    items: [{ stableShotId: "s1", included: true, position: 0, plannedDurationMs: 2000 }],
+    createdAt: at, updatedAt: at,
+  } as never);
+  const { rememberStoryFinishedFilm } = await import("../repositories/storyFinishedFilm");
+  const { webStoryRef } = await import("../services/wechatStoryRef");
+  const key = `export-${peerStoryId}-${+at}.mp4`;
+  await mkdir(localVideoDir(), { recursive: true });
+  execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "color=black:size=96x96:duration=2", "-an", path.join(localVideoDir(), key)]);
+  await rememberStoryFinishedFilm(2, peerStoryId, {
+    createdAt: +at, videoUrl: "/api/videos/" + key, durationSec: 2,
+    shotRanges: [{ shotNo: 1, shotId: "p1", startMs: 0, endMs: 2000 }],
+  });
+  const peopleKey = randomUUID();
+  vi.stubEnv("STORY_WEB_PEOPLE_SECRET", peopleKey);
+  vi.stubEnv("STORY_WEB_PEOPLE_ENABLED", "true");
+  vi.stubEnv("STORY_WEB_PEOPLE_USER_IDS", "1,2,3");
+  const people = (data: unknown) => post(data, randomUUID(), data, peopleKey);
+  const destinationRef = webStoryRef(owner, 1, ownerStoryId);
+  const body = {
+    action: "keepGrantedFilm",
+    subject: owner,
+    owner: peer,
+    storyId: webStoryRef(peer, 2, peerStoryId),
+    destinationRef,
+    exportedAt: +at,
+  };
+  // 跨账号目标被拒绝
+  expect((await people({ ...body, destinationRef: webStoryRef(stranger, 3, strangerStoryId) })).ok).toBe(false);
+  // 正常并重复并发采用只入库一次，不改动原时间线或新建故事
+  const keep = async () => {
+    const res = await people(body);
+    expect(res.status).toBe(200);
+    return res.json() as Promise<{ ref: string }>;
+  };
+  const [first, second] = await Promise.all([keep(), keep()]);
+  expect(first).toEqual({ ref: destinationRef });
+  expect(second).toEqual({ ref: destinationRef });
+  expect(memoryState.stories).toHaveLength(3);
+  const takes = memoryState.videoTakes.filter(t => t.storyId === ownerStoryId && t.userId === 1);
+  expect(takes).toHaveLength(1);
+  expect(takes[0].stableShotId).not.toBe("s1");
+  expect(memoryState.videoTimelineSelections).toHaveLength(0);
+  expect(memoryState.storyTimelines[0].version).toBe(4);
+});
+
+it("workspace.sendContext 返回核实后的范围与动作开关，隔离未关联/副本/错号且不泄露敏感字段", async () => {
+  vi.stubEnv("CHAPTER_PACKAGE_ENABLED", "true");
+  const owner = "shiguang:" + "a".repeat(64), stranger = "shiguang:" + "b".repeat(64);
+  const at = new Date();
+  for (const [i, subject] of [owner, stranger].entries()) {
+    memoryState.users.push({ id: i + 1, name: i === 0 ? "小林" : "外人" } as User);
+    memoryState.accountIdentities.push({ id: i + 1, userId: i + 1, provider: "wechat", subject, verifiedAt: at, createdAt: at, updatedAt: at });
+  }
+  const { id: storyId } = await createStory({ userId: 1, title: "周末", body: { shots: [{ stableShotId: "s1", shotNo: 1 }] } });
+  memoryState.storyChapters.push({
+    id: 10, storyId, userId: 1, position: 0, title: "周五傍晚", version: 2, layout: null,
+    blocks: { body: "出发去海边。", blockIds: ["b1"], containsAiText: false, settings: null, coverKey: null, bodyTextureKey: null, images: {}, illustrations: [] },
+    createdAt: at, updatedAt: at,
+  });
+  const filmAt = +at - 5000;
+  const { rememberStoryFinishedFilm } = await import("../repositories/storyFinishedFilm");
+  const { webStoryRef } = await import("../services/wechatStoryRef");
+  const exportKey = `export-${storyId}-${filmAt}.mp4`;
+  await mkdir(localVideoDir(), { recursive: true });
+  await writeFile(path.join(localVideoDir(), exportKey), "film-bytes");
+  await rememberStoryFinishedFilm(1, storyId, {
+    createdAt: filmAt, videoUrl: "/api/videos/" + exportKey, durationSec: 5,
+    shotRanges: [{ shotNo: 1, shotId: "s1", startMs: 0, endMs: 5000 }],
+  });
+  // 时间线比成片更新 -> hasUnrenderedEdits = true
+  memoryState.storyTimelines.push({
+    id: 1, storyId, userId: 1, version: 3,
+    items: [{ stableShotId: "s1", included: true, position: 0, plannedDurationMs: 5000 }],
+    createdAt: at, updatedAt: new Date(+at + 2000),
+  } as never);
+  const ref = webStoryRef(owner, 1, storyId);
+  vi.stubEnv("WECHAT_MAILBOX_ALLOWED_USER_IDS", "999");
+  const ctxRes = await post({ subject: owner, action: "workspace", command: { op: "sendContext", ref, view: "film", exportedAt: filmAt } }, randomUUID());
+  expect(ctxRes.status).toBe(200);
+  const ctx = await ctxRes.json() as Record<string, any>;
+  expect(ctx).toMatchObject({
+    status: "ok",
+    linked: true,
+    sourceKind: "web",
+    ref,
+    title: "周末",
+    defaultScope: "film",
+    selectedFilmCreatedAt: filmAt,
+    hasUnrenderedEdits: true,
+    actions: {
+      inviteCollaborate: { available: true },
+      webInviteLink: { available: false },
+      shareFilm: { available: true },
+      showcaseCard: { available: true },
+    },
+  });
+  expect(ctx.scopes.chapters[0]).toMatchObject({ id: 10, key: "chapter-web-10", title: "周五傍晚", version: 2 });
+  expect(ctx.scopes.films[0]).toMatchObject({ createdAt: filmAt, key: `chapter-film-${filmAt}` });
+  // 开启白名单后 webInviteLink 可用
+  vi.stubEnv("WECHAT_MAILBOX_ALLOWED_USER_IDS", "1");
+  const enabledCtx = await (await post({ subject: owner, action: "workspace", command: { op: "sendContext", ref, view: "chapter", chapterId: 10 } }, randomUUID())).json() as Record<string, any>;
+  expect(enabledCtx.defaultScope).toBe("chapter");
+  expect(enabledCtx.selectedChapterId).toBe(10);
+  expect(enabledCtx.actions.webInviteLink.available).toBe(true);
+  // 错号拒绝
+  expect((await post({ subject: stranger, action: "workspace", command: { op: "sendContext", ref } }, randomUUID())).status).toBe(409);
+  // 原生未关联故事返回 linked: false, status: "ok"
+  const unlinked = await (await post({ subject: owner, action: "workspace", command: { op: "sendContext", ref: "story-local-unlinked", view: "contents" } }, randomUUID())).json() as Record<string, any>;
+  expect(unlinked).toMatchObject({
+    status: "ok", linked: false, sourceKind: "native_unlinked", defaultScope: "book",
+    actions: { webInviteLink: { available: false }, inviteCollaborate: { available: false } },
+  });
+  // 原生已关联网页故事按 wechatImport 回执识别
+  memoryState.storyChapters[0].blocks.wechatImport = {
+    storyId: "story-native-linked",
+    revisionId: "rev-1",
+    version: 1,
+    importedAt: at.toISOString(),
+    modules: [],
+    warnings: [],
+  };
+  const linked = await (await post({ subject: owner, action: "workspace", command: { op: "sendContext", ref: "story-native-linked" } }, randomUUID())).json() as Record<string, any>;
+  expect(linked).toMatchObject({ status: "ok", linked: true, sourceKind: "native_linked", ref });
+});
+
+it("people 协作互认、双向同步、待登录自动建稿、权限拒绝矩阵、第三人转发拒绝与单人精准撤权", async () => {
+  vi.stubEnv("CHAPTER_PACKAGE_ENABLED", "true");
+  const owner = "shiguang:" + "1".repeat(64);
+  const friend = "shiguang:" + "2".repeat(64);
+  const other = "shiguang:" + "3".repeat(64);
+  const lateJoiner = "shiguang:" + "4".repeat(64);
+  const at = new Date();
+  for (const [id, name, subject] of [
+    [1, "小林", owner],
+    [2, "小陈", friend],
+    [3, "小周", other],
+  ] as const) {
+    memoryState.users.push({ id, name } as User);
+    memoryState.accountIdentities.push({ id, userId: id, provider: "wechat", subject, verifiedAt: at, createdAt: at, updatedAt: at });
+  }
+  const { id: storyId } = await createStory({
+    userId: 1, title: "周末",
+    body: { shots: [{ stableShotId: "s1", shotNo: 1 }, { stableShotId: "s2", shotNo: 2 }] },
+  });
+  memoryState.storyChapters.push(
+    {
+      id: 21, storyId, userId: 1, position: 0, title: "第一章", version: 1, layout: null,
+      blocks: { body: "周六早晨出发。", blockIds: ["p1"], containsAiText: false, settings: null, coverKey: null, bodyTextureKey: null, images: {}, illustrations: [] },
+      createdAt: at, updatedAt: at,
+    },
+    {
+      id: 22, storyId, userId: 1, position: 1, title: "第二章", version: 1, layout: null,
+      blocks: { body: "私密尾声。", blockIds: ["p2"], containsAiText: false, settings: null, coverKey: null, bodyTextureKey: null, images: {}, illustrations: [] },
+      createdAt: at, updatedAt: at,
+    }
+  );
+  const takeId = 801, videoKey = `take-${takeId}.mp4`;
+  await mkdir(localVideoDir(), { recursive: true });
+  execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=30:d=4", "-an", "-c:v", "libx264", path.join(localVideoDir(), videoKey)]);
+  memoryState.videoTakes.push({
+    id: takeId, storyId, userId: 1, stableShotId: "s2", status: "available", model: "test", provider: "local",
+    videoUrl: `/api/videos/${videoKey}`, videoKey, durationSec: 4, createdAt: at, updatedAt: at,
+  } as VideoTake);
+  memoryState.videoTimelineSelections.push({
+    id: 1, storyId, userId: 1, stableShotId: "s2", takeId, rangeId: null, selectionType: "full_take", createdAt: at, updatedAt: at,
+  });
+  const s2Item = { stableShotId: "s2", included: true, position: 0, timelineStartFrame: 0, durationFrames: timelineMsToFrames(4000), plannedDurationMs: 4000, transform: DEFAULT_TIMELINE_TRANSFORM };
+  memoryState.storyTimelines.push({ id: 1, storyId, userId: 1, version: 1, items: [s2Item], createdAt: at, updatedAt: at });
+
+  const { webStoryRef } = await import("../services/wechatStoryRef");
+  const ref = webStoryRef(owner, 1, storyId);
+  const peopleKey = randomUUID();
+  vi.stubEnv("STORY_WEB_PEOPLE_SECRET", peopleKey);
+  vi.stubEnv("STORY_WEB_PEOPLE_ENABLED", "true");
+  vi.stubEnv("STORY_WEB_PEOPLE_USER_IDS", "1,2,3");
+  const people = (data: unknown) => post(data, randomUUID(), data, peopleKey);
+  const invFriend = "a".repeat(64), invOther = "b".repeat(64), invLate = "c".repeat(64);
+
+  // 普通桥接密钥不能调用 people 协作写操作
+  expect((await post({ subject: owner, action: "syncCollaboration", storyId: ref, peerSubject: friend, invitationId: invFriend, invitationStatus: "approved", role: "author", scopeKind: "full" }, randomUUID())).status).toBe(401);
+
+  // 拒绝矩阵：自邀 / 待审批 / 只读
+  const syncBase = { action: "syncCollaboration", subject: owner, storyId: ref, invitationId: invFriend };
+  expect((await people({ ...syncBase, peerSubject: owner, invitationStatus: "approved", role: "author", scopeKind: "full" })).status).toBe(403);
+  expect((await people({ ...syncBase, peerSubject: friend, invitationStatus: "pending", role: "author", scopeKind: "full" })).status).toBe(403);
+  expect((await people({ ...syncBase, peerSubject: friend, invitationStatus: "approved", role: "reader", scopeKind: "full" })).status).toBe(403);
+
+  // 同步完整共创给小陈（已绑定网页）
+  const syncedRes = await people({ ...syncBase, peerSubject: friend, invitationStatus: "approved", role: "author", scopeKind: "full" });
+  expect(syncedRes.status).toBe(200);
+  const synced = await syncedRes.json() as Record<string, any>;
+  expect(synced).toMatchObject({ status: "ok", state: "active", role: "author", scopeKind: "full", hasVideoAccess: true });
+
+  // 重复 inspect 与 sync 复用同一协作关系，不新建副本
+  const inspected = await (await people({ action: "inspectCollaboration", subject: owner, storyId: ref, peerSubject: friend })).json() as Record<string, any>;
+  expect(inspected).toMatchObject({ status: "ok", active: true, alreadyCollaborating: true, threadId: synced.threadId, copyRef: synced.copyRef });
+  const repeatedSync = await (await people({ ...syncBase, peerSubject: friend, invitationStatus: "approved", role: "author", scopeKind: "full" })).json() as Record<string, any>;
+  expect(repeatedSync).toMatchObject({ repeated: true, alreadyCollaborating: true, threadId: synced.threadId, copyRef: synced.copyRef });
+
+  // 第三人小周转发小陈的 desktopEditPath 不能加入
+  const parts = String(synced.desktopEditPath).split("/");
+  await expect(joinMailboxCollaboration(3, { id: parts[2], proof: parts[3] })).rejects.toThrow();
+
+  // 小陈在自己副本缩短第 2 镜（4s -> 2.5s），小林在 workspace.updates 看到「缩短了第 2 镜」且原稿未变
+  const copyId = Number(String(synced.copyRef).split("-")[2]);
+  const copyTimeline = await getStoryTimeline(copyId, 2);
+  await updateStoryTimeline({
+    storyId: copyId, userId: 2, expectedVersion: copyTimeline!.version,
+    items: [{ ...s2Item, durationFrames: timelineMsToFrames(2500), plannedDurationMs: 2500 }],
+  });
+  const updates = await (await post({ subject: owner, action: "workspace", command: { op: "updates", ref } }, randomUUID())).json() as Record<string, any>;
+  expect(updates.tracks[0].clips[0]).toMatchObject({
+    shotNo: 2, summary: "缩短了第 2 镜", canPreview: true, canAdopt: true,
+  });
+  expect(updates.letters[0]).toMatchObject({ summary: "缩短了第 2 镜" });
+  expect(updates.letters[0].contentTypes).toContain("video");
+  // 未采用前小林原时间线仍是 4s
+  expect((await getStoryTimeline(storyId, 1))?.version).toBe(1);
+  // workspace.review 返回完整 timeline
+  const reviewed = await (await post({ subject: owner, action: "workspace", command: { op: "review", ref, entryId: updates.letters[0].entryId } }, randomUUID())).json() as Record<string, any>;
+  expect(reviewed.timeline.friend[0]).toMatchObject({ number: 1, duration: 2.5 });
+  // workspace.place 返回新版本与 takeId，旧版本重复提交返回 conflict
+  const clip = updates.tracks[0].clips[0];
+  const placed = await (await post({
+    subject: owner, action: "workspace",
+    command: { op: "place", ref, threadId: synced.threadId, clipId: clip.id, revision: clip.revision, version: 1 },
+  }, randomUUID())).json() as Record<string, any>;
+  expect(placed).toMatchObject({ status: "ok", version: 2 });
+  expect(typeof placed.takeId).toBe("number");
+  expect(await (await post({
+    subject: owner, action: "workspace",
+    command: { op: "place", ref, threadId: synced.threadId, clipId: clip.id, revision: clip.revision, version: 1 },
+  }, randomUUID())).json()).toEqual({ status: "conflict" });
+
+  // 同步纯文字（仅第一章）给小周 -> 不含第二章、无视频权限、place 被拒
+  const otherSync = await (await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: other,
+    invitationId: invOther, invitationStatus: "approved", role: "author", scopeKind: "chapters", chapterIds: [21],
+  })).json() as Record<string, any>;
+  expect(otherSync).toMatchObject({ status: "ok", state: "active", scopeKind: "chapters", hasVideoAccess: false });
+  const otherCopyId = Number(String(otherSync.copyRef).split("-")[2]);
+  const otherChapters = memoryState.storyChapters.filter(c => c.storyId === otherCopyId);
+  expect(otherChapters.map(c => c.title)).toEqual(["第一章"]);
+
+  // 同步给尚未登录网页的 lateJoiner -> pending_web_login；撤权后登录不会建稿
+  const lateSync = await (await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: lateJoiner,
+    invitationId: invLate, invitationStatus: "approved", role: "author", scopeKind: "full",
+  })).json() as Record<string, any>;
+  expect(lateSync).toMatchObject({ status: "ok", state: "pending_web_login", role: "author", scopeKind: "full" });
+  expect(memoryState.pendingMailboxCopies.length).toBe(1);
+  const revokeLate = await (await people({ action: "revokeCollaboration", subject: owner, storyId: ref, peerSubject: lateJoiner })).json() as Record<string, any>;
+  expect(revokeLate).toMatchObject({ status: "ok", revokedHandoffs: 1, clearedPending: 1 });
+  expect(memoryState.pendingMailboxCopies.length).toBe(0);
+
+  // 单人撤销小陈：不影响小周，不删小陈独立副本，旧媒体 URL 立即失效
+  const oldClipUrl = new URL(updates.tracks[0].clips[0].url);
+  const revoked = await (await people({ action: "revokeCollaboration", subject: owner, storyId: ref, peerSubject: friend })).json() as Record<string, any>;
+  expect(revoked).toMatchObject({ status: "ok", revokedThreads: 1, revokedHandoffs: 1, copyPreserved: true });
+  expect((await fetch(new URL(oldClipUrl.pathname, base))).status).toBe(404);
+  expect(memoryState.stories.some(st => st.id === copyId && st.userId === 2)).toBe(true);
+  // 小周协作仍然活跃
+  const otherInspect = await (await people({ action: "inspectCollaboration", subject: owner, storyId: ref, peerSubject: other })).json() as Record<string, any>;
+  expect(otherInspect).toMatchObject({ active: true, alreadyCollaborating: true, scopeKind: "chapters", hasVideoAccess: false });
+}, 30_000);
+
+it("支持整书识别已有网页协作者、full→chapters 缩权不留旧权限、以及章节与成片独立授权边界", async () => {
+  vi.stubEnv("CHAPTER_PACKAGE_ENABLED", "true");
+  const owner = "shiguang:" + "1".repeat(64);
+  const webPeer = "shiguang:" + "2".repeat(64);
+  const qrPeer = "shiguang:" + "3".repeat(64);
+  const latePeer = "shiguang:" + "4".repeat(64);
+  const at = new Date();
+  for (const [id, name, subject] of [
+    [1, "小林", owner],
+    [2, "小陈", webPeer],
+    [3, "小周", qrPeer],
+  ] as const) {
+    memoryState.users.push({ id, name } as User);
+    memoryState.accountIdentities.push({ id, userId: id, provider: "wechat", subject, verifiedAt: at, createdAt: at, updatedAt: at });
+  }
+  const { id: storyId } = await createStory({
+    userId: 1,
+    title: "周末·多模态",
+    body: { shots: [{ stableShotId: "s1", shotNo: 1 }] },
+  });
+  memoryState.storyChapters.push(
+    {
+      id: 31, storyId, userId: 1, position: 0, title: "第一章", version: 1, layout: null,
+      blocks: { body: "周六上午。", blockIds: ["b1"], containsAiText: false, settings: null, coverKey: null, bodyTextureKey: null, images: {}, illustrations: [] },
+      createdAt: at, updatedAt: at,
+    },
+    {
+      id: 32, storyId, userId: 1, position: 1, title: "第二章", version: 1, layout: null,
+      blocks: { body: "周日私密。", blockIds: ["b2"], containsAiText: false, settings: null, coverKey: null, bodyTextureKey: null, images: {}, illustrations: [] },
+      createdAt: at, updatedAt: at,
+    }
+  );
+  // 准备原始 take 与两版导出成片（film1 在 videoWorkflow.versions，film2 为 latestTimelineExport）
+  const takeId = 901, takeKey = `take-${takeId}.mp4`;
+  const film1At = +at - 20_000, film2At = +at - 5_000;
+  const film1Key = `export-${storyId}-${film1At}.mp4`;
+  const film2Key = `export-${storyId}-${film2At}.mp4`;
+  await mkdir(localVideoDir(), { recursive: true });
+  execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=30:d=3", "-an", "-c:v", "libx264", path.join(localVideoDir(), takeKey)]);
+  await copyFile(path.join(localVideoDir(), takeKey), path.join(localVideoDir(), film1Key));
+  await copyFile(path.join(localVideoDir(), takeKey), path.join(localVideoDir(), film2Key));
+  memoryState.videoTakes.push({
+    id: takeId, storyId, userId: 1, stableShotId: "s1", status: "available", model: "test", provider: "local",
+    videoUrl: `/api/videos/${takeKey}`, videoKey: takeKey, durationSec: 3, createdAt: at, updatedAt: at,
+  } as VideoTake);
+  memoryState.videoTimelineSelections.push({
+    id: 1, storyId, userId: 1, stableShotId: "s1", takeId, rangeId: null, selectionType: "full_take", createdAt: at, updatedAt: at,
+  });
+  const s1Item = { stableShotId: "s1", included: true, position: 0, timelineStartFrame: 0, durationFrames: timelineMsToFrames(3000), plannedDurationMs: 3000, transform: DEFAULT_TIMELINE_TRANSFORM };
+  memoryState.storyTimelines.push({ id: 1, storyId, userId: 1, version: 1, items: [s1Item], createdAt: at, updatedAt: at });
+  const storyRow = memoryState.stories.find(st => st.id === storyId)!;
+  storyRow.body = {
+    ...(storyRow.body as Record<string, unknown>),
+    latestTimelineExport: {
+      videoUrl: `/api/videos/${film2Key}`, durationSec: 3, createdAt: film2At,
+      shotRanges: [{ shotNo: 1, shotId: "s1", startMs: 0, endMs: 3000 }],
+    },
+    videoWorkflow: {
+      schemaVersion: 1,
+      versions: [
+        {
+          id: "ver-1", number: 1, createdAt: film1At, name: "第一版成片",
+          intent: { purpose: "试剪", audience: "亲友", platform: "wx" }, summary: "", shots: [],
+          exports: [{
+            id: "exp-1", createdAt: film1At, status: "ready", aspectRatio: "16:9",
+            videoUrl: `/api/videos/${film1Key}`, durationSec: 3,
+            shotRanges: [{ shotNo: 1, shotId: "s1", startMs: 0, endMs: 3000 }],
+          }],
+        },
+      ],
+    },
+  };
+
+  // 先让小陈与小周通过网页 QR 链接加入完整协作（模拟已有网页协作者）
+  const { prepareWechatFriendInvite } = await import("../repositories/storyMailboxHandoff");
+  const preview = await previewMailboxStory(1, storyId);
+  const qrInvite = await prepareWechatFriendInvite(1, {
+    storyId, mode: "edit", requestId: randomUUID(), fingerprint: preview.fingerprint,
+  });
+  const qrProof = qrInvite.path.split("/").at(-1)!;
+  const webPeerJoin = await joinMailboxCollaboration(2, { id: qrInvite.id, proof: qrProof });
+  const qrPeerJoin = await joinMailboxCollaboration(3, { id: qrInvite.id, proof: qrProof });
+  const oldPeerCopyId = webPeerJoin.storyId;
+
+  const { webStoryRef } = await import("../services/wechatStoryRef");
+  const ref = webStoryRef(owner, 1, storyId);
+  const peopleKey = randomUUID();
+  vi.stubEnv("STORY_WEB_PEOPLE_SECRET", peopleKey);
+  vi.stubEnv("STORY_WEB_PEOPLE_ENABLED", "true");
+  vi.stubEnv("STORY_WEB_PEOPLE_USER_IDS", "1,2,3");
+  const people = (data: unknown) => post(data, randomUUID(), data, peopleKey);
+
+  // 1. 整书 inspectCollaboration（不传 peerSubject）直接识别两位网页已有协作者
+  const allRes = await people({ action: "inspectCollaboration", subject: owner, storyId: ref });
+  expect(allRes.status).toBe(200);
+  const allBody = await allRes.json() as { collaborators: Array<Record<string, any>> };
+  expect(allBody.collaborators).toHaveLength(2);
+  expect(allBody.collaborators.map(c => c.peerSubject).sort()).toEqual([webPeer, qrPeer].sort());
+  expect(allBody.collaborators.every(c => c.alreadyCollaborating && c.scopeKind === "full" && c.hasVideoAccess)).toBe(true);
+
+  // 已有完整权限重复 sync 不建新稿
+  const invId = "d".repeat(64);
+  const dupSync = await (await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: webPeer,
+    invitationId: invId, invitationStatus: "approved", role: "author", scopeKind: "full",
+  })).json() as Record<string, any>;
+  expect(dupSync).toMatchObject({ repeated: true, alreadyCollaborating: true, scopeUpdated: false, scopeKind: "full", hasVideoAccess: true });
+  expect(memoryState.stories.filter(st => st.userId === 2)).toHaveLength(1);
+
+  // 小陈改时长 -> 小林看到旧视频轨
+  const webPeerTl = await getStoryTimeline(oldPeerCopyId, 2);
+  await updateStoryTimeline({
+    storyId: oldPeerCopyId, userId: 2, expectedVersion: webPeerTl!.version,
+    items: [{ ...s1Item, durationFrames: timelineMsToFrames(2000), plannedDurationMs: 2000 }],
+  });
+  const beforeDowngrade = await (await post({ subject: owner, action: "workspace", command: { op: "updates", ref } }, randomUUID())).json() as Record<string, any>;
+  expect(beforeDowngrade.tracks.some((t: any) => t.id === dupSync.threadId)).toBe(true);
+  const oldClipUrl = new URL(beforeDowngrade.tracks.find((t: any) => t.id === dupSync.threadId).clips[0].url);
+  const oldEntryId = beforeDowngrade.letters.find((l: any) => l.threadId === dupSync.threadId).entryId;
+
+  // 2. full -> chapters（未传 allowScopeUpdate）：409 scope_mismatch，原权限不变
+  const mismatch = await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: webPeer,
+    invitationId: invId, invitationStatus: "approved", role: "author", scopeKind: "chapters", chapterIds: [31],
+  });
+  expect(mismatch.status).toBe(409);
+  expect((await mismatch.json() as any).error).toBe("scope_mismatch");
+
+  // 3. full -> chapters（allowScopeUpdate: true）：精准缩权，撤销小陈旧线程而不误伤共用 QR 的小周
+  const downgradeRes = await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: webPeer,
+    invitationId: invId, invitationStatus: "approved", role: "author", scopeKind: "chapters", chapterIds: [31],
+    allowScopeUpdate: true,
+  });
+  expect(downgradeRes.status).toBe(200);
+  const downgraded = await downgradeRes.json() as Record<string, any>;
+  expect(downgraded).toMatchObject({
+    status: "ok", state: "active", repeated: false, scopeUpdated: true,
+    previousRevokedThreads: 1, scopeKind: "chapters", grantedChapterIds: [31],
+    grantedFilmExportedAts: [], hasVideoAccess: false, hasRawMaterialAccess: false,
+  });
+  // 旧视频预览立即 404，旧线程从 updates.tracks 消失，旧 entryId 不能再 review
+  expect((await fetch(new URL(oldClipUrl.pathname, base))).status).toBe(404);
+  const afterDowngrade = await (await post({ subject: owner, action: "workspace", command: { op: "updates", ref } }, randomUUID())).json() as Record<string, any>;
+  expect(afterDowngrade.tracks.some((t: any) => t.id === dupSync.threadId)).toBe(false);
+  expect(afterDowngrade.tracks.some((t: any) => t.id === downgraded.threadId)).toBe(false);
+  expect((await post({ subject: owner, action: "workspace", command: { op: "review", ref, entryId: oldEntryId } }, randomUUID())).status).toBe(409);
+  // 新副本只含第一章，不含第二章与原始视频 takes
+  const downgradedCopyId = Number(String(downgraded.copyRef).split("-")[2]);
+  expect(memoryState.storyChapters.filter(c => c.storyId === downgradedCopyId).map(c => c.title)).toEqual(["第一章"]);
+  expect(memoryState.videoTakes.filter(t => t.storyId === downgradedCopyId)).toHaveLength(0);
+  // 历史独立副本保留；小周仍处于共用 QR 的完整协作中
+  expect(memoryState.stories.some(st => st.id === oldPeerCopyId && st.userId === 2)).toBe(true);
+  const qrInspect = await (await people({ action: "inspectCollaboration", subject: owner, storyId: ref, peerSubject: qrPeer })).json() as Record<string, any>;
+  expect(qrInspect).toMatchObject({ active: true, scopeKind: "full", hasVideoAccess: true, copyRef: webStoryRef(qrPeer, 3, qrPeerJoin.storyId) });
+  // 再次以相同 chapters([31]) sync 返回 repeated: true
+  const dupChapters = await (await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: webPeer,
+    invitationId: invId, invitationStatus: "approved", role: "author", scopeKind: "chapters", chapterIds: [31],
+  })).json() as Record<string, any>;
+  expect(dupChapters).toMatchObject({ repeated: true, alreadyCollaborating: true, scopeUpdated: false, threadId: downgraded.threadId });
+
+  // 4. 仅授权指定成片 film1（scopeKind: "films"）：零文章、零原始素材、零时间线、不含 film2
+  const filmsRes = await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: webPeer,
+    invitationId: invId, invitationStatus: "approved", role: "author",
+    scopeKind: "films", filmExportedAts: [film1At], allowScopeUpdate: true,
+  });
+  expect(filmsRes.status).toBe(200);
+  const filmsOnly = await filmsRes.json() as Record<string, any>;
+  expect(filmsOnly).toMatchObject({
+    scopeUpdated: true, scopeKind: "films", grantedChapterIds: [],
+    grantedFilmExportedAts: [film1At], hasVideoAccess: false, hasRawMaterialAccess: false,
+  });
+  const filmCopyId = Number(String(filmsOnly.copyRef).split("-")[2]);
+  expect(memoryState.storyChapters.filter(c => c.storyId === filmCopyId)).toHaveLength(0);
+  expect(memoryState.videoTakes.filter(t => t.storyId === filmCopyId)).toHaveLength(0);
+  expect(memoryState.storyTimelines.filter(t => t.storyId === filmCopyId)).toHaveLength(0);
+  const filmCopyBody = JSON.stringify(memoryState.stories.find(st => st.id === filmCopyId)!.body);
+  expect(filmCopyBody).toContain(String(film1At));
+  expect(filmCopyBody).not.toContain(String(film2At));
+
+  // 5. 同时授权第一章 + 指定成片 film2（chapters_and_films）：不含第二章、不含 film1、无原始素材
+  const comboRes = await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: webPeer,
+    invitationId: invId, invitationStatus: "approved", role: "author",
+    scopeKind: "chapters_and_films", chapterIds: [31], filmExportedAts: [film2At], allowScopeUpdate: true,
+  });
+  expect(comboRes.status).toBe(200);
+  const combo = await comboRes.json() as Record<string, any>;
+  expect(combo).toMatchObject({
+    scopeUpdated: true, scopeKind: "chapters_and_films",
+    grantedChapterIds: [31], grantedFilmExportedAts: [film2At],
+    hasVideoAccess: false, hasRawMaterialAccess: false,
+  });
+  const comboCopyId = Number(String(combo.copyRef).split("-")[2]);
+  expect(memoryState.storyChapters.filter(c => c.storyId === comboCopyId).map(c => c.title)).toEqual(["第一章"]);
+  expect(memoryState.videoTakes.filter(t => t.storyId === comboCopyId)).toHaveLength(0);
+  const comboBody = JSON.stringify(memoryState.stories.find(st => st.id === comboCopyId)!.body);
+  expect(comboBody).toContain(String(film2At));
+  expect(comboBody).not.toContain(String(film1At));
+
+  // 6. 扩回 full（同 invitationId、allowScopeUpdate: true）不撞旧已撤销 handoff ID
+  const backToFull = await (await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: webPeer,
+    invitationId: invId, invitationStatus: "approved", role: "author", scopeKind: "full", allowScopeUpdate: true,
+  })).json() as Record<string, any>;
+  expect(backToFull).toMatchObject({ status: "ok", scopeUpdated: true, scopeKind: "full", hasVideoAccess: true });
+
+  // 7. 非法范围组合全部 400 拒绝
+  expect((await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: webPeer,
+    invitationId: invId, invitationStatus: "approved", role: "author", scopeKind: "full", chapterIds: [31],
+  })).status).toBe(400);
+  expect((await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: webPeer,
+    invitationId: invId, invitationStatus: "approved", role: "author", scopeKind: "films", chapterIds: [31], filmExportedAts: [film1At],
+  })).status).toBe(400);
+  expect((await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: webPeer,
+    invitationId: invId, invitationStatus: "approved", role: "author", scopeKind: "films", filmExportedAts: [999999999999],
+    allowScopeUpdate: true,
+  })).status).toBe(400);
+  // 验证上述非法缩权没有破坏小陈原有的 full 协作
+  expect(await (await people({ action: "inspectCollaboration", subject: owner, storyId: ref, peerSubject: webPeer })).json())
+    .toMatchObject({ active: true, scopeKind: "full", hasVideoAccess: true });
+
+  // 8. pending_web_login 缩权替换：旧待领取记录清除，后续扫码登录只拿到缩小后的第一章
+  const lateInv = "e".repeat(64);
+  const lateFull = await (await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: latePeer,
+    invitationId: lateInv, invitationStatus: "approved", role: "author", scopeKind: "full",
+  })).json() as Record<string, any>;
+  expect(lateFull).toMatchObject({ state: "pending_web_login", scopeKind: "full" });
+  const lateNarrow = await (await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: latePeer,
+    invitationId: lateInv, invitationStatus: "approved", role: "author",
+    scopeKind: "chapters", chapterIds: [31], allowScopeUpdate: true,
+  })).json() as Record<string, any>;
+  expect(lateNarrow).toMatchObject({ state: "pending_web_login", scopeUpdated: true, previousRevokedHandoffs: 1, scopeKind: "chapters" });
+  expect(memoryState.pendingMailboxCopies).toHaveLength(1);
+  // 模拟 latePeer 扫码绑定并调用 resumeShelfCopies
+  memoryState.users.push({ id: 4, name: "小迟" } as User);
+  memoryState.accountIdentities.push({ id: 4, userId: 4, provider: "wechat", subject: latePeer, verifiedAt: at, createdAt: at, updatedAt: at });
+  const { resumeShelfCopies } = await import("../services/storyMailboxLinkedCopy");
+  await resumeShelfCopies(latePeer);
+  const lateCopies = memoryState.stories.filter(st => st.userId === 4);
+  expect(lateCopies).toHaveLength(1);
+  expect(memoryState.storyChapters.filter(c => c.storyId === lateCopies[0].id).map(c => c.title)).toEqual(["第一章"]);
+  expect(memoryState.videoTakes.filter(t => t.storyId === lateCopies[0].id)).toHaveLength(0);
+}, 30_000);

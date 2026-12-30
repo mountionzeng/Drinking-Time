@@ -1144,7 +1144,7 @@ it("joins from the same WeChat identity, retains finished video, and compares in
   expect(memoryState.storyMailboxEntries).toHaveLength(entryCount);
   expect(friendEdit).toEqual({ hasPeers: true, tracks: [{
     id: expect.any(String), authorName: "岱", avatarUrl: expect.stringMatching(/^data:image\/jpeg;base64,/),
-    clips: [{ id: "primary:paper", shotNo: 1, startFrame: 30, durationFrames: 120, change: "updated", revision: expect.stringMatching(/^[a-f0-9]{64}$/) }],
+    clips: [{ id: "primary:paper", shotNo: 1, startFrame: 30, durationFrames: 120, previousStartFrame: 30, previousDurationFrames: 90, change: "updated", revision: expect.stringMatching(/^[a-f0-9]{64}$/) }],
   }] });
   const bytes = Buffer.from(friendEdit.tracks[0].avatarUrl!.split(",")[1], "base64");
   expect(await sharp(bytes).metadata()).toMatchObject({ width: 96, height: 96, format: "jpeg" });
@@ -1320,7 +1320,7 @@ it("joins from the same WeChat identity, retains finished video, and compares in
   await expect(bob.adoptPeerAsset({ storyId: joined.storyId, threadId: reverseTrack.id, clipId: assets[0].id, revision: assets[0].revision,
     expectedVersion: currentTimeline.version, startFrame: 47, layer: 1 })).rejects.toMatchObject({ code: "NOT_FOUND" });
   const archive = await alice.peerVideoTracks({ storyId: id });
-  expect(archive.tracks[0].clips[0]).toEqual({ id: clip.id, shotNo: 1, change: "updated", startFrame: 30, durationFrames: 120 });
+  expect(archive.tracks[0].clips[0]).toEqual({ id: clip.id, shotNo: 1, change: "updated", startFrame: 30, durationFrames: 120, previousStartFrame: 30, previousDurationFrames: 90 });
   await expect(alice.adoptPeerClip({ ...request, expectedVersion: 7 })).rejects.toMatchObject({ code: "NOT_FOUND" });
   expect(await alice.refreshCollaborations({ storyId: id })).toEqual(beforeRevocation);
 });

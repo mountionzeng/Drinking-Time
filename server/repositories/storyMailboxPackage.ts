@@ -33,8 +33,18 @@ export type MailboxPackage = {
   shareCollaboration?: true;
   /** This snapshot was explicitly shared by the author using a recipient-facing web QR. */
   webFriendInvite?: true;
+  /** Server-only link back to a verified mini-program people invitation. */
+  peopleInvitationId?: string;
+  peoplePeerSubjectHash?: string;
+  peopleGrantedChapters?: number[];
+  peopleGrantedFilms?: number[];
   filmShareGeneration?: string;
-  collaboration?: { handoffId: string; generation: string; chapters?: Record<number, number> };
+  collaboration?: {
+    handoffId: string;
+    generation: string;
+    chapters?: Record<number, number>;
+    revokedAt?: string;
+  };
   title: string;
   body: Record<string, unknown>;
   chapters: schema.StoryChapter[];

@@ -12,7 +12,8 @@ import {
 import { findWechatWalletOwner } from "../services/accountIdentity";
 import { localVideoDir } from "../services/videoMedia";
 import { probeVideoFileMetadata } from "../services/videoConform";
-import { webStoryRef } from "../services/wechatStoryRef";
+import { webStoryRef, webStoryNumber } from "../services/wechatStoryRef";
+import { getStoryById } from "./stories";
 import { memoryState, nextMemoryId } from "./runtime";
 import {
   mailboxGone,
@@ -23,14 +24,28 @@ import { handoffMac, mailboxHandoffCanCreate } from "./storyMailboxHandoff";
 import { bookFilmFile, findNativeBookFilm } from "./storyMailboxBookFilm";
 
 // Only storyBooks can submit this signed operation after checking the current
-// copy grant. Never accept a source URL, destination ID or project payload.
+// copy grant. A return targets the original owner's signed reference only.
 export async function keepGrantedFilm(
   subject: string,
-  input: { owner: string; storyId: string; exportedAt: number }
+  input: {
+    owner: string;
+    storyId: string;
+    exportedAt: number;
+    destinationRef?: string;
+  }
 ) {
   if (process.env.STORY_WEB_PEOPLE_ENABLED !== "true") throw mailboxGone();
   const userId = await findWechatWalletOwner(subject, true);
   if (!userId || !mailboxHandoffCanCreate(userId)) throw mailboxGone();
+  const target =
+    input.destinationRef === undefined
+      ? null
+      : webStoryNumber(subject, userId, input.destinationRef);
+  if (
+    input.destinationRef !== undefined &&
+    (!target || !(await getStoryById(target, userId)))
+  )
+    throw mailboxGone();
   const film = await findNativeBookFilm(
     input.owner,
     input.storyId,
@@ -43,7 +58,7 @@ export async function keepGrantedFilm(
   if (!durationSec) throw mailboxGone();
   const idempotencyKey = handoffMac(
     JSON.stringify([
-      "kept-film",
+      ...(target ? ["returned-film", target] : ["kept-film"]),
       userId,
       film.userId,
       film.storyId,
@@ -59,6 +74,14 @@ export async function keepGrantedFilm(
       film.userId,
       async sql => {
         await requireMailboxPair(sql, userId, film.userId);
+        if (target && sql) {
+          const [owned] = await sql
+            .select({ id: s.stories.id })
+            .from(s.stories)
+            .where(and(eq(s.stories.id, target), eq(s.stories.userId, userId)))
+            .for("update");
+          if (!owned) throw mailboxGone();
+        }
         const [existing] = sql
           ? await sql
               .select({ storyId: s.videoTakes.storyId })
@@ -104,9 +127,11 @@ export async function keepGrantedFilm(
           createdAt: at,
           updatedAt: at,
         };
-        const storyId = sql
-          ? Number((await sql.insert(s.stories).values(story))[0].insertId)
-          : nextMemoryId("story");
+        const storyId =
+          target ??
+          (sql
+            ? Number((await sql.insert(s.stories).values(story))[0].insertId)
+            : nextMemoryId("story"));
         const take: Omit<s.VideoTake, "id"> = {
           storyId,
           userId,
@@ -138,6 +163,38 @@ export async function keepGrantedFilm(
         const dest = path.join(localVideoDir(), videoKey);
         await copyFile(source, dest, constants.COPYFILE_EXCL);
         staged = dest;
+        if (sql) {
+          await sql
+            .update(s.videoTakes)
+            .set({ videoKey, videoUrl })
+            .where(eq(s.videoTakes.id, takeId));
+        } else {
+          rollback = () => {
+            memoryState.videoTakes = memoryState.videoTakes.filter(
+              row => row.id !== takeId
+            );
+            if (target) return;
+            memoryState.stories = memoryState.stories.filter(
+              row => row.id !== storyId
+            );
+            memoryState.videoTimelineSelections =
+              memoryState.videoTimelineSelections.filter(
+                row => row.storyId !== storyId
+              );
+            memoryState.storyTimelines = memoryState.storyTimelines.filter(
+              row => row.storyId !== storyId
+            );
+          };
+          if (!target) memoryState.stories.push({ ...story, id: storyId });
+          memoryState.videoTakes.push({
+            ...take,
+            id: takeId,
+            videoKey,
+            videoUrl,
+          });
+        }
+        // Unique unassigned shot key keeps the take in the library only.
+        if (target) return receipt(storyId);
         const selection = {
           storyId,
           userId,
@@ -173,35 +230,9 @@ export async function keepGrantedFilm(
           ],
         };
         if (sql) {
-          await sql
-            .update(s.videoTakes)
-            .set({ videoKey, videoUrl })
-            .where(eq(s.videoTakes.id, takeId));
           await sql.insert(s.videoTimelineSelections).values(selection);
           await sql.insert(s.storyTimelines).values(timeline);
         } else {
-          rollback = () => {
-            memoryState.stories = memoryState.stories.filter(
-              row => row.id !== storyId
-            );
-            memoryState.videoTakes = memoryState.videoTakes.filter(
-              row => row.id !== takeId
-            );
-            memoryState.videoTimelineSelections =
-              memoryState.videoTimelineSelections.filter(
-                row => row.storyId !== storyId
-              );
-            memoryState.storyTimelines = memoryState.storyTimelines.filter(
-              row => row.storyId !== storyId
-            );
-          };
-          memoryState.stories.push({ ...story, id: storyId });
-          memoryState.videoTakes.push({
-            ...take,
-            id: takeId,
-            videoKey,
-            videoUrl,
-          });
           memoryState.videoTimelineSelections.push({
             ...selection,
             id: nextMemoryId("videoTimelineSelection"),

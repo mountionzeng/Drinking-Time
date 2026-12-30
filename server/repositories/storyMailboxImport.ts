@@ -386,7 +386,8 @@ async function collaborationEntry(sql: MailboxSql | null, userId: number, invite
     : memoryState.storyMailboxEntries.filter(entry => entry.id === id);
   if (existing) {
     if (existing.recipientId !== userId || existing.senderId !== row.userId ||
-        existing.snapshot.collaboration?.handoffId !== row.id) throw mailboxGone();
+        existing.snapshot.collaboration?.handoffId !== row.id ||
+        existing.snapshot.collaboration?.revokedAt) throw mailboxGone();
     const snapshot = { ...existing.snapshot, collaboration: { ...existing.snapshot.collaboration, generation } };
     if (existing.snapshot.collaboration.generation !== generation) {
       if (sql) await sql.update(s.storyMailboxEntries).set({ snapshot }).where(eq(s.storyMailboxEntries.id, id));

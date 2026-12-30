@@ -374,3 +374,73 @@ it("links changed sound placements only to available shared audio, never to remo
   expect(mailboxMediaChanges(placed, base, assets)[0]).not.toHaveProperty("audioAssetId");
   expect(mailboxMediaChanges(placed, placed, assets)).toEqual([]);
 });
+
+it("describes shot edits factually and supports subtitle adoption without targetTrackId plus chapter-only prefs", async () => {
+  vi.stubEnv("CHAPTER_PACKAGE_ENABLED", "true");
+  vi.stubEnv("WECHAT_MAILBOX_ENABLED", "true");
+  const { describeCollaborationClipChange } = await import("../shared/collaborationVideoTrack");
+  expect(describeCollaborationClipChange({ change: "updated", shotNo: 2, startFrame: 30, durationFrames: 60, previousStartFrame: 30, previousDurationFrames: 90 })).toBe("缩短了第 2 镜");
+  expect(describeCollaborationClipChange({ change: "updated", shotNo: 2, startFrame: 30, durationFrames: 120, previousStartFrame: 30, previousDurationFrames: 90 })).toBe("加长了第 2 镜");
+  expect(describeCollaborationClipChange({ change: "updated", shotNo: 2, startFrame: 60, durationFrames: 90, previousStartFrame: 30, previousDurationFrames: 90 })).toBe("移动了第 2 镜");
+  expect(describeCollaborationClipChange({ change: "added", shotNo: 3, startFrame: 0, durationFrames: 60 })).toBe("新增了第 3 镜");
+  expect(describeCollaborationClipChange({ change: "removed", shotNo: 2, startFrame: 0, durationFrames: 60 })).toBe("移除了第 2 镜");
+  expect(describeCollaborationClipChange({ change: "updated", mediaKind: "subtitle", startFrame: 0, durationFrames: 60 })).toBe("修改了字幕");
+
+  const alice = api(1), bob = api(2);
+  const storyId = await authorStory();
+  const a = "shiguang:" + "1".repeat(64);
+  vi.spyOn(accountIdentity, "findWechatWalletOwner").mockImplementation(async subject => subject === a ? 1 : 2);
+  await initializeSubtitlesForStory({
+    storyId, userId: 1, operation: { editorSessionEpoch: "alice", operationId: randomUUID() },
+    candidates: [{ startFrame: 30, durationFrames: 60, text: "原字幕", sourceTextRevision: 1, provenance: { kind: "shot-dialogue", stableShotId: "paper" } }],
+  });
+  const preview = await alice.preview({ storyId });
+  const issued = await alice.prepareFriendInvite({ storyId, mode: "edit", requestId: randomUUID(), fingerprint: preview.fingerprint });
+  const copy = await bob.joinCollaboration({ id: issued.id, proof: issued.path.split("/").at(-1)! });
+  const { editSubtitleTextForStory } = await import("./services/timelineSubtitleEditing");
+  const { getStoryTimeline } = await import("./repositories/timelines");
+  const copyTimeline = await getStoryTimeline(copy.storyId, 2);
+  const copyCue = (copyTimeline?.extensions?.subtitleTracks as { tracks: Array<{ cues: Array<{ id: string; textRevision: number }> }> }).tracks[0].cues[0];
+  const editedSub = await editSubtitleTextForStory({
+    storyId: copy.storyId, userId: 2, operation: { editorSessionEpoch: "bob", operationId: randomUUID() },
+    cueId: copyCue.id, text: "好友新字幕", expectedTextRevision: copyCue.textRevision,
+  });
+  expect(editedSub.status).toBe("ok");
+  const ref = webStoryRef(a, 1, storyId);
+  const updates = z.object({
+    version: z.number(),
+    tracks: z.array(z.object({ id: z.string(), clips: z.array(z.object({ id: z.string(), kind: z.string(), revision: z.string().optional(), canAdopt: z.boolean() })) })),
+  }).parse(await executeWorkspace(a, { op: "updates", ref }));
+  const subClip = updates.tracks[0].clips.find(c => c.kind === "subtitle");
+  expect(subClip?.canAdopt).toBe(true);
+  const placed = z.object({ status: z.literal("ok"), version: z.number() }).parse(await executeWorkspace(a, {
+    op: "place", ref, threadId: updates.tracks[0].id, clipId: subClip!.id, revision: subClip!.revision!, version: updates.version,
+  }));
+  // 重复采用相同位置与文本的字幕会被冲突去重拦截
+  expect(await executeWorkspace(a, {
+    op: "place", ref, threadId: updates.tracks[0].id, clipId: subClip!.id, revision: subClip!.revision!, version: placed.version,
+  })).toEqual({ status: "conflict" });
+
+  // 纯文字局部协作支持 preferences / updates，但不开放视频轨与 place
+  const partialStoryId = (await createStory({ userId: 1, title: "仅文字", body: {} })).id;
+  memoryState.storyChapters.push({ id: 202, storyId: partialStoryId, userId: 1, position: 0, title: "文字章", blocks: blocks("仅开放文字。"), layout: null, version: 1, createdAt: at, updatedAt: at });
+  const partialParts = await alice.parts({ storyId: partialStoryId });
+  const partialTextKeys = partialParts.filter(part => part.kind === "text").map(part => part.key);
+  expect(partialTextKeys.length).toBeGreaterThan(0);
+  const partialPreview = await alice.preview({ storyId: partialStoryId, selection: { version: 1, keys: partialTextKeys } });
+  const partialInvite = await alice.prepareFriendInvite({
+    storyId: partialStoryId, mode: "edit", requestId: randomUUID(), fingerprint: partialPreview.fingerprint,
+    selection: { version: 1, keys: partialTextKeys },
+  });
+  await bob.joinCollaboration({ id: partialInvite.id, proof: partialInvite.path.split("/").at(-1)! });
+  const partialRef = webStoryRef(a, 1, partialStoryId);
+  const partialUpdates = z.object({
+    preferences: z.array(z.object({ threadId: z.string(), scopeKind: z.string(), hasVideoAccess: z.boolean() })),
+    tracks: z.array(z.unknown()),
+  }).parse(await executeWorkspace(a, { op: "updates", ref: partialRef }));
+  expect(partialUpdates.tracks).toEqual([]);
+  expect(partialUpdates.preferences[0]).toMatchObject({ scopeKind: "chapters", hasVideoAccess: false });
+  await expect(executeWorkspace(a, {
+    op: "place", ref: partialRef, threadId: partialUpdates.preferences[0].threadId, clipId: "primary:paper", revision: "0".repeat(64), version: 0,
+  })).rejects.toThrow();
+});

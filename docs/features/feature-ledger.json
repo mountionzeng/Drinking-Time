@@ -14,6 +14,7 @@
       ],
       "owners": [
         "server/services/wechatWorkspace.ts",
+        "server/services/wechatPeopleCollaboration.ts",
         "server/repositories/keepGrantedFilm.ts",
         "git:shiguang-jiayi-hackathon:cloudfunctions/storyBooks/webBook.js",
         "server/services/shiguangStoryAuthorityClient.ts",
@@ -78,6 +79,8 @@
         "本人非受限自建原稿的扫码写授权需网页、两个云函数与客户端共同支持。旧凭据不提权，独立副本不迁移。小程序原生自建故事同步单独验收。"
       ],
       "history": [
+        {"date":"2026-12-30","kind":"feature","summary":"修复 wechatPeopleCollaboration 已有协作缩权/变更逻辑（移除 full 短路，allowScopeUpdate 先校验打包新范围再精准撤销旧线程/单人 handoff/pending，不误伤共用网页 QR 协作者、保留历史副本）；新增 films 与 chapters_and_films 独立授权范围（指定成片不开放文章/原素材/时间线/后续成片）；inspectCollaboration 支持不传 peerSubject 整书识别网页已有协作者；单测 15/15 与隔离临时 MySQL 集成测试 6/6 均通过，接口交接文档已写至共享上级目录。未合入主线、未推送、未部署。"},
+        {"date":"2026-12-30","kind":"feature","summary":"补齐 keepGrantedFilm 回传成片仅入原作品素材库（destinationRef）、workspace.sendContext 发送卡片范围核验、镜头变更事实摘要（缩短/加长/移动第 N 镜）、字幕无 targetTrackId 采用、纯文字局部协作开关与单线程精准撤权，并新增 people 签名通道 inspectCollaboration/syncCollaboration/revokeCollaboration 互认与待登录自动建稿。零新增网页可见控件。待与 A-mini 云函数及双账号真机联调。"},
         {"date":"2026-12-27","kind":"feature","summary":"人物按章和成片版本授权。允许保留的作者可从单版成片开始自己的时间线，按人和成片去重，不带原工程、分镜或未选素材。普通桥接签名不能创建此副本。"},
         {"date":"2026-12-27","kind":"fix","summary":"书架按故事、章节和时间线的最新时间戳在数据库排序和分页，修复跨时区偏差。已验证同账号才复用列表，切号和未确认身份不显示上次的作品。协作邀请权限与副本查询收归仓库层。"},
         {"date":"2026-12-27","kind":"feature","summary":"微信 #1 与《满城》（storyId 1）在测试站完成同账号双向文字同步。网页写入后模拟器读到，模拟器改写后网页约 15 秒内自动更新，时间线 v1 与协作者 v8 摘要不变。网页打开故事不再自动建空白章节。小程序首页与人生之书共用作品列表。真机未验。"},

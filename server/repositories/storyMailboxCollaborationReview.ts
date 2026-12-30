@@ -16,6 +16,7 @@ import { mailboxDigest, captureMailboxPackage, type MailboxPackage } from "./sto
 import { STORY_TIMELINE_FPS } from "../../shared/storyMaterial";
 import { mailboxTimelineItems as timeline, mailboxVideoChanges, mailboxMediaChanges, changedPreviewSegment } from "./storyMailboxVideoTracks";
 import { getMailboxHandoff, mailboxHandoffEnabled } from "./storyMailboxHandoff";
+import { readStoryFinishedFilm, readVersionFilm } from "./storyFinishedFilm";
 import { getStoryById } from "./stories";
 import { getStoryTimeline } from "./timelines";
 import { getStoryVideoTakeRanges, getStoryVideoTimelineSelections, getStoryVideoTakes } from "./videos";
@@ -45,8 +46,8 @@ export async function authoredCollaborations(userId: number, storyId: number) {
   return (await storyCollaborations(userId, storyId)).filter(({ thread }) => thread.senderId === userId);
 }
 
-async function activeCollaboration(thread: Collaboration) {
-  if (!mailboxHandoffEnabled()) return false;
+export async function activeCollaboration(thread: Collaboration) {
+  if (!mailboxHandoffEnabled() || thread.collaboration.revokedAt) return false;
   try {
     await requireMailboxPair(await getDb(), thread.thread.senderId, thread.thread.recipientId);
   } catch (error) {
@@ -88,14 +89,109 @@ async function liveUpdates(pair:Collaboration,userId:number) {
   return await activeVideoShare(pair) && await canDeliverUpdate(pair.thread.id,peer,userId,await getDb());
 }
 
+export type CollaborationScopeKind =
+  | "full"
+  | "chapters"
+  | "films"
+  | "chapters_and_films";
+
+export type CollaborationScopeSummary = {
+  scopeKind: CollaborationScopeKind;
+  grantedChapterIds: number[] | null;
+  grantedFilmExportedAts: number[] | null;
+  hasVideoAccess: boolean;
+  hasRawMaterialAccess: boolean;
+};
+
+/** Single authoritative decoder for the scope carried by an origin collaboration snapshot. */
+export function describeCollaborationScope(
+  snapshot: Pick<
+    MailboxPackage,
+    "selection" | "peopleGrantedChapters" | "peopleGrantedFilms" | "body"
+  >
+): CollaborationScopeSummary {
+  if (!snapshot.selection) {
+    return {
+      scopeKind: "full",
+      grantedChapterIds: null,
+      grantedFilmExportedAts: null,
+      hasVideoAccess: true,
+      hasRawMaterialAccess: true,
+    };
+  }
+  const chapters = new Set<number>(snapshot.peopleGrantedChapters ?? []);
+  if (!snapshot.peopleGrantedChapters) {
+    for (const key of snapshot.selection.keys) {
+      const match = /^(?:paragraph|illustration):(\d+):/.exec(key);
+      if (match) chapters.add(Number(match[1]));
+      else if (key.startsWith("legacy:")) chapters.add(0);
+    }
+  }
+  const films = new Set<number>(snapshot.peopleGrantedFilms ?? []);
+  if (!snapshot.peopleGrantedFilms) {
+    const selected = new Set(snapshot.selection.keys);
+    const body = snapshot.body ?? {};
+    const timelineFilm = readStoryFinishedFilm(body.latestTimelineExport);
+    if (
+      timelineFilm &&
+      selected.has(`export:${mailboxDigest(["timeline", timelineFilm.videoUrl])}`)
+    ) {
+      films.add(timelineFilm.createdAt);
+    }
+    const workflow = body.videoWorkflow as { versions?: unknown } | undefined;
+    if (Array.isArray(workflow?.versions)) {
+      for (const rawVersion of workflow.versions) {
+        const version = rawVersion as { id?: unknown; exports?: unknown };
+        if (!Array.isArray(version?.exports)) continue;
+        for (const rawExport of version.exports) {
+          const exp = rawExport as { id?: unknown; status?: unknown };
+          if (exp?.status !== "ready") continue;
+          const film = readVersionFilm(rawExport);
+          if (
+            film &&
+            selected.has(`export:${mailboxDigest([version.id, exp.id])}`)
+          ) {
+            films.add(film.createdAt);
+          }
+        }
+      }
+    }
+  }
+  const grantedChapterIds = [...chapters].sort((a, b) => a - b);
+  const grantedFilmExportedAts = [...films].sort((a, b) => a - b);
+  const scopeKind: CollaborationScopeKind =
+    grantedChapterIds.length && grantedFilmExportedAts.length
+      ? "chapters_and_films"
+      : grantedFilmExportedAts.length
+        ? "films"
+        : "chapters";
+  return {
+    scopeKind,
+    grantedChapterIds,
+    grantedFilmExportedAts,
+    hasVideoAccess: false,
+    hasRawMaterialAccess: false,
+  };
+}
+
 export async function collaborationPreferences(userId:number,storyId:number) {
   const db=await getDb();
   const choices=await Promise.all((await storyCollaborations(userId,storyId)).map(async pair=>{
-    if(!await activeVideoShare(pair))return null;
+    if(!await activeCollaboration(pair))return null;
     const {thread,origin}=pair;
     const peer=thread.senderId===userId ? await receivedVideoBaseline(thread.id,thread.recipientId) : origin;
     if (!peer) return null;
-    return {threadId:thread.id,authorName:peer.authorName,...await collaborationSettings(userId,thread.id,db)};
+    const scope = describeCollaborationScope(origin.snapshot);
+    return {
+      threadId:thread.id,
+      authorName:peer.authorName,
+      scopeKind: scope.scopeKind,
+      grantedChapterIds: scope.grantedChapterIds,
+      grantedFilmExportedAts: scope.grantedFilmExportedAts,
+      hasVideoAccess: scope.hasVideoAccess,
+      hasRawMaterialAccess: scope.hasRawMaterialAccess,
+      ...await collaborationSettings(userId,thread.id,db),
+    };
   }));
   return choices.filter(item=>item!==null);
 }
@@ -103,7 +199,7 @@ export async function collaborationPreferences(userId:number,storyId:number) {
 export async function changeCollaborationPreference(userId:number,storyId:number,
     input:{threadId:string;field:"push"|"receive";enabled:boolean}) {
   const pair=(await storyCollaborations(userId,storyId)).find(p=>p.thread.id===input.threadId);
-  if(!pair||!await activeVideoShare(pair))throw mailboxGone();
+  if(!pair||!await activeCollaboration(pair))throw mailboxGone();
   return setCollaborationSetting(userId,input.threadId,input.field,input.enabled);
 }
 
@@ -177,7 +273,7 @@ export async function mailboxPeerVideoTracks(userId: number, storyId: number) {
   const rows = await Promise.all(participants.map(async participant => {
     const { thread, origin, collaboration } = participant;
     const peerId = thread.senderId === userId ? thread.recipientId : thread.senderId;
-    if (origin.snapshot.selection || peers.has(peerId)) return null;
+    if (origin.snapshot.selection || collaboration.revokedAt || peers.has(peerId)) return null;
     peers.add(peerId);
     const video = await peerVideoData(participant, userId);
     if (!video) return null;
@@ -218,7 +314,9 @@ export async function refreshStoryCollaborations(userId: number, storyId: number
 }
 
 export async function mailboxCollaborationUpdates(userId: number, storyId: number, handoffId?: string) {
-  const pairs = (await storyCollaborations(userId, storyId)).filter(p => !handoffId || p.collaboration.handoffId === handoffId);
+  const pairs = (await storyCollaborations(userId, storyId)).filter(
+    p => !p.collaboration.revokedAt && (!handoffId || p.collaboration.handoffId === handoffId)
+  );
   const updates = await Promise.all(pairs.map(async ({ thread }) => {
     if(!await canDeliverUpdate(thread.id,thread.senderId===userId?thread.recipientId:thread.senderId,userId,await getDb()))return null;
     const latest = await lastContribution(thread.id, thread.senderId === userId ? thread.recipientId : thread.senderId);
@@ -256,7 +354,7 @@ export function rebindChapterAudio(body: string, storyId: number, userId: number
 
 async function peerChapterMap(userId: number, storyId: number, entry: StoryMailboxEntry) {
   const match = (await storyCollaborations(userId, storyId)).find(p => p.thread.id === entry.threadId);
-  if (!match || entry.recipientId !== userId) throw mailboxGone();
+  if (!match || match.collaboration.revokedAt || entry.recipientId !== userId) throw mailboxGone();
   const author = match.thread.senderId === userId;
   if (entry.senderId !== (author ? match.thread.recipientId : match.thread.senderId)) throw mailboxGone();
   const mapping = new Map<number, number>();

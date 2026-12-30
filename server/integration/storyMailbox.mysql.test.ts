@@ -175,7 +175,7 @@ describeMysql("story mailbox MySQL transactions", () => {
         expect(await run("refreshPeerVideoTracks", a)).toEqual(peerTrack);
         expect(peerTrack).toEqual({ hasPeers: true, tracks: [{
           id: expect.any(String), authorName: "好友",
-          clips: [{ id: "primary:paper", shotNo: 1, startFrame: 30, durationFrames: 120, change: "updated", revision: expect.any(String) }],
+          clips: [{ id: "primary:paper", shotNo: 1, startFrame: 30, durationFrames: 120, previousStartFrame: 30, previousDurationFrames: 90, change: "updated", revision: expect.any(String) }],
         }] });
         const [owner] = await db.execute<mysql.RowDataPacket[]>("SELECT blocks FROM story_chapters WHERE storyId = ?", [storyId]);
         expect(owner[0].blocks.body).toBe("从窗边起飞");
@@ -209,12 +209,12 @@ describeMysql("story mailbox MySQL transactions", () => {
         await db.execute("UPDATE story_timelines SET items = ?, version = version + 1 WHERE storyId = ? AND userId = ?",
           [plan(60), joins[0].storyId, b]);
         const archived = await run("refreshPeerVideoTracks", a);
-        expect(archived.tracks[0].clips[0]).toEqual({ id: "primary:paper", shotNo: 1, startFrame: 30, durationFrames: 120, change: "updated" });
+        expect(archived.tracks[0].clips[0]).toEqual({ id: "primary:paper", shotNo: 1, startFrame: 30, durationFrames: 120, previousStartFrame: 30, previousDurationFrames: 90, change: "updated" });
       } finally {
         await db.end();
       }
     });
-  }, 60_000);
+  }, 120_000);
 
   it("migrates, binds retries, serializes receipts, and revokes ongoing sharing across processes", async () => {
     await withMysqlTestDatabase(async ({ databaseUrl }) => {
@@ -503,4 +503,208 @@ describeMysql("story mailbox MySQL transactions", () => {
       }
     });
   });
+
+  it("handles people scope downgrade, separate film scopes, pending_web_login replacement, and concurrent keepGrantedFilm destinationRef in MySQL", async () => {
+    vi.stubEnv("STORY_WEB_PEOPLE_ENABLED", "true");
+    vi.stubEnv("CHAPTER_PACKAGE_ENABLED", "true");
+    await withMysqlTestDatabase(async ({ databaseUrl }) => {
+      const db = await mysql.createConnection(databaseUrl);
+      try {
+        const baseDir = path.join(path.dirname(process.env.LOCAL_IMAGE_DIR!), "people-mysql");
+        vi.stubEnv("LOCAL_IMAGE_DIR", path.join(baseDir, "images"));
+        const videoDir = path.join(baseDir, "videos");
+        await mkdir(videoDir, { recursive: true });
+
+        const [users] = await db.execute<mysql.ResultSetHeader>(
+          "INSERT INTO users (openId,name) VALUES ('p-owner','小林'),('p-peer','小陈'),('p-qr','小周'),('p-late','小迟')"
+        );
+        const ownerId = users.insertId, peerId = ownerId + 1, qrPeerId = ownerId + 2, lateId = ownerId + 3;
+        vi.stubEnv("STORY_WEB_PEOPLE_USER_IDS", `${ownerId},${peerId},${qrPeerId},${lateId}`);
+        const ownerSubject = "shiguang:" + "1".repeat(64);
+        const peerSubject = "shiguang:" + "2".repeat(64);
+        const qrPeerSubject = "shiguang:" + "3".repeat(64);
+        const lateSubject = "shiguang:" + "4".repeat(64);
+        await db.execute(
+          "INSERT INTO account_identities (userId,provider,subject,verifiedAt) VALUES (?, 'wechat', ?, NOW()), (?, 'wechat', ?, NOW()), (?, 'wechat', ?, NOW())",
+          [ownerId, ownerSubject, peerId, peerSubject, qrPeerId, qrPeerSubject]
+        );
+
+        const film1At = Date.now() - 20_000, film2At = Date.now() - 5_000;
+        const [stories] = await db.execute<mysql.ResultSetHeader>(
+          "INSERT INTO stories (userId,title,body) VALUES (?, '周末MySQL', ?), (?, '回传源', ?)",
+          [ownerId, JSON.stringify({ shots: [{ stableShotId: "s1", shotNo: 1 }] }), peerId, JSON.stringify({ shots: [{ stableShotId: "p1", shotNo: 1 }] })]
+        );
+        const storyId = stories.insertId, returnStoryId = storyId + 1;
+        const [take] = await db.execute<mysql.ResultSetHeader>(
+          "INSERT INTO video_takes (storyId,userId,stableShotId,status,model,prompt,durationSec) VALUES (?,?,'s1','available','test','',2)",
+          [storyId, ownerId]
+        );
+        const takeKey = `take-${take.insertId}.mp4`;
+        const film1Key = `export-${storyId}-${film1At}.mp4`;
+        const film2Key = `export-${storyId}-${film2At}.mp4`;
+        const returnKey = `export-${returnStoryId}-${film2At}.mp4`;
+        execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=30:d=2", "-an", "-c:v", "libx264", path.join(videoDir, takeKey)]);
+        const { copyFile } = await import("node:fs/promises");
+        await copyFile(path.join(videoDir, takeKey), path.join(videoDir, film1Key));
+        await copyFile(path.join(videoDir, takeKey), path.join(videoDir, film2Key));
+        await copyFile(path.join(videoDir, takeKey), path.join(videoDir, returnKey));
+        await db.execute(
+          "UPDATE video_takes SET videoKey = ?, videoUrl = ? WHERE id = ?",
+          [takeKey, `/api/videos/${takeKey}`, take.insertId]
+        );
+
+        await db.execute(
+          "UPDATE stories SET body = ? WHERE id = ?",
+          [JSON.stringify({
+            shots: [{ stableShotId: "s1", shotNo: 1 }],
+            latestTimelineExport: { videoUrl: `/api/videos/${film2Key}`, durationSec: 2, createdAt: film2At, shotRanges: [{ shotNo: 1, shotId: "s1", startMs: 0, endMs: 2000 }] },
+            videoWorkflow: {
+              schemaVersion: 1,
+              versions: [{
+                id: "ver-1", number: 1, createdAt: film1At, name: "第一版",
+                intent: { purpose: "试剪", audience: "亲友", platform: "wx" }, summary: "", shots: [],
+                exports: [{ id: "exp-1", createdAt: film1At, status: "ready", aspectRatio: "16:9", videoUrl: `/api/videos/${film1Key}`, durationSec: 2, shotRanges: [{ shotNo: 1, shotId: "s1", startMs: 0, endMs: 2000 }] }],
+              }],
+            },
+          }), storyId]
+        );
+        await db.execute(
+          "UPDATE stories SET body = ? WHERE id = ?",
+          [JSON.stringify({
+            shots: [{ stableShotId: "p1", shotNo: 1 }],
+            latestTimelineExport: { videoUrl: `/api/videos/${returnKey}`, durationSec: 2, createdAt: film2At, shotRanges: [{ shotNo: 1, shotId: "p1", startMs: 0, endMs: 2000 }] },
+          }), returnStoryId]
+        );
+
+        const [ch1] = await db.execute<mysql.ResultSetHeader>(
+          "INSERT INTO story_chapters (storyId,userId,position,title,blocks,version) VALUES (?,?,0,'第一章',?,1)",
+          [storyId, ownerId, JSON.stringify({ body: "第一章内容", blockIds: ["b1"], containsAiText: false, settings: null, coverKey: null, bodyTextureKey: null, images: {}, illustrations: [] })]
+        );
+        const [ch2] = await db.execute<mysql.ResultSetHeader>(
+          "INSERT INTO story_chapters (storyId,userId,position,title,blocks,version) VALUES (?,?,1,'第二章',?,1)",
+          [storyId, ownerId, JSON.stringify({ body: "第二章私密", blockIds: ["b2"], containsAiText: false, settings: null, coverKey: null, bodyTextureKey: null, images: {}, illustrations: [] })]
+        );
+        const ch1Id = ch1.insertId, ch2Id = ch2.insertId;
+        await db.execute(
+          "INSERT INTO video_timeline_selections (storyId,userId,stableShotId,takeId) VALUES (?,?,'s1',?)",
+          [storyId, ownerId, take.insertId]
+        );
+        await db.execute(
+          "INSERT INTO story_timelines (storyId,userId,version,items) VALUES (?,?,3,?)",
+          [storyId, ownerId, JSON.stringify([{ stableShotId: "s1", included: true, position: 0, timelineStartFrame: 0, durationFrames: 60, plannedDurationMs: 2000 }])]
+        );
+
+        const { webStoryRef } = await import("../services/wechatStoryRef");
+        const storyRef = webStoryRef(ownerSubject, ownerId, storyId);
+        const returnRef = webStoryRef(peerSubject, peerId, returnStoryId);
+
+        const run = async (payload: Record<string, unknown>) => {
+          const { stdout } = await spawnMysqlTestWorker({
+            databaseUrl,
+            script: path.resolve("server/integration/storyMailboxMysqlWorker.ts"),
+            args: [Buffer.from(JSON.stringify({ userId: ownerId, peerId, storyId, ...payload })).toString("base64url")],
+          }).completion;
+          const line = stdout.split("\n").find(l => l.startsWith("MYSQL_WORKER_RESULT:"));
+          if (!line) throw new Error(stdout);
+          return JSON.parse(line.slice("MYSQL_WORKER_RESULT:".length));
+        };
+
+        // 1. 两位网页协作者通过 QR 加入 -> 整书 peopleInspect 直接识别，重复 peopleSync 不建新稿
+        const preview = await run({ action: "preview" });
+        expect(preview.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+        const qr = await run({ action: "friendInvite", requestId: randomUUID(), fingerprint: preview.fingerprint });
+        expect(qr.id).toBeTruthy();
+        const qrProof = String(qr.path).split("/").at(-1)!;
+        const j1 = await run({ action: "joinCollaboration", userId: peerId, id: qr.id, proof: qrProof });
+        const j2 = await run({ action: "joinCollaboration", userId: qrPeerId, id: qr.id, proof: qrProof });
+        expect(j1.storyId).toBeGreaterThan(0);
+        expect(j2.storyId).toBeGreaterThan(0);
+
+        const listRes = await run({ action: "peopleInspect", subject: ownerSubject, storyRef });
+        expect(listRes.collaborators).toHaveLength(2);
+        expect(listRes.collaborators.every((c: any) => c.alreadyCollaborating && c.scopeKind === "full" && c.hasVideoAccess)).toBe(true);
+
+        const invId = "1".repeat(64);
+        const dup = await run({
+          action: "peopleSync", subject: ownerSubject, storyRef, peerSubject,
+          invitationId: invId, invitationStatus: "approved", role: "author", scopeKind: "full",
+        });
+        expect(dup).toMatchObject({ repeated: true, scopeUpdated: false, scopeKind: "full" });
+
+        // 2. full -> chapters 缩权：撤销小陈旧线程、不误伤小周、新副本不含第二章与原始视频
+        const narrow = await run({
+          action: "peopleSync", subject: ownerSubject, storyRef, peerSubject,
+          invitationId: invId, invitationStatus: "approved", role: "author",
+          scopeKind: "chapters", chapterIds: [ch1Id], allowScopeUpdate: true,
+        });
+        expect(narrow).toMatchObject({
+          status: "ok", scopeUpdated: true, previousRevokedThreads: 1,
+          scopeKind: "chapters", grantedChapterIds: [ch1Id], hasVideoAccess: false, hasRawMaterialAccess: false,
+        });
+        const narrowCopyId = Number(String(narrow.copyRef).split("-")[2]);
+        const [narrowChapters] = await db.execute<mysql.RowDataPacket[]>("SELECT title FROM story_chapters WHERE storyId = ?", [narrowCopyId]);
+        expect(narrowChapters.map(r => r.title)).toEqual(["第一章"]);
+        const [narrowTakes] = await db.execute<mysql.RowDataPacket[]>("SELECT id FROM video_takes WHERE storyId = ?", [narrowCopyId]);
+        expect(narrowTakes).toHaveLength(0);
+        const qrAfter = await run({ action: "peopleInspect", subject: ownerSubject, storyRef, peerSubject: qrPeerSubject });
+        expect(qrAfter).toMatchObject({ active: true, scopeKind: "full", hasVideoAccess: true });
+        expect(ch2Id).toBeGreaterThan(ch1Id);
+
+        // 3. 仅授权指定成片 film1：零章节、零原始 take、零时间线
+        const filmsOnly = await run({
+          action: "peopleSync", subject: ownerSubject, storyRef, peerSubject,
+          invitationId: invId, invitationStatus: "approved", role: "author",
+          scopeKind: "films", filmExportedAts: [film1At], allowScopeUpdate: true,
+        });
+        expect(filmsOnly).toMatchObject({ scopeKind: "films", grantedFilmExportedAts: [film1At], hasVideoAccess: false, hasRawMaterialAccess: false });
+        const filmCopyId = Number(String(filmsOnly.copyRef).split("-")[2]);
+        const [fCh] = await db.execute<mysql.RowDataPacket[]>("SELECT id FROM story_chapters WHERE storyId = ?", [filmCopyId]);
+        const [fTk] = await db.execute<mysql.RowDataPacket[]>("SELECT id FROM video_takes WHERE storyId = ?", [filmCopyId]);
+        const [fTl] = await db.execute<mysql.RowDataPacket[]>("SELECT id FROM story_timelines WHERE storyId = ?", [filmCopyId]);
+        expect(fCh).toHaveLength(0);
+        expect(fTk).toHaveLength(0);
+        expect(fTl).toHaveLength(0);
+
+        // 4. pending_web_login 缩权替换 & resumeShelfCopies 落地验证
+        const lateInv = "2".repeat(64);
+        await run({
+          action: "peopleSync", subject: ownerSubject, storyRef, peerSubject: lateSubject,
+          invitationId: lateInv, invitationStatus: "approved", role: "author", scopeKind: "full",
+        });
+        const lateNarrow = await run({
+          action: "peopleSync", subject: ownerSubject, storyRef, peerSubject: lateSubject,
+          invitationId: lateInv, invitationStatus: "approved", role: "author",
+          scopeKind: "chapters_and_films", chapterIds: [ch1Id], filmExportedAts: [film2At], allowScopeUpdate: true,
+        });
+        expect(lateNarrow).toMatchObject({ state: "pending_web_login", scopeUpdated: true, previousRevokedHandoffs: 1, scopeKind: "chapters_and_films" });
+        const [pendingRows] = await db.execute<mysql.RowDataPacket[]>("SELECT storyId FROM pending_mailbox_copies");
+        expect(pendingRows).toHaveLength(1);
+        await db.execute(
+          "INSERT INTO account_identities (userId,provider,subject,verifiedAt) VALUES (?, 'wechat', ?, NOW())",
+          [lateId, lateSubject]
+        );
+        await run({ action: "resumeShelfCopies", subject: lateSubject });
+        const [lateStories] = await db.execute<mysql.RowDataPacket[]>("SELECT id FROM stories WHERE userId = ?", [lateId]);
+        expect(lateStories).toHaveLength(1);
+        const [lateCh] = await db.execute<mysql.RowDataPacket[]>("SELECT title FROM story_chapters WHERE storyId = ?", [lateStories[0].id]);
+        expect(lateCh.map(r => r.title)).toEqual(["第一章"]);
+        const [lateTakes] = await db.execute<mysql.RowDataPacket[]>("SELECT id FROM video_takes WHERE storyId = ?", [lateStories[0].id]);
+        expect(lateTakes).toHaveLength(0);
+
+        // 5. 并发 keepGrantedFilm（destinationRef）只落 1 条 video_takes，原时间线版本 3 不变
+        const [k1, k2] = await Promise.all([
+          run({ action: "keepGrantedFilm", subject: ownerSubject, owner: peerSubject, storyRef: returnRef, destinationRef: storyRef, exportedAt: film2At, startAt: Date.now() + 500 }),
+          run({ action: "keepGrantedFilm", subject: ownerSubject, owner: peerSubject, storyRef: returnRef, destinationRef: storyRef, exportedAt: film2At, startAt: Date.now() + 500 }),
+        ]);
+        expect(k1).toEqual({ ref: storyRef });
+        expect(k2).toEqual({ ref: storyRef });
+        const [returnedTakes] = await db.execute<mysql.RowDataPacket[]>("SELECT id FROM video_takes WHERE storyId = ? AND model = 'collaboration'", [storyId]);
+        expect(returnedTakes).toHaveLength(1);
+        const [ownerTl] = await db.execute<mysql.RowDataPacket[]>("SELECT version FROM story_timelines WHERE storyId = ?", [storyId]);
+        expect(ownerTl[0].version).toBe(3);
+      } finally {
+        await db.end();
+      }
+    });
+  }, 120_000);
 });

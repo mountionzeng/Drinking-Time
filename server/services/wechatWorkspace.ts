@@ -6,7 +6,7 @@ import {
   PublishingBodyConflictError,
   PublishingBodyValidationError,
 } from "./publishingPersistence";
-import { readStoryShotDrafts } from "./storyFilmUpdate";
+import { readStoryShotDrafts, readStoryFilmState } from "./storyFilmUpdate";
 import { randomUUID } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
@@ -14,6 +14,7 @@ import { chapterEnabled } from "../../shared/chapterStore";
 import { replaceWorkspaceText, WorkspaceLayoutError } from "./workspaceChapter";
 import { normalizeSubtitleState } from "../../shared/timelineSubtitleModel";
 import { timelineFramesToMs } from "../../shared/storyMaterial";
+import { describeCollaborationClipChange } from "../../shared/collaborationVideoTrack";
 import {
   listUserStorySummariesPage,
   getStoryById,
@@ -28,6 +29,7 @@ import {
 import { ownedStoryMedia } from "../repositories/storyMailboxPeerAssets";
 import { placedVideos } from "../repositories/storyMailboxVideoTracks";
 import {
+  activeCollaboration,
   activeVideoShare,
   collaborationPreferences,
   changeCollaborationPreference,
@@ -41,6 +43,10 @@ import {
 } from "../repositories/storyMailboxCollaborationReview";
 import { adoptMailboxClip } from "../repositories/storyMailboxAdoptClip";
 import { adoptPeerAsset } from "../repositories/storyMailboxAdoptAsset";
+import { mailboxHandoffCanCreate } from "../repositories/storyMailboxHandoff";
+import { findNativeBookFilms, findNativeStory } from "../repositories/storyMailboxBookFilm";
+import { readShelfCopy } from "../repositories/storyMailboxShelfCopy";
+import { nativeMailboxDocument } from "./storyMailboxNativeView";
 import { findWechatWalletOwner } from "./accountIdentity";
 import { webStoryRef, webStoryNumber } from "./wechatStoryRef";
 import { mediaUrlFor } from "./wechatWorkspaceMedia";
@@ -50,10 +56,20 @@ import { editSubtitleTextForStory } from "./timelineSubtitleEditing";
 const book = {
   ref: z.string().regex(/^story-web-[1-9]\d{0,14}-[a-f0-9]{32}$/),
 };
+const anyStoryRef = z.string().regex(/^story-[a-z0-9-]{1,100}$/);
 const entry = { ...book, entryId: z.string().uuid() };
 const version = z.number().int().nonnegative();
 const request = z.discriminatedUnion("op", [
   z.object({ op: z.literal("shelf"), offset: version.optional() }).strict(),
+  z
+    .object({
+      op: z.literal("sendContext"),
+      ref: anyStoryRef,
+      view: z.enum(["contents", "chapter", "film"]).optional(),
+      chapterId: version.optional(),
+      exportedAt: z.number().int().positive().optional(),
+    })
+    .strict(),
   z.object({ ...book, op: z.literal("read") }).strict(),
   z.object({ ...book, op: z.literal("chapter"), chapterId: version }).strict(),
   z
@@ -179,11 +195,67 @@ async function livePeers(userId: number, storyId: number) {
     (
       await Promise.all(
         pairs.map(async pair =>
+          (await activeCollaboration(pair)) ? pair.thread.id : null
+        )
+      )
+    ).filter(Boolean)
+  );
+}
+
+async function liveVideoPeers(userId: number, storyId: number) {
+  const pairs = await storyCollaborations(userId, storyId);
+  return new Set(
+    (
+      await Promise.all(
+        pairs.map(async pair =>
           (await activeVideoShare(pair)) ? pair.thread.id : null
         )
       )
     ).filter(Boolean)
   );
+}
+
+type UpdateContentType = "text" | "video" | "subtitle" | "audio" | "image";
+
+function letterContentTypes(
+  changes: readonly { kind?: string }[],
+  trackClips: readonly { kind: string }[]
+): UpdateContentType[] {
+  const found = new Set<UpdateContentType>();
+  for (const change of changes) {
+    const kind = change?.kind;
+    if (kind === "text" || kind === "chapters" || kind === "chapterVersions")
+      found.add("text");
+    else if (kind === "videos" || kind === "videoVersions" || kind === "timelineItems" || kind === "exports")
+      found.add("video");
+    else if (kind === "audio") found.add("audio");
+    else if (kind === "images") found.add("image");
+  }
+  for (const clip of trackClips) {
+    if (clip.kind === "video") found.add("video");
+    else if (clip.kind === "subtitle") found.add("subtitle");
+    else if (clip.kind === "audio") found.add("audio");
+    else if (clip.kind === "image") found.add("image");
+  }
+  return [...found];
+}
+
+function summarizeLetter(
+  letter: { joined: boolean; changes: readonly { kind?: string }[] },
+  trackClips: readonly { summary: string; kind: string; change: string }[]
+): string {
+  const meaningfulClip = trackClips.find(clip => clip.change !== "removed") ?? trackClips[0];
+  if (meaningfulClip) return meaningfulClip.summary;
+  if (letter.joined) return "加入了协作";
+  const hasText = letter.changes.some(c =>
+    c.kind === "text" || c.kind === "chapters" || c.kind === "chapterVersions"
+  );
+  if (hasText) return "更新了章节内容";
+  const hasVideo = letter.changes.some(c =>
+    c.kind === "videos" || c.kind === "videoVersions" || c.kind === "timelineItems" || c.kind === "exports"
+  );
+  if (hasVideo) return "更新了剪辑内容";
+  return "保存了新版本";
 }
 
 async function updates(subject: string, userId: number, storyId: number) {
@@ -194,7 +266,10 @@ async function updates(subject: string, userId: number, storyId: number) {
     getStoryTimeline(storyId, userId),
   ]);
   const preferences = await collaborationPreferences(userId, storyId);
-  const allowed = new Set(preferences.map(item => item.threadId));
+  const allowedAll = new Set(preferences.map(item => item.threadId));
+  const allowedVideo = new Set(
+    preferences.filter(item => item.hasVideoAccess).map(item => item.threadId)
+  );
   const url = mediaUrlFor(subject, userId, storyId);
   const ownAudio = video.tracks.some(t => t.clips.some(c => c.ownAudioId))
     ? await ownedStoryMedia(storyId, userId)
@@ -208,41 +283,291 @@ async function updates(subject: string, userId: number, storyId: number) {
     return sound ? url(sound, track.id) : undefined;
   };
   const tracks = video.tracks
-    .filter(track => allowed.has(track.id))
+    .filter(track => allowedVideo.has(track.id))
     .map(track => ({
       id: track.id,
       authorName: track.authorName,
       assets:
         track.assets?.map(item => ({ ...item, url: url(item, track.id) })) ??
         [],
-      clips: track.clips.map(clip => ({
-        id: clip.id,
-        change: clip.change,
-        kind: clip.mediaKind ?? "video",
-        label: clip.label,
-        revision: clip.revision,
-        startMs: timelineFramesToMs(clip.startFrame),
-        durationMs: timelineFramesToMs(clip.durationFrames),
-        sourceStart: clip.audioEdit
-          ? timelineFramesToMs(clip.audioEdit.sourceInFrame) / 1000
-          : undefined,
-        sourceEnd: clip.audioEdit
-          ? timelineFramesToMs(clip.audioEdit.sourceOutFrame) / 1000
-          : undefined,
-        url:
+      clips: track.clips.map(clip => {
+        const clipUrl =
           clip.revision && !clip.mediaKind
             ? url({ id: clip.id, revision: clip.revision }, track.id)
             : clip.ownAudioId
               ? audioUrls.get("asset:audio:" + clip.ownAudioId)
-              : peerSound(track, clip.audioAssetId),
-      })),
+              : peerSound(track, clip.audioAssetId);
+        const canAdopt = Boolean(
+          clip.revision &&
+            clip.change !== "removed" &&
+            clip.mediaKind !== "image"
+        );
+        const adoptUnavailableReason = canAdopt
+          ? undefined
+          : clip.change === "removed"
+            ? "对方已移除此片段，不能直接采用。"
+            : clip.mediaKind === "image"
+              ? "图片片段请在网页编辑器中处理。"
+              : "当前片段暂不支持在手机直接采用，请在网页处理。";
+        return {
+          id: clip.id,
+          shotNo: clip.shotNo,
+          change: clip.change,
+          kind: clip.mediaKind ?? "video",
+          label: clip.label,
+          revision: clip.revision,
+          summary: describeCollaborationClipChange(clip),
+          startMs: timelineFramesToMs(clip.startFrame),
+          durationMs: timelineFramesToMs(clip.durationFrames),
+          sourceStart: clip.audioEdit
+            ? timelineFramesToMs(clip.audioEdit.sourceInFrame) / 1000
+            : undefined,
+          sourceEnd: clip.audioEdit
+            ? timelineFramesToMs(clip.audioEdit.sourceOutFrame) / 1000
+            : undefined,
+          url: clipUrl,
+          canPreview: Boolean(clipUrl),
+          canAdopt,
+          ...(adoptUnavailableReason ? { adoptUnavailableReason } : {}),
+        };
+      }),
     }));
+  const trackByThread = new Map(tracks.map(track => [track.id, track]));
   return {
     ...ok,
     tracks,
     preferences,
     version: timeline?.version ?? 0,
-    letters: letters.filter(item => allowed.has(item.threadId)),
+    letters: letters
+      .filter(item => allowedAll.has(item.threadId))
+      .map(item => {
+        const trackClips = trackByThread.get(item.threadId)?.clips ?? [];
+        return {
+          ...item,
+          contentTypes: letterContentTypes(
+            item.changes as { kind?: string }[],
+            trackClips
+          ),
+          summary: summarizeLetter(
+            {
+              joined: item.joined,
+              changes: item.changes as { kind?: string }[],
+            },
+            trackClips
+          ),
+        };
+      }),
+  };
+}
+
+async function sendContextFor(
+  subject: string,
+  userId: number,
+  input: Extract<z.infer<typeof request>, { op: "sendContext" }>
+) {
+  const defaultScope =
+    input.view === "chapter"
+      ? ("chapter" as const)
+      : input.view === "film"
+        ? ("film" as const)
+        : ("book" as const);
+  if (input.ref.startsWith("story-received-")) {
+    const row = await readShelfCopy(subject, input.ref);
+    if (!row) throw mailboxGone();
+    const doc = nativeMailboxDocument(row, row.recipientSubject === subject);
+    const film = doc.media.find(item => item.kind === "video" && item.finished);
+    return {
+      ...ok,
+      linked: true,
+      sourceKind: "received_copy" as const,
+      ref: input.ref,
+      title: doc.title,
+      defaultScope,
+      scopes: {
+        chapters: doc.chapters.map((chapter, index) => ({
+          id: index + 1,
+          key: `chapter-received-${index + 1}`,
+          title: chapter.title,
+          version: 1,
+        })),
+        films: film?.exportedAt
+          ? [
+              {
+                createdAt: film.exportedAt,
+                key: `chapter-film-${film.exportedAt}`,
+                durationSec: (film.shotRanges?.at(-1)?.endMs ?? 0) / 1000,
+                shotCount: film.shotRanges?.length ?? 0,
+                editable: false,
+              },
+            ]
+          : [],
+      },
+      hasUnrenderedEdits: false,
+      collaborators: [],
+      actions: {
+        inviteCollaborate: {
+          available: false,
+          reason: "这是收到的独立副本，不能直接邀请他人加入原故事。",
+        },
+        webInviteLink: {
+          available: false,
+          reason: "独立副本不支持生成原故事网页邀请。",
+        },
+        shareFilm: film
+          ? { available: true }
+          : { available: false, reason: "当前副本没有可转发的成片。" },
+        showcaseCard: {
+          available: false,
+          reason: "受限来源副本暂不支持公开展示图。",
+        },
+      },
+    };
+  }
+  let storyId: number | null = null;
+  let sourceKind: "web" | "native_linked" = "web";
+  if (input.ref.startsWith("story-web-")) {
+    storyId = webStoryNumber(subject, userId, input.ref);
+    if (!storyId) throw mailboxGone();
+  } else {
+    const native = await findNativeStory(subject, input.ref);
+    if (!native || native.userId !== userId) {
+      return {
+        ...ok,
+        linked: false,
+        sourceKind: "native_unlinked" as const,
+        ref: input.ref,
+        defaultScope,
+        scopes: { chapters: [], films: [] },
+        hasUnrenderedEdits: false,
+        collaborators: [],
+        actions: {
+          inviteCollaborate: {
+            available: false,
+            reason: "这篇故事尚未同步到网页，请继续使用小程序本地邀请。",
+          },
+          webInviteLink: {
+            available: false,
+            reason: "网页共创未关联该故事，请隐藏网页二维码和链接。",
+          },
+          shareFilm: {
+            available: false,
+            reason: "当前没有可转发的网页成片。",
+          },
+          showcaseCard: { available: true },
+        },
+      };
+    }
+    storyId = native.storyId;
+    sourceKind = "native_linked";
+  }
+  const story = await getStoryById(storyId, userId);
+  if (!story) throw mailboxGone();
+  const [chapterRows, films, filmState, timeline, prefs, letters] =
+    await Promise.all([
+      chapterEnabled() ? listChapters(storyId, userId, "text") : Promise.resolve([]),
+      findNativeBookFilms(subject, input.ref),
+      readStoryFilmState({ userId, storyId, filmCreatedAt: input.exportedAt }),
+      getStoryTimeline(storyId, userId),
+      collaborationPreferences(userId, storyId),
+      mailboxCollaborationUpdates(userId, storyId),
+    ]);
+  let chapters: Array<{
+    id: number;
+    key: string;
+    title: string;
+    version: number;
+    scope?: string;
+  }> = chapterRows.map(c => ({
+    id: c.id,
+    key: `chapter-web-${c.id}`,
+    title: c.title,
+    version: c.version,
+  }));
+  if (!chapters.length) {
+    const draft = await workspacePublishing(userId, storyId);
+    if (draft.text.trim()) {
+      chapters = [
+        {
+          id: draft.id,
+          key: `chapter-web-${draft.scope.slice(0, 40)}`,
+          title: draft.title,
+          version: draft.version,
+          scope: draft.scope,
+        },
+      ];
+    }
+  }
+  const availableFilmTimes = new Set(films.map(film => film.createdAt));
+  const filmVersions = (filmState?.versions ?? [])
+    .filter(v => availableFilmTimes.has(v.createdAt))
+    .map(v => ({
+      createdAt: v.createdAt,
+      key: `chapter-film-${v.createdAt}`,
+      durationSec: v.durationSec,
+      shotCount: v.shotCount,
+      editable: v.editable,
+    }));
+  const latestFilm = filmVersions[0];
+  const hasTimeline = Array.isArray(timeline?.items) && timeline.items.length > 0;
+  const hasUnrenderedEdits = Boolean(
+    hasTimeline &&
+      (!latestFilm ||
+        (timeline?.updatedAt instanceof Date ? timeline.updatedAt.getTime() : 0) >
+          latestFilm.createdAt)
+  );
+  const unreadThreads = new Set(
+    letters.filter(letter => !letter.seen).map(letter => letter.threadId)
+  );
+  const collaborators = prefs.map(peer => ({
+    threadId: peer.threadId,
+    authorName: peer.authorName,
+    role: "author" as const,
+    scopeKind: peer.scopeKind,
+    grantedChapterIds: peer.grantedChapterIds,
+    grantedFilmExportedAts: peer.grantedFilmExportedAts,
+    hasVideoAccess: peer.hasVideoAccess,
+    hasRawMaterialAccess: peer.hasRawMaterialAccess,
+    push: peer.push,
+    receive: peer.receive,
+    hasUnreadUpdates: unreadThreads.has(peer.threadId),
+  }));
+  const hasContent = chapters.length > 0 || filmVersions.length > 0;
+  const webLinkEnabled = mailboxHandoffCanCreate(userId);
+  return {
+    ...ok,
+    linked: true,
+    sourceKind,
+    ref: webStoryRef(subject, userId, storyId),
+    title: story.title || "未命名故事",
+    defaultScope,
+    ...(input.chapterId !== undefined &&
+    chapters.some(chapter => chapter.id === input.chapterId)
+      ? { selectedChapterId: input.chapterId }
+      : {}),
+    ...(input.exportedAt !== undefined &&
+    filmVersions.some(film => film.createdAt === input.exportedAt)
+      ? { selectedFilmCreatedAt: input.exportedAt }
+      : {}),
+    scopes: {
+      chapters,
+      films: filmVersions,
+    },
+    hasUnrenderedEdits,
+    collaborators,
+    actions: {
+      inviteCollaborate: hasContent
+        ? { available: true }
+        : { available: false, reason: "请先保存至少一个章节或成片后再发起邀请。" },
+      webInviteLink: webLinkEnabled
+        ? { available: true }
+        : { available: false, reason: "当前账号暂未开放网页邀请链接，请先隐藏网页二维码和链接。" },
+      shareFilm: filmVersions.length > 0
+        ? { available: true }
+        : { available: false, reason: "还没有可转发的成片。" },
+      showcaseCard: hasContent
+        ? { available: true }
+        : { available: false, reason: "还没有可展示的正文或成片内容。" },
+    },
   };
 }
 
@@ -267,6 +592,7 @@ async function run(
       })),
     };
   }
+  if (input.op === "sendContext") return sendContextFor(subject, userId, input);
   const storyId = webStoryNumber(subject, userId, input.ref);
   if (!storyId) throw mailboxGone();
   const story = await getStoryById(storyId, userId);
@@ -310,7 +636,7 @@ async function run(
     return ok;
   }
   if (input.op === "place") {
-    if (!(await livePeers(userId, storyId)).has(input.threadId))
+    if (!(await liveVideoPeers(userId, storyId)).has(input.threadId))
       throw mailboxGone();
     const placement = {
       storyId,
@@ -320,10 +646,12 @@ async function run(
       expectedVersion: input.version,
       layer: 0,
     };
-    if (/^(audio|subtitle|asset):/.test(input.clipId))
-      await adoptPeerAsset(userId, { ...placement, startFrame: 0 });
-    else await adoptMailboxClip(userId, placement);
-    return ok;
+    if (/^(audio|subtitle|asset):/.test(input.clipId)) {
+      const adopted = await adoptPeerAsset(userId, { ...placement, startFrame: 0 });
+      return { ...ok, version: adopted.version, assetId: adopted.assetId };
+    }
+    const adopted = await adoptMailboxClip(userId, placement);
+    return { ...ok, version: adopted.version, takeId: adopted.takeId };
   }
   const chapters = () =>
     chapterEnabled()
@@ -391,12 +719,12 @@ async function run(
   )
     throw mailboxGone();
   if (input.op === "review") {
-    const { chapters } = await reviewMailboxCollaboration(
+    const reviewed = await reviewMailboxCollaboration(
       userId,
       storyId,
       item.id
     );
-    return { ...ok, chapters };
+    return { ...ok, ...reviewed };
   }
   if (input.op === "adopt") {
     if (input.chapterId > 0 && !chapterEnabled())
