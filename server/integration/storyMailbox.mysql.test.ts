@@ -733,7 +733,58 @@ describeMysql("story mailbox MySQL transactions", () => {
         });
         expect(gRegrant3).toMatchObject({ status: "ok", state: "active", grantVersion: 3, scopeKind: "chapters" });
 
-        // 7. workspace.createWebInvite (films vs full) & revokeWebInvite MySQL 实测
+        // 7. 无版本号拒绝、同版本冲突、双进程 GET_LOCK 并发授权/撤权
+        const gNoVer = await run({
+          action: "peopleSync", subject: ownerSubject, storyRef, peerSubject,
+          invitationId: invId, invitationStatus: "approved", role: "author",
+          scopeKind: "full", allowScopeUpdate: true,
+        });
+        expect(gNoVer).toMatchObject({ error: "stale_grant_version" });
+        const gConflict = await run({
+          action: "peopleSync", subject: ownerSubject, storyRef, peerSubject,
+          invitationId: invId, invitationStatus: "approved", role: "author",
+          scopeKind: "films", filmExportedAts: [film1At], allowScopeUpdate: true, grantVersion: 3,
+        });
+        expect(gConflict).toMatchObject({ error: "grant_version_conflict" });
+        const gSameRetry = await run({
+          action: "peopleSync", subject: ownerSubject, storyRef, peerSubject,
+          invitationId: invId, invitationStatus: "approved", role: "author",
+          scopeKind: "chapters", chapterIds: [ch1Id], allowScopeUpdate: true, grantVersion: 3,
+        });
+        expect(gSameRetry).toMatchObject({ status: "ok", repeated: true, grantVersion: 3 });
+        const raceStart = Date.now() + 600;
+        await Promise.all([
+          run({
+            action: "peopleSync", subject: ownerSubject, storyRef, peerSubject,
+            invitationId: invId, invitationStatus: "approved", role: "author",
+            scopeKind: "full", allowScopeUpdate: true, grantVersion: 4, startAt: raceStart,
+          }),
+          run({
+            action: "peopleRevoke", subject: ownerSubject, storyRef, peerSubject,
+            invitationId: invId, grantVersion: 5, reason: "demoted_to_reader", startAt: raceStart,
+          }),
+        ]);
+        const afterRace = await run({ action: "peopleInspect", subject: ownerSubject, storyRef, peerSubject });
+        expect(afterRace).toMatchObject({ active: false, grantVersion: 5, grantState: "revoked" });
+        const gNoVerAfterRace = await run({
+          action: "peopleSync", subject: ownerSubject, storyRef, peerSubject,
+          invitationId: invId, invitationStatus: "approved", role: "author",
+          scopeKind: "full", allowScopeUpdate: true,
+        });
+        expect(gNoVerAfterRace).toMatchObject({ error: "stale_grant_version" });
+
+        // 8. workspace.createWebInvite (films vs full), fail-closed validation, & revokeWebInvite MySQL 实测
+        const [beforeHandoffs] = await db.execute<mysql.RowDataPacket[]>("SELECT COUNT(*) AS n FROM story_mailbox_handoffs");
+        for (const badCmd of [
+          { op: "createWebInvite", ref: storyRef, mode: "edit", requestId: randomUUID() },
+          { op: "createWebInvite", ref: storyRef, scopeKind: "full", requestId: randomUUID() },
+          { op: "createWebInvite", ref: storyRef, mode: "edit", scopeKind: "full", requireApproval: true, requestId: randomUUID() },
+        ]) {
+          const rejected = await run({ action: "workspace", subject: ownerSubject, command: badCmd });
+          expect(rejected.status).toBe("invalid");
+        }
+        const [afterBadHandoffs] = await db.execute<mysql.RowDataPacket[]>("SELECT COUNT(*) AS n FROM story_mailbox_handoffs");
+        expect(Number(afterBadHandoffs[0].n)).toBe(Number(beforeHandoffs[0].n));
         const wsFilmInvite = await run({
           action: "workspace", subject: ownerSubject,
           command: { op: "createWebInvite", ref: storyRef, mode: "edit", scopeKind: "films", filmExportedAts: [film1At], requestId: randomUUID() },

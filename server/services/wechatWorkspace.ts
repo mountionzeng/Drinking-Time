@@ -93,10 +93,9 @@ const request = z.discriminatedUnion("op", [
       scopeKind: z
         .enum(["full", "chapters", "films", "chapters_and_films"])
         .optional(),
-      chapterIds: z.array(version).min(1).max(30).optional(),
+      chapterIds: z.array(version).max(30).optional(),
       filmExportedAts: z
         .array(z.number().int().positive().safe())
-        .min(1)
         .max(30)
         .optional(),
       requireApproval: z.boolean().optional(),
@@ -430,7 +429,22 @@ async function createWebInviteFor(
       status: "invalid" as const,
       error: "approval_required_unsupported",
       message:
-        "网页邀请链接为持链生效，不支持审批门控，请取消「需批准」或改用微信内邀请。",
+        "网页邀请链接为持链生效，不支持公开审批，不会自动降级为无需审批链接，请改用微信内邀请或取消「需批准」。",
+    };
+  }
+  if (!input.mode) {
+    return {
+      status: "invalid" as const,
+      error: "mode_required",
+      message: "创建网页邀请链接必须明确指定访问模式（view 或 edit）。",
+    };
+  }
+  if (!input.scopeKind) {
+    return {
+      status: "invalid" as const,
+      error: "scope_required",
+      message:
+        "创建网页邀请链接必须明确指定授权范围（full / chapters / films / chapters_and_films），不会默认开放全部故事和原始素材。",
     };
   }
   const resolved = await resolveOwnedStoryRef(subject, userId, input.ref);
@@ -457,10 +471,10 @@ async function createWebInviteFor(
   }
   const story = await getStoryById(resolved.storyId, userId);
   if (!story) throw mailboxGone();
-  const mode = input.mode ?? "edit";
+  const mode = input.mode;
   try {
     const requested = validateScopeRequest({
-      scopeKind: input.scopeKind ?? "full",
+      scopeKind: input.scopeKind,
       chapterIds: input.chapterIds,
       filmExportedAts: input.filmExportedAts,
     });

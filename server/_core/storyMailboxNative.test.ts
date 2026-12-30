@@ -1193,11 +1193,47 @@ it("supports workspace.createWebInvite/revokeWebInvite across scopes with idempo
   const ctxBody = await (await ws(owner, { op: "sendContext", ref })).json() as Record<string, any>;
   expect(ctxBody.actions.webInviteLink).toEqual({ available: true, supportsPublicApproval: false });
 
-  // 2. requireApproval: true, received copy, and unlinked native story are rejected cleanly
+  // 2. requireApproval: true, missing mode/scopeKind, empty scope arrays, received copy, and unlinked native story are all rejected without creating handoffs
+  const handoffCountBefore = memoryState.storyMailboxHandoffs.length;
   const approvalRes = await (await ws(owner, {
     op: "createWebInvite", ref, mode: "edit", scopeKind: "full", requireApproval: true, requestId: randomUUID(),
   })).json() as Record<string, any>;
   expect(approvalRes).toMatchObject({ status: "invalid", error: "approval_required_unsupported" });
+  const missingScopeRes = await (await ws(owner, {
+    op: "createWebInvite", ref, mode: "edit", requestId: randomUUID(),
+  })).json() as Record<string, any>;
+  expect(missingScopeRes).toMatchObject({ status: "invalid", error: "scope_required" });
+  const missingModeRes = await (await ws(owner, {
+    op: "createWebInvite", ref, scopeKind: "full", requestId: randomUUID(),
+  })).json() as Record<string, any>;
+  expect(missingModeRes).toMatchObject({ status: "invalid", error: "mode_required" });
+  for (const badScope of [
+    { scopeKind: "chapters" },
+    { scopeKind: "chapters", chapterIds: [] },
+  ]) {
+    const res = await (await ws(owner, {
+      op: "createWebInvite", ref, mode: "edit", ...badScope, requestId: randomUUID(),
+    })).json() as Record<string, any>;
+    expect(res).toMatchObject({ status: "invalid", error: "invalid_chapter_scope" });
+  }
+  for (const badScope of [
+    { scopeKind: "films" },
+    { scopeKind: "films", filmExportedAts: [] },
+  ]) {
+    const res = await (await ws(owner, {
+      op: "createWebInvite", ref, mode: "edit", ...badScope, requestId: randomUUID(),
+    })).json() as Record<string, any>;
+    expect(res).toMatchObject({ status: "invalid", error: "invalid_film_scope" });
+  }
+  for (const badScope of [
+    { scopeKind: "chapters_and_films", chapterIds: [41] },
+    { scopeKind: "chapters_and_films", filmExportedAts: [film1At] },
+  ]) {
+    const res = await (await ws(owner, {
+      op: "createWebInvite", ref, mode: "edit", ...badScope, requestId: randomUUID(),
+    })).json() as Record<string, any>;
+    expect(res).toMatchObject({ status: "invalid", error: "invalid_scope_combination" });
+  }
   const receivedRes = await (await ws(owner, {
     op: "createWebInvite", ref: `story-received-${randomUUID()}-${"a".repeat(44)}`,
     mode: "edit", scopeKind: "full", requestId: randomUUID(),
@@ -1208,6 +1244,7 @@ it("supports workspace.createWebInvite/revokeWebInvite across scopes with idempo
     mode: "edit", scopeKind: "full", requestId: randomUUID(),
   })).json() as Record<string, any>;
   expect(unlinkedRes).toMatchObject({ status: "invalid", error: "story_not_linked" });
+  expect(memoryState.storyMailboxHandoffs.length).toBe(handoffCountBefore);
 
   // 3. Out-of-pilot account gets status: "disabled"
   vi.stubEnv("WECHAT_MAILBOX_ALLOWED_USER_IDS", "1,2");
@@ -1337,6 +1374,42 @@ it("enforces monotonic grantVersion anti-replay and idempotent demoted_to_reader
   expect(staleV1.status).toBe(409);
   expect((await staleV1.json() as any).error).toBe("stale_grant_version");
 
+  // versionless sync after grantVersion watermark is active is rejected 409 stale_grant_version
+  const versionlessAfterV2 = await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+    invitationId: invId, invitationStatus: "approved", role: "author",
+    scopeKind: "full", allowScopeUpdate: true,
+  });
+  expect(versionlessAfterV2.status).toBe(409);
+  expect((await versionlessAfterV2.json() as any).error).toBe("stale_grant_version");
+  expect(await (await people({ action: "inspectCollaboration", subject: owner, storyId: ref, peerSubject: peer })).json())
+    .toMatchObject({ active: true, scopeKind: "chapters", grantedChapterIds: [51], hasVideoAccess: false, grantVersion: 2 });
+
+  // same grantVersion v2 with different scope/chapters/invitationId is rejected 409 grant_version_conflict
+  const altInvId = "a".repeat(64);
+  for (const conflictPayload of [
+    { invitationId: invId, scopeKind: "full" },
+    { invitationId: invId, scopeKind: "chapters", chapterIds: [52] },
+    { invitationId: altInvId, scopeKind: "chapters", chapterIds: [51] },
+  ]) {
+    const res = await people({
+      action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+      invitationStatus: "approved", role: "author", allowScopeUpdate: true, grantVersion: 2,
+      ...conflictPayload,
+    });
+    expect(res.status).toBe(409);
+    expect((await res.json() as any).error).toBe("grant_version_conflict");
+  }
+  // identical retry of v2 returns 200 repeated: true without creating a new copy
+  const peerCopiesAfterV2 = memoryState.stories.filter(st => st.userId === 2).length;
+  const retryV2 = await (await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+    invitationId: invId, invitationStatus: "approved", role: "author",
+    scopeKind: "chapters", chapterIds: [51], allowScopeUpdate: true, grantVersion: 2,
+  })).json() as Record<string, any>;
+  expect(retryV2).toMatchObject({ status: "ok", repeated: true, scopeUpdated: false, grantVersion: 2 });
+  expect(memoryState.stories.filter(st => st.userId === 2).length).toBe(peerCopiesAfterV2);
+
   // v3: demoted_to_reader revocation
   const rev3 = await (await people({
     action: "revokeCollaboration", subject: owner, storyId: ref, peerSubject: peer,
@@ -1346,6 +1419,17 @@ it("enforces monotonic grantVersion anti-replay and idempotent demoted_to_reader
     status: "ok", alreadyRevoked: false, revokedThreads: 1,
     reason: "demoted_to_reader", grantVersion: 3, copyPreserved: true,
   });
+
+  // versionless sync after revoke (both same and new invitationId) cannot restore access
+  for (const candInv of [invId, altInvId]) {
+    const res = await people({
+      action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+      invitationId: candInv, invitationStatus: "approved", role: "author",
+      scopeKind: "full", allowScopeUpdate: true,
+    });
+    expect(res.status).toBe(409);
+    expect((await res.json() as any).error).toBe("stale_grant_version");
+  }
 
   // retry v3 revoke is idempotent (alreadyRevoked: true)
   const retryRev3 = await (await people({
@@ -1382,6 +1466,14 @@ it("enforces monotonic grantVersion anti-replay and idempotent demoted_to_reader
   })).json() as Record<string, any>;
   expect(v4).toMatchObject({ status: "ok", state: "active", grantVersion: 4, scopeKind: "chapters" });
 
+  // versionless revoke after v4 is rejected 409 stale_grant_version
+  const versionlessRev = await people({
+    action: "revokeCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+    invitationId: invId, reason: "demoted_to_reader",
+  });
+  expect(versionlessRev.status).toBe(409);
+  expect((await versionlessRev.json() as any).error).toBe("stale_grant_version");
+
   // stale v3 revoke is rejected 409
   const staleRev3 = await people({
     action: "revokeCollaboration", subject: owner, storyId: ref, peerSubject: peer,
@@ -1399,4 +1491,75 @@ it("enforces monotonic grantVersion anti-replay and idempotent demoted_to_reader
     action: "inspectCollaboration", subject: owner, storyId: ref,
   })).json() as Record<string, any>;
   expect(inspectedAll.collaborators[0]).toMatchObject({ grantVersion: 4, grantState: "active" });
+
+  // Concurrent sync(v5, full) vs revoke(v6, demoted_to_reader) always converges to v6 revoked
+  await Promise.all([
+    people({
+      action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+      invitationId: invId, invitationStatus: "approved", role: "author",
+      scopeKind: "full", allowScopeUpdate: true, grantVersion: 5,
+    }),
+    people({
+      action: "revokeCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+      invitationId: invId, grantVersion: 6, reason: "demoted_to_reader",
+    }),
+  ]);
+  expect(await (await people({ action: "inspectCollaboration", subject: owner, storyId: ref, peerSubject: peer })).json())
+    .toMatchObject({ active: false, grantVersion: 6, grantState: "revoked" });
+
+  // Concurrent same-version conflicting syncs: exactly 1 succeeds and 1 fails 409 grant_version_conflict
+  const [c7a, c7b] = await Promise.all([
+    people({
+      action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+      invitationId: invId, invitationStatus: "approved", role: "author",
+      scopeKind: "chapters", chapterIds: [51], allowScopeUpdate: true, grantVersion: 7,
+    }),
+    people({
+      action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+      invitationId: invId, invitationStatus: "approved", role: "author",
+      scopeKind: "full", allowScopeUpdate: true, grantVersion: 7,
+    }),
+  ]);
+  expect([c7a.status, c7b.status].sort()).toEqual([200, 409]);
+  const c7Err = await (c7a.status === 409 ? c7a : c7b).json() as any;
+  const c7Win = await (c7a.status === 200 ? c7a : c7b).json() as any;
+  expect(c7Err.error).toBe("grant_version_conflict");
+  expect(await (await people({ action: "inspectCollaboration", subject: owner, storyId: ref, peerSubject: peer })).json())
+    .toMatchObject({ active: true, grantVersion: 7, scopeKind: c7Win.scopeKind });
+
+  // Concurrent timeout retry of identical sync(v8, chapters [51]): both 200, single new copy
+  const peerCopiesBeforeV8 = memoryState.stories.filter(st => st.userId === 2).length;
+  const [r8a, r8b] = await Promise.all([
+    people({
+      action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+      invitationId: invId, invitationStatus: "approved", role: "author",
+      scopeKind: "chapters", chapterIds: [51], allowScopeUpdate: true, grantVersion: 8,
+    }),
+    people({
+      action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+      invitationId: invId, invitationStatus: "approved", role: "author",
+      scopeKind: "chapters", chapterIds: [51], allowScopeUpdate: true, grantVersion: 8,
+    }),
+  ]);
+  expect([r8a.status, r8b.status]).toEqual([200, 200]);
+  expect(await (await people({ action: "inspectCollaboration", subject: owner, storyId: ref, peerSubject: peer })).json())
+    .toMatchObject({ active: true, grantVersion: 8, scopeKind: "chapters" });
+  expect(memoryState.stories.filter(st => st.userId === 2).length).toBeLessThanOrEqual(peerCopiesBeforeV8 + 1);
+
+  // Concurrent timeout retry of identical revoke(v9, demoted_to_reader): both 200, one alreadyRevoked: false & one true
+  const [rv9a, rv9b] = await Promise.all([
+    people({
+      action: "revokeCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+      invitationId: invId, grantVersion: 9, reason: "demoted_to_reader",
+    }),
+    people({
+      action: "revokeCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+      invitationId: invId, grantVersion: 9, reason: "demoted_to_reader",
+    }),
+  ]);
+  expect([rv9a.status, rv9b.status]).toEqual([200, 200]);
+  const [rv9aBody, rv9bBody] = await Promise.all([rv9a.json() as Promise<any>, rv9b.json() as Promise<any>]);
+  expect([rv9aBody.alreadyRevoked, rv9bBody.alreadyRevoked].sort()).toEqual([false, true]);
+  expect(await (await people({ action: "inspectCollaboration", subject: owner, storyId: ref, peerSubject: peer })).json())
+    .toMatchObject({ active: false, grantVersion: 9, grantState: "revoked" });
 }, 30_000);

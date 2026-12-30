@@ -25,6 +25,7 @@ const peopleGrantWatermarkSchema = z.object({
   version: z.number().int().nonnegative().safe(),
   state: z.enum(["active", "revoked"]),
   invitationId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  grantFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   reason: z.enum(["synced", "revoked", "left", "demoted_to_reader"]).optional(),
   updatedAt: z.string().max(40),
 });

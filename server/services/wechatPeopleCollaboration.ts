@@ -1,10 +1,12 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import mysql from "mysql2/promise";
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import * as s from "../../drizzle/schema";
 import { chapterPackageLines } from "../../shared/chapterPackage";
 import { normalizePublishingDraftState } from "../../shared/publishingDraft";
 import type { MailboxSelection } from "../../shared/storyMailboxSelection";
+import { createKeyedSerialLock } from "../utils/keyedSerialLock";
 import { findWechatWalletOwner } from "./accountIdentity";
 import {
   discardMailboxAudio,
@@ -75,6 +77,54 @@ export class PeopleCollaborationError extends Error {
 function deterministicUuid(seed: string) {
   const hex = handoffMac(seed);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+const peopleCollabLocks = createKeyedSerialLock<string>();
+
+/** Serialize grant/revoke mutations per (owner, story, peer) in-process and across workers. */
+async function withPeopleCollaborationLock<T>(
+  ownerUserId: number,
+  storyId: number,
+  peerHash: string,
+  work: () => Promise<T>
+): Promise<T> {
+  const lockKey = `${ownerUserId}:${storyId}:${peerHash}`;
+  return peopleCollabLocks.run(lockKey, async () => {
+    const db = await getDb();
+    const uri = process.env.DATABASE_URL?.trim();
+    if (!db || !uri) return work();
+    const connection = await mysql.createConnection(uri);
+    try {
+      const [rows] = await connection.execute<mysql.RowDataPacket[]>(
+        "SELECT GET_LOCK(SHA2(CONCAT(DATABASE(), ':people-collab:', ?), 256), 10) AS acquired",
+        [lockKey]
+      );
+      if (Number(rows[0]?.acquired) !== 1) {
+        throw new PeopleCollaborationError(
+          409,
+          "collaboration_busy",
+          "该协作者的权限正在更新中，请稍后重试。"
+        );
+      }
+      return await work();
+    } finally {
+      await connection.end().catch(() => {});
+    }
+  });
+}
+
+function peopleGrantFingerprint(input: {
+  invitationId: string;
+  scopeKind: CollaborationScopeKind;
+  chapterIds: number[] | null;
+  filmExportedAts: number[] | null;
+}) {
+  return mailboxDigest({
+    invitationId: input.invitationId,
+    scopeKind: input.scopeKind,
+    chapterIds: input.chapterIds ?? [],
+    filmExportedAts: input.filmExportedAts ?? [],
+  });
 }
 
 function peerSubjectHash(peerSubject: string) {
@@ -734,11 +784,23 @@ export async function syncPeopleCollaboration(
   }
   const peerHash = peerSubjectHash(input.peerSubject);
   const watermarkKey = `${storyId}:${peerHash}`;
+  const requestedFingerprint = peopleGrantFingerprint({
+    invitationId: input.invitationId,
+    ...requested,
+  });
+  return withPeopleCollaborationLock(ownerUserId, storyId, peerHash, async () => {
   const currentWatermark = await peopleGrantWatermark(
     ownerUserId,
     watermarkKey,
     await getDb()
   );
+  if (currentWatermark && currentWatermark.version > 0 && input.grantVersion === undefined) {
+    throw new PeopleCollaborationError(
+      409,
+      "stale_grant_version",
+      "该协作关系已启用 grantVersion 版本保护，缺少版本号的旧请求不能修改或恢复权限。"
+    );
+  }
   if (input.grantVersion !== undefined && currentWatermark) {
     if (
       input.grantVersion < currentWatermark.version ||
@@ -751,6 +813,27 @@ export async function syncPeopleCollaboration(
         "本次授权请求版本已过期，已拒绝覆盖更新后的协作状态。"
       );
     }
+    if (
+      input.grantVersion === currentWatermark.version &&
+      currentWatermark.state === "active"
+    ) {
+      const fingerprintMismatch = Boolean(
+        currentWatermark.grantFingerprint &&
+          currentWatermark.grantFingerprint !== requestedFingerprint
+      );
+      const invitationMismatch = Boolean(
+        !currentWatermark.grantFingerprint &&
+          currentWatermark.invitationId &&
+          currentWatermark.invitationId !== input.invitationId
+      );
+      if (fingerprintMismatch || invitationMismatch) {
+        throw new PeopleCollaborationError(
+          409,
+          "grant_version_conflict",
+          "相同 grantVersion 不能携带不同的授权范围或邀请内容，请递增版本号后重试。"
+        );
+      }
+    }
   }
   const persistActiveWatermark = async () => {
     const recorded = await recordPeopleGrantWatermark(
@@ -760,14 +843,17 @@ export async function syncPeopleCollaboration(
         version: input.grantVersion,
         state: "active",
         invitationId: input.invitationId,
+        grantFingerprint: requestedFingerprint,
         reason: "synced",
       }
     );
     if (!recorded.accepted) {
       throw new PeopleCollaborationError(
         409,
-        "stale_grant_version",
-        "本次授权请求版本已过期，已拒绝覆盖更新后的协作状态。"
+        recorded.reason,
+        recorded.reason === "grant_version_conflict"
+          ? "相同 grantVersion 不能携带不同的授权范围或邀请内容，请递增版本号后重试。"
+          : "本次授权请求版本已过期，已拒绝覆盖更新后的协作状态。"
       );
     }
     return recorded.watermark.version > 0
@@ -1028,22 +1114,6 @@ export async function syncPeopleCollaboration(
     );
   }
   const scopeSummary = describeCollaborationScope(verifiedRow.snapshot);
-  const grantVersion = await persistActiveWatermark().catch(async error => {
-    if (
-      error instanceof PeopleCollaborationError &&
-      error.code === "stale_grant_version" &&
-      !repeated
-    ) {
-      await revokePeerCollaborationsInternal({
-        ownerUserId,
-        storyId,
-        peerSubject: input.peerSubject,
-        peerUserId,
-        invitationId: input.invitationId,
-      }).catch(() => {});
-    }
-    throw error;
-  });
   if (peerUserId) {
     const joined = await joinMailboxCollaboration(peerUserId, invite);
     const active = await findActivePeerCollaboration(
@@ -1051,6 +1121,7 @@ export async function syncPeopleCollaboration(
       storyId,
       peerUserId
     );
+    const grantVersion = await persistActiveWatermark();
     return {
       status: "ok" as const,
       state: "active" as const,
@@ -1070,6 +1141,7 @@ export async function syncPeopleCollaboration(
     };
   }
   await linkShelfCopy(input.peerSubject, verifiedRow);
+  const grantVersion = await persistActiveWatermark();
   return {
     status: "ok" as const,
     state: "pending_web_login" as const,
@@ -1085,6 +1157,7 @@ export async function syncPeopleCollaboration(
     handoffId: verifiedRow.id,
     desktopEditPath,
   };
+  });
 }
 
 export async function revokePeopleCollaboration(
@@ -1110,11 +1183,23 @@ export async function revokePeopleCollaboration(
   );
   const peerHash = peerSubjectHash(input.peerSubject);
   const watermarkKey = `${storyId}:${peerHash}`;
+  return withPeopleCollaborationLock(ownerUserId, storyId, peerHash, async () => {
   const currentWatermark = await peopleGrantWatermark(
     ownerUserId,
     watermarkKey,
     await getDb()
   );
+  if (
+    currentWatermark &&
+    currentWatermark.version > 0 &&
+    input.grantVersion === undefined
+  ) {
+    throw new PeopleCollaborationError(
+      409,
+      "stale_grant_version",
+      "该协作关系已启用 grantVersion 版本保护，缺少版本号的旧撤权请求不能修改当前状态。"
+    );
+  }
   if (
     input.grantVersion !== undefined &&
     currentWatermark &&
@@ -1160,7 +1245,7 @@ export async function revokePeopleCollaboration(
     if (!recorded.accepted) {
       throw new PeopleCollaborationError(
         409,
-        "stale_grant_version",
+        recorded.reason,
         "本次撤权请求版本已过期，已保留更新后的协作状态。"
       );
     }
@@ -1183,4 +1268,5 @@ export async function revokePeopleCollaboration(
       nativeClip: 5,
     },
   };
+  });
 }

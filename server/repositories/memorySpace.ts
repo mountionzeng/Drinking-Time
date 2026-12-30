@@ -296,6 +296,7 @@ export type PeopleGrantWatermark = {
   version: number;
   state: "active" | "revoked";
   invitationId?: string;
+  grantFingerprint?: string;
   reason?: "synced" | "revoked" | "left" | "demoted_to_reader";
   updatedAt: string;
 };
@@ -326,17 +327,29 @@ export async function recordPeopleGrantWatermark(
     version?: number;
     state: "active" | "revoked";
     invitationId?: string;
+    grantFingerprint?: string;
     reason?: "synced" | "revoked" | "left" | "demoted_to_reader";
   }
 ): Promise<
   | { accepted: true; watermark: PeopleGrantWatermark }
-  | { accepted: false; current: PeopleGrantWatermark }
+  | {
+      accepted: false;
+      reason: "stale_grant_version" | "grant_version_conflict";
+      current: PeopleGrantWatermark;
+    }
 > {
   return (
     await editSpace(
       owner,
       state => {
         const current = state.peopleGrantWatermarks?.[key];
+        if (current && current.version > 0 && next.version === undefined) {
+          return {
+            accepted: false as const,
+            reason: "stale_grant_version" as const,
+            current,
+          };
+        }
         if (next.version !== undefined && current) {
           if (
             next.version < current.version ||
@@ -344,10 +357,42 @@ export async function recordPeopleGrantWatermark(
               current.state === "revoked" &&
               next.state === "active")
           ) {
-            return { accepted: false as const, current };
+            return {
+              accepted: false as const,
+              reason: "stale_grant_version" as const,
+              current,
+            };
+          }
+          if (
+            next.version === current.version &&
+            current.state === "active" &&
+            next.state === "active"
+          ) {
+            const fingerprintMismatch = Boolean(
+              current.grantFingerprint &&
+                next.grantFingerprint &&
+                current.grantFingerprint !== next.grantFingerprint
+            );
+            const invitationMismatch = Boolean(
+              !current.grantFingerprint &&
+                current.invitationId &&
+                next.invitationId &&
+                current.invitationId !== next.invitationId
+            );
+            if (fingerprintMismatch || invitationMismatch) {
+              return {
+                accepted: false as const,
+                reason: "grant_version_conflict" as const,
+                current,
+              };
+            }
           }
         }
         const map = (state.peopleGrantWatermarks ??= {});
+        const grantFingerprint =
+          next.state === "active"
+            ? (next.grantFingerprint ?? current?.grantFingerprint)
+            : undefined;
         const watermark: PeopleGrantWatermark = {
           version: next.version ?? current?.version ?? 0,
           state: next.state,
@@ -356,6 +401,7 @@ export async function recordPeopleGrantWatermark(
             : current?.invitationId
               ? { invitationId: current.invitationId }
               : {}),
+          ...(grantFingerprint ? { grantFingerprint } : {}),
           ...(next.reason ? { reason: next.reason } : {}),
           updatedAt: new Date().toISOString(),
         };
