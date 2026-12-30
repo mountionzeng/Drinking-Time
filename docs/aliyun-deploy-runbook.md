@@ -27,6 +27,7 @@
 | 部署分支 | `main` |
 | Node 端口 | `127.0.0.1:3000`（安全组不得放行） |
 | PM2 应用名 | `drinking-time` |
+| Node 运行时 | `/opt/node-v24.18.0-linux-x64/bin/node`（`24.18.0`，对齐 `.node-version` 与 `package.json` `engines.node >=24.18.0 <25`；ECS 默认 `PATH` 下为 `20.20.2`，不得用于启动） |
 | nginx 配置 | `/etc/nginx/conf.d/drinking-time.conf` |
 | 默认已有证书 | `/etc/letsencrypt/live/www.drinkingtime.top/` |
 
@@ -48,6 +49,7 @@
 whoami
 cat /etc/os-release
 node -v || true
+/opt/node-v24.18.0-linux-x64/bin/node -v || true
 pnpm -v || true
 pm2 ls || true
 nginx -v || true
@@ -59,6 +61,8 @@ ss -lntp | grep -E ':(80|443|3000)\b' || true
 curl -fsS http://127.0.0.1:3000/healthz || true
 curl -fsS http://127.0.0.1:3000/readyz || true
 ```
+
+> **重要（2026-12-30 实测踩坑）**：ECS 默认 shell `PATH` 指向 Node `20.20.2`。新建或切换 PM2 进程时**必须显式传入 `--interpreter /opt/node-v24.18.0-linux-x64/bin/node`**（并在启动后通过 `pm2 jlist` 核对 `node_version` 为 `24.18.0`），否则 `undici@8.12.3` 的 `lib/interceptor/decompress.js` 会因缺少 `zlib.createZstdDecompress` 抛出 `TypeError: Cannot read properties of undefined (reading 'bind')` 导致启动失败。
 
 不要把 `.env`、数据库 URL、token 或密钥贴进聊天。若目录不是预期仓库、服务来源不明或数据库 ledger 不一致，停止发布。
 
@@ -247,6 +251,7 @@ sudo systemctl reload nginx
 - 生产迁移 ledger/schema 与基线不一致；
 - CSP 使用 wildcard/HTTP，或正常页面资源被策略意外阻断；
 - 缺少备份、回滚点、iOS/Android 或双设备跨端证据；
+- PM2 进程实际解释器不是 Node `24.18.0`（`/opt/node-v24.18.0-linux-x64/bin/node`）；
 - 账号、Story、版本/平台隔离出现任何异常。
 
 ## 11. 测试站邀请码摘要修复（受控，仅测试库）
