@@ -34,6 +34,7 @@ import {
   collaborationPreferences,
   changeCollaborationPreference,
   currentVideoData,
+  describeCollaborationScope,
   storyCollaborations,
   mailboxCollaborationUpdates,
   mailboxPeerVideoTracks,
@@ -43,10 +44,24 @@ import {
 } from "../repositories/storyMailboxCollaborationReview";
 import { adoptMailboxClip } from "../repositories/storyMailboxAdoptClip";
 import { adoptPeerAsset } from "../repositories/storyMailboxAdoptAsset";
-import { mailboxHandoffCanCreate } from "../repositories/storyMailboxHandoff";
+import {
+  mailboxHandoffCanCreate,
+  prepareWechatFriendInvite,
+  revokeFriendInvite,
+} from "../repositories/storyMailboxHandoff";
+import { captureMailboxPackage } from "../repositories/storyMailboxPackage";
+import { selectMailboxPackage } from "../repositories/storyMailboxSelection";
 import { findNativeBookFilms, findNativeStory } from "../repositories/storyMailboxBookFilm";
 import { readShelfCopy } from "../repositories/storyMailboxShelfCopy";
-import { nativeMailboxDocument } from "./storyMailboxNativeView";
+import {
+  mailboxPublicOrigin,
+  nativeMailboxDocument,
+} from "./storyMailboxNativeView";
+import {
+  PeopleCollaborationError,
+  selectionForScope,
+  validateScopeRequest,
+} from "./wechatPeopleCollaboration";
 import { findWechatWalletOwner } from "./accountIdentity";
 import { webStoryRef, webStoryNumber } from "./wechatStoryRef";
 import { mediaUrlFor } from "./wechatWorkspaceMedia";
@@ -68,6 +83,31 @@ const request = z.discriminatedUnion("op", [
       view: z.enum(["contents", "chapter", "film"]).optional(),
       chapterId: version.optional(),
       exportedAt: z.number().int().positive().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("createWebInvite"),
+      ref: anyStoryRef,
+      mode: z.enum(["edit", "view"]).optional(),
+      scopeKind: z
+        .enum(["full", "chapters", "films", "chapters_and_films"])
+        .optional(),
+      chapterIds: z.array(version).min(1).max(30).optional(),
+      filmExportedAts: z
+        .array(z.number().int().positive().safe())
+        .min(1)
+        .max(30)
+        .optional(),
+      requireApproval: z.boolean().optional(),
+      requestId: z.string().uuid(),
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("revokeWebInvite"),
+      ref: anyStoryRef,
+      inviteId: z.string().uuid(),
     })
     .strict(),
   z.object({ ...book, op: z.literal("read") }).strict(),
@@ -360,6 +400,149 @@ async function updates(subject: string, userId: number, storyId: number) {
   };
 }
 
+async function resolveOwnedStoryRef(
+  subject: string,
+  userId: number,
+  ref: string
+): Promise<
+  | { kind: "received_copy" }
+  | { kind: "native_unlinked" }
+  | { kind: "owned"; storyId: number; sourceKind: "web" | "native_linked" }
+> {
+  if (ref.startsWith("story-received-")) return { kind: "received_copy" };
+  if (ref.startsWith("story-web-")) {
+    const storyId = webStoryNumber(subject, userId, ref);
+    if (!storyId) throw mailboxGone();
+    return { kind: "owned", storyId, sourceKind: "web" };
+  }
+  const native = await findNativeStory(subject, ref);
+  if (!native || native.userId !== userId) return { kind: "native_unlinked" };
+  return { kind: "owned", storyId: native.storyId, sourceKind: "native_linked" };
+}
+
+async function createWebInviteFor(
+  subject: string,
+  userId: number,
+  input: Extract<z.infer<typeof request>, { op: "createWebInvite" }>
+) {
+  if (input.requireApproval) {
+    return {
+      status: "invalid" as const,
+      error: "approval_required_unsupported",
+      message:
+        "网页邀请链接为持链生效，不支持审批门控，请取消「需批准」或改用微信内邀请。",
+    };
+  }
+  const resolved = await resolveOwnedStoryRef(subject, userId, input.ref);
+  if (resolved.kind === "received_copy") {
+    return {
+      status: "invalid" as const,
+      error: "received_copy_forbidden",
+      message: "收到的独立副本不能生成原故事的网页邀请链接。",
+    };
+  }
+  if (resolved.kind === "native_unlinked") {
+    return {
+      status: "invalid" as const,
+      error: "story_not_linked",
+      message: "这篇故事尚未同步到网页，无法生成网页邀请链接。",
+    };
+  }
+  if (!mailboxHandoffCanCreate(userId)) {
+    return {
+      status: "disabled" as const,
+      error: "web_invite_disabled",
+      message: "当前账号暂未开放网页邀请链接。",
+    };
+  }
+  const story = await getStoryById(resolved.storyId, userId);
+  if (!story) throw mailboxGone();
+  const mode = input.mode ?? "edit";
+  try {
+    const requested = validateScopeRequest({
+      scopeKind: input.scopeKind ?? "full",
+      chapterIds: input.chapterIds,
+      filmExportedAts: input.filmExportedAts,
+    });
+    const fullPkg = await captureMailboxPackage(resolved.storyId, userId);
+    const selection = selectionForScope(fullPkg, resolved.storyId, requested);
+    const pkg = selectMailboxPackage(fullPkg, selection);
+    const invite = await prepareWechatFriendInvite(userId, {
+      storyId: resolved.storyId,
+      selection,
+      fingerprint: pkg.fingerprint,
+      requestId: input.requestId,
+      mode,
+    });
+    const scope = describeCollaborationScope({
+      selection,
+      body: pkg.body,
+      ...(requested.chapterIds
+        ? { peopleGrantedChapters: requested.chapterIds }
+        : {}),
+      ...(requested.filmExportedAts
+        ? { peopleGrantedFilms: requested.filmExportedAts }
+        : {}),
+    });
+    return {
+      ...ok,
+      id: invite.id,
+      url: mailboxPublicOrigin() + invite.path,
+      path: invite.path,
+      title: invite.title,
+      mode: invite.mode,
+      ...scope,
+      createdAt: invite.createdAt,
+    };
+  } catch (error) {
+    if (error instanceof PeopleCollaborationError) {
+      return {
+        status: "invalid" as const,
+        error: error.code,
+        message: error.message,
+      };
+    }
+    if (
+      error instanceof TRPCError &&
+      (error.code === "PAYLOAD_TOO_LARGE" || error.code === "BAD_REQUEST")
+    ) {
+      return {
+        status: "invalid" as const,
+        error:
+          error.code === "PAYLOAD_TOO_LARGE"
+            ? "payload_too_large"
+            : "invalid_invite",
+        message: error.message,
+      };
+    }
+    throw error;
+  }
+}
+
+async function revokeWebInviteFor(
+  subject: string,
+  userId: number,
+  input: Extract<z.infer<typeof request>, { op: "revokeWebInvite" }>
+) {
+  const resolved = await resolveOwnedStoryRef(subject, userId, input.ref);
+  if (resolved.kind === "received_copy") {
+    return {
+      status: "invalid" as const,
+      error: "received_copy_forbidden",
+      message: "收到的独立副本没有可撤销的网页邀请链接。",
+    };
+  }
+  if (resolved.kind === "native_unlinked") {
+    return {
+      status: "invalid" as const,
+      error: "story_not_linked",
+      message: "这篇故事尚未同步到网页，无法撤销网页邀请链接。",
+    };
+  }
+  await revokeFriendInvite(userId, resolved.storyId, input.inviteId);
+  return { ...ok, id: input.inviteId };
+}
+
 async function sendContextFor(
   subject: string,
   userId: number,
@@ -371,7 +554,8 @@ async function sendContextFor(
       : input.view === "film"
         ? ("film" as const)
         : ("book" as const);
-  if (input.ref.startsWith("story-received-")) {
+  const resolved = await resolveOwnedStoryRef(subject, userId, input.ref);
+  if (resolved.kind === "received_copy") {
     const row = await readShelfCopy(subject, input.ref);
     if (!row) throw mailboxGone();
     const doc = nativeMailboxDocument(row, row.recipientSubject === subject);
@@ -411,6 +595,7 @@ async function sendContextFor(
         },
         webInviteLink: {
           available: false,
+          supportsPublicApproval: false,
           reason: "独立副本不支持生成原故事网页邀请。",
         },
         shareFilm: film
@@ -423,43 +608,35 @@ async function sendContextFor(
       },
     };
   }
-  let storyId: number | null = null;
-  let sourceKind: "web" | "native_linked" = "web";
-  if (input.ref.startsWith("story-web-")) {
-    storyId = webStoryNumber(subject, userId, input.ref);
-    if (!storyId) throw mailboxGone();
-  } else {
-    const native = await findNativeStory(subject, input.ref);
-    if (!native || native.userId !== userId) {
-      return {
-        ...ok,
-        linked: false,
-        sourceKind: "native_unlinked" as const,
-        ref: input.ref,
-        defaultScope,
-        scopes: { chapters: [], films: [] },
-        hasUnrenderedEdits: false,
-        collaborators: [],
-        actions: {
-          inviteCollaborate: {
-            available: false,
-            reason: "这篇故事尚未同步到网页，请继续使用小程序本地邀请。",
-          },
-          webInviteLink: {
-            available: false,
-            reason: "网页共创未关联该故事，请隐藏网页二维码和链接。",
-          },
-          shareFilm: {
-            available: false,
-            reason: "当前没有可转发的网页成片。",
-          },
-          showcaseCard: { available: true },
+  if (resolved.kind === "native_unlinked") {
+    return {
+      ...ok,
+      linked: false,
+      sourceKind: "native_unlinked" as const,
+      ref: input.ref,
+      defaultScope,
+      scopes: { chapters: [], films: [] },
+      hasUnrenderedEdits: false,
+      collaborators: [],
+      actions: {
+        inviteCollaborate: {
+          available: false,
+          reason: "这篇故事尚未同步到网页，请继续使用小程序本地邀请。",
         },
-      };
-    }
-    storyId = native.storyId;
-    sourceKind = "native_linked";
+        webInviteLink: {
+          available: false,
+          supportsPublicApproval: false,
+          reason: "网页共创未关联该故事，请隐藏网页二维码和链接。",
+        },
+        shareFilm: {
+          available: false,
+          reason: "当前没有可转发的网页成片。",
+        },
+        showcaseCard: { available: true },
+      },
+    };
   }
+  const { storyId, sourceKind } = resolved;
   const story = await getStoryById(storyId, userId);
   if (!story) throw mailboxGone();
   const [chapterRows, films, filmState, timeline, prefs, letters] =
@@ -559,8 +736,12 @@ async function sendContextFor(
         ? { available: true }
         : { available: false, reason: "请先保存至少一个章节或成片后再发起邀请。" },
       webInviteLink: webLinkEnabled
-        ? { available: true }
-        : { available: false, reason: "当前账号暂未开放网页邀请链接，请先隐藏网页二维码和链接。" },
+        ? { available: true, supportsPublicApproval: false }
+        : {
+            available: false,
+            supportsPublicApproval: false,
+            reason: "当前账号暂未开放网页邀请链接，请先隐藏网页二维码和链接。",
+          },
       shareFilm: filmVersions.length > 0
         ? { available: true }
         : { available: false, reason: "还没有可转发的成片。" },
@@ -593,6 +774,10 @@ async function run(
     };
   }
   if (input.op === "sendContext") return sendContextFor(subject, userId, input);
+  if (input.op === "createWebInvite")
+    return createWebInviteFor(subject, userId, input);
+  if (input.op === "revokeWebInvite")
+    return revokeWebInviteFor(subject, userId, input);
   const storyId = webStoryNumber(subject, userId, input.ref);
   if (!storyId) throw mailboxGone();
   const story = await getStoryById(storyId, userId);

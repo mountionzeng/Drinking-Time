@@ -67,6 +67,7 @@ try {
       ...(input.chapterIds ? { chapterIds: input.chapterIds } : {}),
       ...(input.filmExportedAts ? { filmExportedAts: input.filmExportedAts } : {}),
       ...(input.allowScopeUpdate !== undefined ? { allowScopeUpdate: input.allowScopeUpdate } : {}),
+      ...(input.grantVersion !== undefined ? { grantVersion: input.grantVersion } : {}),
     });
   else if (input.action === "peopleRevoke")
     result = await executeNativeMailbox(input.subject, {
@@ -74,6 +75,8 @@ try {
       storyId: input.storyRef,
       peerSubject: input.peerSubject,
       ...(input.invitationId ? { invitationId: input.invitationId } : {}),
+      ...(input.grantVersion !== undefined ? { grantVersion: input.grantVersion } : {}),
+      ...(input.reason ? { reason: input.reason } : {}),
     });
   else if (input.action === "keepGrantedFilm")
     result = await executeNativeMailbox(input.subject, {

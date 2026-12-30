@@ -1113,3 +1113,290 @@ it("支持整书识别已有网页协作者、full→chapters 缩权不留旧权
   expect(memoryState.storyChapters.filter(c => c.storyId === lateCopies[0].id).map(c => c.title)).toEqual(["第一章"]);
   expect(memoryState.videoTakes.filter(t => t.storyId === lateCopies[0].id)).toHaveLength(0);
 }, 30_000);
+
+it("supports workspace.createWebInvite/revokeWebInvite across scopes with idempotency, strict boundaries, and film-only isolation", async () => {
+  vi.stubEnv("CHAPTER_STORE_ENABLED", "true");
+  const owner = "shiguang:" + "5".repeat(64);
+  const peer = "shiguang:" + "6".repeat(64);
+  const outsider = "shiguang:" + "7".repeat(64);
+  const at = new Date();
+  for (const [id, name, subject] of [
+    [1, "小林", owner],
+    [2, "小陈", peer],
+    [9, "局外人", outsider],
+  ] as const) {
+    memoryState.users.push({ id, name } as User);
+    memoryState.accountIdentities.push({ id, userId: id, provider: "wechat", subject, verifiedAt: at, createdAt: at, updatedAt: at });
+  }
+  const { id: storyId } = await createStory({
+    userId: 1,
+    title: "网页邀请链接故事",
+    body: { shots: [{ stableShotId: "s1", shotNo: 1 }] },
+  });
+  memoryState.storyChapters.push(
+    {
+      id: 41, storyId, userId: 1, position: 0, title: "第一章", version: 1, layout: null,
+      blocks: { body: "正文第一章。", blockIds: ["b1"], containsAiText: false, settings: null, coverKey: null, bodyTextureKey: null, images: {}, illustrations: [] },
+      createdAt: at, updatedAt: at,
+    },
+    {
+      id: 42, storyId, userId: 1, position: 1, title: "第二章", version: 1, layout: null,
+      blocks: { body: "第二章私密。", blockIds: ["b2"], containsAiText: false, settings: null, coverKey: null, bodyTextureKey: null, images: {}, illustrations: [] },
+      createdAt: at, updatedAt: at,
+    }
+  );
+  const takeId = 902, takeKey = `take-${takeId}.mp4`;
+  const film1At = +at - 20_000, film2At = +at - 5_000;
+  const film1Key = `export-${storyId}-${film1At}.mp4`;
+  const film2Key = `export-${storyId}-${film2At}.mp4`;
+  await mkdir(localVideoDir(), { recursive: true });
+  execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=30:d=2", "-an", "-c:v", "libx264", path.join(localVideoDir(), takeKey)]);
+  await copyFile(path.join(localVideoDir(), takeKey), path.join(localVideoDir(), film1Key));
+  await copyFile(path.join(localVideoDir(), takeKey), path.join(localVideoDir(), film2Key));
+  memoryState.videoTakes.push({
+    id: takeId, storyId, userId: 1, stableShotId: "s1", status: "available", model: "test", provider: "local",
+    videoUrl: `/api/videos/${takeKey}`, videoKey: takeKey, durationSec: 2, createdAt: at, updatedAt: at,
+  } as VideoTake);
+  memoryState.videoTimelineSelections.push({
+    id: 1, storyId, userId: 1, stableShotId: "s1", takeId, rangeId: null, selectionType: "full_take", createdAt: at, updatedAt: at,
+  });
+  memoryState.storyTimelines.push({
+    id: 1, storyId, userId: 1, version: 1,
+    items: [{ stableShotId: "s1", included: true, position: 0, timelineStartFrame: 0, durationFrames: timelineMsToFrames(2000), plannedDurationMs: 2000, transform: DEFAULT_TIMELINE_TRANSFORM }],
+    createdAt: at, updatedAt: at,
+  });
+  memoryState.stories.find(st => st.id === storyId)!.body = {
+    shots: [{ stableShotId: "s1", shotNo: 1 }],
+    latestTimelineExport: {
+      videoUrl: `/api/videos/${film2Key}`, durationSec: 2, createdAt: film2At,
+      shotRanges: [{ shotNo: 1, shotId: "s1", startMs: 0, endMs: 2000 }],
+    },
+    videoWorkflow: {
+      schemaVersion: 1,
+      versions: [{
+        id: "ver-1", number: 1, createdAt: film1At, name: "第一版",
+        intent: { purpose: "试剪", audience: "亲友", platform: "wx" }, summary: "", shots: [],
+        exports: [{
+          id: "exp-1", createdAt: film1At, status: "ready", aspectRatio: "16:9",
+          videoUrl: `/api/videos/${film1Key}`, durationSec: 2,
+          shotRanges: [{ shotNo: 1, shotId: "s1", startMs: 0, endMs: 2000 }],
+        }],
+      }],
+    },
+  };
+  const { webStoryRef } = await import("../services/wechatStoryRef");
+  const ref = webStoryRef(owner, 1, storyId);
+  const ws = (subject: string, command: Record<string, unknown>) =>
+    post({ subject, action: "workspace", command }, randomUUID());
+
+  // 1. sendContext exposes supportsPublicApproval: false
+  const ctxBody = await (await ws(owner, { op: "sendContext", ref })).json() as Record<string, any>;
+  expect(ctxBody.actions.webInviteLink).toEqual({ available: true, supportsPublicApproval: false });
+
+  // 2. requireApproval: true, received copy, and unlinked native story are rejected cleanly
+  const approvalRes = await (await ws(owner, {
+    op: "createWebInvite", ref, mode: "edit", scopeKind: "full", requireApproval: true, requestId: randomUUID(),
+  })).json() as Record<string, any>;
+  expect(approvalRes).toMatchObject({ status: "invalid", error: "approval_required_unsupported" });
+  const receivedRes = await (await ws(owner, {
+    op: "createWebInvite", ref: `story-received-${randomUUID()}-${"a".repeat(44)}`,
+    mode: "edit", scopeKind: "full", requestId: randomUUID(),
+  })).json() as Record<string, any>;
+  expect(receivedRes).toMatchObject({ status: "invalid", error: "received_copy_forbidden" });
+  const unlinkedRes = await (await ws(owner, {
+    op: "createWebInvite", ref: "story-local-unlinked-1",
+    mode: "edit", scopeKind: "full", requestId: randomUUID(),
+  })).json() as Record<string, any>;
+  expect(unlinkedRes).toMatchObject({ status: "invalid", error: "story_not_linked" });
+
+  // 3. Out-of-pilot account gets status: "disabled"
+  vi.stubEnv("WECHAT_MAILBOX_ALLOWED_USER_IDS", "1,2");
+  const { id: outsiderStoryId } = await createStory({ userId: 9, title: "未入试点", body: {} });
+  const outsiderRef = webStoryRef(outsider, 9, outsiderStoryId);
+  const disabledRes = await (await ws(outsider, {
+    op: "createWebInvite", ref: outsiderRef, mode: "edit", scopeKind: "full", requestId: randomUUID(),
+  })).json() as Record<string, any>;
+  expect(disabledRes).toMatchObject({ status: "disabled", error: "web_invite_disabled" });
+
+  // 4. chapters, films, chapters_and_films, and full (edit/view) all return real HTTPS URLs
+  const filmReqId = randomUUID();
+  const filmInvite = await (await ws(owner, {
+    op: "createWebInvite", ref, mode: "edit", scopeKind: "films", filmExportedAts: [film1At], requestId: filmReqId,
+  })).json() as Record<string, any>;
+  expect(filmInvite).toMatchObject({
+    status: "ok", id: filmReqId, mode: "edit", scopeKind: "films",
+    grantedChapterIds: [], grantedFilmExportedAts: [film1At],
+    hasVideoAccess: false, hasRawMaterialAccess: false,
+  });
+  expect(filmInvite.url).toMatch(new RegExp(`^https://[^/]+/collaborate/${filmReqId}/[a-f0-9]{64}$`));
+  // Idempotent retry with same requestId returns exact same URL
+  const filmInviteRetry = await (await ws(owner, {
+    op: "createWebInvite", ref, mode: "edit", scopeKind: "films", filmExportedAts: [film1At], requestId: filmReqId,
+  })).json() as Record<string, any>;
+  expect(filmInviteRetry.url).toBe(filmInvite.url);
+
+  // Joining via the film-only invite isolates chapters, raw takes, timeline, and film2
+  const joinedFilm = await joinMailboxCollaboration(2, { id: filmInvite.id, proof: filmInvite.path.split("/").at(-1)! });
+  expect(memoryState.storyChapters.filter(c => c.storyId === joinedFilm.storyId)).toHaveLength(0);
+  expect(memoryState.videoTakes.filter(t => t.storyId === joinedFilm.storyId)).toHaveLength(0);
+  expect(memoryState.storyTimelines.filter(t => t.storyId === joinedFilm.storyId)).toHaveLength(0);
+  const joinedFilmBody = JSON.stringify(memoryState.stories.find(st => st.id === joinedFilm.storyId)!.body);
+  expect(joinedFilmBody).toContain(String(film1At));
+  expect(joinedFilmBody).not.toContain(String(film2At));
+
+  // Exporting a newer film3At does NOT leak into the existing film1At-only collaboration thread
+  const film3At = +at + 10_000;
+  const film3Key = `export-${storyId}-${film3At}.mp4`;
+  await copyFile(path.join(localVideoDir(), takeKey), path.join(localVideoDir(), film3Key));
+  const { rememberStoryFinishedFilm } = await import("../repositories/storyFinishedFilm");
+  await rememberStoryFinishedFilm(1, storyId, {
+    videoUrl: `/api/videos/${film3Key}`, durationSec: 2, createdAt: film3At,
+    shotRanges: [{ shotNo: 1, shotId: "s1", startMs: 0, endMs: 2000 }],
+  });
+  const peerEntriesAfterFilm3 = memoryState.storyMailboxEntries
+    .filter(e => e.recipientId === 2)
+    .map(e => JSON.stringify(e.snapshot));
+  expect(peerEntriesAfterFilm3.join("\n")).not.toContain(String(film3At));
+
+  // chapters, chapters_and_films, and full view mode
+  const chInvite = await (await ws(owner, {
+    op: "createWebInvite", ref, mode: "edit", scopeKind: "chapters", chapterIds: [41], requestId: randomUUID(),
+  })).json() as Record<string, any>;
+  expect(chInvite).toMatchObject({ status: "ok", mode: "edit", scopeKind: "chapters", grantedChapterIds: [41], hasVideoAccess: false, hasRawMaterialAccess: false });
+  const comboInvite = await (await ws(owner, {
+    op: "createWebInvite", ref, mode: "edit", scopeKind: "chapters_and_films", chapterIds: [41], filmExportedAts: [film1At], requestId: randomUUID(),
+  })).json() as Record<string, any>;
+  expect(comboInvite).toMatchObject({ status: "ok", mode: "edit", scopeKind: "chapters_and_films", grantedChapterIds: [41], grantedFilmExportedAts: [film1At], hasVideoAccess: false, hasRawMaterialAccess: false });
+  const viewInvite = await (await ws(owner, {
+    op: "createWebInvite", ref, mode: "view", scopeKind: "full", requestId: randomUUID(),
+  })).json() as Record<string, any>;
+  expect(viewInvite).toMatchObject({ status: "ok", mode: "view", scopeKind: "full" });
+  expect(viewInvite.url).toMatch(/^https:\/\/[^/]+\/collaborate\//);
+
+  // 5. revokeWebInvite invalidates the link immediately
+  const revokeRes = await (await ws(owner, { op: "revokeWebInvite", ref, inviteId: filmInvite.id })).json() as Record<string, any>;
+  expect(revokeRes).toMatchObject({ status: "ok", id: filmInvite.id });
+  await expect(joinMailboxCollaboration(2, { id: filmInvite.id, proof: filmInvite.path.split("/").at(-1)! })).rejects.toThrow();
+}, 30_000);
+
+it("enforces monotonic grantVersion anti-replay and idempotent demoted_to_reader revocation", async () => {
+  vi.stubEnv("CHAPTER_STORE_ENABLED", "true");
+  const owner = "shiguang:" + "8".repeat(64);
+  const peer = "shiguang:" + "9".repeat(64);
+  const at = new Date();
+  for (const [id, name, subject] of [
+    [1, "小林", owner],
+    [2, "小陈", peer],
+  ] as const) {
+    memoryState.users.push({ id, name } as User);
+    memoryState.accountIdentities.push({ id, userId: id, provider: "wechat", subject, verifiedAt: at, createdAt: at, updatedAt: at });
+  }
+  const { id: storyId } = await createStory({ userId: 1, title: "版本水位故事", body: {} });
+  memoryState.storyChapters.push(
+    {
+      id: 51, storyId, userId: 1, position: 0, title: "第一章", version: 1, layout: null,
+      blocks: { body: "开放章节。", blockIds: ["b1"], containsAiText: false, settings: null, coverKey: null, bodyTextureKey: null, images: {}, illustrations: [] },
+      createdAt: at, updatedAt: at,
+    },
+    {
+      id: 52, storyId, userId: 1, position: 1, title: "第二章", version: 1, layout: null,
+      blocks: { body: "保留章节。", blockIds: ["b2"], containsAiText: false, settings: null, coverKey: null, bodyTextureKey: null, images: {}, illustrations: [] },
+      createdAt: at, updatedAt: at,
+    }
+  );
+  const { webStoryRef } = await import("../services/wechatStoryRef");
+  const ref = webStoryRef(owner, 1, storyId);
+  const peopleKey = randomUUID();
+  vi.stubEnv("STORY_WEB_PEOPLE_SECRET", peopleKey);
+  vi.stubEnv("STORY_WEB_PEOPLE_ENABLED", "true");
+  vi.stubEnv("STORY_WEB_PEOPLE_USER_IDS", "1,2");
+  const people = (data: unknown) => post(data, randomUUID(), data, peopleKey);
+  const invId = "f".repeat(64);
+
+  // v1: full grant
+  const v1 = await (await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+    invitationId: invId, invitationStatus: "approved", role: "author", scopeKind: "full", grantVersion: 1,
+  })).json() as Record<string, any>;
+  expect(v1).toMatchObject({ status: "ok", state: "active", scopeKind: "full", grantVersion: 1 });
+
+  // v2: downgrade to chapter 51
+  const v2 = await (await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+    invitationId: invId, invitationStatus: "approved", role: "author",
+    scopeKind: "chapters", chapterIds: [51], allowScopeUpdate: true, grantVersion: 2,
+  })).json() as Record<string, any>;
+  expect(v2).toMatchObject({ status: "ok", scopeUpdated: true, scopeKind: "chapters", grantVersion: 2 });
+
+  // stale v1 full sync rejected with 409 stale_grant_version
+  const staleV1 = await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+    invitationId: invId, invitationStatus: "approved", role: "author",
+    scopeKind: "full", allowScopeUpdate: true, grantVersion: 1,
+  });
+  expect(staleV1.status).toBe(409);
+  expect((await staleV1.json() as any).error).toBe("stale_grant_version");
+
+  // v3: demoted_to_reader revocation
+  const rev3 = await (await people({
+    action: "revokeCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+    invitationId: invId, grantVersion: 3, reason: "demoted_to_reader",
+  })).json() as Record<string, any>;
+  expect(rev3).toMatchObject({
+    status: "ok", alreadyRevoked: false, revokedThreads: 1,
+    reason: "demoted_to_reader", grantVersion: 3, copyPreserved: true,
+  });
+
+  // retry v3 revoke is idempotent (alreadyRevoked: true)
+  const retryRev3 = await (await people({
+    action: "revokeCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+    invitationId: invId, grantVersion: 3, reason: "demoted_to_reader",
+  })).json() as Record<string, any>;
+  expect(retryRev3).toMatchObject({
+    status: "ok", alreadyRevoked: true, revokedThreads: 0, revokedHandoffs: 0,
+    clearedPending: 0, reason: "demoted_to_reader", grantVersion: 3,
+  });
+
+  // stale v2 and same-version v3 sync after revoke are both rejected 409
+  for (const staleVersion of [2, 3]) {
+    const res = await people({
+      action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+      invitationId: invId, invitationStatus: "approved", role: "author",
+      scopeKind: "full", allowScopeUpdate: true, grantVersion: staleVersion,
+    });
+    expect(res.status).toBe(409);
+    expect((await res.json() as any).error).toBe("stale_grant_version");
+  }
+
+  // inspectCollaboration exposes grantVersion and grantState
+  const inspectedRevoked = await (await people({
+    action: "inspectCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+  })).json() as Record<string, any>;
+  expect(inspectedRevoked).toMatchObject({ active: false, grantVersion: 3, grantState: "revoked" });
+
+  // v4: re-grant succeeds and advances watermark
+  const v4 = await (await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+    invitationId: invId, invitationStatus: "approved", role: "author",
+    scopeKind: "chapters", chapterIds: [51], allowScopeUpdate: true, grantVersion: 4,
+  })).json() as Record<string, any>;
+  expect(v4).toMatchObject({ status: "ok", state: "active", grantVersion: 4, scopeKind: "chapters" });
+
+  // stale v3 revoke is rejected 409
+  const staleRev3 = await people({
+    action: "revokeCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+    invitationId: invId, grantVersion: 3, reason: "demoted_to_reader",
+  });
+  expect(staleRev3.status).toBe(409);
+  expect((await staleRev3.json() as any).error).toBe("stale_grant_version");
+
+  // inspectCollaboration (single and whole-story) exposes grantVersion: 4, grantState: "active"
+  const inspectedActive = await (await people({
+    action: "inspectCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+  })).json() as Record<string, any>;
+  expect(inspectedActive).toMatchObject({ active: true, grantVersion: 4, grantState: "active" });
+  const inspectedAll = await (await people({
+    action: "inspectCollaboration", subject: owner, storyId: ref,
+  })).json() as Record<string, any>;
+  expect(inspectedAll.collaborators[0]).toMatchObject({ grantVersion: 4, grantState: "active" });
+}, 30_000);

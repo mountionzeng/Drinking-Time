@@ -702,6 +702,59 @@ describeMysql("story mailbox MySQL transactions", () => {
         expect(returnedTakes).toHaveLength(1);
         const [ownerTl] = await db.execute<mysql.RowDataPacket[]>("SELECT version FROM story_timelines WHERE storyId = ?", [storyId]);
         expect(ownerTl[0].version).toBe(3);
+
+        // 6. grantVersion 单调水位 + demoted_to_reader 幂等重试 + 旧请求拒绝 + 重新授权
+        const g1 = await run({
+          action: "peopleSync", subject: ownerSubject, storyRef, peerSubject,
+          invitationId: invId, invitationStatus: "approved", role: "author",
+          scopeKind: "films", filmExportedAts: [film1At], grantVersion: 1,
+        });
+        expect(g1).toMatchObject({ status: "ok", repeated: true, grantVersion: 1 });
+        const gRev2 = await run({
+          action: "peopleRevoke", subject: ownerSubject, storyRef, peerSubject,
+          invitationId: invId, grantVersion: 2, reason: "demoted_to_reader",
+        });
+        expect(gRev2).toMatchObject({ status: "ok", alreadyRevoked: false, reason: "demoted_to_reader", grantVersion: 2 });
+        const gRev2Retry = await run({
+          action: "peopleRevoke", subject: ownerSubject, storyRef, peerSubject,
+          invitationId: invId, grantVersion: 2, reason: "demoted_to_reader",
+        });
+        expect(gRev2Retry).toMatchObject({ status: "ok", alreadyRevoked: true, revokedThreads: 0, grantVersion: 2 });
+        const gStale1 = await run({
+          action: "peopleSync", subject: ownerSubject, storyRef, peerSubject,
+          invitationId: invId, invitationStatus: "approved", role: "author",
+          scopeKind: "full", allowScopeUpdate: true, grantVersion: 1,
+        });
+        expect(gStale1).toMatchObject({ error: "stale_grant_version" });
+        const gRegrant3 = await run({
+          action: "peopleSync", subject: ownerSubject, storyRef, peerSubject,
+          invitationId: invId, invitationStatus: "approved", role: "author",
+          scopeKind: "chapters", chapterIds: [ch1Id], allowScopeUpdate: true, grantVersion: 3,
+        });
+        expect(gRegrant3).toMatchObject({ status: "ok", state: "active", grantVersion: 3, scopeKind: "chapters" });
+
+        // 7. workspace.createWebInvite (films vs full) & revokeWebInvite MySQL 实测
+        const wsFilmInvite = await run({
+          action: "workspace", subject: ownerSubject,
+          command: { op: "createWebInvite", ref: storyRef, mode: "edit", scopeKind: "films", filmExportedAts: [film1At], requestId: randomUUID() },
+        });
+        expect(wsFilmInvite).toMatchObject({ status: "ok", mode: "edit", scopeKind: "films", hasVideoAccess: false, hasRawMaterialAccess: false });
+        expect(String(wsFilmInvite.url)).toMatch(/^https:\/\/[^/]+\/collaborate\//);
+        const wsFullInvite = await run({
+          action: "workspace", subject: ownerSubject,
+          command: { op: "createWebInvite", ref: storyRef, mode: "view", scopeKind: "full", requestId: randomUUID() },
+        });
+        expect(wsFullInvite).toMatchObject({ status: "ok", mode: "view", scopeKind: "full" });
+        const wsRevoke = await run({
+          action: "workspace", subject: ownerSubject,
+          command: { op: "revokeWebInvite", ref: storyRef, inviteId: wsFilmInvite.id },
+        });
+        expect(wsRevoke).toMatchObject({ status: "ok", id: wsFilmInvite.id });
+        const wsJoinAfterRevoke = await run({
+          action: "joinCollaboration", userId: qrPeerId,
+          id: wsFilmInvite.id, proof: String(wsFilmInvite.path).split("/").at(-1)!,
+        });
+        expect(wsJoinAfterRevoke).toHaveProperty("error");
       } finally {
         await db.end();
       }

@@ -24,7 +24,11 @@ import {
   withLocalAggregateMutationLock,
 } from "../repositories/runtime";
 import { getStoryById } from "../repositories/stories";
-import { collaborationSettings } from "../repositories/memorySpace";
+import {
+  collaborationSettings,
+  peopleGrantWatermark,
+  recordPeopleGrantWatermark,
+} from "../repositories/memorySpace";
 import { readStoryFinishedFilm, readVersionFilm } from "../repositories/storyFinishedFilm";
 import {
   mailboxGone,
@@ -102,7 +106,7 @@ async function resolveOwnedStory(ownerSubject: string, storyRef: string) {
   return { ownerUserId, storyId, story };
 }
 
-type RequestedScopeInput = {
+export type RequestedScopeInput = {
   scopeKind: CollaborationScopeKind;
   chapterIds?: number[];
   filmExportedAts?: number[];
@@ -112,7 +116,7 @@ function normalizeIdList(values?: readonly number[]): number[] {
   return [...new Set(values ?? [])].sort((a, b) => a - b);
 }
 
-function validateScopeRequest(input: RequestedScopeInput): {
+export function validateScopeRequest(input: RequestedScopeInput): {
   scopeKind: CollaborationScopeKind;
   chapterIds: number[] | null;
   filmExportedAts: number[] | null;
@@ -189,7 +193,7 @@ function scopesEqual(
   );
 }
 
-function selectionForScope(
+export function selectionForScope(
   pkg: MailboxPackage,
   storyId: number,
   requested: {
@@ -514,6 +518,17 @@ export async function inspectPeopleCollaboration(
             : pair.origin;
         const handoff = await getMailboxHandoff(pair.collaboration.handoffId);
         const scope = describeCollaborationScope(pair.origin.snapshot);
+        const peerHashForRow =
+          (peerSubject ? peerSubjectHash(peerSubject) : null) ??
+          handoff?.snapshot.peoplePeerSubjectHash ??
+          null;
+        const watermark = peerHashForRow
+          ? await peopleGrantWatermark(
+              ownerUserId,
+              `${storyId}:${peerHashForRow}`,
+              db
+            )
+          : null;
         return {
           state: "active" as const,
           alreadyCollaborating: true,
@@ -523,6 +538,8 @@ export async function inspectPeopleCollaboration(
           threadId: pair.thread.id,
           handoffId: pair.collaboration.handoffId,
           ...scope,
+          ...(watermark?.version ? { grantVersion: watermark.version } : {}),
+          ...(watermark ? { grantState: watermark.state } : {}),
           ...(peerSubject && pair.thread.copyStoryId
             ? { copyRef: webStoryRef(peerSubject, peerId, pair.thread.copyStoryId) }
             : {}),
@@ -541,24 +558,37 @@ export async function inspectPeopleCollaboration(
       })
     );
     const handoffs = await listOwnerHandoffsForStory(ownerUserId, storyId);
-    const pending = handoffs
-      .filter(
-        row =>
-          Boolean(row.shareHash) &&
-          row.snapshot.shareCollaboration === true &&
-          Boolean(row.snapshot.peoplePeerSubjectHash) &&
-          !activeHandoffIds.has(row.id)
-      )
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-      .map(row => ({
-        state: "pending_web_login" as const,
-        alreadyCollaborating: false,
-        role: "author" as const,
-        authorName: "待登录协作者",
-        peerSubject: null as string | null,
-        handoffId: row.id,
-        ...describeCollaborationScope(row.snapshot),
-      }));
+    const pending = await Promise.all(
+      handoffs
+        .filter(
+          row =>
+            Boolean(row.shareHash) &&
+            row.snapshot.shareCollaboration === true &&
+            Boolean(row.snapshot.peoplePeerSubjectHash) &&
+            !activeHandoffIds.has(row.id)
+        )
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+        .map(async row => {
+          const watermark = row.snapshot.peoplePeerSubjectHash
+            ? await peopleGrantWatermark(
+                ownerUserId,
+                `${storyId}:${row.snapshot.peoplePeerSubjectHash}`,
+                db
+              )
+            : null;
+          return {
+            state: "pending_web_login" as const,
+            alreadyCollaborating: false,
+            role: "author" as const,
+            authorName: "待登录协作者",
+            peerSubject: null as string | null,
+            handoffId: row.id,
+            ...describeCollaborationScope(row.snapshot),
+            ...(watermark?.version ? { grantVersion: watermark.version } : {}),
+            ...(watermark ? { grantState: watermark.state } : {}),
+          };
+        })
+    );
     return {
       status: "ok" as const,
       linked: true,
@@ -573,6 +603,16 @@ export async function inspectPeopleCollaboration(
       "不能与自己建立协作者关系。"
     );
   }
+  const peerHash = peerSubjectHash(input.peerSubject);
+  const watermark = await peopleGrantWatermark(
+    ownerUserId,
+    `${storyId}:${peerHash}`,
+    db
+  );
+  const watermarkFields = {
+    ...(watermark?.version ? { grantVersion: watermark.version } : {}),
+    ...(watermark ? { grantState: watermark.state } : {}),
+  };
   const peerUserId = await findWechatWalletOwner(input.peerSubject, true);
   if (peerUserId) {
     const pair = await findActivePeerCollaboration(
@@ -591,6 +631,7 @@ export async function inspectPeopleCollaboration(
         alreadyCollaborating: true,
         role: "author" as const,
         ...scope,
+        ...watermarkFields,
         threadId: pair.thread.id,
         handoffId: pair.collaboration.handoffId,
         copyRef: webStoryRef(
@@ -608,7 +649,6 @@ export async function inspectPeopleCollaboration(
       };
     }
   }
-  const peerHash = peerSubjectHash(input.peerSubject);
   const handoffs = await listOwnerHandoffsForStory(ownerUserId, storyId);
   const pendingRow = handoffs
     .filter(
@@ -628,6 +668,7 @@ export async function inspectPeopleCollaboration(
       alreadyCollaborating: false,
       role: "author" as const,
       ...describeCollaborationScope(pendingRow.snapshot),
+      ...watermarkFields,
       handoffId: pendingRow.id,
       desktopEditPath: desktopCollaborationPath(pendingRow, input.peerSubject),
     };
@@ -639,6 +680,7 @@ export async function inspectPeopleCollaboration(
     active: false,
     pendingWebLogin: false,
     alreadyCollaborating: false,
+    ...watermarkFields,
   };
 }
 
@@ -654,6 +696,7 @@ export async function syncPeopleCollaboration(
     chapterIds?: number[];
     filmExportedAts?: number[];
     allowScopeUpdate?: boolean;
+    grantVersion?: number;
   }
 ) {
   if (ownerSubject === input.peerSubject) {
@@ -690,6 +733,47 @@ export async function syncPeopleCollaboration(
     );
   }
   const peerHash = peerSubjectHash(input.peerSubject);
+  const watermarkKey = `${storyId}:${peerHash}`;
+  const currentWatermark = await peopleGrantWatermark(
+    ownerUserId,
+    watermarkKey,
+    await getDb()
+  );
+  if (input.grantVersion !== undefined && currentWatermark) {
+    if (
+      input.grantVersion < currentWatermark.version ||
+      (input.grantVersion === currentWatermark.version &&
+        currentWatermark.state === "revoked")
+    ) {
+      throw new PeopleCollaborationError(
+        409,
+        "stale_grant_version",
+        "本次授权请求版本已过期，已拒绝覆盖更新后的协作状态。"
+      );
+    }
+  }
+  const persistActiveWatermark = async () => {
+    const recorded = await recordPeopleGrantWatermark(
+      ownerUserId,
+      watermarkKey,
+      {
+        version: input.grantVersion,
+        state: "active",
+        invitationId: input.invitationId,
+        reason: "synced",
+      }
+    );
+    if (!recorded.accepted) {
+      throw new PeopleCollaborationError(
+        409,
+        "stale_grant_version",
+        "本次授权请求版本已过期，已拒绝覆盖更新后的协作状态。"
+      );
+    }
+    return recorded.watermark.version > 0
+      ? recorded.watermark.version
+      : undefined;
+  };
   const peerUserId = await findWechatWalletOwner(input.peerSubject, true);
   let needsScopeUpdate = false;
 
@@ -722,6 +806,7 @@ export async function syncPeopleCollaboration(
     if (existing && existing.thread.copyStoryId) {
       const currentScope = describeCollaborationScope(existing.origin.snapshot);
       if (scopesEqual(currentScope, requested)) {
+        const grantVersion = await persistActiveWatermark();
         const handoff = await getMailboxHandoff(
           existing.collaboration.handoffId
         );
@@ -733,6 +818,7 @@ export async function syncPeopleCollaboration(
           scopeUpdated: false,
           role: "author" as const,
           ...currentScope,
+          ...(grantVersion !== undefined ? { grantVersion } : {}),
           handoffId: existing.collaboration.handoffId,
           threadId: existing.thread.id,
           copyRef: webStoryRef(
@@ -767,6 +853,7 @@ export async function syncPeopleCollaboration(
     if (pendingRow) {
       const currentScope = describeCollaborationScope(pendingRow.snapshot);
       if (scopesEqual(currentScope, requested)) {
+        const grantVersion = await persistActiveWatermark();
         await linkShelfCopy(input.peerSubject, pendingRow);
         return {
           status: "ok" as const,
@@ -776,6 +863,7 @@ export async function syncPeopleCollaboration(
           scopeUpdated: false,
           role: "author" as const,
           ...currentScope,
+          ...(grantVersion !== undefined ? { grantVersion } : {}),
           handoffId: pendingRow.id,
           desktopEditPath: desktopCollaborationPath(
             pendingRow,
@@ -940,6 +1028,22 @@ export async function syncPeopleCollaboration(
     );
   }
   const scopeSummary = describeCollaborationScope(verifiedRow.snapshot);
+  const grantVersion = await persistActiveWatermark().catch(async error => {
+    if (
+      error instanceof PeopleCollaborationError &&
+      error.code === "stale_grant_version" &&
+      !repeated
+    ) {
+      await revokePeerCollaborationsInternal({
+        ownerUserId,
+        storyId,
+        peerSubject: input.peerSubject,
+        peerUserId,
+        invitationId: input.invitationId,
+      }).catch(() => {});
+    }
+    throw error;
+  });
   if (peerUserId) {
     const joined = await joinMailboxCollaboration(peerUserId, invite);
     const active = await findActivePeerCollaboration(
@@ -958,6 +1062,7 @@ export async function syncPeopleCollaboration(
         : {}),
       role: "author" as const,
       ...scopeSummary,
+      ...(grantVersion !== undefined ? { grantVersion } : {}),
       handoffId: verifiedRow.id,
       ...(active ? { threadId: active.thread.id } : {}),
       copyRef: webStoryRef(input.peerSubject, peerUserId, joined.storyId),
@@ -976,6 +1081,7 @@ export async function syncPeopleCollaboration(
       : {}),
     role: "author" as const,
     ...scopeSummary,
+    ...(grantVersion !== undefined ? { grantVersion } : {}),
     handoffId: verifiedRow.id,
     desktopEditPath,
   };
@@ -987,6 +1093,8 @@ export async function revokePeopleCollaboration(
     storyId: string;
     peerSubject: string;
     invitationId?: string;
+    grantVersion?: number;
+    reason?: "revoked" | "left" | "demoted_to_reader";
   }
 ) {
   if (ownerSubject === input.peerSubject) {
@@ -1000,7 +1108,26 @@ export async function revokePeopleCollaboration(
     ownerSubject,
     input.storyId
   );
+  const peerHash = peerSubjectHash(input.peerSubject);
+  const watermarkKey = `${storyId}:${peerHash}`;
+  const currentWatermark = await peopleGrantWatermark(
+    ownerUserId,
+    watermarkKey,
+    await getDb()
+  );
+  if (
+    input.grantVersion !== undefined &&
+    currentWatermark &&
+    input.grantVersion < currentWatermark.version
+  ) {
+    throw new PeopleCollaborationError(
+      409,
+      "stale_grant_version",
+      "本次撤权请求版本已过期，已保留更新后的协作状态。"
+    );
+  }
   const peerUserId = await findWechatWalletOwner(input.peerSubject, true);
+  const reason = input.reason ?? "revoked";
   const { revokedThreads, revokedHandoffs, clearedPending } =
     await revokePeerCollaborationsInternal({
       ownerUserId,
@@ -1010,11 +1137,45 @@ export async function revokePeopleCollaboration(
       invitationId: input.invitationId,
     });
 
+  const nothingChanged =
+    revokedThreads === 0 && revokedHandoffs === 0 && clearedPending === 0;
+  const alreadyRevoked = Boolean(
+    nothingChanged &&
+      currentWatermark?.state === "revoked" &&
+      (input.grantVersion === undefined ||
+        input.grantVersion === currentWatermark.version)
+  );
+  let effectiveVersion = currentWatermark?.version || undefined;
+  if (!alreadyRevoked) {
+    const recorded = await recordPeopleGrantWatermark(
+      ownerUserId,
+      watermarkKey,
+      {
+        version: input.grantVersion,
+        state: "revoked",
+        invitationId: input.invitationId,
+        reason,
+      }
+    );
+    if (!recorded.accepted) {
+      throw new PeopleCollaborationError(
+        409,
+        "stale_grant_version",
+        "本次撤权请求版本已过期，已保留更新后的协作状态。"
+      );
+    }
+    effectiveVersion =
+      recorded.watermark.version > 0 ? recorded.watermark.version : undefined;
+  }
+
   return {
     status: "ok" as const,
+    alreadyRevoked,
     revokedThreads,
     revokedHandoffs,
     clearedPending,
+    reason: alreadyRevoked ? currentWatermark?.reason ?? reason : reason,
+    ...(effectiveVersion !== undefined ? { grantVersion: effectiveVersion } : {}),
     copyPreserved: true,
     mediaUrlMaxLifetimeMinutes: {
       workspaceMedia: 10,

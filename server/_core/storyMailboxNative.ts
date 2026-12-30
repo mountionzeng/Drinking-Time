@@ -103,6 +103,7 @@ const requestSchema = z.discriminatedUnion("action", [
       chapterIds: z.array(z.number().int().nonnegative()).min(1).max(30).optional(),
       filmExportedAts: z.array(z.number().int().positive().safe()).min(1).max(30).optional(),
       allowScopeUpdate: z.boolean().optional(),
+      grantVersion: z.number().int().positive().safe().optional(),
     })
     .strict(),
   z
@@ -111,6 +112,8 @@ const requestSchema = z.discriminatedUnion("action", [
       storyId: webFilmRef,
       peerSubject: shiguangSubjectSchema,
       invitationId: peopleInvitationIdSchema.optional(),
+      grantVersion: z.number().int().positive().safe().optional(),
+      reason: z.enum(["revoked", "left", "demoted_to_reader"]).optional(),
     })
     .strict(),
   z.object({ action: z.literal("receiveBook"), id: z.string().uuid(), token: receiptToken }).strict(),

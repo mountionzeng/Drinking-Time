@@ -21,9 +21,17 @@ const activitySchema = z.object({
     .max(8),
 });
 const name = z.string().trim().min(1).max(80);
+const peopleGrantWatermarkSchema = z.object({
+  version: z.number().int().nonnegative().safe(),
+  state: z.enum(["active", "revoked"]),
+  invitationId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  reason: z.enum(["synced", "revoked", "left", "demoted_to_reader"]).optional(),
+  updatedAt: z.string().max(40),
+});
 export const memorySpaceStateSchema = z.object({
   schemaVersion: z.literal(1),
   collaborationPrefs: z.record(id, z.object({push:z.boolean(),receive:z.boolean()})).optional(),
+  peopleGrantWatermarks: z.record(z.string().max(120), peopleGrantWatermarkSchema).optional(),
   initialized: z.boolean(),
   shelfView: memoryShelfViewSchema.default("vertical"),
   bookViews: z.record(z.string(), memoryShelfViewSchema).default({}),

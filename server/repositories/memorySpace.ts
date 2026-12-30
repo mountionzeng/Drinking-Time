@@ -292,6 +292,81 @@ export async function setCollaborationSetting(owner:number,threadId:string,field
   },false)).result;
 }
 
+export type PeopleGrantWatermark = {
+  version: number;
+  state: "active" | "revoked";
+  invitationId?: string;
+  reason?: "synced" | "revoked" | "left" | "demoted_to_reader";
+  updatedAt: string;
+};
+
+/** Server-only monotonic watermark per (storyId:peerHash). Never bumps content revision. */
+export async function peopleGrantWatermark(
+  owner: number,
+  key: string,
+  db?: Parameters<typeof collaborationSettings>[2]
+): Promise<PeopleGrantWatermark | null> {
+  const conn = db === undefined ? await getDb() : db;
+  const row = conn
+    ? (
+        await conn
+          .select({ state: accountMemorySpaces.state })
+          .from(accountMemorySpaces)
+          .where(eq(accountMemorySpaces.userId, owner))
+          .limit(1)
+      )[0]
+    : memoryState.accountMemorySpaces.find(s => s.userId === owner);
+  return row?.state.peopleGrantWatermarks?.[key] ?? null;
+}
+
+export async function recordPeopleGrantWatermark(
+  owner: number,
+  key: string,
+  next: {
+    version?: number;
+    state: "active" | "revoked";
+    invitationId?: string;
+    reason?: "synced" | "revoked" | "left" | "demoted_to_reader";
+  }
+): Promise<
+  | { accepted: true; watermark: PeopleGrantWatermark }
+  | { accepted: false; current: PeopleGrantWatermark }
+> {
+  return (
+    await editSpace(
+      owner,
+      state => {
+        const current = state.peopleGrantWatermarks?.[key];
+        if (next.version !== undefined && current) {
+          if (
+            next.version < current.version ||
+            (next.version === current.version &&
+              current.state === "revoked" &&
+              next.state === "active")
+          ) {
+            return { accepted: false as const, current };
+          }
+        }
+        const map = (state.peopleGrantWatermarks ??= {});
+        const watermark: PeopleGrantWatermark = {
+          version: next.version ?? current?.version ?? 0,
+          state: next.state,
+          ...(next.invitationId !== undefined
+            ? { invitationId: next.invitationId }
+            : current?.invitationId
+              ? { invitationId: current.invitationId }
+              : {}),
+          ...(next.reason ? { reason: next.reason } : {}),
+          updatedAt: new Date().toISOString(),
+        };
+        map[key] = watermark;
+        return { accepted: true as const, watermark };
+      },
+      false
+    )
+  ).result;
+}
+
 export function applyMemoryOperation(
   state: MemorySpaceState,
   op: MemorySpaceOperation,
