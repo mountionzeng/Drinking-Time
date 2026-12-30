@@ -35,6 +35,7 @@ export type MailboxPackage = {
   webFriendInvite?: true;
   /** Server-only link back to a verified mini-program people invitation. */
   peopleInvitationId?: string;
+  peoplePeerSubject?: string;
   peoplePeerSubjectHash?: string;
   peopleGrantedChapters?: number[];
   peopleGrantedFilms?: number[];

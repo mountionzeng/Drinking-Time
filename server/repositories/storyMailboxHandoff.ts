@@ -176,14 +176,16 @@ export async function storyFriendInvites(userId: number, storyId: number) {
 }
 
 export async function revokeFriendInvite(userId: number, storyId: number, id: string) {
-  await transaction(userId, async db => {
+  return transaction(userId, async db => {
     const row = await getMailboxHandoff(id, db);
     if (!row || row.userId !== userId || row.sourceStoryId !== storyId || !row.snapshot.webFriendInvite) throw unavailable();
+    const alreadyRevoked = !row.shareHash;
     const snapshot = { ...row.snapshot };
     delete snapshot.shareCollaboration;
     delete snapshot.filmShareGeneration;
     if (db) await db.update(s.storyMailboxHandoffs).set({ shareHash: null, snapshot }).where(eq(s.storyMailboxHandoffs.id, id));
     else Object.assign(row, { shareHash: null, snapshot });
+    return { alreadyRevoked };
   });
 }
 

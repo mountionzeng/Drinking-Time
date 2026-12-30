@@ -498,6 +498,7 @@ async function createWebInviteFor(
         ? { peopleGrantedFilms: requested.filmExportedAts }
         : {}),
     });
+    const { grantedChapterIds, grantedFilmExportedAts, ...scopeFlags } = scope;
     return {
       ...ok,
       id: invite.id,
@@ -505,7 +506,11 @@ async function createWebInviteFor(
       path: invite.path,
       title: invite.title,
       mode: invite.mode,
-      ...scope,
+      scopeKind: scopeFlags.scopeKind,
+      ...(grantedChapterIds !== null ? { grantedChapterIds } : {}),
+      ...(grantedFilmExportedAts !== null ? { grantedFilmExportedAts } : {}),
+      hasVideoAccess: invite.mode === "edit" && scopeFlags.hasVideoAccess,
+      hasRawMaterialAccess: scopeFlags.hasRawMaterialAccess,
       createdAt: invite.createdAt,
     };
   } catch (error) {
@@ -553,8 +558,23 @@ async function revokeWebInviteFor(
       message: "这篇故事尚未同步到网页，无法撤销网页邀请链接。",
     };
   }
-  await revokeFriendInvite(userId, resolved.storyId, input.inviteId);
-  return { ...ok, id: input.inviteId };
+  try {
+    const revoked = await revokeFriendInvite(
+      userId,
+      resolved.storyId,
+      input.inviteId
+    );
+    return { ...ok, id: input.inviteId, alreadyRevoked: revoked.alreadyRevoked };
+  } catch (error) {
+    if (error instanceof TRPCError && error.code === "NOT_FOUND") {
+      return {
+        status: "invalid" as const,
+        error: "invite_not_found",
+        message: "这条网页邀请链接不存在或不属于当前故事。",
+      };
+    }
+    throw error;
+  }
 }
 
 async function sendContextFor(

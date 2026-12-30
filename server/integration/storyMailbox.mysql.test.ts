@@ -800,12 +800,54 @@ describeMysql("story mailbox MySQL transactions", () => {
           action: "workspace", subject: ownerSubject,
           command: { op: "revokeWebInvite", ref: storyRef, inviteId: wsFilmInvite.id },
         });
-        expect(wsRevoke).toMatchObject({ status: "ok", id: wsFilmInvite.id });
+        expect(wsRevoke).toMatchObject({ status: "ok", id: wsFilmInvite.id, alreadyRevoked: false });
+        const wsRevokeAgain = await run({
+          action: "workspace", subject: ownerSubject,
+          command: { op: "revokeWebInvite", ref: storyRef, inviteId: wsFilmInvite.id },
+        });
+        expect(wsRevokeAgain).toMatchObject({ status: "ok", id: wsFilmInvite.id, alreadyRevoked: true });
+        const wsRevokeMissing = await run({
+          action: "workspace", subject: ownerSubject,
+          command: { op: "revokeWebInvite", ref: storyRef, inviteId: randomUUID() },
+        });
+        expect(wsRevokeMissing).toMatchObject({ status: "invalid", error: "invite_not_found" });
         const wsJoinAfterRevoke = await run({
           action: "joinCollaboration", userId: qrPeerId,
           id: wsFilmInvite.id, proof: String(wsFilmInvite.path).split("/").at(-1)!,
         });
         expect(wsJoinAfterRevoke).toHaveProperty("error");
+
+        // 9. relationId !== peopleInvitationId 精准撤销（不误伤共用 QR 另一协作者）与待登录 peerSubject 一致性
+        const qrPeerRelId = "c".repeat(64);
+        const qrPeerRevoke = await run({
+          action: "peopleRevoke", subject: ownerSubject, storyRef, peerSubject: qrPeerSubject,
+          invitationId: qrPeerRelId, grantVersion: 1, reason: "revoked",
+        });
+        expect(qrPeerRevoke).toMatchObject({ status: "ok", alreadyRevoked: false, revokedThreads: 1, grantVersion: 1 });
+        const qrPeerAfter = await run({ action: "peopleInspect", subject: ownerSubject, storyRef, peerSubject: qrPeerSubject });
+        expect(qrPeerAfter).toMatchObject({ active: false, grantVersion: 1, grantState: "revoked" });
+
+        // 重授并验证不匹配 invitationId 的撤权同样真正生效
+        await run({
+          action: "peopleSync", subject: ownerSubject, storyRef, peerSubject,
+          invitationId: invId, invitationStatus: "approved", role: "author",
+          scopeKind: "chapters", chapterIds: [ch1Id], allowScopeUpdate: true, grantVersion: 6,
+        });
+        const peerMismatchRev = await run({
+          action: "peopleRevoke", subject: ownerSubject, storyRef, peerSubject,
+          invitationId: "f".repeat(64), grantVersion: 7, reason: "revoked",
+        });
+        expect(peerMismatchRev).toMatchObject({ status: "ok", alreadyRevoked: false, revokedThreads: 1, grantVersion: 7 });
+
+        // 待登录协作者在 MySQL 下整书 peopleInspect 返回真实 peerSubject
+        const pendingSub = `shiguang:${"7".repeat(64)}`;
+        await run({
+          action: "peopleSync", subject: ownerSubject, storyRef, peerSubject: pendingSub,
+          invitationId: "8".repeat(64), invitationStatus: "approved", role: "author",
+          scopeKind: "chapters", chapterIds: [ch1Id], grantVersion: 1,
+        });
+        const listWithPending = await run({ action: "peopleInspect", subject: ownerSubject, storyRef });
+        expect(listWithPending.collaborators.find((c: any) => c.state === "pending_web_login")?.peerSubject).toBe(pendingSub);
       } finally {
         await db.end();
       }

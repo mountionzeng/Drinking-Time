@@ -1307,12 +1307,18 @@ it("supports workspace.createWebInvite/revokeWebInvite across scopes with idempo
   const viewInvite = await (await ws(owner, {
     op: "createWebInvite", ref, mode: "view", scopeKind: "full", requestId: randomUUID(),
   })).json() as Record<string, any>;
-  expect(viewInvite).toMatchObject({ status: "ok", mode: "view", scopeKind: "full" });
+  expect(viewInvite).toMatchObject({ status: "ok", mode: "view", scopeKind: "full", hasVideoAccess: false });
+  expect("grantedChapterIds" in viewInvite).toBe(false);
+  expect("grantedFilmExportedAts" in viewInvite).toBe(false);
   expect(viewInvite.url).toMatch(/^https:\/\/[^/]+\/collaborate\//);
 
-  // 5. revokeWebInvite invalidates the link immediately
+  // 5. revokeWebInvite reports alreadyRevoked: false -> true, and unknown id returns invite_not_found
   const revokeRes = await (await ws(owner, { op: "revokeWebInvite", ref, inviteId: filmInvite.id })).json() as Record<string, any>;
-  expect(revokeRes).toMatchObject({ status: "ok", id: filmInvite.id });
+  expect(revokeRes).toMatchObject({ status: "ok", id: filmInvite.id, alreadyRevoked: false });
+  const revokeAgain = await (await ws(owner, { op: "revokeWebInvite", ref, inviteId: filmInvite.id })).json() as Record<string, any>;
+  expect(revokeAgain).toMatchObject({ status: "ok", id: filmInvite.id, alreadyRevoked: true });
+  const revokeMissing = await (await ws(owner, { op: "revokeWebInvite", ref, inviteId: randomUUID() })).json() as Record<string, any>;
+  expect(revokeMissing).toMatchObject({ status: "invalid", error: "invite_not_found" });
   await expect(joinMailboxCollaboration(2, { id: filmInvite.id, proof: filmInvite.path.split("/").at(-1)! })).rejects.toThrow();
 }, 30_000);
 
@@ -1562,4 +1568,34 @@ it("enforces monotonic grantVersion anti-replay and idempotent demoted_to_reader
   expect([rv9aBody.alreadyRevoked, rv9bBody.alreadyRevoked].sort()).toEqual([false, true]);
   expect(await (await people({ action: "inspectCollaboration", subject: owner, storyId: ref, peerSubject: peer })).json())
     .toMatchObject({ active: false, grantVersion: 9, grantState: "revoked" });
+
+  // Revoking with a mismatched invitationId (e.g., relationId) still truly revokes the peer's thread
+  const mismatchRev = await (await people({
+    action: "revokeCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+    invitationId: "b".repeat(64), grantVersion: 10, reason: "revoked",
+  })).json() as Record<string, any>;
+  expect(mismatchRev).toMatchObject({ status: "ok", alreadyRevoked: true, revokedThreads: 0, grantVersion: 10 });
+  const regrant11 = await (await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+    invitationId: invId, invitationStatus: "approved", role: "author",
+    scopeKind: "chapters", chapterIds: [51], allowScopeUpdate: true, grantVersion: 11,
+  })).json() as Record<string, any>;
+  expect(regrant11).toMatchObject({ status: "ok", state: "active", grantVersion: 11 });
+  const mismatchRev12 = await (await people({
+    action: "revokeCollaboration", subject: owner, storyId: ref, peerSubject: peer,
+    invitationId: "c".repeat(64), grantVersion: 12, reason: "revoked",
+  })).json() as Record<string, any>;
+  expect(mismatchRev12).toMatchObject({ status: "ok", alreadyRevoked: false, revokedThreads: 1, grantVersion: 12 });
+  expect(await (await people({ action: "inspectCollaboration", subject: owner, storyId: ref, peerSubject: peer })).json())
+    .toMatchObject({ active: false, grantVersion: 12, grantState: "revoked" });
+
+  // Pending web login whole-story inspect exposes the real peerSubject
+  const latePendingPeer = "shiguang:" + "d".repeat(64);
+  await people({
+    action: "syncCollaboration", subject: owner, storyId: ref, peerSubject: latePendingPeer,
+    invitationId: "e".repeat(64), invitationStatus: "approved", role: "author",
+    scopeKind: "chapters", chapterIds: [51], grantVersion: 1,
+  });
+  const pendingList = await (await people({ action: "inspectCollaboration", subject: owner, storyId: ref })).json() as Record<string, any>;
+  expect(pendingList.collaborators.find((c: any) => c.state === "pending_web_login")?.peerSubject).toBe(latePendingPeer);
 }, 30_000);

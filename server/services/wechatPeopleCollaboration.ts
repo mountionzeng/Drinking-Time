@@ -431,7 +431,6 @@ async function revokePeerCollaborationsInternal(input: {
   storyId: number;
   peerSubject: string;
   peerUserId: number | null;
-  invitationId?: string;
 }) {
   const peerHash = peerSubjectHash(input.peerSubject);
   const db = await getDb();
@@ -443,10 +442,7 @@ async function revokePeerCollaborationsInternal(input: {
   // shared web QR handoff here, otherwise other collaborators on it would break.
   const targetHandoffs = handoffs.filter(
     row =>
-      Boolean(row.shareHash) &&
-      row.snapshot.peoplePeerSubjectHash === peerHash &&
-      (!input.invitationId ||
-        row.snapshot.peopleInvitationId === input.invitationId)
+      Boolean(row.shareHash) && row.snapshot.peoplePeerSubjectHash === peerHash
   );
   let revokedHandoffs = 0;
   let clearedPending = 0;
@@ -486,12 +482,6 @@ async function revokePeerCollaborationsInternal(input: {
     });
     const revokedAt = new Date().toISOString();
     for (const pair of pairs) {
-      if (
-        input.invitationId &&
-        !targetHandoffs.some(row => row.id === pair.collaboration.handoffId)
-      ) {
-        continue;
-      }
       await withMailboxPair(input.ownerUserId, input.peerUserId, async sql => {
         const [origin] = sql
           ? await sql
@@ -631,7 +621,7 @@ export async function inspectPeopleCollaboration(
             alreadyCollaborating: false,
             role: "author" as const,
             authorName: "待登录协作者",
-            peerSubject: null as string | null,
+            peerSubject: row.snapshot.peoplePeerSubject ?? null,
             handoffId: row.id,
             ...describeCollaborationScope(row.snapshot),
             ...(watermark?.version ? { grantVersion: watermark.version } : {}),
@@ -1061,6 +1051,7 @@ export async function syncPeopleCollaboration(
           ...snapshot,
           shareCollaboration: true,
           peopleInvitationId: input.invitationId,
+          peoplePeerSubject: input.peerSubject,
           peoplePeerSubjectHash: peerHash,
           ...(requested.chapterIds
             ? { peopleGrantedChapters: requested.chapterIds }
@@ -1219,19 +1210,36 @@ export async function revokePeopleCollaboration(
       storyId,
       peerSubject: input.peerSubject,
       peerUserId,
-      invitationId: input.invitationId,
     });
 
-  const nothingChanged =
-    revokedThreads === 0 && revokedHandoffs === 0 && clearedPending === 0;
-  const alreadyRevoked = Boolean(
-    nothingChanged &&
-      currentWatermark?.state === "revoked" &&
+  // Post-revoke verification: never claim success or persist a revoked watermark
+  // if this peer still holds an active collaboration thread or single-peer handoff.
+  const remainingThread = peerUserId
+    ? await findActivePeerCollaboration(ownerUserId, storyId, peerUserId)
+    : null;
+  const remainingHandoffs = (
+    await listOwnerHandoffsForStory(ownerUserId, storyId)
+  ).filter(
+    row =>
+      Boolean(row.shareHash) && row.snapshot.peoplePeerSubjectHash === peerHash
+  );
+  if (remainingThread || remainingHandoffs.length > 0) {
+    throw new PeopleCollaborationError(
+      409,
+      "revoke_incomplete",
+      "未能撤销该协作者的活跃权限，请重试。"
+    );
+  }
+
+  const totalRevoked = revokedThreads + revokedHandoffs + clearedPending;
+  const alreadyRevoked = totalRevoked === 0;
+  const sameRevokedWatermark = Boolean(
+    currentWatermark?.state === "revoked" &&
       (input.grantVersion === undefined ||
         input.grantVersion === currentWatermark.version)
   );
   let effectiveVersion = currentWatermark?.version || undefined;
-  if (!alreadyRevoked) {
+  if (!(alreadyRevoked && sameRevokedWatermark)) {
     const recorded = await recordPeopleGrantWatermark(
       ownerUserId,
       watermarkKey,
@@ -1259,7 +1267,10 @@ export async function revokePeopleCollaboration(
     revokedThreads,
     revokedHandoffs,
     clearedPending,
-    reason: alreadyRevoked ? currentWatermark?.reason ?? reason : reason,
+    reason:
+      alreadyRevoked && sameRevokedWatermark
+        ? (currentWatermark?.reason ?? reason)
+        : reason,
     ...(effectiveVersion !== undefined ? { grantVersion: effectiveVersion } : {}),
     copyPreserved: true,
     mediaUrlMaxLifetimeMinutes: {
