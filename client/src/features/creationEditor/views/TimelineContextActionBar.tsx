@@ -15,6 +15,7 @@ import {
   type TimelineSubtitleState,
 } from "@shared/timelineSubtitleModel";
 import {
+  NEW_MUSIC_TRACK_TARGET,
   audioClipEndFrame,
   type AudioClip,
   type AudioTrack,
@@ -278,6 +279,10 @@ export type TimelineContextActionBarProps = {
   onPasteAtPlayhead?: () => void;
   canAddMusicTrack?: boolean;
   onAddMusicTrack?: () => void;
+  onOpenAudioCreation?: (
+    kind: "music" | "ambience" | "sfx",
+    trackId?: string
+  ) => void;
   canUndo?: boolean;
   undoPending?: boolean;
   onUndo?: () => void;
@@ -1044,11 +1049,44 @@ export function renderTimelineContextActionBar(
         ),
       });
     }
+    const audioCreateAction =
+      props.onOpenAudioCreation &&
+      (track.kind === "music" ||
+        track.kind === "ambience" ||
+        track.kind === "sfx") ? (
+        <button
+          key="audio-generate"
+          type="button"
+          data-testid="context-bar-audio-generate"
+          className={BTN_ACTIVE_CLASS}
+          disabled={busy}
+          title={
+            track.kind === "music"
+              ? ui("生成或导入背景音乐、叠加多层音乐轨")
+              : track.kind === "ambience"
+                ? ui("生成或导入环境声")
+                : ui("生成或导入音效")
+          }
+          onClick={() =>
+            props.onOpenAudioCreation?.(
+              track.kind as "music" | "ambience" | "sfx",
+              track.kind === "music" ? NEW_MUSIC_TRACK_TARGET : undefined
+            )
+          }
+        >
+          {track.kind === "music"
+            ? ui("生成/叠配乐")
+            : track.kind === "ambience"
+              ? ui("生成环境声")
+              : ui("生成音效")}
+        </button>
+      ) : null;
     domainControls = (
       <>
         {badge(
           clip.muted ? `${label} · ${ui("已静音")}` : `${label} · ${gainPct}%`
         )}
+        {audioCreateAction}
         {orderContextBarActions("audio", audioActions).map(item => item.node)}
         {props.onClearAudioSelection ? (
           <button
@@ -1694,15 +1732,26 @@ export function renderTimelineContextActionBar(
             {ui("粘贴")}
           </button>
         ) : null}
-        {showTrailingActions && props.canAddMusicTrack && props.onAddMusicTrack ? (
+        {showTrailingActions &&
+        props.canAddMusicTrack &&
+        (props.onOpenAudioCreation || props.onAddMusicTrack) ? (
           <button
             type="button"
             data-testid="context-bar-add-music-track"
             className={BTN_CLASS}
             disabled={busy}
-            onClick={() => props.onAddMusicTrack?.()}
+            title={
+              props.onOpenAudioCreation
+                ? ui("生成或导入背景音乐、叠加多层音乐轨")
+                : undefined
+            }
+            onClick={() =>
+              props.onOpenAudioCreation
+                ? props.onOpenAudioCreation("music")
+                : props.onAddMusicTrack?.()
+            }
           >
-            {ui("+ 音乐轨")}
+            {props.onOpenAudioCreation ? ui("+ 配乐") : ui("+ 音乐轨")}
           </button>
         ) : null}
       </div>

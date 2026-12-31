@@ -668,6 +668,7 @@ export const timelineMediaRouter = router({
         targetFrame: frame,
         stableShotId: z.string().min(1).max(200).optional(),
         scope: z.enum(["shot", "from-shot", "story", "book"]).default("shot"),
+        trackId: z.string().min(1).max(64).optional(),
         bookTarget: z.object({wholeBook:wholeBookSoundSchema.optional(),chapterId:z.number().int().positive(),moduleId:z.string().min(1).max(100),moduleIds:z.array(z.string().min(1).max(100)).min(2).max(50).optional()}).optional(),
         intent: z.string().trim().max(800).optional(),
       })
@@ -680,6 +681,7 @@ export const timelineMediaRouter = router({
         targetFrame: input.targetFrame,
         stableShotId: input.stableShotId,
         scope: input.scope,
+        ...(input.trackId ? { trackId: input.trackId } : {}),
         bookTarget: input.bookTarget,
         soundEffectSeconds: input.soundEffectSeconds,
         intent: input.intent,

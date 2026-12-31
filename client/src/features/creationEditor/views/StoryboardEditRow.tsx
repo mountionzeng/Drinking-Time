@@ -3505,6 +3505,13 @@ export function StoryboardEditRow({
         onAddMusicTrack: timeline.audio?.onAddMusicTrack
           ? () => void timeline.audio?.onAddMusicTrack?.()
           : undefined,
+        onOpenAudioCreation: timeline.addMedia
+          ? (kind, trackId) =>
+              timeline.addMedia?.onPick(
+                kind === "music" ? "import-music" : kind === "ambience" ? "import-ambience" : "import-sfx",
+                trackId ? { trackId } : undefined
+              )
+          : undefined,
       })}
       <TimelineEmotionArcRow
         storyId={collaborationStoryId}
@@ -3763,8 +3770,8 @@ export function StoryboardEditRow({
           onAddMusicTrack={timeline.audio.onAddMusicTrack}
           onRemoveMusicTrack={timeline.audio.onRemoveMusicTrack}
           onSetTrackMuted={timeline.audio.onSetTrackMuted}
-          onRequestGenerateMusic={() =>
-            timeline.addMedia?.onPick("import-music")
+          onRequestGenerateMusic={trackId =>
+            timeline.addMedia?.onPick("import-music", trackId ? { trackId } : undefined)
           }
           columnSpan={columnSpan}
         />

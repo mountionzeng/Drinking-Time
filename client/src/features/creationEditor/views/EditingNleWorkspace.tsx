@@ -992,9 +992,7 @@ export default function EditingNleWorkspace({
     onChanged: creationEditor.refetch,
   });
   const localAudioInputRef = useRef<HTMLInputElement | null>(null);
-  const [localAudioKind, setLocalAudioKind] = useState<
-    "music" | "ambience" | "sfx" | null
-  >(null);
+  const [localAudioKind, setLocalAudioKind] = useState<{ kind: "music" | "ambience" | "sfx"; trackId?: string } | null>(null);
   const [audioCreationRequest, setAudioCreationRequest] =
     useState<TimelineAudioCreationRequest | null>(null);
   /**
@@ -2126,7 +2124,7 @@ export default function EditingNleWorkspace({
   };
 
   const pickTimelineMedia = useCallback(
-    (action: AddTimelineMediaAction) => {
+    (action: AddTimelineMediaAction, options?: { trackId?: string }) => {
       if (action === "subtitle-from-text") {
         void generateSubtitlesFromCurrentText();
         return;
@@ -2162,7 +2160,7 @@ export default function EditingNleWorkspace({
               : null;
       if (kind) {
         const sfxHint = kind === "sfx" ? extractShotSfxIntent(shots.find(s => s.stableShotId === timings.find(t => frame >= t.startFrame && frame < t.startFrame + t.durationFrames)?.stableShotId)?.sound) || undefined : undefined;
-        timelineMedia.clearError(); setAudioCreationRequest({ kind, targetFrame: frame, ...(sfxHint ? { initialIntent: sfxHint } : {}) });
+        timelineMedia.clearError(); setAudioCreationRequest({ kind, targetFrame: frame, ...(sfxHint ? { initialIntent: sfxHint } : {}), ...(options?.trackId ? { initialTrackId: options.trackId } : {}) });
       }
     },
     [generateSubtitlesFromCurrentText, playbackClock, shots, timelineMedia, timings]
@@ -2190,49 +2188,21 @@ export default function EditingNleWorkspace({
     );
   }, [audioCreationRequest, timelineMedia.cues]);
 
-  const openLocalAudioImport = useCallback(
-    (kind: "music" | "ambience" | "sfx") => {
-      setAudioCreationRequest(null);
-      setLocalAudioKind(kind);
-      localAudioInputRef.current?.click();
-    },
-    []
-  );
-
-  const importLocalTimelineAudio = useCallback(
-    async (event: ChangeEvent<HTMLInputElement>) => {
-      const file = event.currentTarget.files?.[0] ?? null;
-      event.currentTarget.value = "";
-      const kind = localAudioKind;
-      if (!file || !kind) return;
-      if (file.size > 16 * 1024 * 1024) {
-        toast.error("音频文件不能超过 16MB");
-        setLocalAudioKind(null);
-        return;
-      }
-      const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
-      if (
-        !file.type.startsWith("audio/") &&
-        !["mp3", "wav", "m4a", "aac", "ogg", "flac"].includes(extension)
-      ) {
-        toast.error("请选择 MP3、WAV、M4A、AAC、OGG 或 FLAC 音频");
-        setLocalAudioKind(null);
-        return;
-      }
-      const imported = await timelineMedia.importLocalAudio({
-        kind,
-        file,
-        timelineStartFrame: Math.max(
-          0,
-          Math.round((playbackClock.playheadMs * 30) / 1_000)
-        ),
-      });
-      setLocalAudioKind(null);
-      if (imported) toast.success("声音已加入当前播放头位置");
-      else toast.error("音频未加入，请按提示重试");
-    },
-    [localAudioKind, playbackClock, timelineMedia]
-  );
+  const openLocalAudioImport = useCallback((kind: "music" | "ambience" | "sfx", trackId?: string) => {
+    setAudioCreationRequest(null); setLocalAudioKind(trackId ? { kind, trackId } : { kind }); localAudioInputRef.current?.click();
+  }, []);
+  const importLocalTimelineAudio = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0] ?? null;
+    event.currentTarget.value = "";
+    const target = localAudioKind;
+    if (!file || !target) return;
+    if (file.size > 16 * 1024 * 1024) { toast.error("音频文件不能超过 16MB"); setLocalAudioKind(null); return; }
+    const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+    if (!file.type.startsWith("audio/") && !["mp3", "wav", "m4a", "aac", "ogg", "flac"].includes(extension)) { toast.error("请选择 MP3、WAV、M4A、AAC、OGG 或 FLAC 音频"); setLocalAudioKind(null); return; }
+    const imported = await timelineMedia.importLocalAudio({ kind: target.kind, ...(target.trackId ? { trackId: target.trackId } : {}), file, timelineStartFrame: Math.max(0, Math.round((playbackClock.playheadMs * 30) / 1_000)) });
+    setLocalAudioKind(null);
+    if (imported) toast.success("声音已加入当前播放头位置"); else toast.error("音频未加入，请按提示重试");
+  }, [localAudioKind, playbackClock, timelineMedia]);
 
   const canGenerateNarrationAtPlayhead = Boolean(
     timelineMedia.selectedCueId ||
@@ -2964,24 +2934,13 @@ export default function EditingNleWorkspace({
       />
       {startChoices}
       <TimelineAudioCreationDialog
-        request={audioCreationRequest}
-        cue={audioCreationCue}
-        pending={timelineMedia.pending}
-        error={timelineMedia.lastError}
-        onClose={() => {
-          setAudioCreationRequest(null);
-          timelineMedia.clearError();
-        }}
-        onGenerateNarration={async cueId => {
-          const generated = await timelineMedia.generateNarration(cueId);
-          if (generated) toast.success("旁白候选已生成，请试听后采用");
-          return generated;
-        }}
-        onGenerateSceneAudio={async input => {
-          const generated = await timelineMedia.generateSceneAudio(input);
-          if (generated) toast.success("声音已按当前镜头范围加入时间线");
-          return generated;
-        }}
+        request={audioCreationRequest} cue={audioCreationCue} musicTracks={timelineMedia.audioState.tracks.filter(t => t.kind === "music")}
+        pending={timelineMedia.pending} error={timelineMedia.lastError}
+        onClose={() => { setAudioCreationRequest(null); timelineMedia.clearError(); }}
+        onChangeKind={kind => setAudioCreationRequest(prev => prev && prev.kind !== "narration" ? { ...prev, kind } : prev)}
+        onAddEmptyMusicTrack={() => void timelineMedia.addMusicTrack().then(() => toast.success("已新增一条空音乐轨"))}
+        onGenerateNarration={async cueId => { const g = await timelineMedia.generateNarration(cueId); if (g) toast.success("旁白候选已生成，请试听后采用"); return g; }}
+        onGenerateSceneAudio={async input => { const g = await timelineMedia.generateSceneAudio(input); if (g) toast.success("声音已按当前镜头范围加入时间线"); return g; }}
         onImport={openLocalAudioImport}
       />
       <TimelineAudioEngine

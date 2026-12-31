@@ -165,6 +165,7 @@ export type TimelineMediaController = {
   activeAudioAtFrame: (frame: number) => ActiveAudioClipModel[];
   importLocalAudio: (input: {
     kind: "music" | "ambience" | "sfx";
+    trackId?: string;
     file: File;
     timelineStartFrame: number;
   }) => Promise<boolean>;
@@ -232,6 +233,7 @@ export type TimelineMediaController = {
     kind: TimelineGeneratedAudioKind;
     targetFrame: number;
     scope?: "shot" | "from-shot" | "story";
+    trackId?: string;
     intent?: string;
     reviewQuote: (summary: string) => Promise<boolean>;
   }) => Promise<boolean>;
@@ -698,6 +700,7 @@ function useLiveTimelineMediaController(
               storyId,
               operation: operation(),
               kind: inputArgs.kind,
+              ...(inputArgs.trackId ? { trackId: inputArgs.trackId } : {}),
               assetId: imported.assetId,
               timelineStartFrame: inputArgs.timelineStartFrame,
             })
@@ -917,6 +920,7 @@ function useLiveTimelineMediaController(
             kind: inputArgs.kind,
             targetFrame: inputArgs.targetFrame,
             scope: inputArgs.scope ?? "shot",
+            ...(inputArgs.trackId ? { trackId: inputArgs.trackId } : {}),
             intent: inputArgs.intent,
           });
           if (sessionKeyRef.current !== commandSessionKey) return false;

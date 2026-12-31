@@ -21,7 +21,7 @@ export type AddTimelineMediaMenuBinding = {
   availableActions: readonly AddTimelineMediaAction[];
   disabledReasons?: Partial<Record<AddTimelineMediaAction, string>>;
   pending?: boolean;
-  onPick: (action: AddTimelineMediaAction) => void;
+  onPick: (action: AddTimelineMediaAction, options?: { trackId?: string }) => void;
   /** 声音栏主入口：直接进入声音导演；原分类入口仍保留在手动添加里。 */
   onStartSoundDirector?: () => void;
 };

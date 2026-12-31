@@ -116,6 +116,7 @@ type SceneAudioQuoteClaims = {
   targetFrame: number;
   scope: StorySceneAudioScope;
   intent: string;
+  trackId?: string;
   bookTarget?: BookModuleTarget & {fingerprint:string};
   context: StorySceneAudioContext;
   promptHash: string;
@@ -666,6 +667,7 @@ export async function quoteStorySceneAudio(input: {
   targetFrame: number;
   stableShotId?: string;
   scope?: StorySceneAudioScope;
+  trackId?: string;
   intent?: string;
   bookTarget?: BookModuleTarget;
   soundEffectSeconds?: number;
@@ -722,6 +724,7 @@ export async function quoteStorySceneAudio(input: {
     targetFrame: Math.max(0, Math.floor(input.targetFrame)),
     scope,
     intent,
+    ...(input.kind === "music" && input.trackId ? { trackId: input.trackId } : {}),
     context,
     bookTarget: source ? {...input.bookTarget!,fingerprint:source.fingerprint} : undefined,
     promptHash: sha256(prompt),
@@ -813,6 +816,7 @@ async function insertGeneratedAsset(input: {
     userId: input.userId,
     operation: input.operation,
     kind: input.claims.kind,
+    ...(input.claims.trackId ? { trackId: input.claims.trackId } : {}),
     assetId: input.asset.id,
     timelineStartFrame: input.placement.startFrame + startOffset,
     sourceInFrame: 0,

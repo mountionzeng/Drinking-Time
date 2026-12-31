@@ -114,7 +114,7 @@ export type AudioTrackBinding = AudioTrackRowCallbacks & {
     targetTrackId?: string
   ) => Promise<void> | void;
   onDiscardAsset?: (assetId: number) => Promise<boolean>;
-  onRequestGenerateMusic?: () => void;
+  onRequestGenerateMusic?: (trackId?: string) => void;
   onAddMusicTrack?: () => Promise<void> | void;
   onRemoveMusicTrack?: (trackId: string) => Promise<void> | void;
   onSetTrackMuted?: (input: {
@@ -618,6 +618,7 @@ function AudioTrackHeader({
   muted,
   onToggleMute,
   onRemove,
+  onGenerateMusic,
   pending,
   action,
   tools,
@@ -634,6 +635,7 @@ function AudioTrackHeader({
   muted?: boolean;
   onToggleMute?: () => void;
   onRemove?: () => void;
+  onGenerateMusic?: () => void;
   pending?: boolean;
   action?: React.ReactNode;
   tools?: React.ReactNode;
@@ -700,6 +702,19 @@ function AudioTrackHeader({
           </span>
           {kind ? (
             <span className={expanded ? "flex shrink-0 items-center gap-0.5" : "sr-only"}>
+              {kind === "music" && onGenerateMusic ? (
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={onGenerateMusic}
+                  data-testid="audio-library-generate-music"
+                  title={_ui("生成或导入此轨配乐")}
+                  aria-label={_ui("生成或导入此轨配乐")}
+                  className="flex size-4 shrink-0 items-center justify-center rounded-sm text-[var(--nayin-accent)] transition hover:bg-muted disabled:opacity-40"
+                >
+                  <Music2 className="size-2.5" />
+                </button>
+              ) : null}
               {onToggleMute ? (
                 <button
                   type="button"
@@ -846,7 +861,7 @@ export function AudioTrackSection({
     targetTrackId?: string
   ) => Promise<void> | void;
   onDiscardAsset?: (assetId: number) => Promise<boolean>;
-  onRequestGenerateMusic?: () => void;
+  onRequestGenerateMusic?: (trackId?: string) => void;
   onAddMusicTrack?: () => Promise<void> | void;
   onRemoveMusicTrack?: (trackId: string) => Promise<void> | void;
   onSetTrackMuted?: (input: {
@@ -892,11 +907,11 @@ export function AudioTrackSection({
           <Plus className="size-3 shrink-0" />
         </button>
       ) : null}
-      {onRequestGenerateMusic ? (
+      {onRequestGenerateMusic && musicTracks.length === 0 ? (
         <button
           type="button"
           disabled={pending}
-          onClick={onRequestGenerateMusic}
+          onClick={() => onRequestGenerateMusic()}
           data-testid="audio-library-generate-music"
           title={_ui("生成新音乐 / New music")}
           aria-label={_ui("生成新音乐 / New music")}
@@ -1120,6 +1135,11 @@ export function AudioTrackSection({
                         trackId,
                         muted: !track.muted,
                       })
+                  : undefined
+              }
+              onGenerateMusic={
+                track.kind === "music" && onRequestGenerateMusic
+                  ? () => onRequestGenerateMusic(trackId)
                   : undefined
               }
               onRemove={

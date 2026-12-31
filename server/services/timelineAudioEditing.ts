@@ -19,7 +19,9 @@ import type {
   VisualEditReceipt,
 } from "../../shared/visualEditReceipt";
 import {
+  NEW_MUSIC_TRACK_TARGET,
   addMusicTrack,
+  audioTrackId,
   deleteAudioClip,
   insertAudioClip,
   moveAudioClip,
@@ -462,12 +464,25 @@ async function insertAudioClipForStoryWithSessionPolicy(
         soundPlanRowId: input.soundPlanRowId ?? null,
       },
     },
-    ({ audio }, ids) =>
-      audioOnly(
-        insertAudioClip(audio, {
+    ({ audio }, ids) => {
+      let targetState = audio;
+      let targetTrackId = input.trackId;
+      if (input.kind === "music" && input.trackId === NEW_MUSIC_TRACK_TARGET) {
+        const addedTrack = addMusicTrack(audio);
+        if (addedTrack.status !== "ok") return addedTrack;
+        const existingIds = new Set(audio.tracks.map(audioTrackId));
+        const created = addedTrack.state.tracks.find(
+          candidate => !existingIds.has(audioTrackId(candidate))
+        );
+        if (!created) return { status: "error", message: "新增音乐轨失败" };
+        targetState = addedTrack.state;
+        targetTrackId = audioTrackId(created);
+      }
+      return audioOnly(
+        insertAudioClip(targetState, {
           id: ids.next(),
           kind: input.kind,
-          ...(input.trackId ? { trackId: input.trackId } : {}),
+          ...(targetTrackId ? { trackId: targetTrackId } : {}),
           assetId: input.assetId,
           timelineStartFrame: input.timelineStartFrame,
           sourceInFrame: input.sourceInFrame ?? 0,
@@ -489,7 +504,8 @@ async function insertAudioClipForStoryWithSessionPolicy(
             : {}),
         }),
         {}
-      )
+      );
+    }
   );
 }
 

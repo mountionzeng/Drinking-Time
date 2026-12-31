@@ -1355,4 +1355,67 @@ describe("shot transition control in context action bar", () => {
     }
     clearContextBarActionRankingForTesting();
   });
+
+  it("upgrades + 音乐轨 to + 配乐 and pins 生成/叠配乐 when an A2 music clip is selected", () => {
+    const onOpenAudioCreation = vi.fn();
+    const idleTree = renderTimelineContextActionBar(
+      baseProps({
+        shots: [],
+        activeShot: null,
+        canAddMusicTrack: true,
+        onAddMusicTrack: vi.fn(),
+        onOpenAudioCreation,
+      })
+    );
+    const idleHtml = renderToStaticMarkup(idleTree as React.ReactElement);
+    expect(idleHtml).toContain("+ 配乐");
+    expect(idleHtml).not.toContain("+ 音乐轨");
+    collectNodes(idleTree)
+      .filter(n => n.type === "button")
+      .find(b => b.props["data-testid"] === "context-bar-add-music-track")!
+      .props.onClick();
+    expect(onOpenAudioCreation).toHaveBeenCalledWith("music");
+
+    onOpenAudioCreation.mockClear();
+    const musicTrack: AudioTrack = {
+      id: "music",
+      label: "音乐 1",
+      kind: "music",
+      muted: false,
+      defaultGain: 1,
+      clips: [],
+    };
+    const musicClip: AudioClip = {
+      id: "music-clip-1",
+      assetId: 47,
+      timelineStartFrame: 0,
+      sourceInFrame: 0,
+      sourceOutFrame: 300,
+      durationFrames: 300,
+      gain: 1,
+      muted: false,
+      fadeInFrames: 0,
+      fadeOutFrames: 0,
+    };
+    const audioTree = renderTimelineContextActionBar(
+      baseProps({
+        lastSelectedDomain: "audio",
+        selectedAudio: { track: musicTrack, clip: musicClip },
+        onSetAudioMuted: vi.fn(),
+        onSetAudioGain: vi.fn(),
+        onDeleteAudio: vi.fn(),
+        onOpenAudioCreation,
+      })
+    );
+    const audioHtml = renderToStaticMarkup(audioTree as React.ReactElement);
+    const genIdx = audioHtml.indexOf("context-bar-audio-generate");
+    expect(genIdx).toBeGreaterThan(-1);
+    expect(audioHtml).toContain("生成/叠配乐");
+    expect(audioHtml.indexOf("context-bar-audio-mute")).toBeGreaterThan(genIdx);
+    collectNodes(audioTree)
+      .filter(n => n.type === "button")
+      .find(b => b.props["data-testid"] === "context-bar-audio-generate")!
+      .props.onClick();
+    expect(onOpenAudioCreation).toHaveBeenCalledWith("music", "__new_music__");
+  });
 });

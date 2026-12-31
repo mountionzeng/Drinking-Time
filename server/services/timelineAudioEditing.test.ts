@@ -8,6 +8,7 @@ import {
 } from "../db";
 import { clearVisualEditUndoForTesting } from "./visualEditUndoJournal";
 import { clearVisualEditSessionsForTesting } from "./visualEditSessionRegistry";
+import { NEW_MUSIC_TRACK_TARGET } from "../../shared/timelineAudioModel";
 import {
   bindSpeechForStory,
   deleteAudioClipForStory,
@@ -135,6 +136,39 @@ describe("timelineAudioEditing", () => {
     expect((await audioState(storyId))!.tracks.find(t => t.kind === "sfx")!.clips).toHaveLength(2);
     await undoLatestTimelineMediaEditForStory({ ...scope, operation: nextOp() });
     expect(await audioState(storyId)).toEqual(before);
+  });
+  it("atomically stacks a music clip onto a newly created music track when trackId is NEW_MUSIC_TRACK_TARGET", async () => {
+    const storyId = await seedStory();
+    const assetId = await seedReadyAsset(storyId, 180);
+    await insertAudioClipForStory({
+      storyId,
+      userId: USER_ID,
+      operation: nextOp(),
+      kind: "music",
+      assetId,
+      timelineStartFrame: 0,
+    });
+    const res = await insertAudioClipForStory({
+      storyId,
+      userId: USER_ID,
+      operation: nextOp(),
+      kind: "music",
+      trackId: NEW_MUSIC_TRACK_TARGET,
+      assetId,
+      timelineStartFrame: 30,
+    });
+    expect(res.status).toBe("ok");
+    const tracks = (await audioState(storyId))!.tracks.filter(t => t.kind === "music") as Array<{
+      id?: string;
+      clips: Array<{ timelineStartFrame: number }>;
+    }>;
+    expect(tracks).toHaveLength(2);
+    expect(tracks[0].clips).toHaveLength(1);
+    expect(tracks[1].clips).toHaveLength(1);
+    expect(tracks[1].clips[0].timelineStartFrame).toBe(30);
+    await undoLatestTimelineMediaEditForStory({ storyId, userId: USER_ID, operation: nextOp() });
+    const afterUndo = (await audioState(storyId))!.tracks.filter(t => t.kind === "music");
+    expect(afterUndo).toHaveLength(1);
   });
   it("insert requires a ready, owned asset and defaults the source range to the asset length", async () => {
     const storyId = await seedStory();
