@@ -5,6 +5,7 @@ import type { Story } from "../../drizzle/schema";
 import { activeArtSystemRecipe } from "../../shared/artSystem";
 import { normalizePublishingAlbumTypographyLayout } from "../../shared/publishingAlbum";
 import { canonicalizeShotNo } from "../../shared/imageAsset";
+import { resolveShotImageOwner } from "../../shared/shotImageOwnership";
 import {
   DEFAULT_TIMELINE_TRANSFORM,
   DEFAULT_TIMELINE_VIDEO_EFFECTS,
@@ -828,6 +829,7 @@ export async function getStoryMaterialState(
   const story = await getStoryById(storyId, userId);
   if (!story) return null;
   const facts = storyShots(story);
+  const liveShotIds = new Set(facts.map(fact => fact.stableShotId));
   const shotNoCounts = new Map<number, number>();
   for (const fact of facts) {
     shotNoCounts.set(fact.shotNo, (shotNoCounts.get(fact.shotNo) ?? 0) + 1);
@@ -880,17 +882,24 @@ export async function getStoryMaterialState(
     childImageIdsByParent.set(image.parentImageId, children);
   }
 
-  const imageLineageIds = (seedIds: Iterable<number>, referenceOnlyIds: ReadonlySet<number>) => {
+  const imageLineageIds = (seedIds: ReadonlySet<number>, referenceOnlyIds: ReadonlySet<number>, stableShotId: string, explicitTransitionIds: ReadonlySet<number>) => {
     const seen = new Set<number>();
-    const queue = Array.from(seedIds);
-    while (queue.length > 0) {
-      const imageId = queue.shift();
-      if (imageId == null || seen.has(imageId) || referenceOnlyIds.has(imageId)) continue;
+    const visited = new Set<string>();
+    const queue = Array.from(seedIds, imageId => ({ imageId, owner: explicitTransitionIds.has(imageId) ? imageById.get(imageId)?.shotIdentity ?? stableShotId : stableShotId, descendOnly: explicitTransitionIds.has(imageId) }));
+    for (const entry of queue) {
+      const { imageId, owner, descendOnly } = entry;
+      const key = JSON.stringify(entry);
+      if (visited.has(key) || referenceOnlyIds.has(imageId)) continue;
+      visited.add(key);
       const image = imageById.get(imageId);
       if (!image) continue;
+      if (image.shotIdentity && !identitiesMatchExactly(image.shotIdentity, owner)) {
+        if (seedIds.has(imageId)) seen.add(imageId);
+        continue;
+      }
       seen.add(imageId);
-      if (image.parentImageId != null) queue.push(image.parentImageId);
-      queue.push(...(childImageIdsByParent.get(imageId) ?? []));
+      if (!descendOnly && image.parentImageId != null) queue.push({ ...entry, imageId: image.parentImageId });
+      for (const childId of childImageIdsByParent.get(imageId) ?? []) queue.push({ ...entry, imageId: childId });
     }
     return seen;
   };
@@ -918,15 +927,12 @@ export async function getStoryMaterialState(
     const videoCompilationId =
       compilationHeadByKey.get(`${fact.stableShotId}:video`) ?? null;
     const ownedImageVersions = availableImages
-      .filter(image =>
-        keysOverlap(
-          shotMaterialKeys(fact, fact.publishingReferenceImageIds == null && shotNoCounts.get(fact.shotNo) === 1),
-          shotIdentityMatchKeys(
-            image.shotIdentity,
-            shotNoFromCanonical(image.canonicalShotNo ?? image.rawShotNo)
-          )
-        )
-      )
+      .filter(image => image.kind === "story_frame" && resolveShotImageOwner({
+        shotIdentity: image.shotIdentity,
+        liveShotIds,
+        legacyShotId: fact.publishingReferenceImageIds == null && shotNoCounts.get(fact.shotNo) === 1 &&
+          (shotNoFromCanonical(image.canonicalShotNo ?? image.rawShotNo) === fact.shotNo || /^genji-s0*\d+$/.test(image.shotIdentity ?? "")) ? fact.stableShotId : null,
+      }) === fact.stableShotId)
       .map(image => ({
         ...image,
         promptFreshness: resolvePromptAssetFreshness(
@@ -964,6 +970,12 @@ export async function getStoryMaterialState(
           ]
         : []),
     ];
+    const splitSourceId = fact.splitSourceStableShotId;
+    const splitCandidates = splitSourceId ? availableImages.filter(image =>
+      image.kind === "story_frame" && identitiesMatchExactly(image.shotIdentity, splitSourceId)
+    ) : [];
+    const splitReference = splitSourceId ? imageById.get(timelineByShot.get(splitSourceId)?.referencedImageId ?? -1) : undefined;
+    const inheritedFirstFrame = splitReference ?? splitCandidates.find(image => image.isPrimary) ?? splitCandidates.find(image => image.isCurrent);
     const currentImage =
       (referencedImage
         ? imageVersions.find(image => image.id === referencedImage.id)
@@ -972,7 +984,7 @@ export async function getStoryMaterialState(
       (publishingReferenceImage
         ? imageVersions.find(image => image.id === publishingReferenceImage.id)
         : null) ??
-      null;
+      inheritedFirstFrame ?? null;
     const rawOwnVideoTakes = videos.filter(
       take =>
         timelineTakeIds.has(take.id) ||
@@ -1009,7 +1021,10 @@ export async function getStoryMaterialState(
       )
     );
     const directImageIds = new Set(imageVersions.map(image => image.id));
-    const relatedIds = imageLineageIds(relatedSeedIds, referenceOnlyIds);
+    const explicitTransitionIds = new Set(fact.relatedImageIds);
+    const transitionRelated = imageLineageIds(explicitTransitionIds, referenceOnlyIds, fact.stableShotId, explicitTransitionIds);
+    const relatedIds = imageLineageIds(relatedSeedIds, referenceOnlyIds, fact.stableShotId, new Set());
+    for (const id of transitionRelated) relatedIds.add(id);
     for (const frame of keyframeFamilies) {
       if (frame.sourceShotId && frame.stableShotId === fact.stableShotId) for (const id of frame.versions) relatedIds.add(id);
     }
@@ -1117,6 +1132,7 @@ export async function getStoryMaterialState(
       }),
       imageVersions,
       relatedImages,
+      ...(transitionRelated.size ? { transitionRelatedImageIds: [...transitionRelated] } : {}),
       currentVideo,
       videoTakes,
       timelineItem,

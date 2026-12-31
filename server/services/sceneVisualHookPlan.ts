@@ -56,6 +56,7 @@ import {
 import {
   resolveShotSpatialAnchor,
   selectWidestEstablishingAnchor,
+  isExplicitSceneSwitchText,
   type EstablishingAnchorCandidate,
   type SpatialAnchorSource,
 } from "../../shared/shotSpatialAnchor";
@@ -63,6 +64,7 @@ import {
   findInheritedWorldStageMemory,
   findShotSpatialMemory,
   formatShotSpatialMemoryPromptBlock,
+  sameSceneCameraAngleConstraint,
   upsertShotSpatialMemory,
   type ShotSpatialMemoryPatch,
 } from "../../shared/shotSpatialMemory";
@@ -75,7 +77,7 @@ import { getStoryRevision, prepareStoryBody } from "./storySync";
 export { selectWidestEstablishingAnchor };
 export type { EstablishingAnchorCandidate };
 
-async function persistShotSpatialMemoryToStory(
+export async function persistShotSpatialMemoryToStory(
   storyId: number,
   userId: number,
   patch: ShotSpatialMemoryPatch
@@ -453,7 +455,9 @@ export async function proposeSceneVisualPlan(input: {
     .filter(c => c.portraitImageId)
     .map(c => `${c.name} #${c.portraitImageId}`)
     .join("、");
+  const existingSpatialMemory = findShotSpatialMemory(target.body, { stableShotId: target.stableShotId });
   const spatialAnchor = resolveShotSpatialAnchor({
+    confirmedSceneImageId: existingSpatialMemory?.confirmedSceneImageId,
     userReferenceImageIds: refLoaded.map(r => r.imageId),
     sceneOverridden: worldContinuity.sceneOverridden,
     instruction: input.instruction,
@@ -477,17 +481,15 @@ export async function proposeSceneVisualPlan(input: {
     }
   }
 
-  const existingSpatialMemory = findShotSpatialMemory(target.body, {
-    stableShotId: target.stableShotId,
-    shotNo: target.shotNo,
-  });
-  const inheritedSpatialMemory = !worldContinuity.sceneOverridden
+  const retainScene = !worldContinuity.sceneOverridden && !isExplicitSceneSwitchText(input.instruction);
+  const inheritedSpatialMemory = retainScene
     ? findInheritedWorldStageMemory(target.body, target.shotNo, target.stableShotId)
     : null;
   const spatialMemoryPromptBlock = formatShotSpatialMemoryPromptBlock(
-    existingSpatialMemory,
+    retainScene ? existingSpatialMemory : null,
     inheritedSpatialMemory
   );
+  const staticObjectConstraint = sameSceneCameraAngleConstraint(input.instruction, retainScene ? existingSpatialMemory : null);
 
   let userSummary = "";
   let rawPrompt = "";
@@ -518,6 +520,7 @@ export async function proposeSceneVisualPlan(input: {
 用户需求：${input.instruction}
 ${anchorPromptLine}
 ${spatialMemoryPromptBlock ? `\n${spatialMemoryPromptBlock}` : ""}
+${staticObjectConstraint ? `\n${staticObjectConstraint}` : ""}
 ${worldContinuityBlock ? `\n${worldContinuityBlock}` : ""}
 ${portraitRefSummary ? `已定妆角色参考图：${portraitRefSummary}` : ""}
 ${sequenceClues && sequenceClues.descriptions.length > 1 ? `系统初步拆段线索（共 ${sequenceClues.descriptions.length} 段，${sequenceClues.reason}）：\n${sequenceClues.descriptions.map((d, i) => `${i + 1}. ${d}`).join("\n")}` : ""}

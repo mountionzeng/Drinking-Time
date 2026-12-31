@@ -279,6 +279,8 @@ export type ShotMaterialState = {
    * merely because the relationship is projected for editing and provenance.
    */
   relatedImages?: ImageAsset[];
+  /** Explicit transition inputs and their same-source descendants, not ownership. */
+  transitionRelatedImageIds?: number[];
   currentVideo: VideoTakeAsset | null;
   videoTakes: VideoTakeAsset[];
   timelineItem: StoryTimelineItem | null;

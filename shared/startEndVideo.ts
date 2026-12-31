@@ -49,6 +49,9 @@ export type StartEndShotVideoEstimate = {
   renderReason: string;
   matchingFrameTakeId?: number;
   frameConstraintWarning?: string;
+  consistencyWarning?: string;
+  suggestedImageId?: number;
+  orderNotice?: string;
   localMotion: LocalCameraMotion | null;
   firstFrame: {
     imageId: number;

@@ -1647,18 +1647,16 @@ export default function MaterialWarehousePanel({
     const shot = shots.find(s => (s.stableShotId ?? s.shotIdentity) === id);
     return shot && displayShotCode(shot);
   };
-  const renderGroupedImage = (media: WarehouseMedia, group: WarehouseShotGroup, name: string) => {
+  const renderGroupedImage = (media: WarehouseMedia, _group: WarehouseShotGroup, name: string) => {
     const existing = imageItems.find(item => item.image.id === media.id);
-    const shot = shots.find(s => (s.stableShotId ?? s.shotIdentity) === group.id);
-    const item: WarehouseImageItem = existing ?? {
-      image: { id: media.id, imageUrl: media.url!, storyId: activeStoryId, shotIdentity: shot ? group.id : null, prompt: null },
-      shotNo: shot?.shotNo ?? null, cueCode: shot?.cueCode ?? null, stableShotId: shot ? group.id : null,
-      relatedStableShotIds: [], isCurrent: false,
+    const ownerId = media.stableShotId === undefined ? existing?.stableShotId : media.stableShotId;
+    const shot = ownerId ? shots.find(s => (s.stableShotId ?? s.shotIdentity) === ownerId) : undefined;
+    const item: WarehouseImageItem = {
+      image: existing?.image ?? { id: media.id, imageUrl: media.url!, storyId: activeStoryId, shotIdentity: ownerId ?? null, prompt: null },
+      shotNo: shot?.shotNo ?? null, cueCode: shot?.cueCode ?? null, stableShotId: shot ? ownerId ?? null : null,
+      relatedStableShotIds: existing?.relatedStableShotIds ?? [], isCurrent: existing?.isCurrent ?? false,
     };
-    return renderDrawerImage(
-      shot ? { ...item, stableShotId: group.id, shotNo: shot.shotNo, cueCode: shot.cueCode ?? null } : item,
-      drawerTab === "book-shots" ? name : shot ? shotTimingLabel(shot) : undefined
-    );
+    return renderDrawerImage(item, drawerTab === "book-shots" ? name : shotTimingLabel(shot));
   };
   const imageCaption = (id: number) => {
     const item = imageItems.find(row => row.image.id === id);

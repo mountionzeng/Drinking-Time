@@ -675,6 +675,7 @@
         "client/src/features/creationEditor/views/BookWarehouseReferences.tsx",
         "shared/storyKeyframes.ts",
         "server/services/storyKeyframes.ts",
+        "shared/shotImageOwnership.ts",
         "client/src/features/creationEditor/warehouseShotMedia.ts",
         "client/src/features/creationEditor/views/WarehouseShotGroups.tsx",
         "client/src/features/creationEditor/warehouseRenderActivity.ts",
@@ -5210,6 +5211,10 @@
       ],
       "owners": [
         "shared/startEndVideo.ts",
+        "shared/startEndFrameConsistency.ts",
+        "server/services/startEndFramePreflight.ts",
+        "client/src/features/storyAgent/views/startEndFrameRiskAlternatives.ts",
+        "client/src/features/storyAgent/views/useShotImageRender.tsx",
         "client/src/features/storyAgent/views/storyboardReviewModel.ts",
         "server/services/startEndShotVideoWorkflow.ts",
         "server/services/videoTransition302.ts",
@@ -5221,6 +5226,9 @@
       ],
       "evidence": [
         "client/src/features/storyAgent/views/storyboardStartEndTuning.test.ts",
+        "shared/startEndFrameConsistency.test.ts",
+        "server/services/startEndFramePreflight.test.ts",
+        "client/src/features/storyAgent/views/startEndFrameRiskAlternatives.test.ts",
         "server/services/startEndShotVideoWorkflow.test.ts",
         "server/services/videoTransition302.hardcut.test.ts",
         "client/src/features/storyAgent/views/storyboardPreflightTimeout.test.ts",
@@ -5239,7 +5247,9 @@
         "视频与当前片段实际采用的源帧共用人物、动物、道具、场景和特效。只允许已有元素改变动作或状态；造型、画风及邻镜参考不向画面加入内容。",
         "时长夹在 Vidu Q2 支持的 1 到 8 秒内，非法值不进入付费提交。",
         "显式选择运动幅度时清除旧的 motion 字段，避免覆盖用户选择。",
-        "硬切成片沿用供应商返回的分辨率，不降级重编码。"
+        "硬切成片沿用供应商返回的分辨率，不降级重编码。",
+        "用户明确指定图二到图一时按实际次序提交；首尾帧报价前用免费本地线索检查改图前后，高风险提交须重新明确确认。",
+        "高风险仅在既有报价确认卡按需浮现单图运镜与补同场景机位两个复用路径选项，不新增常驻控件；两种替代动作仍各自走原有报价确认。"
       ],
       "dependencies": [
         "stable-shot-identity",
@@ -13142,6 +13152,8 @@
         "server/services/legnextImage.ts",
         "server/services/bookModuleVisualBasis.ts",
         "server/services/shotSceneReading.ts",
+        "shared/shotSpatialMemory.ts",
+        "shared/shotSpatialAnchor.ts",
         "server/services/localFrameRegions.ts",
         "shared/shotObjectTargets.ts",
         "shared/shotSceneDirection.ts",

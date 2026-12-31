@@ -1,4 +1,40 @@
-import type { SpatialAnchorSource } from "./shotSpatialAnchor";
+import { isExplicitSceneSwitchText, type SpatialAnchorSource } from "./shotSpatialAnchor";
+import { requestsStaticSceneChange } from "./startEndFrameConsistency";
+
+const CAMERA_ANGLE_ONLY = /拉远|推近|推进|拉进|俯视|仰拍|跟拍|摇到|换机位|换视角|另一机位|另一视角|平视|远景|全景|camera angle|wide shot|close[- ]?up/iu;
+
+/** Only a same-scene camera change inherits the finalized static-object layout. */
+export function sameSceneCameraAngleConstraint(
+  instruction: string,
+  memory: Pick<ShotSpatialMemoryEntry, "confirmedSceneImageId" | "staticSceneChange" | "worldStageMap"> | null
+): string {
+  if (!memory?.confirmedSceneImageId || !CAMERA_ANGLE_ONLY.test(instruction)) return "";
+  if (isExplicitSceneSwitchText(instruction) || requestsStaticSceneChange(instruction)) return "";
+  return `同场景换机位硬约束：以已定稿图 #${memory.confirmedSceneImageId} 为唯一场景基准${memory.staticSceneChange ? `（本镜定稿变化：${memory.staticSceneChange}）` : ""}，只改变拍摄距离与机位角度；${memory.worldStageMap ? `既有三维空间：${memory.worldStageMap}。` : ""}全部已登记的固定建筑、地平线/天空特征与地面道具/工事必须留在对应三维透视位置，严禁物件消失或凭空增删。`;
+}
+
+const SYSTEM_SCENE_WRAPPER = /^(?:Compose a NEW camera angle, shot scale|Edit strictly from the supplied reference image)/i;
+const SYSTEM_SCENE_LINE = /^(?:图\s*[12]\s+(?:provides|is)|Attached reference images|MULTI-REFERENCE|CRITICAL:)|https?:\/\//iu;
+const SYSTEM_SCENE_NOISE = /Compose a NEW camera angle|Edit strictly from|ONLY art style|DO NOT copy|Single continuous full-bleed film frame|no split-screen|color palette|costume\/character design|architectural world continuity|for visual continuity ONLY/iu;
+
+export function cleanScenePromptDraft(input: unknown): string {
+  if (typeof input !== "string") return "";
+  const text = input.trim();
+  if (!SYSTEM_SCENE_WRAPPER.test(text)) return text;
+  return text.split(/\r?\n/u).map(line => line.trim())
+    .filter(line => /\p{Script=Han}/u.test(line) && !SYSTEM_SCENE_LINE.test(line) && !SYSTEM_SCENE_NOISE.test(line))
+    .filter(line => /[\p{Script=Han}]{2,}/u.test(line.replace(/图\s*[12]/gu, "")))
+    .join("\n");
+}
+
+export function sceneRevisionFromAdoptedImage(image: { id: number; parentImageId?: number | null; prompt?: string | null }) {
+  const prompt = cleanScenePromptDraft(image.prompt);
+  return {
+    confirmedSceneImageId: image.id,
+    sceneParentImageId: image.parentImageId ?? null,
+    staticSceneChange: requestsStaticSceneChange(prompt) ? prompt : undefined,
+  };
+}
 
 export type ShotSpatialMemoryEntry = {
   stableShotId: string;
@@ -13,6 +49,10 @@ export type ShotSpatialMemoryEntry = {
   cameraAngle: string;
   cameraAngleRationale: string;
   updatedAt: number;
+  confirmedSceneImageId?: number | null;
+  sceneParentImageId?: number | null;
+  sceneRevision?: number;
+  staticSceneChange?: string;
 };
 
 export type ShotSpatialMemoryPatch = Partial<Omit<ShotSpatialMemoryEntry, "stableShotId" | "shotNo">> & {
@@ -60,6 +100,12 @@ function normalizeEntry(raw: unknown): ShotSpatialMemoryEntry | null {
     narrativeGoal: cleanText(obj.narrativeGoal, 200),
     cameraAngle: cleanText(obj.cameraAngle, 120),
     cameraAngleRationale: cleanText(obj.cameraAngleRationale, 240),
+    ...(normalizeImageId(obj.confirmedSceneImageId) ? {
+      confirmedSceneImageId: normalizeImageId(obj.confirmedSceneImageId),
+      sceneParentImageId: normalizeImageId(obj.sceneParentImageId),
+      sceneRevision: Math.max(0, Math.trunc(Number(obj.sceneRevision) || 0)),
+      staticSceneChange: cleanText(obj.staticSceneChange, 360),
+    } : {}),
     updatedAt: typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0,
   };
 }
@@ -112,6 +158,12 @@ export function upsertShotSpatialMemory(
       existing?.cameraAngleRationale ?? "",
       240
     ),
+    ...(patch.confirmedSceneImageId || existing?.confirmedSceneImageId ? {
+      confirmedSceneImageId: patch.confirmedSceneImageId ?? existing?.confirmedSceneImageId,
+      sceneParentImageId: patch.confirmedSceneImageId ? patch.sceneParentImageId ?? null : existing?.sceneParentImageId,
+      sceneRevision: (existing?.sceneRevision ?? 0) + (patch.staticSceneChange && patch.confirmedSceneImageId !== existing?.confirmedSceneImageId ? 1 : 0),
+      staticSceneChange: pickText(patch.staticSceneChange, existing?.staticSceneChange ?? "", 360),
+    } : {}),
     updatedAt: now,
   };
 
@@ -193,6 +245,7 @@ export function formatShotSpatialMemoryPromptBlock(
     const currentParts = [
       current.anchorLabel ? `定场依据：${current.anchorLabel}` : "",
       current.worldStageMap ? `本镜三维空间：${current.worldStageMap}` : "",
+      current.staticSceneChange ? `本镜定稿地面与固定物变化：${current.staticSceneChange}。除非用户明确要求改物件，换机位仍保留已定稿的建筑、天空和地面物件，按同一三维坐标换透视。` : "",
       current.characterPlacement ? `本镜人物站位：${current.characterPlacement}` : "",
       current.emotionBeat ? `情绪阶段：${current.emotionBeat}` : "",
       current.narrativeGoal ? `叙事目的：${current.narrativeGoal}` : "",

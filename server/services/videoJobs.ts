@@ -514,6 +514,9 @@ function statusForRefresh(
   return status;
 }
 
+import { resolveStartEndFrameOrder } from "../../shared/startEndFrameConsistency";
+import { frameRiskMessage, startEndFramePreflight } from "./startEndFramePreflight";
+
 export type StartShotVideoJobInput = {
   /** Set only after the server rechecks a failed receipt and its confirmed alternative quote. */
   reviewedRetry?: { key: string; sourceTakeId: number; profile: BookMotionProfile };
@@ -573,6 +576,17 @@ export async function startShotVideoJob(
   const story = await getStoryById(input.storyId, userId);
   if (!story) return { status: "error", error: "故事不存在或无权操作" };
   const assets = await getStoryImageAssets(input.storyId, userId);
+  if (!input.reviewedOpening && !input.reviewedRetry && (input.referenceImageIds?.length ?? 0) < 3 && input.nextReferenceImageId && input.nextReferenceImageId !== input.imageId &&
+    (input.renderMode === "wan-2.7" || input.renderMode === "economy" || isKlingVideoRenderMode(input.renderMode))) {
+    const first = assets.find(candidate => candidate.id === input.imageId);
+    const last = assets.find(candidate => candidate.id === input.nextReferenceImageId);
+    if (first && last) {
+      const warning = await startEndFramePreflight(first, last, assets);
+      if (warning) return { status: "error", error: `${frameRiskMessage(warning)} 如仍需生成，请使用首尾帧报价确认。` };
+      const order = resolveStartEndFrameOrder({ prompt: input.prompt, firstImageId: first.id, lastImageId: last.id });
+      input = { ...input, imageId: order.firstImageId, nextReferenceImageId: order.lastImageId, prompt: order.prompt };
+    }
+  }
   const asset = assets.find(candidate => candidate.id === input.imageId);
   const canonicalShotNo = canonicalizeShotNo(input.shotNo);
   const stableShotId =

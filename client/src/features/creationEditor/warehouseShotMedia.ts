@@ -3,6 +3,7 @@ import { frameVersionName, keyframesByImage, type ShotKeyframe } from "@shared/s
 import type { StoryMaterialState, StoryTimelineItem } from "@shared/storyMaterial";
 import type { ChatImageRevision } from "@shared/chatImageRevision";
 import { displayShotCode } from "@shared/shotIdentity";
+import { resolveShotImageOwner } from "@shared/shotImageOwnership";
 import { shotConversationImages } from "@/features/storyAgent/shotConversation";
 import type { CreationEditorShot } from "./types";
 import type { StoryArtDirection, StoryArtRecipe } from "@shared/artDirection";
@@ -33,6 +34,7 @@ export type WarehouseMedia = {
   frame?: ShotKeyframe;
   assetVersion?: VisualAssetVersion;
   artRecipe?: StoryArtRecipe;
+  stableShotId?: string | null;
 };
 export type WarehouseShotGroup = {
   id: string;
@@ -115,8 +117,7 @@ export function shotExplicitImageIds(
 
 /**
  * When a V2+ upper-layer shot overlays a V1 base shot at the same timeline span
- * (e.g. an inserted/replacement shot), surface the overlapping V1 base shot's IDs
- * so both the Warehouse drawer and the left Inspector show the migrated images too.
+ * substantially, return V1 candidates for contextual lookup, not ownership.
  */
 export function overlappingBaseShotIds(
   items: readonly StoryTimelineItem[] | undefined,
@@ -149,7 +150,7 @@ export function overlappingBaseShotIds(
       const bDur =
         item.durationFrames ??
         Math.max(1, Math.round(((item.plannedDurationMs ?? 3000) / 1000) * 30));
-      return bStart < tEnd && bStart + bDur > tStart;
+      return tDur > 0 && Math.min(tEnd, bStart + bDur) - Math.max(tStart, bStart) >= tDur / 2;
     })
     .map(item => item.stableShotId);
 }
@@ -181,6 +182,22 @@ export function buildWarehouseShotGroups(input: {
   const groups: WarehouseShotGroup[] = [];
   const usedImages = new Set<number>();
   const usedTakes = new Set<number>();
+  const liveShotIds = new Set(input.shots.flatMap(shot => {
+    const id = shot.stableShotId ?? shot.shotIdentity;
+    return id ? [id] : [];
+  }));
+  const referencesByImage = new Map<number, Set<string>>();
+  const addReference = (imageId: number, shotId: string) => {
+    const ids = referencesByImage.get(imageId) ?? new Set<string>();
+    ids.add(shotId);
+    referencesByImage.set(imageId, ids);
+  };
+  for (const shot of input.shots) {
+    const id = shot.stableShotId ?? shot.shotIdentity;
+    if (!id) continue;
+    const timelineItem = state?.timeline?.items.find(item => item.stableShotId === id) ?? shot.timelineItem;
+    for (const imageId of shotExplicitImageIds({ ...shot, timelineItem })) addReference(imageId, id);
+  }
   const asImage = (
     image: Pick<ImageAsset, "id" | "imageUrl"> & Partial<ImageAsset>,
     role: string,
@@ -194,6 +211,7 @@ export function buildWarehouseShotGroups(input: {
     createdAt: time(image.createdAt) || at || 0,
     version: "",
     ready: Boolean(image.imageUrl && image.availability !== "missing"),
+    stableShotId: resolveShotImageOwner({ shotIdentity: image.shotIdentity, liveShotIds, referenceShotIds: referencesByImage.get(image.id) }),
   });
   const allTakes = new Map(
     [
@@ -248,36 +266,13 @@ export function buildWarehouseShotGroups(input: {
         pinned.push(take.sourceImageId);
       }
     }
-    for (const baseId of overlappingBaseShotIds(state?.timeline?.items, id)) {
-      const baseShot = input.shots.find(
-        s => (s.stableShotId ?? s.shotIdentity) === baseId
-      );
-      const baseMaterial = state?.shots.find(s => s.stableShotId === baseId);
-      const baseExplicit = baseShot ? shotExplicitImageIds(baseShot) : [];
-      const baseIds = [
-        ...(baseMaterial?.imageVersions ?? []).map(i => i.id),
-        ...(baseMaterial?.relatedImages ?? []).map(i => i.id),
-        ...(baseMaterial?.currentImage?.id ? [baseMaterial.currentImage.id] : []),
-        ...baseExplicit,
-      ];
-      for (const coImg of shotConversationImages(
-        [...images.values()],
-        baseId,
-        baseIds
-      )) {
-        related.push(coImg.id);
-      }
-      related.push(...baseIds);
-      if (baseMaterial?.currentImage?.id) pinned.push(baseMaterial.currentImage.id);
-      pinned.push(...baseExplicit);
-    }
     const latestFamilyIds = (state?.keyframeFamilies ?? []).flatMap(f =>
       f.stableShotId === id && f.latestImageId != null ? [f.latestImageId] : []
     );
     related.push(...latestFamilyIds);
-    const explicitShotIds = shotExplicitImageIds(shot);
+    const explicitShotIds = shotExplicitImageIds({ ...shot, timelineItem: timelineItem ?? shot.timelineItem });
     related.push(...explicitShotIds);
-    pinned.push(...latestFamilyIds, ...explicitShotIds);
+    pinned.push(...latestFamilyIds, ...explicitShotIds, ...(material?.transitionRelatedImageIds ?? []));
     related.push(...revisions.flatMap(r => r.candidates.map(c => c.imageId)));
     const pinnedSet = new Set(pinned);
     const items = new Map<string, WarehouseMedia>();
@@ -286,14 +281,18 @@ export function buildWarehouseShotGroups(input: {
       id,
       related
     )) {
+      const card = asImage(image, imageRole(shot, image.id));
+      if (card.stableShotId && card.stableShotId !== id && !pinnedSet.has(image.id)) continue;
       usedImages.add(image.id);
       const frame = frames.get(image.id);
       if (frame && !pinnedSet.has(image.id) && (frame.stableShotId !== id || frame.latestImageId !== image.id)) continue;
-      items.set(`image:${image.id}`, { ...asImage(image, imageRole(shot, image.id)), frame });
+      items.set(`image:${image.id}`, { ...card, frame });
     }
     for (const revision of revisions)
       for (const image of revision.candidates) {
         if (frames.has(image.imageId)) continue;
+        const stored = images.get(image.imageId);
+        if (stored && asImage(stored, "图片").stableShotId && !items.has(`image:${image.imageId}`)) continue;
         if (!items.has(`image:${image.imageId}`))
           items.set(
             `image:${image.imageId}`,
@@ -416,9 +415,7 @@ export function formatWarehouseShotTimingLabel(input: {
   const row = stableId
     ? timelineRows?.find(entry => entry.item.stableShotId === stableId)
     : undefined;
-  const startFrame = row
-    ? (row.visualSpans?.[0]?.startFrame ?? row.startFrame)
-    : null;
+  const startFrame = row?.startFrame;
   if (typeof startFrame === "number" && Number.isFinite(startFrame)) {
     const sec = Math.max(0, Math.round(startFrame / 30));
     return zh ? `第${shot.shotNo}镜 · 第${sec}秒` : `Shot ${shot.shotNo} · ${sec}s`;

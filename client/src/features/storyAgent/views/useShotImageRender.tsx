@@ -1,4 +1,5 @@
 import { ImageGenerationComposer, type ImageGenerationComposerRequest } from "./ImageGenerationComposer";
+import type { CostConfirmationAlternative } from "./startEndFrameRiskAlternatives";
 import type { ImageGenerationDraft } from "./imageGenerationDraft";
 import { useUiText as useDesktopUiText, useUiLanguage } from "@/features/uiLanguage/UiLanguage";
 import { trpc } from "@/lib/trpc";
@@ -98,6 +99,7 @@ export function useShotImageRender(
   const [imageCostConfirmation, setImageCostConfirmation] = useState<
     string | null
   >(null);
+  const [imageCostAlternatives, setImageCostAlternatives] = useState<CostConfirmationAlternative[] | null>(null);
   const [composer, setComposer] = useState<(ImageGenerationComposerRequest & { id: number }) | null>(null);
   const composerId = useRef(0);
   const composerResolver = useRef<((draft: ImageGenerationDraft | null) => void) | null>(null);
@@ -111,6 +113,7 @@ export function useShotImageRender(
     imageCostResolver.current?.(false);
     imageCostResolver.current = null;
     setImageCostConfirmation(null);
+    setImageCostAlternatives(null);
     composerResolver.current?.(null);
     composerResolver.current = resolve;
     setComposer({ ...request, id: ++composerId.current });
@@ -121,6 +124,7 @@ export function useShotImageRender(
     const resolve = imageCostResolver.current;
     imageCostResolver.current = null;
     setImageCostConfirmation(null);
+    setImageCostAlternatives(null);
     resolve?.(confirmed);
   }, []);
   // Cancel a pending quote when its story/shot set disappears, including unmount.
@@ -141,14 +145,15 @@ export function useShotImageRender(
       composerResolver.current = null;
     };
   }, [storyId, imageConfirmationScope]);
-  const confirmImageCost = (message: string, chatMessage = message) => {
+  const confirmImageCost = (message: string, chatMessage = message, alternatives?: CostConfirmationAlternative[]) => {
     settleComposer(null);
-    const conversation = storyId ? askMediaChatConfirmation({ storyId, text: chatMessage, kind: "cost" }) : null;
+    const conversation = storyId && !alternatives?.length ? askMediaChatConfirmation({ storyId, text: chatMessage, kind: "cost" }) : null;
     if (conversation) return conversation;
     return new Promise<boolean>(resolve => {
       imageCostResolver.current?.(false);
       imageCostResolver.current = resolve;
       setImageCostConfirmation(message);
+      setImageCostAlternatives(alternatives?.length ? alternatives : null);
     });
   };
 
@@ -547,6 +552,12 @@ export function useShotImageRender(
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
+              {imageCostAlternatives?.map(alternative => (
+                <button key={alternative.label} type="button" className="rounded-md border px-3 py-2 text-xs"
+                  onClick={() => { settleImageCostConfirmation(false); alternative.action(); }}>
+                  {alternative.label}
+                </button>
+              ))}
               <button
                 type="button"
                 className="rounded-md border px-4 py-2 text-sm"

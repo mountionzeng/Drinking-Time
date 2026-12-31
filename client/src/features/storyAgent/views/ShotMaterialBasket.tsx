@@ -451,8 +451,8 @@ export default function ShotMaterialBasket({
     };
   }, [shot.videoTakes]);
 
-  const generate = async () => {
-    if (!canGenerate || shot.imageId == null) return;
+  const generate = async (imageId = shot.imageId) => {
+    if (!canGenerate || imageId == null) return;
     if (!analysis || !analysisApplied) return;
     if (!(await saveVideoPrompt())) return;
     const durationSec = shotVideoPriceProfile(shotVideoProviderStatus?.submitPath) === "mj-turbo" ? 5 : Math.max(
@@ -461,13 +461,13 @@ export default function ShotMaterialBasket({
     );
     const estimate = estimateShotVideoCost({ durationSec, motion, priceProfile: shotVideoPriceProfile(shotVideoProviderStatus?.submitPath) });
     const confirmed = window.confirm(
-      `首帧 #${shot.imageId}，预计费用 ${formatComputeQuote(estimate.estimatedCny).replace(/算力$/, _ui("算力"))}。确认后才会提交 302 生成 ${durationSec} 秒、1:1 视频。是否继续？`
+      `首帧 #${imageId}，预计费用 ${formatComputeQuote(estimate.estimatedCny).replace(/算力$/, _ui("算力"))}。确认后才会提交 302 生成 ${durationSec} 秒、1:1 视频。是否继续？`
     );
     if (!confirmed) return;
     try {
       const result = (await onGenerateShotVideo?.({
         shotNo: shot.shotNo,
-        imageId: shot.imageId,
+        imageId,
         prompt: videoPrompt.trim(),
         subtitle: shot.dialogue || undefined,
         durationSec,
@@ -531,6 +531,7 @@ export default function ShotMaterialBasket({
         costConfirmation: {
           accepted: true,
           estimatedCny: startEndEstimate.estimatedCny,
+          ...(startEndEstimate.consistencyWarning ? { confirmedFrameRisk: `${startEndEstimate.firstFrame.imageId}:${startEndEstimate.lastFrame.imageId}:${startEndEstimate.consistencyWarning}` } : {}),
         },
       });
       setStartEndEstimate(null);
@@ -1034,6 +1035,13 @@ export default function ShotMaterialBasket({
             </p>
             <p className="mt-0.5 truncate text-[8px] text-muted-foreground">
               {startEndEstimate.durationSec}s · {startEndEstimate.resolution} {_ui("· 1:1 · 候选 Take")}</p>
+            {startEndEstimate.orderNotice && <p>{startEndEstimate.orderNotice}</p>}
+            {startEndEstimate.consistencyWarning && <p role="status">{startEndEstimate.consistencyWarning}</p>}
+            {startEndEstimate.suggestedImageId && canGenerate ? (
+              <button type="button" disabled={submittingStartEnd || generating} onClick={() => void generate(startEndEstimate.suggestedImageId)}>
+                {_ui("仅用单图运镜")}
+              </button>
+            ) : null}
           </div>
           <div className="flex items-center justify-end gap-1">
             <button

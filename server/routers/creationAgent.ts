@@ -222,6 +222,8 @@ import {
   estimateStartEndShotVideo,
   startEndShotVideoJob,
 } from "../services/startEndShotVideoWorkflow";
+import { persistShotSpatialMemoryToStory } from "../services/sceneVisualHookPlan";
+import { sceneRevisionFromAdoptedImage } from "../../shared/shotSpatialMemory";
 import {
   conformVideoTake,
   probeVideoFileMetadata,
@@ -921,6 +923,11 @@ export const creationAgentRouter = router({
       if (!promoted) {
         return { status: "error" as const, error: "图片不存在或无权操作" };
       }
+      const story = promoted.image.shotIdentity ? await getStoryById(input.storyId, ctx.user.id) : null;
+      const shot = story && promoted.image.shotIdentity ? resolveStoryShotTarget(story, promoted.image.shotIdentity) : null;
+      if (shot) await persistShotSpatialMemoryToStory(input.storyId, ctx.user.id, {
+        stableShotId: shot.stableShotId, shotNo: Number(shot.shotNo.replace(/^SH/i, "")), ...sceneRevisionFromAdoptedImage(promoted.image),
+      });
       return { status: "ok" as const, imageId: promoted.image.id };
     }),
 
@@ -1190,6 +1197,7 @@ export const creationAgentRouter = router({
         costConfirmation: z.object({
           accepted: z.literal(true),
           estimatedCny: z.number().nonnegative(),
+          confirmedFrameRisk: z.string().max(300).optional(),
         }),
       })
     )
@@ -1204,6 +1212,7 @@ export const creationAgentRouter = router({
           stableShotId: input.stableShotId,
           rerenderRequestId: input.rerenderRequestId,
           confirmedEstimatedCny: rawEstimate.estimatedCny,
+          confirmedFrameRisk: input.costConfirmation.confirmedFrameRisk,
         },
         ctx.user.id
       );
