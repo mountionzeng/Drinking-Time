@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
+import { randomBytes } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import sharp from "sharp";
+import { ENV } from "../_core/env";
 import type { GeneratedImage, ImageSignal } from "../../drizzle/schema";
 import {
   canonicalizeShotNo,
   PUBLISHING_COVER_SHOT_NO,
 } from "../../shared/imageAsset";
-import { projectImageAssets } from "./imageAssets";
+import { materializeImageInput, projectImageAssets } from "./imageAssets";
 
 function image(
   id: number,
@@ -285,5 +291,36 @@ describe("projectImageAssets", () => {
       shotIdentity: "legacy-sh06-new",
     });
     expect(assets.filter(asset => asset.isPrimary)).toHaveLength(1);
+  });
+});
+
+describe("materializeImageInput compression", () => {
+  it("keeps original PNG bytes by default and compresses large PNGs when maxUploadEdge is set", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "dt-img-opt-"));
+    const prevDir = ENV.localImageDir;
+    ENV.localImageDir = tmpDir;
+    try {
+      const width = 1024;
+      const height = 1024;
+      const noise = randomBytes(width * height * 3);
+      const pngPath = path.join(tmpDir, "big.png");
+      await sharp(noise, { raw: { width, height, channels: 3 } })
+        .png()
+        .toFile(pngPath);
+
+      const raw = await materializeImageInput("/api/images/big.png");
+      expect(raw.startsWith("data:image/png;base64,")).toBe(true);
+
+      const compressed = await materializeImageInput("/api/images/big.png", undefined, {
+        maxUploadEdge: 512,
+        jpegQuality: 80,
+        compressThresholdBytes: 1000,
+      });
+      expect(compressed.startsWith("data:image/jpeg;base64,")).toBe(true);
+      expect(compressed.length).toBeLessThan(raw.length);
+    } finally {
+      ENV.localImageDir = prevDir;
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

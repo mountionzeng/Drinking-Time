@@ -1127,6 +1127,10 @@ export default function StoryAgentChat({
       : undefined;
   const shotHistoryKey = selectedChatShot ? `${activeStoryId}:${selectedChatShot.stableShotId ?? selectedChatShot.shotIdentity}` : null;
   const showingShotHistory = Boolean(shotHistoryKey && closedShotHistory !== shotHistoryKey);
+  const lazyVideoHistoryQuery = trpc.storyAgent.storyVideoEditHistory.useQuery(
+    { storyId: activeStoryId ?? 0 },
+    { enabled: Boolean(showingShotHistory && activeStoryId && activeStoryId > 0) }
+  );
   const bookFeedback=trpc.bookMedia.feedbackHistory.useQuery({storyId:activeStoryId ?? 0,manuscriptKind:writingSession?.snapshot.manuscriptKind},{
     enabled:workspaceContext!=="video" && Boolean(accountId && activeStoryId && activeStoryId>0),
     refetchOnWindowFocus:"always", refetchOnMount:"always",
@@ -2473,6 +2477,10 @@ export default function StoryAgentChat({
               audioTracks: mat?.timeline?.extensions?.audioTracks,
               minGapFrames: 15,
             });
+            const playheadFrame =
+              clock && typeof clock.positionMs === "number"
+                ? Math.round((clock.positionMs / 1000) * 30)
+                : null;
             const resolved = resolveVideoImageShotPlacement({
               intent: {
                 imageId: 0,
@@ -2482,6 +2490,7 @@ export default function StoryAgentChat({
               items: matItems,
               shots: creationEditor?.shots ?? [],
               gaps,
+              playheadFrame,
             });
             if (!resolved) {
               throw new Error("未找到对应的镜头位置，请核对镜号后再试。");
@@ -5068,7 +5077,7 @@ export default function StoryAgentChat({
         {showingShotHistory && selectedChatShot && creationEditor && activeStoryId && (
           <ShotChatInspector key={`history:${shotHistoryKey}`}
             storyId={activeStoryId} shot={selectedChatShot} fields={creationEditor.storyboardFieldVersions}
-            videoHistory={creationEditor.materialState?.timeline.extensions?.videoEditHistory}
+            videoHistory={lazyVideoHistoryQuery.data?.videoEditHistory ?? creationEditor.materialState?.timeline.extensions?.videoEditHistory}
             archiveImages={creationEditor.materialState?.warehouseImages}
             relatedImageIds={[...[...(shotMaterial?.relatedImages ?? []), ...(shotMaterial?.imageVersions ?? [])].map(image => image.id), ...shotExplicitImageIds(selectedChatShot)]}
             imageUrl={selectedChatShot.imageUrl ?? undefined}

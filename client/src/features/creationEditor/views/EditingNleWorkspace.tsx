@@ -37,10 +37,11 @@ import {
   STORY_TIMELINE_FPS,
   timelineFramesToMs,
   timelineImageClipStartFrame,
+  timelineMsToFrames,
   timelineOffsetMsToFrames,
 } from "@shared/storyMaterial";
 import { DEFAULT_TIMELINE_VIDEO_EFFECTS } from "@shared/storyMaterial";
-import { resolveTimelineTransitions, timelineMagneticJoins } from "@shared/timelineCommands";
+import { resolveTimelineTransitions, timelineTransitionSeams } from "@shared/timelineCommands";
 import { MIN_TRANSITION_FRAMES } from "@shared/timelineTransition";
 import {
   buildTimelineLayout,
@@ -48,6 +49,7 @@ import {
   resolveTimelineImageClipAt,
   resolveTimelineVisualFrame,
   timelineImageBeatsVisualSource,
+  timelineRowVisualSpans,
 } from "@shared/timelineLayout";
 
 import type { ImperativePanelGroupHandle } from "react-resizable-panels";
@@ -281,14 +283,13 @@ export function resolveTimelineVideoSource(
   if (!shot) return null;
   const stableShotId = creationTimelineShotId(shot);
   const localMs = Math.max(0, lookupMs - timing.startMs);
-  const visualClip = [...(shot.timelineItem?.visualClips ?? [])]
-    .sort((left, right) => right.offsetMs - left.offsetMs)
-    .find(
-      clip =>
-        localMs >= clip.offsetMs && localMs < clip.offsetMs + clip.durationMs
-    );
+  const localFrame = timelineOffsetMsToFrames(localMs);
+  const sortedClips = [...(shot.timelineItem?.visualClips ?? [])].sort((a, b) => b.offsetMs - a.offsetMs);
+  const visualClip =
+    sortedClips.find(clip => localMs >= clip.offsetMs && localMs < clip.offsetMs + clip.durationMs) ??
+    sortedClips.find(clip => { const sf = timelineOffsetMsToFrames(clip.offsetMs); return localFrame >= sf && localFrame < sf + timelineMsToFrames(clip.durationMs); });
   if (visualClip) {
-    const clipOffsetMs = localMs - visualClip.offsetMs;
+    const clipOffsetMs = Math.min(visualClip.durationMs, Math.max(0, localMs - visualClip.offsetMs));
     const editorTarget = videoClipEditorTargetForVisualClip({
       stableShotId,
       shotNo: shot.shotNo,
@@ -314,6 +315,7 @@ export function resolveTimelineVideoSource(
       takeId: visualClip.takeId,
       rangeId: visualClip.rangeId,
       videoUrl: visualClip.videoUrl,
+      mediaDurationSec: editorTarget.mediaDurationSec,
       sourceStartSec: visualClip.sourceStartSec,
       sourceEndSec: visualClip.sourceEndSec,
       sourceTimeSec:
@@ -355,6 +357,7 @@ export function resolveTimelineVideoSource(
     takeId: take.id,
     rangeId: editorTarget.rangeId,
     videoUrl: take.videoUrl,
+    mediaDurationSec: editorTarget.mediaDurationSec,
     sourceStartSec,
     sourceEndSec,
     sourceTimeSec:
@@ -906,6 +909,7 @@ export default function EditingNleWorkspace({
     manageTimelineVisualLayer,
     previewTimelineGroup,
     moveTimelineGroup,
+    moveTimelineSelection,
     moveTimelineShot,
     addTimelineAnchorAtFrame,
     removeTimelineAnchor,
@@ -1145,8 +1149,7 @@ export default function EditingNleWorkspace({
     // keep their exact boundary for source trims and standby handoff.
     const addFrame = (frame: number) => times.add(Math.max(0, (frame - 0.5) * 1000 / STORY_TIMELINE_FPS));
     for (const row of buildTimelineLayout(timelineItems)) {
-      addFrame(row.startFrame);
-      addFrame(row.endFrame);
+      for (const span of timelineRowVisualSpans(row)) { addFrame(span.startFrame); addFrame(span.endFrame); }
       for (const clip of row.item.imageClips ?? []) {
         const start = timelineImageClipStartFrame(clip, row.startFrame);
         addFrame(start);
@@ -1294,12 +1297,9 @@ export default function EditingNleWorkspace({
   const transitionSeams = useMemo(() => {
     const rows = buildTimelineLayout(timelineItems);
     const byId = new Map(rows.map(row => [row.item.stableShotId, row] as const));
-    return timelineMagneticJoins(rows, timelineVisualLayerState.hidden).map(join => {
-      const left = byId.get(join.leftStableShotId);
+    return timelineTransitionSeams(rows, timelineVisualLayerState.hidden).map(join => {
       const right = byId.get(join.rightStableShotId);
-      const tooShort =
-        Math.min(left?.durationFrames ?? 0, right?.durationFrames ?? 0) <
-        MIN_TRANSITION_FRAMES;
+      const tooShort = Math.min(join.leftVisibleFrames, join.rightVisibleFrames) < MIN_TRANSITION_FRAMES;
       return {
         ...join,
         kind: right?.item.joinTransition?.kind,
@@ -2349,6 +2349,7 @@ export default function EditingNleWorkspace({
       transitionSeams,
       previewGroupMove: ({ stableShotId, direction }) =>
         previewTimelineGroup(stableShotId, direction),
+      onMoveTimelineSelection: moveTimelineSelection,
       onMoveTimelineGroup: async ({ stableShotId, direction, deltaFrames }) => {
         const result = await moveTimelineGroup(
           stableShotId,
@@ -2666,6 +2667,7 @@ export default function EditingNleWorkspace({
       setTimelineTransition,
       transitionSeams,
       moveTimelineGroup,
+      moveTimelineSelection,
       manageTimelineVisualLayer,
       moveTimelineShot,
       placeExternalVisual,
@@ -2799,7 +2801,6 @@ export default function EditingNleWorkspace({
   }
 
   return (
-    
     <div
       className="relative flex h-full min-h-0 flex-col"
       data-testid="editing-nle-workspace"
@@ -2809,7 +2810,7 @@ export default function EditingNleWorkspace({
         event.preventDefault(); event.stopPropagation();
         const frozen = playbackClock.pauseAtCurrentFrame();
         if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-          // 与时间轴快捷键一致：左右一次 5 秒，步长只在 storyboardEditRow 里定义。
+          // 与时间轴快捷键一致：左右一次一秒（30 帧），步长只在 storyboardEditRow 里定义。
           playbackClock.seek(Math.max(0, frozen.timelineFrame + (event.key === "ArrowLeft" ? -STORYBOARD_EDIT_ARROW_SEEK_FRAMES : STORYBOARD_EDIT_ARROW_SEEK_FRAMES)) * 1000 / 30);
           return;
         }
@@ -3042,6 +3043,5 @@ export default function EditingNleWorkspace({
         />
       ) : null}
     </div>
-    
   );
 }

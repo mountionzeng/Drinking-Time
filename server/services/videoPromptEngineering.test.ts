@@ -3,10 +3,13 @@ import { analyzeCreationEmotion } from "../../shared/creationEmotion";
 import { storyVideoContext } from "./videoShotContext";
 
 import {
+  adaptStartEndApprovedPrompt,
   compileMjVideoProviderPrompt,
+  compileStartEndSpatialDirective,
   compileViduSinglePrompt,
   compileVideoPromptEngineering,
   finalizeVideoPromptEngineering,
+  sanitizeStartEndUserPrompt,
   VIDEO_PROMPT_ENGINEERING_VERSION,
 } from "./videoPromptEngineering";
 
@@ -219,5 +222,46 @@ describe("videoPromptEngineering", () => {
       "最新要求：空间瞬间撑开，相机快速后撤"
     );
     expect(providerPrompt).toContain("The woman braces both arms");
+  });
+
+  it("strips raw 图1 图2 meta chatter and UI pacing brackets while adding a unified sky & 3D scene lock for start-end shots", () => {
+    const raw =
+      "图1 图2 就这两个图片作为前后帧，镜头快速的往后拉 【时间轴情绪与节奏】起势 · 压低蓄势（62/100 · 蓄势）；蓄势推进：动作由静入动、节奏渐紧";
+    const cleaned = sanitizeStartEndUserPrompt(raw);
+    expect(cleaned).toBe("镜头快速的往后拉");
+    expect(cleaned).not.toContain("图1");
+    expect(cleaned).not.toContain("前后帧");
+    expect(cleaned).not.toContain("【时间轴情绪与节奏】");
+
+    const pullBackLock = compileStartEndSpatialDirective({
+      motionText: cleaned,
+      hasEndFrame: true,
+    });
+    expect(pullBackLock).toContain("同一3D实景与统一天空定位");
+    expect(pullBackLock).toContain("后撤拉远");
+    expect(pullBackLock).toContain("严禁两片天空拼接");
+
+    const pushInLock = compileStartEndSpatialDirective({
+      motionText: "镜头缓慢向前推近人物",
+      hasEndFrame: true,
+    });
+    expect(pushInLock).toContain("推进");
+    expect(pushInLock).toContain("严禁两片天空拼接");
+
+    expect(
+      compileStartEndSpatialDirective({
+        motionText: "镜头快速的往后拉",
+        hasEndFrame: false,
+      })
+    ).toBe("");
+
+    const adapted = adaptStartEndApprovedPrompt(raw, { hasEndFrame: true });
+    expect(adapted).toContain("镜头快速的往后拉");
+    expect(adapted).toContain("同一3D实景与统一天空定位");
+    expect(
+      adaptStartEndApprovedPrompt(adapted, { hasEndFrame: true }).split(
+        "同一3D实景与统一天空定位"
+      )
+    ).toHaveLength(2);
   });
 });

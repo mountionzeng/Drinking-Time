@@ -25,6 +25,7 @@ import {
   detectTimelineVisualGaps,
   findTrailingVisualGapForShot,
 } from "@shared/timelineVisualGaps";
+import { buildTimelineLayout, timelineRowVisualSpans } from "@shared/timelineLayout";
 import { getRememberedFrameSeekDetail } from "@/features/creationEditor/frameNavigation";
 import { syncWarehouseShot } from "@/features/creationEditor/warehouseShotMedia";
 import {
@@ -450,7 +451,7 @@ export function useSceneVisualHook(input: {
           inFlight = false;
         });
     };
-    const timer = window.setInterval(pollOnce, 5000);
+    const timer = window.setInterval(pollOnce, 2500);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -469,7 +470,7 @@ export function useSceneVisualHook(input: {
     { storyId: storyId ?? 0 },
     {
       enabled: shouldPollVideoTake,
-      refetchInterval: renderVideoStatus === "in_progress" ? 4000 : false,
+      refetchInterval: renderVideoStatus === "in_progress" ? 2500 : false,
     }
   );
 
@@ -659,7 +660,7 @@ export function useSceneVisualHook(input: {
     { id: storyId ?? 0 },
     {
       enabled: shouldSyncWarehouseCandidates,
-      refetchInterval: renderStepStatus === "in_progress" ? 4000 : false,
+      refetchInterval: renderStepStatus === "in_progress" ? 2500 : false,
     }
   );
 
@@ -925,13 +926,22 @@ export function useSceneVisualHook(input: {
       if (!anchorShotId) return false;
 
       const anchorItem = matItems.find(it => it.stableShotId === anchorShotId);
-      const anchorStartFrame = Math.max(0, anchorItem?.timelineStartFrame ?? 0);
-      const anchorDurationFrames = Math.max(
-        1,
-        anchorItem?.durationFrames ??
-          Math.round(((anchorItem?.plannedDurationMs ?? 8000) / 1000) * 30)
+      const anchorLayoutRow = buildTimelineLayout(matItems).find(
+        r => r.item.stableShotId === anchorShotId
       );
-      const anchorEndFrame = anchorStartFrame + anchorDurationFrames;
+      const anchorSpans = anchorLayoutRow
+        ? timelineRowVisualSpans(anchorLayoutRow)
+        : [];
+      const anchorEndFrame = anchorSpans.length > 0
+        ? Math.max(...anchorSpans.map(s => s.endFrame))
+        : anchorItem
+          ? Math.max(0, anchorItem.timelineStartFrame ?? 0) +
+            Math.max(
+              1,
+              anchorItem.durationFrames ??
+                Math.round(((anchorItem.plannedDurationMs ?? 8000) / 1000) * 30)
+            )
+          : 0;
       const maxTimelineEndFrame = matItems.reduce((max, it) => {
         const end =
           (it.timelineStartFrame ?? 0) +
@@ -948,12 +958,22 @@ export function useSceneVisualHook(input: {
         audioTracks: mat?.timeline?.extensions?.audioTracks,
         minGapFrames: 30,
       });
-      const trailingGap = findTrailingVisualGapForShot(
-        gaps,
-        anchorShotId,
-        anchorEndFrame,
-        15
-      );
+      const gapAtFrame =
+        typeof params.timelineFrame === "number"
+          ? (gaps.find(
+              g =>
+                params.timelineFrame! >= g.startFrame - 15 &&
+                params.timelineFrame! <= g.endFrame + 15
+            ) ?? null)
+          : null;
+      const trailingGap =
+        gapAtFrame ??
+        findTrailingVisualGapForShot(
+          gaps,
+          anchorShotId,
+          anchorEndFrame,
+          15
+        );
 
       // Pick continuity reference images: explicit refs first, else anchor shot's tail/current image
       const effectiveRefIds = [...refIds];

@@ -32,6 +32,7 @@ export type TimelineVisualEditUndoEntry = JournalFields & {
   kind: "timeline";
   before: VisualEditDocument;
   beforeAudioTracks?: unknown;
+  beforeExtensionsExact?: Record<string, unknown>;
 };
 export type AggregateVisualEditUndoEntry = JournalFields & {
   kind: "aggregate";
@@ -146,6 +147,7 @@ export function recordVisualEditUndo(input: {
   operation: VisualEditOperationRef;
   before: VisualEditDocument;
   beforeAudioTracks?: unknown;
+  beforeExtensionsExact?: Record<string, unknown>;
   beforeTimelineVersion: number;
   afterTimelineVersion: number;
   commandDigest: string;
@@ -160,6 +162,9 @@ export function recordVisualEditUndo(input: {
     ...(input.beforeAudioTracks === undefined
       ? {}
       : { beforeAudioTracks: structuredClone(input.beforeAudioTracks) }),
+    ...(input.beforeExtensionsExact === undefined
+      ? {}
+      : { beforeExtensionsExact: structuredClone(input.beforeExtensionsExact) }),
     beforeTimelineVersion: input.beforeTimelineVersion,
     afterTimelineVersion: input.afterTimelineVersion,
     commandDigest: input.commandDigest,

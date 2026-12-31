@@ -17,7 +17,11 @@ describe("video editing revisions", () => {
   it("captures the legacy baseline and changed media without recursive history", () => {
     const current = {
       items: [{ stableShotId: "a", timelineStartFrame: 0, imageId: 7 }],
-      extensions: { subtitleTracks: { cues: [1] }, audioTracks: { cues: [2] } },
+      extensions: {
+        subtitleTracks: { cues: [1] },
+        audioTracks: { cues: [2] },
+        _timelineMediaOperationLedger: { entries: [{ id: "op-1" }] },
+      },
     };
     const next = appendVideoEditRevision({
       currentValue: encodeStoredStoryTimeline(current),
@@ -34,13 +38,17 @@ describe("video editing revisions", () => {
     expect(history.map(entry => entry.version)).toEqual([4, 5]);
     expect(history[0].timeline.items).toEqual(current.items);
     expect(history[1].timeline.items).toEqual(next.items);
-    expect(history[1].timeline.extensions).toEqual(current.extensions);
+    expect(history[1].timeline.extensions).toEqual({
+      subtitleTracks: { cues: [1] },
+      audioTracks: { cues: [2] },
+    });
     body.shots[0].publishingVideo.referenceImageIds.push(9);
     expect(history[1].shots[0]).toMatchObject({
       publishingVideo: { referenceImageIds: [7, 8] },
     });
     body.shots[0].publishingVideo.referenceImageIds.pop();
     expect(JSON.stringify(history)).not.toContain("videoEditHistory");
+    expect(JSON.stringify(history)).not.toContain("_timelineMediaOperationLedger");
   });
   it("retains only thirty immutable revisions and skips unchanged content", () => {
     let current = { items: [], extensions: {} } as ReturnType<

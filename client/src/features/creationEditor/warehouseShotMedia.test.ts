@@ -247,3 +247,42 @@ it("puts an archived chat candidate in its current shot group even after the dis
   expect(groups.find(group => group.id === "b")).toMatchObject({ shotCode: "08", items: [expect.objectContaining({id: 6})] });
   expect(groups.find(group => group.id === UNASSIGNED_MEDIA)?.items.map(item => item.key)).not.toContain("image:6");
 });
+
+it("formats warehouse shot timing labels dynamically from live shot number and timeline start second", async () => {
+  const { formatWarehouseShotTimingLabel } = await import("./warehouseShotMedia");
+  const rows = [
+    { item: { stableShotId: "s-a" }, startFrame: 0, endFrame: 90 },
+    { item: { stableShotId: "s-b" }, startFrame: 210, endFrame: 300 },
+  ];
+  expect(
+    formatWarehouseShotTimingLabel({
+      shot: { shotNo: 3, stableShotId: "s-b" },
+      timelineRows: rows,
+    })
+  ).toBe("第3镜 · 第7秒");
+  expect(
+    formatWarehouseShotTimingLabel({
+      shot: { shotNo: 5, stableShotId: "s-b" },
+      timelineRows: [{ item: { stableShotId: "s-b" }, startFrame: 360, endFrame: 450 }],
+    })
+  ).toBe("第5镜 · 第12秒");
+  expect(
+    formatWarehouseShotTimingLabel({
+      shot: { shotNo: 4, stableShotId: "s-unplaced" },
+      timelineRows: rows,
+    })
+  ).toBe("第4镜");
+  expect(
+    formatWarehouseShotTimingLabel({
+      shot: { shotNo: 2, stableShotId: "s-b" },
+      timelineRows: rows,
+      language: "en",
+    })
+  ).toBe("Shot 2 · 7s");
+  expect(
+    formatWarehouseShotTimingLabel({
+      shot: null,
+      timelineRows: rows,
+    })
+  ).toBeUndefined();
+});

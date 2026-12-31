@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -64,7 +64,28 @@ const completeTimeline = (suffix: string) => ({
 });
 
 async function readPersistedState(): Promise<PersistedState> {
-  return JSON.parse(await readFile(persistPath, "utf-8")) as PersistedState;
+  const main = JSON.parse(await readFile(persistPath, "utf-8")) as Omit<
+    PersistedState,
+    "storyTimelines"
+  > & { storyTimelines?: PersistedState["storyTimelines"] };
+  const sidecarDir = `${persistPath}.story-timelines`;
+  const storyTimelines: PersistedState["storyTimelines"] = [];
+  try {
+    const names = (await readdir(sidecarDir)).filter(
+      name => name.startsWith("timeline-") && name.endsWith(".json")
+    );
+    for (const name of names) {
+      storyTimelines.push(
+        JSON.parse(await readFile(path.join(sidecarDir, name), "utf-8"))
+      );
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return {
+    stories: main.stories,
+    storyTimelines: main.storyTimelines ?? storyTimelines,
+  };
 }
 
 async function seedAggregate() {

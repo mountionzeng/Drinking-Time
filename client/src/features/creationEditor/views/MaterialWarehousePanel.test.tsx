@@ -3,15 +3,25 @@ vi.mock('@/lib/trpc', () => ({ trpc: {
   useUtils: () => ({}),
   bookMedia: { compositionHistory: { useQuery: () => ({data:[]}) } },
   bookVideo: { renderPlacements: { useQuery: () => ({data:undefined}) }, confirmRender: { useMutation: () => ({}) } },
-  creationAgent: { chatFrameReferences: { useMutation: () => ({ mutateAsync: vi.fn() }) } },
-  storyAgent: { chatImageRevisions: { useQuery: () => ({ data: [] }) }, warehouseImageAttempts: { useQuery: () => ({ data: [] }) } },
+  creationAgent: { chatFrameReferences: { useMutation: () => ({ mutateAsync: vi.fn() }) }, adviseStoryImages: { useMutation: () => ({ mutateAsync: vi.fn(), isPending: false }) }, applyImageAdvice: { useMutation: () => ({ mutateAsync: vi.fn(), isPending: false }) } },
+  storyAgent: { chatImageRevisions: { useQuery: () => ({ data: [] }) }, warehouseImageAttempts: { useQuery: () => ({ data: [] }) }, directorAdvice: { useQuery: () => ({ data: [] }) } },
   timelineMedia: { audioAssetLibrary: { useQuery: () => ({ data: [] }) } },
 } }));
+vi.mock('../visualAssets/ArtSystemLibrary', () => ({ default: () => null }));
+vi.mock('../visualAssets/VisualAssetLibrary', () => ({ default: () => null }));
+vi.mock('@/features/storyAgent/views/ArtPreviewGallery', () => ({ ArtPreviewGallery: () => null }));
+vi.mock('./OneClickEditAssistant', () => ({ default: () => null }));
 import React from 'react';
 import type { WarehouseRenderJob } from '../warehouseRenderActivity';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const mock = vi.hoisted(() => ({ videos:undefined as unknown[] | undefined, select: vi.fn(), images: undefined as Array<{id:number;storyId:number;imageUrl:string;createdAt?:string}> | undefined }));
+const mock = vi.hoisted(() => ({
+  videos: undefined as unknown[] | undefined,
+  select: vi.fn(),
+  assign: vi.fn().mockResolvedValue(undefined),
+  editorShots: [] as Array<{ shotNo: number; stableShotId: string; shotIdentity?: string }>,
+  images: undefined as Array<{ id: number; storyId: number; imageUrl: string; shotIdentity?: string | null; assignment?: string; createdAt?: string }> | undefined,
+}));
 const timeline = vi.hoisted(() => ({
   rows: [] as Array<{ item: { stableShotId: string }; startFrame: number; endFrame: number }>,
   overlays: [] as Array<{ endFrame: number }>,
@@ -26,16 +36,19 @@ const timeline = vi.hoisted(() => ({
 vi.mock('@/features/storyAgent/StoryAgentContext', () => ({ useStoryAgentActions: () => ({ setActiveSelection: mock.select }) }));
 vi.mock('@/features/storyAgent/timelineFeedbackLocation', () => ({ focusTimelineVideoAt: timeline.focus }));
 vi.mock('../CreationEditorContext', () => ({ useCreationEditor: () => ({
-  activeStoryId: 7, shots: [], selectedShot: null, selectedShotNo: null,
-  materialState: { storyId: 7, shots: timeline.shots, unassignedVideoTakes:mock.videos, warehouseImages: mock.images ?? [{ id: 19, storyId: 7, imageUrl: '/api/images/test.png', prompt: '虚构测试图' }] },
+  activeStoryId: 7, shots: mock.editorShots, selectedShot: null, selectedShotNo: null,
+  timelineShotIds: [],
+  materialState: { storyId: 7, shots: timeline.shots, unassignedImages: [], unassignedVideoTakes:mock.videos, warehouseImages: mock.images ?? [{ id: 19, storyId: 7, imageUrl: '/api/images/test.png', prompt: '虚构测试图' }] },
   timelineLayoutRows: timeline.rows, timelineOverlays: timeline.overlays, timelineWritePending: timeline.pending,
   insertTimelineShotAt: timeline.insert, reuseVideoTake: timeline.reuse, discardPersistedShot: timeline.discard,
   commitInsertedTimelineShotUndo: timeline.commitUndo,
+  assignStoryImageToShot: mock.assign,
+  promoteStoryImage: vi.fn(),
 }) }));
 import MaterialWarehousePanel from './MaterialWarehousePanel';
 import { chatImageRefsStore } from '@/features/storyAgent/chatImageRefsStore';
 
-beforeEach(() => { mock.images = undefined; mock.videos = undefined; vi.stubGlobal('React', React); chatImageRefsStore.getState().scopeToStory(7); chatImageRefsStore.getState().clear(); mock.select.mockClear(); });
+beforeEach(() => { mock.images = undefined; mock.videos = undefined; mock.editorShots = []; mock.assign.mockClear(); vi.stubGlobal('React', React); chatImageRefsStore.getState().scopeToStory(7); chatImageRefsStore.getState().clear(); mock.select.mockClear(); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); chatImageRefsStore.getState().clear(); });
 
 beforeEach(() => {
@@ -289,4 +302,55 @@ it('offers to jump to the existing clip when the focused take has already been p
   expect(timeline.focus).toHaveBeenCalledTimes(1);
   expect(timeline.focus).toHaveBeenCalledWith(7, 4000);
   expect(close).toHaveBeenCalledOnce();
+});
+
+it('shows dynamic 第X镜 · 第Y秒 for classified images and hides caption for unclassified images', () => {
+  mock.editorShots = [
+    { shotNo: 1, stableShotId: 'shot-a' },
+    { shotNo: 3, stableShotId: 'shot-b' },
+  ];
+  timeline.rows = [
+    { item: { stableShotId: 'shot-a' }, startFrame: 0, endFrame: 90 },
+    { item: { stableShotId: 'shot-b' }, startFrame: 210, endFrame: 300 },
+  ];
+  mock.images = [
+    { id: 101, storyId: 7, imageUrl: '/101.png', shotIdentity: 'shot-b', createdAt: '2026-12-01T00:00:00Z' },
+    { id: 102, storyId: 7, imageUrl: '/102.png', shotIdentity: null, assignment: 'unassigned', createdAt: '2026-12-02T00:00:00Z' },
+  ];
+  const html = renderToStaticMarkup(<MaterialWarehousePanel variant="drawer" videoActions focus={{ groupId: null, tab: "images" }} />);
+  expect(html).toContain('第3镜 · 第7秒');
+  expect(html).not.toMatch(/<p[^>]*>\s*未归类\s*<\/p>/);
+  expect(html).not.toMatch(/<p[^>]*>\s*未绑定\s*<\/p>/);
+});
+
+it('lets every image card pick any shot or clear classification via select', async () => {
+  mock.editorShots = [
+    { shotNo: 1, stableShotId: 'shot-a' },
+    { shotNo: 2, stableShotId: 'shot-b' },
+  ];
+  timeline.rows = [
+    { item: { stableShotId: 'shot-a' }, startFrame: 0, endFrame: 90 },
+    { item: { stableShotId: 'shot-b' }, startFrame: 90, endFrame: 180 },
+  ];
+  mock.images = [
+    { id: 201, storyId: 7, imageUrl: '/201.png', shotIdentity: 'shot-a' },
+  ];
+  const selects: Array<{ onChange: (e: { currentTarget: { value: string } }) => void }> = [];
+  const create = React.createElement;
+  vi.spyOn(React, 'createElement').mockImplementation(((type: any, props: any, ...children: any[]) => {
+    if (type === 'select' && props?.['aria-label'] === '选择所属镜头') selects.push(props);
+    return create(type, props, ...children);
+  }) as typeof React.createElement);
+  const html = renderToStaticMarkup(<MaterialWarehousePanel variant="page" videoActions />);
+  expect(html).toContain('aria-label="选择所属镜头"');
+  expect(html).toContain('不归类');
+  expect(html).toContain('第1镜 · 第0秒');
+  expect(html).toContain('第2镜 · 第3秒');
+  expect(selects).toHaveLength(1);
+  selects[0].onChange({ currentTarget: { value: 'shot-b' } });
+  await Promise.resolve();
+  expect(mock.assign).toHaveBeenCalledWith({ imageId: 201, targetStableShotId: 'shot-b' });
+  selects[0].onChange({ currentTarget: { value: '' } });
+  await Promise.resolve();
+  expect(mock.assign).toHaveBeenCalledWith({ imageId: 201, targetStableShotId: null });
 });

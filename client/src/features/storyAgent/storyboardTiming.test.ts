@@ -127,6 +127,44 @@ describe("storyboard timing", () => {
 
     expect(storyboardTimingWinnerAt(rows, 500)?.stableShotId).toBe("anchored");
   });
+
+  it("ignores uncovered shells of visualClipsReplacePrimary rows and tracks extended clip spans", () => {
+    const rows = buildStoryboardTimingRows(
+      [
+        { stableShotId: "sh02", shotNo: 2 },
+        { stableShotId: "sh03", shotNo: 3 },
+      ],
+      ["sh02", "sh03"],
+      [
+        timelineItem("sh02", 0, 84, 181),
+        {
+          ...timelineItem("sh03", 1, 226, 111),
+          visualClipsReplacePrimary: true,
+          visualClips: [
+            {
+              id: "owned-split-03",
+              takeId: 1707,
+              rangeId: 1,
+              sourceStableShotId: "sh03",
+              videoUrl: "/api/videos/1707.mp4",
+              label: "03",
+              sourceStartSec: 3.2,
+              sourceEndSec: 8,
+              offsetMs: 1233,
+              durationMs: 3692,
+              visualLayer: 0,
+            },
+          ],
+        },
+      ]
+    );
+
+    expect(storyboardTimingWinnerAt(rows, 7533)?.stableShotId).toBe("sh02");
+    expect(storyboardTimingWinnerAt(rows, 9000)?.stableShotId).toBe("sh03");
+    expect(storyboardTimingWinnerAt(rows, 12000)?.stableShotId).toBe("sh03");
+    expect(storyboardTimingTotalMs(rows)).toBe(12467);
+    expect(storyboardTimingBoundariesMs(rows)).toEqual([2800, 8767, 8833, 12467]);
+  });
 });
 
 function timelineItem(

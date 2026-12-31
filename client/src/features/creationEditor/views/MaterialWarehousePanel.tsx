@@ -13,8 +13,8 @@ import { SHOT_CHAT_FOCUS_EVENT } from "@/features/storyAgent/shotChatFocus";
 import { PAUSED_FRAME_SHORTCUT_EVENT } from "../frameNavigation";
 import { WarehouseReceiptStatus, WarehouseRenderCards } from "./WarehouseRenderCards";
 import { mergeImageAttempts, renderJobResult, warehouseReceiptAction, type WarehouseRenderJob } from "../warehouseRenderActivity";
-import { WarehouseShotGroups, WarehouseShotMenu, useWarehouseShotGroups, warehouseMediaName } from "./WarehouseShotGroups";
-import { OPEN_SHOT_WAREHOUSE, SYNC_WAREHOUSE_SHOT, UNASSIGNED_MEDIA, getSyncedWarehouseShot, getSyncedWarehouseShotDetail, type WarehouseMedia, type WarehouseShotGroup } from "../warehouseShotMedia";
+import { WarehouseShotGroups, WarehouseShotMenu, useWarehouseShotGroups } from "./WarehouseShotGroups";
+import { OPEN_SHOT_WAREHOUSE, SYNC_WAREHOUSE_SHOT, UNASSIGNED_MEDIA, formatWarehouseShotTimingLabel, getSyncedWarehouseShot, getSyncedWarehouseShotDetail, type WarehouseMedia, type WarehouseShotGroup } from "../warehouseShotMedia";
 import { useStorySpine, storySpineStore } from "@/features/storyAgent/spine/storySpine";
 import { useUiLanguage, useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
 import { WarehouseBookMedia } from "./WarehouseBookMedia";
@@ -23,7 +23,7 @@ import { THUMBNAIL_PREVIEW_DELAY_MS } from "@/components/ui/thumbnail-preview";
 import { WarehouseImageActions } from "./WarehouseImageActions";
 import { FloatingWarehouse } from "./FloatingWarehouse";
 import { focusTimelineVideoAt } from "@/features/storyAgent/timelineFeedbackLocation";
-import { timelineTotalFrames } from "@shared/timelineLayout";
+import { timelineRowVisualSpans, timelineTotalFrames } from "@shared/timelineLayout";
 import { timelineFramesToMs } from "@shared/storyMaterial";
 import {
   Archive,
@@ -78,7 +78,7 @@ import { BookWarehouseReferences } from "./BookWarehouseReferences";
 type WarehouseImage = Pick<
   ImageAsset,
   "id" | "imageUrl" | "shotIdentity" | "prompt" | "storyId"
-> & Partial<Pick<ImageAsset, "availability" | "createdAt">>;
+> & Partial<Pick<ImageAsset, "availability" | "createdAt" | "assignment">>;
 type WarehouseImageItem = {
   image: WarehouseImage;
   shotNo: number | null;
@@ -918,6 +918,7 @@ export default function MaterialWarehousePanel({
       });
     }
     for (const item of rows.values()) {
+      if (item.stableShotId || item.image.assignment === "unassigned") continue;
       const frame = framesByImage.get(item.image.id);
       const shot = frame && shots.find(s => (s.stableShotId ?? s.shotIdentity) === frame.stableShotId);
       if (frame && shot) rows.set(item.image.id, { ...item, stableShotId: frame.stableShotId, shotNo: shot.shotNo, cueCode: shot.cueCode ?? null });
@@ -1169,6 +1170,89 @@ export default function MaterialWarehousePanel({
     []
   );
 
+  const timelineTimingRows = useMemo(
+    () =>
+      timelineLayoutRows?.map(row => ({
+        item: row.item,
+        startFrame: row.startFrame,
+        endFrame: row.endFrame,
+        visualSpans: timelineRowVisualSpans(row),
+      })) ?? [],
+    [timelineLayoutRows]
+  );
+  const shotTimingLabel = (
+    shot: Pick<typeof shots[number], "shotNo" | "stableShotId" | "shotIdentity"> | null | undefined
+  ) =>
+    formatWarehouseShotTimingLabel({
+      shot,
+      timelineRows: timelineTimingRows,
+      language: warehouseLanguage,
+    });
+  const assignImageToShot = async (
+    image: WarehouseImage,
+    targetStableShotId: string | null
+  ) => {
+    setBusyKey(`image:${image.id}`);
+    setPanelError(null);
+    try {
+      if (targetStableShotId === null) {
+        await assignStoryImageToShot({
+          imageId: image.id,
+          targetStableShotId: null,
+        });
+        toast.success("已取消镜头分类");
+      } else {
+        const targetShot = shots.find(
+          s => (s.stableShotId ?? s.shotIdentity) === targetStableShotId
+        );
+        const label = shotTimingLabel(targetShot) ?? shotLabel(targetShot);
+        if (imageMatchesShot(image, targetStableShotId)) {
+          await promoteStoryImage(image.id, targetStableShotId);
+          toast.success(`已设为 ${label} 首帧`);
+        } else {
+          await assignStoryImageToShot({
+            imageId: image.id,
+            targetStableShotId,
+          });
+          toast.success(`已归类到 ${label}`);
+        }
+      }
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : "图片分类失败";
+      setPanelError(message);
+      toast.error(message);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+  const renderShotAssignSelect = (
+    image: WarehouseImage,
+    currentAssignedShotId: string | null,
+    className: string
+  ) => (
+    <select
+      aria-label={_ui("选择所属镜头")}
+      value={currentAssignedShotId ?? ""}
+      disabled={busyKey === `image:${image.id}`}
+      onClick={event => event.stopPropagation()}
+      onChange={event => {
+        const value = event.currentTarget.value;
+        void assignImageToShot(image, value || null);
+      }}
+      className={className}
+    >
+      <option value="">{_ui("不归类")}</option>
+      {shots.map(shot => {
+        const id = shot.stableShotId ?? shot.shotIdentity;
+        if (!id) return null;
+        return (
+          <option key={id} value={id}>
+            {shotTimingLabel(shot) ?? shotLabel(shot)}
+          </option>
+        );
+      })}
+    </select>
+  );
   const bindImage = async (image: WarehouseImage) => {
     if (!currentStableShotId) {
       toast.error("请先选择一个镜头");
@@ -1442,7 +1526,7 @@ export default function MaterialWarehousePanel({
 
   const renderDrawerImage = (item: WarehouseImageItem, caption?: string) => {
                     if (multiSelect) {
-                      const image = {id:item.image.id,imageUrl:item.image.imageUrl,label:caption ?? imageCaption(item.image.id)};
+                      const image = {id:item.image.id,imageUrl:item.image.imageUrl,label:caption ?? imageCaption(item.image.id) ?? ""};
                       return <WarehouseImageSelection key={image.id} image={image} order={selectedImages.findIndex(i=>i.id===image.id)+1} onToggle={()=>toggleSelectedImage(image)} />;
                     }
 
@@ -1547,7 +1631,11 @@ export default function MaterialWarehousePanel({
                 {(!insertIntoLayout || hasHistory) && <button type="button" onClick={() => selectImageMaterial(preview)} className="shrink-0 rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground">
                   {insertIntoLayout ? _ui("使用") : videoActions ? _ui("选中图片") : _ui("加入对话")}
                 </button>}
-                {videoActions && <button type="button" disabled={!currentStableShotId || busyKey===`image:${preview.image.id}`} onClick={() => void bindImage(preview.image)} className="rounded-md border px-3 py-2 text-sm disabled:opacity-50">{_ui("设为首帧")}</button>}
+                {videoActions && renderShotAssignSelect(
+                  preview.image,
+                  preview.stableShotId,
+                  "h-9 w-full rounded-md border border-border bg-background px-2 text-sm disabled:opacity-50"
+                )}
               </div>
                       </PopoverContent>
                       </Popover>
@@ -1567,16 +1655,17 @@ export default function MaterialWarehousePanel({
       shotNo: shot?.shotNo ?? null, cueCode: shot?.cueCode ?? null, stableShotId: shot ? group.id : null,
       relatedStableShotIds: [], isCurrent: false,
     };
-    const frame = framesByImage.get(media.id);
-    return renderDrawerImage(shot ? { ...item, stableShotId: group.id, shotNo: shot.shotNo, cueCode: shot.cueCode ?? null } : item,
-      frame && drawerTab !== "book-shots" ? formatHumanFrameLabel(frame, media.id, warehouseLanguage) : name);
+    return renderDrawerImage(
+      shot ? { ...item, stableShotId: group.id, shotNo: shot.shotNo, cueCode: shot.cueCode ?? null } : item,
+      drawerTab === "book-shots" ? name : shot ? shotTimingLabel(shot) : undefined
+    );
   };
   const imageCaption = (id: number) => {
-    const frame = framesByImage.get(id);
-    if (frame) return formatHumanFrameLabel(frame, id, warehouseLanguage);
-    const group = grouped.groups.find(g => g.items.some(item => item.key === `image:${id}`));
-    const media = group?.items.find(item => item.key === `image:${id}`);
-    return group && media ? warehouseMediaName(group, media, _ui) : _ui("未归类");
+    const item = imageItems.find(row => row.image.id === id);
+    const shot = item?.stableShotId
+      ? shots.find(s => (s.stableShotId ?? s.shotIdentity) === item.stableShotId)
+      : undefined;
+    return shot ? shotTimingLabel(shot) : undefined;
   };
 
   if (variant === "drawer") {
@@ -2149,7 +2238,7 @@ export default function MaterialWarehousePanel({
 
           <DirectorAdviceSection
             storyId={activeStoryId ?? null}
-            unassignedCount={materialState?.unassignedImages.length ?? 0}
+            unassignedCount={materialState?.unassignedImages?.length ?? 0}
           />
 
           {panelError || error ? (
@@ -2174,10 +2263,7 @@ export default function MaterialWarehousePanel({
                   <div className="grid grid-cols-2 gap-3">
                     {visibleImages.map(item => {
                       if (framesByImage.has(item.image.id)) return renderDrawerImage(item, imageCaption(item.image.id));
-                      const { image, shotNo, isCurrent } = item;
-                      const belongsToCurrent =
-                        imageItemRelatesToShot(item, currentStableShotId);
-                      const busy = busyKey === `image:${image.id}`;
+                      const { image, isCurrent } = item;
                       const selected =
                         selectedMaterialKey === `image:${image.id}`;
                       return (
@@ -2202,9 +2288,9 @@ export default function MaterialWarehousePanel({
                             <img
                               src={image.imageUrl}
                               alt={
-                                shotNo
-                                  ? _ui("{0} 图片", [shotLabel(item)])
-                                  : _ui("未绑定图片")
+                                item.stableShotId
+                                  ? _ui("{0} 图片", [shotTimingLabel(shots.find(s => (s.stableShotId ?? s.shotIdentity) === item.stableShotId)) ?? shotLabel(item)])
+                                  : _ui("图片")
                               }
                               className="h-full w-full object-cover"
                               loading="lazy"
@@ -2212,33 +2298,24 @@ export default function MaterialWarehousePanel({
                           </div>
                           <div className="space-y-2 p-3">
                             <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                              <span>{shotNo ? shotLabel(item) : _ui("未绑定")}</span>
+                              <span>
+                                {shotTimingLabel(
+                                  item.stableShotId
+                                    ? shots.find(s => (s.stableShotId ?? s.shotIdentity) === item.stableShotId)
+                                    : undefined
+                                ) ?? null}
+                              </span>
                               {isCurrent ? (
                                 <span className="inline-flex items-center gap-1 text-primary">
                                   <Check className="h-3 w-3" />
                                   {_ui("当前")}</span>
                               ) : null}
                             </div>
-                            <button
-                              type="button"
-                              onClick={event => {
-                                event.stopPropagation();
-                                void bindImage(image);
-                              }}
-                              disabled={busy || !currentStableShotId}
-                              className="inline-flex h-8 w-full items-center justify-center gap-2 rounded-md border border-border text-xs font-medium transition hover:border-primary/50 hover:text-primary disabled:cursor-not-allowed disabled:opacity-60"
-                            >
-                              {busy ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : belongsToCurrent ? (
-                                <Check className="h-3.5 w-3.5" />
-                              ) : (
-                                <Link2 className="h-3.5 w-3.5" />
-                              )}
-                              {belongsToCurrent
-                                ? _ui("设为当前首帧")
-                                : _ui("绑定到当前镜头")}
-                            </button>
+                            {renderShotAssignSelect(
+                              image,
+                              item.stableShotId,
+                              "h-8 w-full rounded-md border border-border bg-background px-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                            )}
                           </div>
                         </article>
                       );

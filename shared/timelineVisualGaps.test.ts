@@ -235,4 +235,113 @@ describe("timelineVisualGaps", () => {
     );
     expect(summary).toBe("片头第一句。 片头第二句。");
   });
+
+  it("detects blank gap after a visualClipsReplacePrimary shot whose clip ends before its ghost outer shell", () => {
+    const timings = [
+      {
+        stableShotId: "sh08",
+        startMs: 26100,
+        endMs: 35100,
+        startFrame: 783,
+        durationFrames: 270, // ghost shell 783..1053
+        visualSpans: [
+          {
+            startMs: 26133,
+            endMs: 29500,
+            startFrame: 784,
+            endFrame: 885, // actual surviving clip
+          },
+        ],
+      },
+      {
+        stableShotId: "sh09",
+        startMs: 34367,
+        endMs: 41767,
+        startFrame: 1031,
+        durationFrames: 222,
+        visualSpans: [
+          {
+            startMs: 34367,
+            endMs: 40667,
+            startFrame: 1031,
+            endFrame: 1220,
+          },
+        ],
+      },
+    ];
+    expect(
+      findVisualGapAtPlayhead({ timings, playheadMs: 31000, totalMs: 45000 })
+    ).toEqual({
+      kind: "between",
+      startFrame: 885,
+      endFrame: 1031,
+      durationFrames: 146,
+      beforeStableShotId: "sh08",
+      afterStableShotId: "sh09",
+    });
+
+    // Empty visualSpans (all clips deleted) leaves the whole span blank
+    expect(
+      findVisualGapAtPlayhead({
+        timings: [
+          { stableShotId: "s1", startMs: 0, endMs: 3000, startFrame: 0, durationFrames: 90 },
+          { stableShotId: "s2", startMs: 3000, endMs: 8000, startFrame: 90, durationFrames: 150, visualSpans: [] },
+          { stableShotId: "s3", startMs: 8000, endMs: 11000, startFrame: 240, durationFrames: 90 },
+        ],
+        playheadMs: 5000,
+        totalMs: 12000,
+      })
+    ).toEqual({
+      kind: "between",
+      startFrame: 90,
+      endFrame: 240,
+      durationFrames: 150,
+      beforeStableShotId: "s1",
+      afterStableShotId: "s3",
+    });
+  });
+
+  it("detects gap when visualClipsReplacePrimary has no remaining clips", () => {
+    const items = [
+      {
+        stableShotId: "s1",
+        included: true,
+        position: 0,
+        plannedDurationMs: 3000,
+        timelineStartFrame: 0,
+        durationFrames: 90,
+        transform: { cropX: 0, cropY: 0, cropWidth: 1, cropHeight: 1, zoom: 1, panX: 0, panY: 0, rotationDeg: 0, flipX: false, flipY: false },
+      },
+      {
+        stableShotId: "s2-empty",
+        included: true,
+        position: 1,
+        plannedDurationMs: 5000,
+        timelineStartFrame: 90,
+        durationFrames: 150,
+        visualClipsReplacePrimary: true,
+        visualClips: [],
+        transform: { cropX: 0, cropY: 0, cropWidth: 1, cropHeight: 1, zoom: 1, panX: 0, panY: 0, rotationDeg: 0, flipX: false, flipY: false },
+      },
+      {
+        stableShotId: "s3",
+        included: true,
+        position: 2,
+        plannedDurationMs: 3000,
+        timelineStartFrame: 240,
+        durationFrames: 90,
+        transform: { cropX: 0, cropY: 0, cropWidth: 1, cropHeight: 1, zoom: 1, panX: 0, panY: 0, rotationDeg: 0, flipX: false, flipY: false },
+      },
+    ] as Parameters<typeof detectTimelineVisualGaps>[0]["items"];
+    const gaps = detectTimelineVisualGaps({ items, minGapFrames: 15 });
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({
+      kind: "between",
+      startFrame: 90,
+      endFrame: 240,
+      durationFrames: 150,
+      prevStableShotId: "s1",
+      nextStableShotId: "s3",
+    });
+  });
 });

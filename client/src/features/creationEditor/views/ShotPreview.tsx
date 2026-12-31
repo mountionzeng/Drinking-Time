@@ -47,14 +47,19 @@ import {
   previewObjectMaskReducer,
 } from "../previewObjectMaskEditing";
 import { previewPathToSourcePolygon } from "../previewObjectMaskGeometry";
-import { previewTransitionLayers } from "../previewTransitionStyle";
+import {
+  previewTransitionLayers,
+  resolveActivePreviewTransition,
+} from "../previewTransitionStyle";
 import type { ResolvedTimelineTransition } from "@shared/timelineTransition";
 import {
   PREVIEW_CANVAS_INSET_PX,
   VIDEO_END_HOLD_EPSILON_SECONDS,
   fitProjectCanvas,
+  mapReversedProxyWindow,
   playableVideoUrl,
   previewMediaLayerPlan,
+  reversedPreviewProxyUrl,
   shotImageUrl,
   shotLabel,
   shouldForwardPreviewPlay,
@@ -277,7 +282,9 @@ export default function ShotPreview({
     editorVideoUrl: editorPreview?.target.videoUrl,
     timelineVideoUrl: timelineVideoSource?.videoUrl,
     fallbackVideoUrl: suppressDefaultVideo ? null : playableVideoUrl(shot),
-    posterUrl: editorPreview?.target.posterUrl ?? shotImageUrl(shot),
+    posterUrl:
+      editorPreview?.target.posterUrl ??
+      (shot?.timelineItem?.visualClipsReplacePrimary ? null : shotImageUrl(shot)),
   });
   const { videoUrl, overlayImageUrl, standaloneImageUrl, posterUrl } =
     mediaLayerPlan;
@@ -289,24 +296,25 @@ export default function ShotPreview({
   const standbyRef = useRef<HTMLVideoElement>(null);
   const heldFrame = useRef<HTMLCanvasElement>(null);
   const holdWhilePlaying = useRef(false);
+  const playbackReverseRef = useRef(false);
+  const [reverseProxyFallbackUrl, setReverseProxyFallbackUrl] = useState<string | null>(null);
   // 转场窗口：接缝前半段是旧镜头在播、新镜头首帧（standby）叠上来；
   // 后半段是新镜头在播、旧镜头冻结的最后一帧（heldFrame）还留在上面。
   const transitionFrame = playheadFrame ?? timelinePlaybackFrame(playheadMs);
-  const activeTransition =
+  const resolvedTransition =
     !editorPreview && timelineVideoSource
-      ? ((transitions ?? []).find(join => {
-          if (transitionFrame < join.boundaryFrame - join.durationFrames / 2) return false;
-          if (transitionFrame >= join.boundaryFrame + join.durationFrames / 2) return false;
-          return transitionFrame < join.boundaryFrame
-            ? timelineVideoSource.stableShotId === join.leftStableShotId &&
-                standby?.stableShotId === join.rightStableShotId
-            : timelineVideoSource.stableShotId === join.rightStableShotId;
-        }) ?? null)
+      ? resolveActivePreviewTransition({
+          transitions,
+          transitionFrame,
+          activeStableShotId: timelineVideoSource.stableShotId,
+          standbyStableShotId: standby?.stableShotId,
+        })
       : null;
+  const activeTransition = resolvedTransition?.join ?? null;
   const transitionLayers = activeTransition
     ? previewTransitionLayers(activeTransition, transitionFrame)
     : null;
-  const outgoingIsMain = activeTransition != null && transitionFrame < activeTransition.boundaryFrame;
+  const outgoingIsMain = resolvedTransition?.outgoingIsMain ?? false;
   const holdingTransition = transitionLayers != null && !outgoingIsMain;
   const transitionHoldRef = useRef(false);
   transitionHoldRef.current = holdingTransition;
@@ -325,7 +333,7 @@ export default function ShotPreview({
   }, []);
   const programmaticSeekAtRef = useRef(0);
   const seekPreviewVideo = useCallback((video: HTMLVideoElement, time: number) => {
-    if (holdWhilePlaying.current && heldFrame.current) holdOutgoingVideo(video, heldFrame.current);
+    if (holdWhilePlaying.current && !playbackReverseRef.current && heldFrame.current) holdOutgoingVideo(video, heldFrame.current);
     programmaticSeekAtRef.current = Date.now();
     video.currentTime = time;
   }, []);
@@ -335,8 +343,18 @@ export default function ShotPreview({
     }
   };
   useLayoutEffect(() => {
-    if (standby && standbyRef.current) prepareStandbyVideo(standbyRef.current, standby.sourceTimeSec);
-  }, [standby]);
+    if (!standby || !standbyRef.current) return;
+    const proxyUrl = standby.effects.reverse ? reversedPreviewProxyUrl(standby.videoUrl) : null;
+    const targetSec = proxyUrl && reverseProxyFallbackUrl !== proxyUrl
+      ? mapReversedProxyWindow({
+          mediaDurationSec: Math.max(standby.sourceEndSec, standby.mediaDurationSec ?? standby.sourceEndSec),
+          sourceStartSec: standby.sourceStartSec,
+          sourceEndSec: standby.sourceEndSec,
+          targetTimeSec: standby.sourceTimeSec,
+        }).targetTimeSec
+      : standby.sourceTimeSec;
+    prepareStandbyVideo(standbyRef.current, targetSec);
+  }, [standby, reverseProxyFallbackUrl]);
   useLayoutEffect(() => {
     if (!holdingTransition && videoRef.current) revealDecodedFrame(videoRef.current);
   }, [holdingTransition]);
@@ -421,6 +439,68 @@ export default function ShotPreview({
     sourceEndSec: sourceEndSeconds,
     reverse,
   });
+  const rawReverseProxyUrl = reverse ? reversedPreviewProxyUrl(videoUrl) : null;
+  const usingReverseProxy = Boolean(
+    rawReverseProxyUrl && reverseProxyFallbackUrl !== rawReverseProxyUrl
+  );
+  const playbackVideoUrl = usingReverseProxy ? rawReverseProxyUrl : videoUrl;
+  const playbackReverse = usingReverseProxy ? false : reverse;
+  playbackReverseRef.current = playbackReverse;
+  const playbackKey =
+    usingReverseProxy && activeKey ? `${activeKey}:rev` : activeKey;
+  const proxyDurationSec = usingReverseProxy
+    ? Math.max(
+        sourceEndSeconds,
+        editorPreview?.target.mediaDurationSec ??
+          timelineVideoSource?.mediaDurationSec ??
+          sourceEndSeconds
+      )
+    : 0;
+  const mapPlaybackWindow = (targetTimeSec: number, durationOverride?: number) => {
+    if (!usingReverseProxy) {
+      return {
+        sourceStartSec: sourceStartSeconds,
+        sourceEndSec: sourceEndSeconds,
+        targetTimeSec,
+      };
+    }
+    const duration =
+      durationOverride && Number.isFinite(durationOverride) && durationOverride > 0
+        ? durationOverride
+        : proxyDurationSec;
+    return mapReversedProxyWindow({
+      mediaDurationSec: duration,
+      sourceStartSec: sourceStartSeconds,
+      sourceEndSec: sourceEndSeconds,
+      targetTimeSec,
+    });
+  };
+  const standbyProxyUrl = standby?.effects.reverse
+    ? reversedPreviewProxyUrl(standby.videoUrl)
+    : null;
+  const standbyUsingProxy = Boolean(
+    standbyProxyUrl && reverseProxyFallbackUrl !== standbyProxyUrl
+  );
+  const standbyVideoUrl = standbyUsingProxy
+    ? standbyProxyUrl!
+    : standby?.videoUrl ?? "";
+  const mapStandbyTargetSec = (durationOverride?: number) => {
+    if (!standby) return 0;
+    if (!standbyUsingProxy) return standby.sourceTimeSec;
+    const duration =
+      durationOverride && Number.isFinite(durationOverride) && durationOverride > 0
+        ? durationOverride
+        : Math.max(
+            standby.sourceEndSec,
+            standby.mediaDurationSec ?? standby.sourceEndSec
+          );
+    return mapReversedProxyWindow({
+      mediaDurationSec: duration,
+      sourceStartSec: standby.sourceStartSec,
+      sourceEndSec: standby.sourceEndSec,
+      targetTimeSec: standby.sourceTimeSec,
+    }).targetTimeSec;
+  };
   const shotDescription = previewShotDescription(shot);
   const subtitleLines = previewSubtitleLines({
     subtitlePlan: subtitlePlan ?? null,
@@ -846,27 +926,33 @@ export default function ShotPreview({
     const video = videoRef.current;
     if (!video || video.readyState < HTMLMediaElement.HAVE_METADATA) return;
     const maximumTime = Math.max(0, video.duration - 0.001);
-    const lastFrameTime = Math.min(
-      maximumTime,
-      Math.max(
-        sourceStartSeconds,
-        sourceEndSeconds - VIDEO_END_HOLD_EPSILON_SECONDS
-      )
-    );
     // React can finish laying out the surrounding editor well after the frame
     // was sampled. Never seek a running decoder back to that stale sample.
     const liveSource = timelinePlaying && position && resolveVideoAt && !editorPreview
       ? resolveVideoAt(position.getPlaybackTimeMs()) : null;
     if (liveSource && previewVideoKey(liveSource) !== activeKey) return;
-    const targetTime = Math.min(shouldHoldLastFrame ? lastFrameTime :
-      (liveSource?.sourceTimeSec ?? targetVideoTimeSeconds), maximumTime);
+    const mapped = mapPlaybackWindow(
+      liveSource?.sourceTimeSec ?? targetVideoTimeSeconds,
+      video.duration
+    );
+    const lastFrameTime = Math.min(
+      maximumTime,
+      Math.max(
+        mapped.sourceStartSec,
+        mapped.sourceEndSec - VIDEO_END_HOLD_EPSILON_SECONDS
+      )
+    );
+    const targetTime = Math.min(
+      shouldHoldLastFrame ? lastFrameTime : mapped.targetTimeSec,
+      maximumTime
+    );
     const drift = Math.abs(video.currentTime - targetTime);
     video.defaultPlaybackRate = playbackRate;
     video.playbackRate = playbackRate;
     video.volume = sourceVolume;
     video.muted = sourceMuted;
 
-    if (!timelinePlaying || shouldHoldLastFrame || reverse) {
+    if (!timelinePlaying || shouldHoldLastFrame || playbackReverse) {
       if (!video.paused) {
         ignoreNextVideoPauseRef.current = true;
         video.pause();
@@ -881,6 +967,9 @@ export default function ShotPreview({
     if (video.paused) void video.play().catch(() => undefined);
   }, [
     playbackRate,
+    playbackReverse,
+    usingReverseProxy,
+    proxyDurationSec,
     reverse,
     shouldHoldLastFrame,
     sourceEndSeconds,
@@ -892,7 +981,7 @@ export default function ShotPreview({
     resolveVideoAt,
     editorPreview,
     timelinePlaying,
-    videoUrl,
+    playbackVideoUrl,
     sourceMuted,
     sourceVolume,
   ]);
@@ -1041,9 +1130,9 @@ export default function ShotPreview({
                   }
                 >
                   {videoUrl ? <video
-                    key={activeKey}
+                    key={playbackKey}
                     ref={setActiveVideo}
-                    src={videoUrl}
+                    src={playbackVideoUrl ?? undefined}
                     poster={timelineVideoSource && !editorPreview ? undefined : posterUrl ?? undefined}
                     controls
                     playsInline
@@ -1057,10 +1146,16 @@ export default function ShotPreview({
                           now - programmaticSeekAtRef.current > 250 ||
                           (previewControlInteractionAtRef.current != null &&
                             now - previewControlInteractionAtRef.current < 2500);
-                        if (userInitiated && Math.abs(event.currentTarget.currentTime - targetVideoTimeSeconds) > 0.04) {
-                          const sourceDeltaSec = reverse
-                            ? sourceEndSeconds - event.currentTarget.currentTime
-                            : event.currentTarget.currentTime - sourceStartSeconds;
+                        const mappedSeek = mapPlaybackWindow(
+                          targetVideoTimeSeconds,
+                          event.currentTarget.duration
+                        );
+                        if (userInitiated && Math.abs(event.currentTarget.currentTime - mappedSeek.targetTimeSec) > 0.04) {
+                          const sourceDeltaSec = usingReverseProxy
+                            ? event.currentTarget.currentTime - mappedSeek.sourceStartSec
+                            : reverse
+                              ? sourceEndSeconds - event.currentTarget.currentTime
+                              : event.currentTarget.currentTime - sourceStartSeconds;
                           const nextOffsetMs = Math.max(
                             0,
                             Math.round((Math.max(0, sourceDeltaSec) / Math.max(0.05, playbackRate)) * 1000)
@@ -1069,7 +1164,12 @@ export default function ShotPreview({
                         }
                       }
                     }}
-                    onError={() => { if (heldFrame.current) heldFrame.current.hidden = true; }}
+                    onError={() => {
+                      if (usingReverseProxy && playbackVideoUrl) {
+                        setReverseProxyFallbackUrl(playbackVideoUrl);
+                      }
+                      if (heldFrame.current) heldFrame.current.hidden = true;
+                    }}
                     onPointerDown={() => {
                       previewControlInteractionAtRef.current = Date.now();
                     }}
@@ -1094,20 +1194,24 @@ export default function ShotPreview({
                       event.currentTarget.muted = sourceMuted;
                       const liveSource = timelinePlaying && position && resolveVideoAt && !editorPreview
                         ? resolveVideoAt(position.getPlaybackTimeMs()) : null;
+                      const mapped = mapPlaybackWindow(
+                        liveSource && previewVideoKey(liveSource) === activeKey
+                          ? liveSource.sourceTimeSec
+                          : targetVideoTimeSeconds,
+                        event.currentTarget.duration
+                      );
                       const targetTime = shouldHoldLastFrame
                         ? Math.max(
-                            sourceStartSeconds,
-                            sourceEndSeconds - VIDEO_END_HOLD_EPSILON_SECONDS
+                            mapped.sourceStartSec,
+                            mapped.sourceEndSec - VIDEO_END_HOLD_EPSILON_SECONDS
                           )
-                        : liveSource && previewVideoKey(liveSource) === activeKey
-                          ? liveSource.sourceTimeSec
-                          : targetVideoTimeSeconds;
+                        : mapped.targetTimeSec;
                       const time = Math.min(targetTime, maximumTime);
                       if (Math.abs(event.currentTarget.currentTime - time) > 0.004) {
                         programmaticSeekAtRef.current = Date.now();
                         event.currentTarget.currentTime = time;
                       }
-                      if (timelinePlaying && !shouldHoldLastFrame && !reverse) {
+                      if (timelinePlaying && !shouldHoldLastFrame && !playbackReverse) {
                         void event.currentTarget.play().catch(() => undefined);
                       }
                     }}
@@ -1115,8 +1219,12 @@ export default function ShotPreview({
                       const lastInteractionAtMs =
                         previewControlInteractionAtRef.current;
                       previewControlInteractionAtRef.current = null;
-                      const startSeconds = sourceStartSeconds;
-                      const endSeconds = sourceEndSeconds;
+                      const mapped = mapPlaybackWindow(
+                        targetVideoTimeSeconds,
+                        event.currentTarget.duration
+                      );
+                      const startSeconds = mapped.sourceStartSec;
+                      const endSeconds = mapped.sourceEndSec;
                       event.currentTarget.defaultPlaybackRate = playbackRate;
                       event.currentTarget.playbackRate = playbackRate;
                       event.currentTarget.volume = sourceVolume;
@@ -1126,7 +1234,7 @@ export default function ShotPreview({
                         (endSeconds > startSeconds &&
                           event.currentTarget.currentTime >= endSeconds - 0.03)
                       ) {
-                        event.currentTarget.currentTime = reverse
+                        event.currentTarget.currentTime = playbackReverse
                           ? Math.max(startSeconds, endSeconds - 1 / 120)
                           : startSeconds;
                       }
@@ -1142,7 +1250,7 @@ export default function ShotPreview({
                       ) {
                         onRequestTimelinePlaying(true);
                       }
-                      if (reverse) {
+                      if (playbackReverse) {
                         ignoreNextVideoPauseRef.current = true;
                         event.currentTarget.pause();
                       }
@@ -1169,16 +1277,20 @@ export default function ShotPreview({
                       }
                     }}
                     onTimeUpdate={event => {
-                      const endSeconds = sourceEndSeconds;
+                      const mapped = mapPlaybackWindow(
+                        targetVideoTimeSeconds,
+                        event.currentTarget.duration
+                      );
+                      const endSeconds = mapped.sourceEndSec;
                       if (
-                        !reverse &&
+                        !playbackReverse &&
                         endSeconds > 0 &&
                         event.currentTarget.currentTime >= endSeconds
                       ) {
                         ignoreNextVideoPauseRef.current = true;
                         event.currentTarget.pause();
                         seekPreviewVideo(event.currentTarget, Math.max(
-                          sourceStartSeconds,
+                          mapped.sourceStartSec,
                           endSeconds - VIDEO_END_HOLD_EPSILON_SECONDS
                         ));
                       }
@@ -1196,9 +1308,9 @@ export default function ShotPreview({
                   /> : null}
                   {standby && (
                     <video
-                      key={previewVideoKey(standby)}
+                      key={standbyUsingProxy ? `${previewVideoKey(standby)}:rev` : previewVideoKey(standby)}
                       ref={standbyRef}
-                      src={standby.videoUrl}
+                      src={standbyVideoUrl}
                       muted
                       playsInline
                       preload="auto"
@@ -1209,7 +1321,15 @@ export default function ShotPreview({
                       }`}
                       style={outgoingIsMain ? layerStyle("top") : undefined}
                       data-testid={outgoingIsMain && transitionLayers ? "editing-preview-transition-incoming" : undefined}
-                      onLoadedMetadata={event => prepareStandbyVideo(event.currentTarget, standby.sourceTimeSec)}
+                      onError={() => {
+                        if (standbyUsingProxy) setReverseProxyFallbackUrl(standbyVideoUrl);
+                      }}
+                      onLoadedMetadata={event =>
+                        prepareStandbyVideo(
+                          event.currentTarget,
+                          mapStandbyTargetSec(event.currentTarget.duration)
+                        )
+                      }
                     />
                   )}
                   {videoUrl ? <canvas hidden ref={heldFrame} data-handoff-hold

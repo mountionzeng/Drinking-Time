@@ -389,6 +389,43 @@ export function buildWarehouseShotGroups(input: {
   return groups;
 }
 
+/**
+ * Dynamically formats an image's shot classification as `第X镜 · 第Y秒`
+ * (or `Shot X · Ys` in English) based on the live shot number and timeline
+ * start frame. Returns `undefined` when unclassified.
+ */
+export function formatWarehouseShotTimingLabel(input: {
+  shot:
+    | Pick<CreationEditorShot, "shotNo" | "stableShotId" | "shotIdentity">
+    | null
+    | undefined;
+  timelineRows?: ReadonlyArray<{
+    item: { stableShotId: string };
+    startFrame: number;
+    endFrame: number;
+    visualSpans?: ReadonlyArray<{ startFrame: number; endFrame: number }>;
+  }> | null;
+  language?: string;
+}): string | undefined {
+  const { shot, timelineRows, language = "zh-CN" } = input;
+  if (!shot || !Number.isFinite(shot.shotNo) || shot.shotNo <= 0) {
+    return undefined;
+  }
+  const zh = language.toLowerCase().startsWith("zh");
+  const stableId = shot.stableShotId ?? shot.shotIdentity ?? null;
+  const row = stableId
+    ? timelineRows?.find(entry => entry.item.stableShotId === stableId)
+    : undefined;
+  const startFrame = row
+    ? (row.visualSpans?.[0]?.startFrame ?? row.startFrame)
+    : null;
+  if (typeof startFrame === "number" && Number.isFinite(startFrame)) {
+    const sec = Math.max(0, Math.round(startFrame / 30));
+    return zh ? `第${shot.shotNo}镜 · 第${sec}秒` : `Shot ${shot.shotNo} · ${sec}s`;
+  }
+  return zh ? `第${shot.shotNo}镜` : `Shot ${shot.shotNo}`;
+}
+
 export const OPEN_SHOT_WAREHOUSE = "dt:open-shot-warehouse";
 export function openShotWarehouse(storyId: number, groupId: string) {
   window.dispatchEvent(

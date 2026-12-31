@@ -73,6 +73,7 @@ import {
 } from "./videoPromptDirector";
 import {
   adaptApprovedPromptForKling45,
+  adaptStartEndApprovedPrompt,
   compileKling45Prompt,
   compileMjVideoProviderPrompt,
   compileViduSinglePrompt,
@@ -126,34 +127,28 @@ function hashParts(
   return hash.digest("hex").slice(0, 32);
 }
 
-function safeParameterValue(key: string, value: unknown): unknown {
+function safeParameterValue(key: string, value: unknown, depth = 0): unknown {
   if (typeof value === "string") {
     if (/^data:image\//i.test(value)) return "[source-image]";
+    if (/image|url/i.test(key) && (value.length > 200 || /^data:/i.test(value))) return "[source-image]";
     if (/image|url/i.test(key)) return "[source-image]";
-    if (value.length > 200 && /^[A-Za-z0-9+/=]+$/.test(value)) return "[base64]";
+    if (value.length > 200) {
+      const compact = value.replace(/\s+/g, "");
+      if (compact.length > 200 && /^[A-Za-z0-9+/=]+$/.test(compact)) return "[base64]";
+    }
+    if (value.length > 4096 && !/prompt|text|instruction|dialogue/i.test(key)) {
+      return "[omitted-large-payload]";
+    }
     return value;
   }
+  if (depth >= 8) return "[omitted-deep-payload]";
   if (Array.isArray(value)) {
-    return value.map(item => {
-      if (typeof item === "string") {
-        return /^data:image\//i.test(item) || /image|url/i.test(key) || (item.length > 200 && /^[A-Za-z0-9+/=]+$/.test(item))
-          ? "[source-image]"
-          : item;
-      }
-      if (item && typeof item === "object" && !Array.isArray(item)) {
-        const out: Record<string, unknown> = {};
-        for (const [subKey, subVal] of Object.entries(item as Record<string, unknown>)) {
-          out[subKey] = safeParameterValue(subKey, subVal);
-        }
-        return out;
-      }
-      return item;
-    });
+    return value.map(item => safeParameterValue(key, item, depth + 1));
   }
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [subKey, subVal] of Object.entries(value as Record<string, unknown>)) {
-      out[subKey] = safeParameterValue(subKey, subVal);
+      out[subKey] = safeParameterValue(subKey, subVal, depth + 1);
     }
     return out;
   }
@@ -590,52 +585,17 @@ export async function startShotVideoJob(
     return { status: "error", error: "请先在对话中查看原图与新版，回复采用哪张或保留原图，再生成视频。本次未提交。" };
   const isOwnedBookImage = Boolean(input.bookTarget && await bookMediaTargetIsCurrent({ storyId: input.storyId, userId, imageId: input.imageId, ...input.bookTarget }));
   if (input.bookTarget && !isOwnedBookImage) return { status: "error", error: "书内图片已变化，请重新选择" };
-  const isOwnedShotImage =
-    asset &&
-    asset.assignment === "shot" &&
-    isCurrentImageAsset(asset) &&
-    (asset.shotIdentity
-      ? asset.shotIdentity === stableShotId
-      : asset.canonicalShotNo === canonicalShotNo);
-  // An explicit first-frame role is a non-owning reference, including raw
-  // extracted frames. Read the saved exact-shot role, never a client claim.
-  const body = story.body as { shots?: Array<Record<string, unknown>> } | null;
-  const configuredShot = Array.isArray(body?.shots) ? body.shots.find(shot =>
-    shot && typeof shot === "object" &&
-    (normalizeShotIdentity(shot.stableShotId) ?? normalizeShotIdentity(shot.shotIdentity)) === stableShotId
-  ) : undefined;
-  let firstFrameId: unknown;
-  try {
-    const params = typeof configuredShot?.generationParams === "string"
-      ? JSON.parse(configuredShot.generationParams) : configuredShot?.generationParams;
-    firstFrameId = params?.storyboardFrameRoles?.firstImageId ?? params?.firstFrameImageId;
-  } catch { /* Malformed legacy parameters do not authorize a reference. */ }
-  const isConfiguredFirstFrame = Boolean(asset && stableShotId && firstFrameId === asset.id);
-  // A selected article illustration remains owned by the article. Only the
-  // authoritative current image of this exact shot may bypass shot ownership.
   const storyMaterial = isOwnedBookImage
     ? null
     : await getStoryMaterialState(input.storyId, userId).catch(() => null);
-  const isReferencedShotImage =
-    !isOwnedShotImage &&
-    asset &&
-    stableShotId &&
-    storyMaterial?.shots.some(
-      shot =>
-        shot.stableShotId === stableShotId && shot.currentImage?.id === asset.id
-    );
+  // Any available, non-rejected image belonging to this story/user may serve
+  // as the first frame regardless of its current shot classification.
   if (
     !asset ||
     asset.availability === "missing" ||
-    asset.status === "rejected" ||
-    (!input.allowStoryImageFrame &&
-      !isOwnedBookImage &&
-      !isOwnedShotImage &&
-      !isReferencedShotImage &&
-      !isConfiguredFirstFrame &&
-      !input.reviewedOpening)
+    asset.status === "rejected"
   ) {
-    return { status: "error", error: "首帧图不存在或不属于当前镜头" };
+    return { status: "error", error: "首帧图不存在或不可用" };
   }
   if (!stableShotId) {
     return { status: "error", error: "当前镜头缺少稳定身份，无法追踪视频任务" };
@@ -707,23 +667,23 @@ export async function startShotVideoJob(
     input.imageId
   );
   const isMjVideo = shotVideoPriceProfile(providerStatus.submitPath) === "mj-turbo";
-  const identityImageInput = input.characterReferenceImageUrl
-    ? await materializeImageInput(input.characterReferenceImageUrl, userId)
-    : undefined;
-  let storyStyleImageInput: string | undefined;
-  if (input.storyStyleReferenceImageUrl) {
-    try {
-      storyStyleImageInput = await materializeImageInput(
-        input.storyStyleReferenceImageUrl,
-        userId
-      );
-    } catch (error) {
-      console.warn(
-        "[videoJobs] story style cover unavailable; continuing from current frame:",
-        error instanceof Error ? error.message : error
-      );
-    }
-  }
+  const uploadRefOptions = { maxUploadEdge: 1536, jpegQuality: 88 };
+  const [identityImageInput, storyStyleImageInput] = await Promise.all([
+    input.characterReferenceImageUrl
+      ? materializeImageInput(input.characterReferenceImageUrl, userId, uploadRefOptions)
+      : Promise.resolve(undefined),
+    input.storyStyleReferenceImageUrl
+      ? materializeImageInput(input.storyStyleReferenceImageUrl, userId, uploadRefOptions).catch(
+          error => {
+            console.warn(
+              "[videoJobs] story style cover unavailable; continuing from current frame:",
+              error instanceof Error ? error.message : error
+            );
+            return undefined;
+          }
+        )
+      : Promise.resolve(undefined),
+  ]);
   const deterministicPrompt = input.directorPromptApproved
     ? sanitizeApprovedVideoPrompt([input.prompt,isOwnedBookImage && input.bookStoryLook].filter(Boolean).join("\n"))
     : promptWithVideoReferences({
@@ -808,44 +768,77 @@ export async function startShotVideoJob(
   let sourceImage: string;
   let sourceFrameReading: FrameReading;
   try {
-    sourceImage = input.reviewedOpening?.sourceImage ?? await materializeImageInput(asset.imageUrl, userId);
-    sourceFrameReading = await inspectSourceFrame(sourceImage,userId);
+    sourceImage =
+      input.reviewedOpening?.sourceImage ??
+      (await materializeImageInput(asset.imageUrl, userId, uploadRefOptions));
+    sourceFrameReading = await inspectSourceFrame(sourceImage, userId);
   } catch {
-    return {status:"error",error:"无法读取本镜首帧，本次未提交视频生成。"};
-  }
-  let referenceImages: string[] | undefined;
-  if (isMultiRefMode) {
-    const materialized: string[] = [];
-    for (const refId of resolvedReferenceIds) {
-      const refAsset = assets.find(
-        candidate =>
-          candidate.id === refId &&
-          candidate.availability !== "missing" &&
-          candidate.status !== "rejected"
-      );
-      if (!refAsset) {
-        return {
-          status: "error",
-          error: `参考图 #${refId} 不存在或不可用，本次未提交视频生成。`,
-        };
-      }
-      try {
-        materialized.push(
-          refId === input.imageId
-            ? sourceImage
-            : await materializeImageInput(refAsset.imageUrl, userId)
-        );
-      } catch {
-        return {
-          status: "error",
-          error: `无法读取参考图 #${refId}，本次未提交视频生成。`,
-        };
-      }
-    }
-    referenceImages = materialized;
+    return { status: "error", error: "无法读取本镜首帧，本次未提交视频生成。" };
   }
   const isKlingMode = isKlingVideoRenderMode(input.renderMode);
-  const [timelineCue] = input.reviewedOpening ? [input.reviewedOpening.timelineCue] : isOwnedBookImage ? [null] : await readVideoTimelineCues(input.storyId,userId,stableShotId,[durationSec]);
+  const explicitEndAsset =
+    !isMultiRefMode &&
+    (input.renderMode === "wan-2.7" || input.renderMode === "economy" || isKlingMode) &&
+    input.nextReferenceImageId &&
+    input.nextReferenceImageId !== input.imageId
+      ? nextReference ??
+        assets.find(
+          candidate =>
+            candidate.id === input.nextReferenceImageId &&
+            candidate.availability !== "missing" &&
+            candidate.status !== "rejected"
+        ) ??
+        null
+      : null;
+  const [refResult, timelineCueList, preloadedEndImage] = await Promise.all([
+    isMultiRefMode
+      ? Promise.all(
+          resolvedReferenceIds.map(async refId => {
+            const refAsset = assets.find(
+              candidate =>
+                candidate.id === refId &&
+                candidate.availability !== "missing" &&
+                candidate.status !== "rejected"
+            );
+            if (!refAsset) {
+              return { error: `参考图 #${refId} 不存在或不可用，本次未提交视频生成。` } as const;
+            }
+            try {
+              const url =
+                refId === input.imageId
+                  ? sourceImage
+                  : await materializeImageInput(refAsset.imageUrl, userId, uploadRefOptions);
+              return { url } as const;
+            } catch {
+              return { error: `无法读取参考图 #${refId}，本次未提交视频生成。` } as const;
+            }
+          })
+        )
+      : Promise.resolve(null),
+    input.reviewedOpening
+      ? Promise.resolve([input.reviewedOpening.timelineCue])
+      : isOwnedBookImage
+        ? Promise.resolve([null])
+        : readVideoTimelineCues(input.storyId, userId, stableShotId, [durationSec]),
+    explicitEndAsset?.imageUrl
+      ? materializeImageInput(explicitEndAsset.imageUrl, userId, uploadRefOptions).catch(error => {
+          console.warn(
+            "[videoJobs] end frame unavailable; continuing with start frame only:",
+            error instanceof Error ? error.message : error
+          );
+          return undefined;
+        })
+      : Promise.resolve(undefined),
+  ]);
+  let referenceImages: string[] | undefined;
+  if (refResult) {
+    const failedError = refResult.find(item => typeof item.error === "string")?.error;
+    if (failedError) {
+      return { status: "error", error: failedError };
+    }
+    referenceImages = refResult.map(item => (typeof item.url === "string" ? item.url : ""));
+  }
+  const [timelineCue] = timelineCueList;
   const timelineDirection = directionFromTimeline(timelineCue, isMjVideo, {
     nativeAudioFoleyOnly: isKlingMode,
   });
@@ -926,7 +919,7 @@ export async function startShotVideoJob(
       isMjVideo && !input.directorPromptApproved
         ? compileMjVideoProviderPrompt(promptDirector.engineering)
         : input.renderMode === "economy" && !input.directorPromptApproved
-          ? compileViduSinglePrompt(promptDirector.engineering)
+          ? compileViduSinglePrompt(promptDirector.engineering, { hasEndFrame })
           : isKlingMode
             ? input.directorPromptApproved
               ? adaptApprovedPromptForKling45(
@@ -938,7 +931,12 @@ export async function startShotVideoJob(
                   durationSec,
                   hasEndFrame,
                 })
-            : promptDirector.prompt;
+            : hasEndFrame || isMultiRefMode
+              ? adaptStartEndApprovedPrompt(promptDirector.prompt, {
+                  hasEndFrame,
+                  isMultiRef: isMultiRefMode,
+                })
+              : promptDirector.prompt;
     const localDirection = sourceFrameReading.boundaries.length
       ? "Track the existing boundaries through motion; keep their contrast and material continuous."
       : "Carry local shading and fine texture through the motion.";
@@ -953,7 +951,13 @@ export async function startShotVideoJob(
     const measuredMotion = !input.directorPromptApproved && directedVideoPrompt.length + localDirection.length + 1 <= maxAuthorChars
       ? directedVideoPrompt + "\n" + localDirection : directedVideoPrompt;
     const authoredPrompt = withArtSystemVideoPrompt(measuredMotion, artBody, maxAuthorChars);
-    const rawVideoPrompt = input.reviewedOpening || input.reviewedRetry ? input.prompt : timelineDirection ? timelineDirection + "\n" + authoredPrompt : authoredPrompt;
+    const rawVideoPrompt = input.reviewedOpening || input.reviewedRetry
+      ? input.prompt
+      : timelineDirection
+        ? hasEndFrame || isMultiRefMode
+          ? authoredPrompt + "\n" + timelineDirection
+          : timelineDirection + "\n" + authoredPrompt
+        : authoredPrompt;
     const adaptedPrompt = isLimitedPromptMode
       ? await adaptPromptForVideoModel({
           prompt: rawVideoPrompt,
@@ -1013,31 +1017,7 @@ export async function startShotVideoJob(
     if (!claim.created) return matchesOpening(take) ? {status:"ok",take} : {status:"error",error:"此请求已有其他回执，请查看原任务"};
 
     providerStarted = true;
-    let endImage: string | undefined;
-    const explicitEndAsset =
-      !referenceImages &&
-      (input.renderMode === "wan-2.7" || input.renderMode === "economy" || isKlingVideoRenderMode(input.renderMode)) &&
-      input.nextReferenceImageId &&
-      input.nextReferenceImageId !== input.imageId
-        ? nextReference ??
-          assets.find(
-            candidate =>
-              candidate.id === input.nextReferenceImageId &&
-              candidate.availability !== "missing" &&
-              candidate.status !== "rejected"
-          ) ??
-          null
-        : null;
-    if (explicitEndAsset?.imageUrl) {
-      try {
-        endImage = await materializeImageInput(explicitEndAsset.imageUrl, userId);
-      } catch (error) {
-        console.warn(
-          "[videoJobs] end frame unavailable; continuing with start frame only:",
-          error instanceof Error ? error.message : error
-        );
-      }
-    }
+    const endImage = preloadedEndImage;
     const shotInput = {
       renderMode: input.renderMode,
       prompt: videoPrompt,

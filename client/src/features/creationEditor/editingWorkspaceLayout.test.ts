@@ -1,4 +1,8 @@
 import {
+  mapReversedProxyWindow,
+  reversedPreviewProxyUrl,
+} from "./previewPlaybackModel";
+import {
   timelineAudioTargetSeconds,
   timelineAudioVolume,
 } from "./timelineMedia/TimelineAudioEngine";
@@ -988,6 +992,166 @@ describe("editing workspace project canvas", () => {
     expect(
       resolveTimelineVideoSource([shot], ["shot-a"], 4_500, [overlay])
     ).toBeNull();
+  });
+
+  it("lets underlying shots win uncovered replace-primary shells and plays shifted clip tails", () => {
+    const transform = {
+      cropX: 0,
+      cropY: 0,
+      cropWidth: 1,
+      cropHeight: 1,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+    };
+    const shot2 = {
+      shotNo: 2,
+      shotKey: "SH02",
+      stableShotId: "shot-02",
+      cueCode: "02",
+      durationMs: 6033,
+      videoTakes: [
+        {
+          id: 1687,
+          stableShotId: "shot-02",
+          status: "available",
+          videoUrl: "/api/videos/1687.mp4",
+          durationSec: 10,
+          selectedSelectionType: "full",
+          selectedRangeId: null,
+          ranges: [],
+        },
+      ],
+      selectedVideoTake: {
+        id: 1687,
+        stableShotId: "shot-02",
+        status: "available",
+        videoUrl: "/api/videos/1687.mp4",
+        durationSec: 10,
+        selectedSelectionType: "full",
+        selectedRangeId: null,
+        ranges: [],
+      },
+      timelineItem: {
+        stableShotId: "shot-02",
+        included: true,
+        position: 0,
+        plannedDurationMs: 6033,
+        durationFrames: 181,
+        timelineStartFrame: 84,
+        visualLayer: 0,
+        transform,
+      },
+    } as unknown as CreationEditorShot;
+    const shot3 = {
+      shotNo: 3,
+      shotKey: "SH03",
+      stableShotId: "shot-03",
+      cueCode: "03",
+      durationMs: 3700,
+      timelineItem: {
+        stableShotId: "shot-03",
+        included: true,
+        position: 1,
+        plannedDurationMs: 3700,
+        durationFrames: 111,
+        timelineStartFrame: 226,
+        visualLayer: 0,
+        transform,
+        visualClipsReplacePrimary: true,
+        visualClips: [
+          {
+            id: "owned-split-03",
+            takeId: 1707,
+            rangeId: 1,
+            sourceStableShotId: "shot-03",
+            videoUrl: "/api/videos/1707.mp4",
+            label: "03",
+            sourceStartSec: 3.2,
+            sourceEndSec: 8,
+            offsetMs: 1233,
+            durationMs: 3692,
+            visualLayer: 0,
+          },
+        ],
+      },
+    } as unknown as CreationEditorShot;
+    const shot16 = {
+      shotNo: 16,
+      shotKey: "SH16",
+      stableShotId: "shot-16",
+      cueCode: "16",
+      durationMs: 2467,
+      timelineItem: {
+        stableShotId: "shot-16",
+        included: true,
+        position: 2,
+        plannedDurationMs: 2467,
+        durationFrames: 74,
+        timelineStartFrame: 2505,
+        visualLayer: 1,
+        transform,
+        visualClipsReplacePrimary: true,
+        visualClips: [
+          {
+            id: "owned-split-16",
+            takeId: 1786,
+            rangeId: 2,
+            sourceStableShotId: "shot-16",
+            videoUrl: "/api/videos/1786.mp4",
+            label: "16",
+            sourceStartSec: 0,
+            sourceEndSec: 3.2,
+            offsetMs: 5867,
+            durationMs: 2462,
+            visualLayer: 1,
+          },
+        ],
+      },
+    } as unknown as CreationEditorShot;
+
+    expect(
+      resolveTimelineVideoSource([shot2, shot3], ["shot-02", "shot-03"], 7_533)
+    ).toMatchObject({ stableShotId: "shot-02", takeId: 1687, mediaDurationSec: 10 });
+    expect(
+      resolveTimelineVideoSource([shot2, shot3], ["shot-02", "shot-03"], 12_000)
+    ).toMatchObject({ stableShotId: "shot-03", takeId: 1707, existingClipId: "owned-split-03" });
+    expect(
+      resolveTimelineVideoSource([shot2, shot3, shot16], ["shot-02", "shot-03", "shot-16"], 84_000)
+    ).toBeNull();
+    expect(
+      resolveTimelineVideoSource([shot2, shot3, shot16], ["shot-02", "shot-03", "shot-16"], 90_000)
+    ).toMatchObject({ stableShotId: "shot-16", takeId: 1786, existingClipId: "owned-split-16" });
+  });
+
+  it("maps reversed preview proxy URLs and windows onto forward playback time", () => {
+    expect(reversedPreviewProxyUrl("/api/videos/take-1759.mp4")).toBe(
+      "/api/videos/take-1759.mp4?reverse=1"
+    );
+    expect(reversedPreviewProxyUrl("/api/videos/export-1226-123.mp4")).toBeNull();
+    expect(reversedPreviewProxyUrl("https://cdn.example.com/a.mp4")).toBeNull();
+    expect(reversedPreviewProxyUrl(null)).toBeNull();
+
+    expect(
+      mapReversedProxyWindow({
+        mediaDurationSec: 5.367,
+        sourceStartSec: 1.0,
+        sourceEndSec: 5.0,
+        targetTimeSec: 5.0,
+      })
+    ).toEqual({
+      sourceStartSec: expect.closeTo(0.367, 5),
+      sourceEndSec: expect.closeTo(4.367, 5),
+      targetTimeSec: expect.closeTo(0.367, 5),
+    });
+    expect(
+      mapReversedProxyWindow({
+        mediaDurationSec: 5.367,
+        sourceStartSec: 0,
+        sourceEndSec: 5.367,
+        targetTimeSec: 2.0,
+      }).targetTimeSec
+    ).toBeCloseTo(3.367, 5);
   });
 });
 

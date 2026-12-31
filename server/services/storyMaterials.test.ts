@@ -20,6 +20,7 @@ import {
   normalizeTimelineItems,
   getCurrentFinishedProductSnapshot,
   getStoryMaterialState,
+  stripHeavyTimelineExtensions,
 } from "./storyMaterials";
 import { selectVideoTimelineSegment } from "./videoTimeline";
 import {
@@ -1852,5 +1853,35 @@ describe("getStoryMaterialState", () => {
       expect.arrayContaining(["source_image", "prompt"])
     );
     expect(shot?.currentVideo).toBeNull();
+  });
+});
+
+describe("stripHeavyTimelineExtensions", () => {
+  it("strips heavy history blobs while preserving compact revision versions and media tracks", () => {
+    const light = stripHeavyTimelineExtensions({
+      storyId: 1,
+      version: 9,
+      items: [],
+      overlays: [],
+      visualLayerState: { count: 1, hidden: [] },
+      extensions: {
+        audioTracks: { tracks: [] },
+        subtitleTracks: { tracks: [] },
+        videoEditHistory: {
+          schemaVersion: 1,
+          revisions: [
+            { version: 7, savedAt: 100, shots: [], timeline: { items: [] } },
+            { version: 9, savedAt: 200, shots: [], timeline: { items: [] } },
+          ],
+        },
+        videoMediaVersions: { schemaVersion: 1, entries: [], current: {} },
+        _timelineMediaOperationLedger: { entries: [] },
+      },
+    });
+    expect(light.extensions).toEqual({
+      audioTracks: { tracks: [] },
+      subtitleTracks: { tracks: [] },
+      videoEditRevisionVersions: [7, 9],
+    });
   });
 });

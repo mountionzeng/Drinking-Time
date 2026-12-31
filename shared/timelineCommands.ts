@@ -19,6 +19,7 @@ import {
   resolveTimelineVisualFrame,
   selectDirectionalGroup,
   selectSingleShot,
+  timelineRowVisualSpans,
   type TimelineLayoutRow,
 } from "./timelineLayout";
 import {
@@ -126,12 +127,12 @@ function clearStaleMagneticDetachments(
   });
 }
 
-/** A transition lives on a magnetic seam; once the neighbours stop touching it is stale. */
+/** A transition lives on a visual cut seam; once the neighbours stop touching it is stale. */
 function clearStaleTransitions(
   items: readonly StoryTimelineItem[]
 ): StoryTimelineItem[] {
   const liveRightIds = new Set(
-    timelineMagneticJoins(buildTimelineLayout(items)).map(
+    timelineTransitionSeams(buildTimelineLayout(items)).map(
       join => join.rightStableShotId
     )
   );
@@ -140,6 +141,89 @@ function clearStaleTransitions(
     const { joinTransition: _removed, ...rest } = item;
     return rest;
   });
+}
+
+export type TimelineTransitionSeam = TimelineMagneticJoin & {
+  leftVisibleFrames: number;
+  rightVisibleFrames: number;
+};
+
+/**
+ * Visible shot-to-shot cut seams across all active visual layers, including
+ * slight overlaps and `visualClipsReplacePrimary` shots. Blank gaps break
+ * adjacency so transitions never bridge empty space.
+ */
+export function timelineTransitionSeams(
+  allRows: readonly TimelineLayoutRow[],
+  hiddenVisualLayers: readonly number[] = []
+): TimelineTransitionSeam[] {
+  const hidden = hiddenVisualLayerSet(hiddenVisualLayers);
+  const boundsSet = new Set<number>();
+  for (const row of allRows) {
+    if (row.item.included === false) continue;
+    for (const span of timelineRowVisualSpans(row)) {
+      if (hidden.has(span.visualLayer)) continue;
+      if (span.startFrame >= 0) boundsSet.add(span.startFrame);
+      if (span.endFrame >= 0) boundsSet.add(span.endFrame);
+    }
+  }
+  const bounds = Array.from(boundsSet).sort((left, right) => left - right);
+  if (bounds.length < 2) return [];
+
+  type VisibleRun = {
+    stableShotId: string;
+    startFrame: number;
+    endFrame: number;
+    row: TimelineLayoutRow;
+  };
+  const runs: Array<VisibleRun | null> = [];
+  for (let i = 0; i < bounds.length - 1; i += 1) {
+    const start = bounds[i];
+    const end = bounds[i + 1];
+    if (end <= start) continue;
+    const res = resolveTimelineFrame(allRows, start, hiddenVisualLayers);
+    if (res.kind !== "shot") {
+      if (runs[runs.length - 1] !== null) runs.push(null);
+      continue;
+    }
+    const prev = runs[runs.length - 1];
+    if (
+      prev &&
+      prev.stableShotId === res.row.item.stableShotId &&
+      prev.endFrame === start
+    ) {
+      prev.endFrame = end;
+    } else {
+      runs.push({
+        stableShotId: res.row.item.stableShotId,
+        startFrame: start,
+        endFrame: end,
+        row: res.row,
+      });
+    }
+  }
+
+  const seams: TimelineTransitionSeam[] = [];
+  for (let i = 0; i < runs.length - 1; i += 1) {
+    const left = runs[i];
+    const right = runs[i + 1];
+    if (!left || !right) continue;
+    if (
+      left.endFrame !== right.startFrame ||
+      left.stableShotId === right.stableShotId ||
+      right.row.item.detachedFromPreviousShotId === left.stableShotId
+    ) {
+      continue;
+    }
+    seams.push({
+      leftStableShotId: left.stableShotId,
+      rightStableShotId: right.stableShotId,
+      boundaryFrame: right.startFrame,
+      leftVisibleFrames: left.endFrame - left.startFrame,
+      rightVisibleFrames: right.endFrame - right.startFrame,
+    });
+  }
+  return seams;
 }
 
 /** Drops opt-outs and transitions whose seam no longer exists after a move or trim. */
@@ -565,7 +649,7 @@ export function planTimelineTransitionSet(input: {
   hiddenVisualLayers?: readonly number[];
 }): TimelinePlan {
   const rows = buildTimelineLayout(input.items);
-  const join = timelineMagneticJoins(rows, input.hiddenVisualLayers).find(
+  const join = timelineTransitionSeams(rows, input.hiddenVisualLayers).find(
     candidate =>
       candidate.leftStableShotId === input.leftStableShotId &&
       candidate.rightStableShotId === input.rightStableShotId
@@ -583,13 +667,7 @@ export function planTimelineTransitionSet(input: {
   }
   const transition = normalizeTimelineTransition(input.transition);
   if (!transition) return { kind: "blocked", reason: "不支持这种转场" };
-  const shorter = Math.min(
-    ...rows
-      .filter(row =>
-        [input.leftStableShotId, input.rightStableShotId].includes(row.item.stableShotId)
-      )
-      .map(row => row.durationFrames)
-  );
+  const shorter = Math.min(join.leftVisibleFrames, join.rightVisibleFrames);
   if (shorter < MIN_TRANSITION_FRAMES) {
     return { kind: "blocked", reason: "镜头太短，放不下转场" };
   }
@@ -614,13 +692,13 @@ export function resolveTimelineTransitions(
 ): ResolvedTimelineTransition[] {
   const rows = buildTimelineLayout(items);
   const byId = new Map(rows.map(row => [row.item.stableShotId, row] as const));
-  return timelineMagneticJoins(rows, hiddenVisualLayers).flatMap(join => {
+  return timelineTransitionSeams(rows, hiddenVisualLayers).flatMap(join => {
     const right = byId.get(join.rightStableShotId);
     const left = byId.get(join.leftStableShotId);
     const transition = normalizeTimelineTransition(right?.item.joinTransition);
     if (!left || !right || !transition) return [];
     const durationFrames = evenFloor(
-      Math.min(transition.durationFrames, left.durationFrames, right.durationFrames)
+      Math.min(transition.durationFrames, join.leftVisibleFrames, join.rightVisibleFrames)
     );
     if (durationFrames < MIN_TRANSITION_FRAMES) return [];
     return [

@@ -12,13 +12,113 @@ import {
 export const VIDEO_PROMPT_ENGINEERING_VERSION =
   "video-prompt-engineering/v3" as const;
 
-/** Single-image Vidu has a 2000-character limit. Omit repeated director scaffolding,
- * keep user requirements and visual constraints intact; adapter rejects overflow. */
-export function compileViduSinglePrompt(engineering: VideoPromptEngineering): string {
-  const prompt = [engineering.materialLock, `用户要求：${engineering.userRequirement}`,
-    `画面与动作：${engineering.editorHardConstraints}`, `运镜：${engineering.cameraPlan}`,
-    `保持：${engineering.preservationPlan}`, `视觉：${engineering.visualContinuity}`,
-    `避免：${engineering.negativeConstraints}`].filter(Boolean).join("\n");
+const START_END_SPATIAL_MARKER = "同一3D实景与统一天空定位";
+
+/**
+ * Strip raw chat slot-reference chatter (e.g. "图1 图2 就这两个图片作为前后帧，")
+ * and duplicate internal UI bracket headers ("【时间轴情绪与节奏】...") so the
+ * video model receives clean camera/action direction instead of treating the
+ * anchor frames as two pasted pictures.
+ */
+export function sanitizeStartEndUserPrompt(raw: string): string {
+  const original = raw.trim();
+  if (!original) return "";
+  const cleaned = original
+    .replace(/【时间轴情绪与节奏】[\s\S]*?(?=\n{2,}|Art\s*V\d+:|$)/gi, " ")
+    .replace(
+      /(?:^|[\s，,。；;])(?:就|把|用|拿)?(?:图\s*1\s*(?:和|与|、|到|至|,|，|\s)*图\s*2\s*)?(?:就)?(?:这)?(?:两|2)(?:张|个)?(?:图片?|照片|画面)?\s*(?:作为|当成|当做|用作|做)(?:前后帧|首尾帧)[，,。；;：:\s]*/gu,
+      " "
+    )
+    .replace(/^\s*图\s*1\s*(?:和|与|、|,|，|\s)+\s*图\s*2[，,。；;：:\s]*/gu, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return cleaned || original;
+}
+
+/**
+ * Build a concise, trajectory-aware unified 3D scene & sky dome continuity lock
+ * for start-end / multi-frame transitions to prevent two-sky splicing or
+ * cross-dissolved background seams.
+ */
+export function compileStartEndSpatialDirective(input: {
+  motionText: string;
+  hasEndFrame: boolean;
+  isMultiRef?: boolean;
+}): string {
+  if (!input.hasEndFrame && !input.isMultiRef) return "";
+  const isPullBack =
+    /拉远|往后拉|向后拉|后拉|拉轨|后撤|拉镜|dolly\s*out|pull\s*back|zoom\s*out/i.test(
+      input.motionText
+    );
+  const isPushIn =
+    !isPullBack &&
+    /推近|往前推|向前推|推镜|推轨|dolly\s*in|push\s*in/i.test(input.motionText);
+  const motionClause = isPullBack
+    ? "摄影机沿连续3D物理路径平稳快速后撤拉远，产生真实透视视差，由首帧局部自然展开到尾帧更广阔的同一片天空与地形"
+    : isPushIn
+      ? "摄影机沿连续3D物理路径推进，产生真实透视视差，在尾帧中始终位于同一片天空与建筑空间内"
+      : "摄影机与主体在同一个刚性3D空间内连续运动并产生真实视差，首帧与尾帧只是同一场景的连续位置变化";
+  return `${START_END_SPATIAL_MARKER}：首尾帧处于同一连续真实3D空间，共享同一穹顶天空、云层走向与亮度渐变、地平线高度、主光方向及地形建筑结构。${motionClause}。严禁两片天空拼接、云层错位溶图、背景贴图滑动接缝、色温骤变或中途硬切。`;
+}
+
+/**
+ * Clean an editor-approved prompt for start-end / multi-frame video submission
+ * and append the unified 3D scene & sky lock once (idempotent).
+ */
+export function adaptStartEndApprovedPrompt(
+  rawPrompt: string,
+  options: { hasEndFrame: boolean; isMultiRef?: boolean }
+): string {
+  const cleaned = options.hasEndFrame || options.isMultiRef
+    ? sanitizeStartEndUserPrompt(rawPrompt)
+    : rawPrompt.trim();
+  if (
+    (!options.hasEndFrame && !options.isMultiRef) ||
+    cleaned.includes(START_END_SPATIAL_MARKER)
+  ) {
+    return cleaned;
+  }
+  const spatial = compileStartEndSpatialDirective({
+    motionText: cleaned,
+    hasEndFrame: options.hasEndFrame,
+    isMultiRef: options.isMultiRef,
+  });
+  return [cleaned, spatial].filter(Boolean).join("\n");
+}
+
+/** Single-image or start-end Vidu has a 2000-character limit. Omit repeated
+ * director scaffolding, keep user requirements and visual constraints intact;
+ * adapter rejects overflow. */
+export function compileViduSinglePrompt(
+  engineering: VideoPromptEngineering,
+  options?: { hasEndFrame?: boolean }
+): string {
+  const hasEndFrame = Boolean(options?.hasEndFrame);
+  const userReq = hasEndFrame
+    ? sanitizeStartEndUserPrompt(engineering.userRequirement)
+    : engineering.userRequirement;
+  const hardConstraints = hasEndFrame
+    ? sanitizeStartEndUserPrompt(engineering.editorHardConstraints)
+    : engineering.editorHardConstraints;
+  const spatialLock = hasEndFrame
+    ? compileStartEndSpatialDirective({
+        motionText: `${userReq} ${hardConstraints} ${engineering.cameraPlan}`,
+        hasEndFrame: true,
+      })
+    : "";
+  const prompt = [
+    engineering.materialLock,
+    `用户要求：${userReq}`,
+    spatialLock,
+    `画面与动作：${hardConstraints}`,
+    `运镜：${engineering.cameraPlan}`,
+    `保持：${engineering.preservationPlan}`,
+    `视觉：${engineering.visualContinuity}`,
+    `避免：${engineering.negativeConstraints}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
   const pacing = engineering.emotionPacing
     ? `作品节拍，仅调节本段动作与停留，不生成声音或跨镜剪切：${engineering.emotionPacing}`
     : "";
@@ -149,7 +249,9 @@ export function adaptApprovedPromptForKling45(
   engineering: VideoPromptEngineering,
   options: { durationSec?: number; hasEndFrame?: boolean; artBrief?: string } = {}
 ): string {
-  const core = approvedPrompt.trim();
+  const core = options.hasEndFrame
+    ? sanitizeStartEndUserPrompt(approvedPrompt)
+    : approvedPrompt.trim();
   const materialLock =
     engineering.materialLock && !core.includes(engineering.materialLock.slice(0, 24))
       ? engineering.materialLock
@@ -166,6 +268,13 @@ export function adaptApprovedPromptForKling45(
     spatialGuardRaw && !/人-物空间关系|空间关系/.test(core)
       ? spatialGuardRaw
       : "";
+  const unifiedSkyGuard =
+    options.hasEndFrame && !core.includes(START_END_SPATIAL_MARKER)
+      ? compileStartEndSpatialDirective({
+          motionText: core,
+          hasEndFrame: true,
+        })
+      : "";
   const nativeAudioLine = !/Strictly NO human speech/i.test(core)
     ? buildKlingNativeAudioLine(engineering.soundRhythm)
     : "";
@@ -178,6 +287,7 @@ export function adaptApprovedPromptForKling45(
       materialLock,
       mediumLock && !core.includes("Medium lock:") ? mediumLock : "",
       stageAxisGuard,
+      unifiedSkyGuard,
       timingLine,
       core,
       spatialGuard,

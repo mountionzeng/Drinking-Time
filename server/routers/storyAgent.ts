@@ -112,6 +112,7 @@ import {
   replaceDirectorShotsForStory,
   listUserStories,
   getStoryById,
+  getStoryTimeline,
   createStory,
   writeStoryTitle,
   deleteStory,
@@ -163,7 +164,10 @@ import {
 } from "../services/imageAssets";
 import { extractImageText } from "../services/imageTextExtraction";
 import { getStoryVideoAssets } from "../services/videoAssets";
-import { getStoryMaterialState } from "../services/storyMaterials";
+import {
+  getStoryMaterialState,
+  stripHeavyTimelineExtensions,
+} from "../services/storyMaterials";
 import { buildScriptResonanceContextForUser } from "../services/scriptAgent";
 import { composeScenePrompt } from "../services/composeScenePrompt";
 import {
@@ -2313,10 +2317,6 @@ export const storyAgentRouter = router({
           selectedRenderRefImages = selectedImages
             .filter((image): image is NonNullable<typeof image> => Boolean(image?.imageUrl))
             .map(image => ({ id: image.id, imageUrl: image.imageUrl }));
-          if (input.conversationRevision && selectedImages.some(image => image!.shotIdentity
-            ? image!.shotIdentity !== shotIdentityForStoryShot(story, input.shotNo)
-            : canonicalizeShotNo(image!.shotNo) !== canonicalizeShotNo(input.shotNo)))
-            throw new Error("原图不属于所选镜头，本次未提交");
           referenceOnly = retexture && Boolean(selectedImages[0]?.imageKey?.startsWith("generated/frame-references/") ||
             (Array.isArray(jsonRecord(story.body).storyboardImageTasks) ? jsonRecord(story.body).storyboardImageTasks as import("../services/storyboardImageTask").Task[] : [])
               .some(task => task.meta?.referenceOnly && task.result?.status === "ok" && task.result.candidates.some(candidate => candidate.imageId === selectedImages[0]?.id)));
@@ -4330,6 +4330,20 @@ export const storyAgentRouter = router({
   storyMaterialState: protectedProcedure
     .input(z.object({ storyId: z.number() }))
     .query(async ({ ctx, input }) => {
-      return getStoryMaterialState(input.storyId, ctx.user.id);
+      const state = await getStoryMaterialState(input.storyId, ctx.user.id);
+      if (!state) return state;
+      return {
+        ...state,
+        timeline: stripHeavyTimelineExtensions(state.timeline),
+      };
+    }),
+
+  storyVideoEditHistory: protectedProcedure
+    .input(z.object({ storyId: z.number() }))
+    .query(async ({ ctx, input }) => {
+      const timeline = await getStoryTimeline(input.storyId, ctx.user.id);
+      return {
+        videoEditHistory: timeline?.extensions?.videoEditHistory ?? null,
+      };
     }),
 });

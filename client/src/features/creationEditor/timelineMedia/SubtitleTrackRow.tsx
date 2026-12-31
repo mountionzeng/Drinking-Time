@@ -257,6 +257,11 @@ export function subtitleDragGhost(
   };
 }
 
+export type SubtitleMovePreview = {
+  cueId: string;
+  deltaFrames: number;
+};
+
 export function SubtitleTrackRow({
   binding,
   viewport,
@@ -264,6 +269,9 @@ export function SubtitleTrackRow({
   disabled = false,
   trackId = SUBTITLE_TRACK_ID,
   hasAnySubtitles = false,
+  onDragMovePreview,
+  multiSelectedCueIds,
+  multiLinkedCueIds,
 }: {
   binding: SubtitleTrackBinding;
   viewport: TimelineViewport;
@@ -271,6 +279,9 @@ export function SubtitleTrackRow({
   disabled?: boolean;
   trackId?: string;
   hasAnySubtitles?: boolean;
+  onDragMovePreview?: (preview: SubtitleMovePreview | null) => void;
+  multiSelectedCueIds?: ReadonlySet<string>;
+  multiLinkedCueIds?: ReadonlySet<string>;
 }) {
   const _ui = useDesktopUiText();
   const [editingCueId, setEditingCueId] = useState<string | null>(null);
@@ -299,6 +310,18 @@ export function SubtitleTrackRow({
   useEffect(() => {
     if (binding.error) setStatus(binding.error);
   }, [binding.error]);
+
+  useEffect(() => {
+    if (!onDragMovePreview) return;
+    if (drag?.kind === "move" && drag.passedThreshold && drag.deltaFrames !== 0) {
+      onDragMovePreview({ cueId: drag.cueId, deltaFrames: drag.deltaFrames });
+    } else {
+      onDragMovePreview(null);
+    }
+    return () => {
+      onDragMovePreview(null);
+    };
+  }, [drag, onDragMovePreview]);
 
   const beginEdit = useCallback((cue: SubtitleCue) => {
     if (originalCue.current) return;
@@ -389,7 +412,7 @@ export function SubtitleTrackRow({
       cue: SubtitleCue,
       kind: DragState["kind"]
     ) => {
-      if (disabled || editingCueId) return;
+      if (disabled || binding.readOnly || editingCueId) return;
       if (event.button !== 0) return;
       event.stopPropagation();
       event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -536,6 +559,7 @@ export function SubtitleTrackRow({
       }}
       aria-label={isScreenText ? _ui("屏幕文字轨") : _ui("字幕轨")}
       data-testid="storyboard-subtitle-track"
+      data-timeline-marquee-surface="true"
       data-storyboard-subtitle-track-id={disabled || binding.readOnly ? undefined : trackId}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -590,11 +614,13 @@ export function SubtitleTrackRow({
             data-timeline-media-keyboard="true"
             data-testid={`storyboard-subtitle-cue-${cue.id}`}
             data-selected={selected ? "true" : "false"}
+            data-batch-selected={multiSelectedCueIds?.has(cue.id) ? "true" : undefined}
+            data-multi-linked={multiLinkedCueIds?.has(cue.id) ? "true" : undefined}
             className={`absolute bottom-0 top-0 overflow-visible rounded-[2px] border text-[9px] transition-colors ${
               selected
                 ? "border-primary bg-primary/15 text-foreground"
                 : "border-sky-500/45 bg-sky-500/10 text-sky-700"
-            } ${dragging ? "opacity-70" : ""}`}
+            } ${!disabled && !binding.readOnly && !editing ? "cursor-grab active:cursor-grabbing" : ""} ${dragging ? "opacity-70" : ""}`}
             style={{ left: leftPx, width: widthPx }}
             onPointerDown={event => onPointerDown(event, cue, "move")}
             onClick={() => binding.onSelectCue(cue.id)}

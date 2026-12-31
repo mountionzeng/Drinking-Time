@@ -329,4 +329,70 @@ describe("persisted timeline overlays", () => {
       kind: "overlay",
     });
   });
+
+  it("uses standalone visualClips spans for visualClipsReplacePrimary items instead of the empty shell", () => {
+    const items = [
+      item("shot-02", 0, 84, 181),
+      item("shot-03", 1, 226, 111, {
+        visualClipsReplacePrimary: true,
+        visualClips: [
+          {
+            id: "owned-split-03",
+            takeId: 1707,
+            rangeId: 1,
+            sourceStableShotId: "shot-03",
+            videoUrl: "/api/videos/1707.mp4",
+            label: "03",
+            sourceStartSec: 3.2,
+            sourceEndSec: 8,
+            offsetMs: 1233,
+            durationMs: 3692,
+            visualLayer: 0,
+          },
+        ],
+      }),
+      item("shot-14", 2, 2340, 200),
+      item("shot-16", 3, 2505, 74, {
+        visualLayer: 1,
+        visualClipsReplacePrimary: true,
+        visualClips: [
+          {
+            id: "owned-split-16",
+            takeId: 1786,
+            rangeId: 2,
+            sourceStableShotId: "shot-16",
+            videoUrl: "/api/videos/1786.mp4",
+            label: "16",
+            sourceStartSec: 0,
+            sourceEndSec: 3.2,
+            offsetMs: 5867,
+            durationMs: 2462,
+            visualLayer: 1,
+          },
+        ],
+      }),
+    ];
+
+    // 226..262 (00:07.533..00:08.733): shot-03 shell must not mask shot-02.
+    expect(resolveTimelineDocumentFrame({ items, frame: 226 })).toMatchObject({
+      kind: "shot",
+      row: { item: { stableShotId: "shot-02" } },
+    });
+    // 263..373 (00:08.767..00:12.433): shot-03 clip plays past its old endFrame 337.
+    expect(resolveTimelineDocumentFrame({ items, frame: 360 })).toMatchObject({
+      kind: "shot",
+      row: { item: { stableShotId: "shot-03" } },
+    });
+    // 2505..2680: V2 shot-16 empty shell must not mask V1 shot-14.
+    expect(resolveTimelineDocumentFrame({ items, frame: 2520 })).toMatchObject({
+      kind: "shot",
+      row: { item: { stableShotId: "shot-14" } },
+    });
+    // 2681..2754: V2 shot-16 clip shifted past old endFrame 2579 is reachable and counted in total.
+    expect(resolveTimelineDocumentFrame({ items, frame: 2700 })).toMatchObject({
+      kind: "shot",
+      row: { item: { stableShotId: "shot-16" } },
+    });
+    expect(timelineTotalFrames(buildTimelineLayout(items))).toBe(2755);
+  });
 });

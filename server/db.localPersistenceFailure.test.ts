@@ -531,19 +531,15 @@ describe("local persistence write-failure semantics", () => {
     await expect(b).rejects.toMatchObject({
       name: "LocalPersistenceWriteError",
     });
-    const disk = JSON.parse(
-      await readFile(process.env.LOCAL_PERSIST_PATH!, "utf-8")
-    ) as {
-      storyTimelines: Array<{
-        storyId: number;
-        version: number;
-        items: unknown;
-      }>;
-    };
-    expect(disk.storyTimelines.find(row => row.storyId === 107)).toMatchObject({
-      version: 2,
-    });
-    expect(disk.storyTimelines.find(row => row.storyId === 108)).toMatchObject({
+    const sidecarDir = `${process.env.LOCAL_PERSIST_PATH!}.story-timelines`;
+    const timeline107 = JSON.parse(
+      await readFile(path.join(sidecarDir, "timeline-107-1.json"), "utf-8")
+    ) as { storyId: number; version: number; items: unknown };
+    const timeline108 = JSON.parse(
+      await readFile(path.join(sidecarDir, "timeline-108-1.json"), "utf-8")
+    ) as { storyId: number; version: number; items: unknown };
+    expect(timeline107).toMatchObject({ version: 2 });
+    expect(timeline108).toMatchObject({
       version: 1,
       items: [{ stableShotId: "b-before" }],
     });

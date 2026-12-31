@@ -26,6 +26,7 @@ import {
 import {
   MIN_SUBTITLE_CUE_FRAMES,
   SCREEN_TEXT_TRACK_ID,
+  moveSubtitleCue,
   type SubtitleCue,
   type TimelineSubtitleState,
 } from "./timelineSubtitleModel";
@@ -408,7 +409,8 @@ export function resolveImplicitSpeechPartnerIds(
         bestDist = dist;
       }
     }
-    if (!bestClip || (bestOverlap < 15 && bestDist > 6)) return null;
+    const bestRatio = cue.durationFrames > 0 ? bestOverlap / cue.durationFrames : 0;
+    if (!bestClip || (bestOverlap < 15 && bestRatio < 0.4 && bestDist > 6)) return null;
     return resolveImplicitSpeechPartnerIds(subtitleState, audioState, {
       narrationClipId: bestClip.id,
     });
@@ -472,6 +474,314 @@ export function moveBoundSpeech(
     },
     true
   );
+}
+
+/**
+ * Compute the narration audio span belonging to a single subtitle cue inside a
+ * 1:1 or 1:N narration clip. For 1:N clips, boundaries sit at the midpoint of
+ * the silent pause between adjacent sibling cues (clamped to `[clipStart, clipEnd]`).
+ */
+export function computeCueSpeechSliceRange(
+  clip: AudioClip,
+  groupCues: readonly SubtitleCue[],
+  cueId: string
+): { sliceStart: number; sliceEnd: number } | null {
+  if (clip.durationFrames < 1) return null;
+  const ordered = sortCues([...groupCues]);
+  const idx = ordered.findIndex(c => c.id === cueId);
+  if (idx < 0) return null;
+  const clipStart = clip.timelineStartFrame;
+  const clipEnd = audioClipEndFrame(clip);
+  if (ordered.length === 1) {
+    return { sliceStart: clipStart, sliceEnd: clipEnd };
+  }
+  const cue = ordered[idx];
+  const cueStart = cue.startFrame;
+  const cueEnd = cue.startFrame + cue.durationFrames;
+  let sliceStart = clipStart;
+  if (idx > 0) {
+    const prev = ordered[idx - 1];
+    const prevEnd = prev.startFrame + prev.durationFrames;
+    const mid =
+      prevEnd <= cueStart ? Math.floor((prevEnd + cueStart) / 2) : cueStart;
+    sliceStart = Math.max(clipStart, Math.min(cueStart, mid));
+  }
+  let sliceEnd = clipEnd;
+  if (idx < ordered.length - 1) {
+    const next = ordered[idx + 1];
+    const mid =
+      cueEnd <= next.startFrame ? Math.ceil((cueEnd + next.startFrame) / 2) : cueEnd;
+    sliceEnd = Math.min(clipEnd, Math.max(cueEnd, mid));
+  }
+  if (sliceEnd <= sliceStart) {
+    sliceStart = Math.max(clipStart, Math.min(clipEnd - 1, cueStart));
+    sliceEnd = Math.max(clipStart + 1, Math.min(clipEnd, cueEnd));
+    if (sliceEnd <= sliceStart) return null;
+  }
+  return { sliceStart, sliceEnd };
+}
+
+/**
+ * Pure preview for dragging a C1 subtitle cue: returns which narration clip or
+ * carved sub-slice moves alongside the cue on A1.
+ */
+export function previewSubtitleCueSpeechMove(
+  subtitleState: TimelineSubtitleState,
+  audioState: TimelineAudioState,
+  input: { cueId: string; deltaFrames: number }
+): {
+  narrationClipId: string;
+  sliceStart: number;
+  sliceEnd: number;
+  movedStart: number;
+  movedEnd: number;
+  deltaFrames: number;
+  isFullClip: boolean;
+} | null {
+  if (input.deltaFrames === 0) return null;
+  const cue = dialogueSubtitleCues(subtitleState).find(c => c.id === input.cueId);
+  if (!cue) return null;
+  const partner = resolveImplicitSpeechPartnerIds(subtitleState, audioState, {
+    cueId: cue.id,
+  });
+  if (!partner) return null;
+  const clip = audioState.tracks
+    .find(t => t.kind === "narration")
+    ?.clips.find(c => c.id === partner.narrationClipId);
+  if (!clip) return null;
+  const cueIds = new Set(partner.subtitleCueIds);
+  const groupCues = dialogueSubtitleCues(subtitleState).filter(c => cueIds.has(c.id));
+  const range = computeCueSpeechSliceRange(clip, groupCues, cue.id);
+  if (!range) return null;
+  const effectiveDelta = Math.max(input.deltaFrames, -cue.startFrame, -range.sliceStart);
+  if (effectiveDelta === 0) return null;
+  return {
+    narrationClipId: clip.id,
+    sliceStart: range.sliceStart,
+    sliceEnd: range.sliceEnd,
+    movedStart: range.sliceStart + effectiveDelta,
+    movedEnd: range.sliceEnd + effectiveDelta,
+    deltaFrames: effectiveDelta,
+    isFullClip:
+      range.sliceStart === clip.timelineStartFrame &&
+      range.sliceEnd === audioClipEndFrame(clip),
+  };
+}
+
+/**
+ * Move a single subtitle cue to `toStartFrame` together with its corresponding
+ * narration voice on A1. For 1:1 clips, moves both atomically (auto-binding if
+ * previously implicitly paired). For 1:N multi-cue clips, carves out ONLY this
+ * cue's slice `[sliceStart, sliceEnd]` and moves it atomically while leaving
+ * sibling cues and their voice remainders untouched in place.
+ *
+ * Returns the exact input `audioState` reference when no audio moved (e.g.
+ * screen-text track or unmatched cue).
+ */
+export function moveSubtitleCueWithSpeech(
+  subtitleState: TimelineSubtitleState,
+  audioState: TimelineAudioState,
+  input: { cueId: string; toStartFrame: number; nextId: () => string }
+): SpeechBindingResult {
+  const cue = subtitleCues(subtitleState).find(c => c.id === input.cueId);
+  if (!cue) return err("字幕块不存在");
+  if (!Number.isInteger(input.toStartFrame) || input.toStartFrame < 0) {
+    return err("字幕起始帧必须是非负整数");
+  }
+  const rawDelta = input.toStartFrame - cue.startFrame;
+  if (rawDelta === 0) return ok(subtitleState, audioState, false);
+
+  const isScreenText = subtitleState.tracks.some(
+    track =>
+      track.id === SCREEN_TEXT_TRACK_ID &&
+      track.cues.some(candidate => candidate.id === cue.id)
+  );
+  const partner = isScreenText
+    ? null
+    : resolveImplicitSpeechPartnerIds(subtitleState, audioState, {
+        cueId: cue.id,
+      });
+  if (!partner) {
+    const moved = moveSubtitleCue(subtitleState, {
+      cueId: cue.id,
+      toStartFrame: input.toStartFrame,
+    });
+    if (moved.status === "error") return moved;
+    return ok(moved.state, audioState, moved.changed);
+  }
+
+  const clip = audioState.tracks
+    .find(t => t.kind === "narration")
+    ?.clips.find(c => c.id === partner.narrationClipId);
+  if (!clip) {
+    const moved = moveSubtitleCue(subtitleState, {
+      cueId: cue.id,
+      toStartFrame: input.toStartFrame,
+    });
+    if (moved.status === "error") return moved;
+    return ok(moved.state, audioState, moved.changed);
+  }
+
+  const cueIds = new Set(partner.subtitleCueIds);
+  const orderedGroupCues = sortCues(
+    dialogueSubtitleCues(subtitleState).filter(c => cueIds.has(c.id))
+  );
+  const range = computeCueSpeechSliceRange(clip, orderedGroupCues, cue.id);
+  if (!range) {
+    const moved = moveSubtitleCue(subtitleState, {
+      cueId: cue.id,
+      toStartFrame: input.toStartFrame,
+    });
+    if (moved.status === "error") return moved;
+    return ok(moved.state, audioState, moved.changed);
+  }
+
+  const delta = Math.max(rawDelta, -cue.startFrame, -range.sliceStart);
+  if (delta === 0) return ok(subtitleState, audioState, false);
+
+  const clipStart = clip.timelineStartFrame;
+  const clipEnd = audioClipEndFrame(clip);
+  const isFullClip =
+    orderedGroupCues.length === 1 ||
+    (range.sliceStart === clipStart && range.sliceEnd === clipEnd);
+
+  if (isFullClip) {
+    const bindingId = partner.bindingId ?? input.nextId();
+    const nextSubtitle: TimelineSubtitleState = {
+      tracks: subtitleState.tracks.map(track => ({
+        ...track,
+        cues: sortCues(
+          track.cues.map(c =>
+            c.id === cue.id
+              ? {
+                  ...c,
+                  startFrame: c.startFrame + delta,
+                  timingEdited: true,
+                  speechBindingId: bindingId,
+                }
+              : c
+          )
+        ),
+      })),
+    };
+    const nextAudio: TimelineAudioState = {
+      tracks: audioState.tracks.map(t =>
+        t.kind === "narration"
+          ? {
+              ...t,
+              clips: t.clips
+                .map(c =>
+                  c.id === clip.id
+                    ? {
+                        ...c,
+                        timelineStartFrame: c.timelineStartFrame + delta,
+                        speechBindingId: bindingId,
+                      }
+                    : c
+                )
+                .sort((a, b) => a.timelineStartFrame - b.timelineStartFrame),
+            }
+          : t
+      ),
+    };
+    return ok(nextSubtitle, nextAudio, true);
+  }
+
+  const idx = orderedGroupCues.findIndex(c => c.id === cue.id);
+  const hasLeft = range.sliceStart > clipStart;
+  const hasRight = range.sliceEnd < clipEnd;
+  const targetBindingId = input.nextId();
+  const targetClipId = input.nextId();
+  const replacementClips: AudioClip[] = [];
+  const cueBindingById = new Map<string, string>();
+
+  if (hasLeft) {
+    const leftDuration = range.sliceStart - clipStart;
+    const leftBindingId = partner.bindingId ?? input.nextId();
+    replacementClips.push({
+      ...clip,
+      durationFrames: leftDuration,
+      sourceOutFrame: clip.sourceInFrame + leftDuration,
+      fadeOutFrames: DEFAULT_NARRATION_FADE_OUT_FRAMES,
+      speechBindingId: leftBindingId,
+    });
+    for (const sibling of orderedGroupCues.slice(0, idx)) {
+      cueBindingById.set(sibling.id, leftBindingId);
+    }
+  }
+
+  const sliceOffset = range.sliceStart - clipStart;
+  const sliceDuration = range.sliceEnd - range.sliceStart;
+  replacementClips.push({
+    ...clip,
+    id: targetClipId,
+    timelineStartFrame: range.sliceStart + delta,
+    sourceInFrame: clip.sourceInFrame + sliceOffset,
+    sourceOutFrame: clip.sourceInFrame + sliceOffset + sliceDuration,
+    durationFrames: sliceDuration,
+    fadeInFrames: hasLeft ? DEFAULT_NARRATION_FADE_IN_FRAMES : clip.fadeInFrames,
+    fadeOutFrames: hasRight ? DEFAULT_NARRATION_FADE_OUT_FRAMES : clip.fadeOutFrames,
+    speechBindingId: targetBindingId,
+  });
+  cueBindingById.set(cue.id, targetBindingId);
+
+  if (hasRight) {
+    const rightOffset = range.sliceEnd - clipStart;
+    const rightDuration = clipEnd - range.sliceEnd;
+    const rightBindingId = hasLeft
+      ? input.nextId()
+      : (partner.bindingId ?? input.nextId());
+    const rightClipId = hasLeft ? input.nextId() : clip.id;
+    replacementClips.push({
+      ...clip,
+      id: rightClipId,
+      timelineStartFrame: range.sliceEnd,
+      sourceInFrame: clip.sourceInFrame + rightOffset,
+      sourceOutFrame: clip.sourceOutFrame,
+      durationFrames: rightDuration,
+      fadeInFrames: DEFAULT_NARRATION_FADE_IN_FRAMES,
+      speechBindingId: rightBindingId,
+    });
+    for (const sibling of orderedGroupCues.slice(idx + 1)) {
+      cueBindingById.set(sibling.id, rightBindingId);
+    }
+  }
+
+  const nextAudio: TimelineAudioState = {
+    tracks: audioState.tracks.map(t =>
+      t.kind === "narration"
+        ? {
+            ...t,
+            clips: t.clips
+              .flatMap(c => (c.id === clip.id ? replacementClips : [c]))
+              .sort((a, b) => a.timelineStartFrame - b.timelineStartFrame),
+          }
+        : t
+    ),
+  };
+  const nextSubtitle: TimelineSubtitleState = {
+    tracks: subtitleState.tracks.map(track => ({
+      ...track,
+      cues: sortCues(
+        track.cues.map(c => {
+          const bindingId = cueBindingById.get(c.id);
+          if (c.id === cue.id) {
+            return {
+              ...c,
+              startFrame: c.startFrame + delta,
+              timingEdited: true,
+              ...(bindingId ? { speechBindingId: bindingId } : {}),
+            };
+          }
+          if (bindingId) {
+            return { ...c, speechBindingId: bindingId };
+          }
+          return c;
+        })
+      ),
+    })),
+  };
+  return ok(nextSubtitle, nextAudio, true);
 }
 
 /**

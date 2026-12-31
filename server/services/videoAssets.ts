@@ -21,6 +21,42 @@ function toIso(value: Date): string {
   return value.toISOString();
 }
 
+const MAX_SNAPSHOT_DEPTH = 8;
+const MAX_SNAPSHOT_STRING_LENGTH = 4096;
+
+function sanitizeSnapshotString(key: string, value: string): string {
+  if (/^data:image\//i.test(value)) return "[source-image]";
+  if (/image|url/i.test(key) && (value.length > 200 || /^data:/i.test(value))) {
+    return "[source-image]";
+  }
+  if (value.length > 200) {
+    const compact = value.replace(/\s+/g, "");
+    if (compact.length > 200 && /^[A-Za-z0-9+/=]+$/.test(compact)) {
+      return "[omitted-large-payload]";
+    }
+  }
+  if (value.length > MAX_SNAPSHOT_STRING_LENGTH) return "[omitted-large-payload]";
+  return value;
+}
+
+function sanitizeSnapshotValue(
+  key: string,
+  value: unknown,
+  depth = 0
+): unknown {
+  if (typeof value === "string") return sanitizeSnapshotString(key, value);
+  if (value == null || typeof value !== "object") return value;
+  if (depth >= MAX_SNAPSHOT_DEPTH) return "[omitted-deep-payload]";
+  if (Array.isArray(value)) {
+    return value.map(item => sanitizeSnapshotValue(key, item, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [subKey, subVal] of Object.entries(value as Record<string, unknown>)) {
+    out[subKey] = sanitizeSnapshotValue(subKey, subVal, depth + 1);
+  }
+  return out;
+}
+
 function safeSnapshot(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
@@ -51,7 +87,12 @@ function safeSnapshot(value: unknown): Record<string, unknown> | null {
     "targetWidth",
     "targetHeight",
   ]) {
-    if (record[key] !== undefined) safe[key] = record[key];
+    if (record[key] !== undefined) {
+      safe[key] =
+        key === "submittedParameters"
+          ? sanitizeSnapshotValue(key, record[key])
+          : record[key];
+    }
   }
   if (record.kind === "book-picture-cut-preview" && typeof record.atSec === "number" &&
       Number.isFinite(record.atSec) && Array.isArray(record.sourceImageIds) &&

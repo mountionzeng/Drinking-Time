@@ -163,7 +163,7 @@ describe("videoJobs", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it("submits an article's referenced illustration directly, but rejects an unrelated shot", async () => {
+  it("allows using an article's referenced illustration across any shot in the same story", async () => {
     const story = await createStory({ userId: 1, projectId: null, title: "复用插图", body: {} });
     const image = await createGeneratedImage({ userId: 1, projectId: null, storyId: story.id,
       shotNo: "PUBLISHING-COVER-1", imageUrl: await sourceFixture("QQ=="), imageKey: null,
@@ -175,16 +175,15 @@ describe("videoJobs", () => {
     ] } });
     const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ taskId: "reuse-illustration" }) }));
     vi.stubGlobal("fetch", fetch);
-    const rejected = await startShotVideoJob({ storyId: story.id, shotNo: 2, stableShotId: "unrelated-shot", imageId: image.id, prompt: "人物转身" }, 1);
-    expect(rejected.status).toBe("error");
-    const guideOnly = await startShotVideoJob({ storyId: story.id, shotNo: 3, stableShotId: "supplement-shot", imageId: image.id, prompt: "手部特写" }, 1);
-    expect(guideOnly.status).toBe("error");
-    expect(fetch).not.toHaveBeenCalled();
+    const otherShot = await startShotVideoJob({ storyId: story.id, shotNo: 2, stableShotId: "unrelated-shot", imageId: image.id, prompt: "人物转身", directorPromptApproved: true }, 1);
+    expect(otherShot.status).toBe("ok");
     const result = await startShotVideoJob({ storyId: story.id, shotNo: 1, stableShotId: "article-shot", imageId: image.id, prompt: "人物转身", directorPromptApproved: true }, 1);
     expect(result.status).toBe("ok");
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body)).image_url).toBe(image.imageUrl);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String((fetch.mock.calls[1] as unknown as [string, RequestInit])[1].body)).image_url).toBe(image.imageUrl);
     if (result.status === "ok") expect(result.take.sourceImageId).toBe(image.id);
+    const wrongUser = await startShotVideoJob({ storyId: story.id, shotNo: 2, stableShotId: "unrelated-shot", imageId: image.id, prompt: "人物转身" }, 2);
+    expect(wrongUser.status).toBe("error");
   });
 
   it("does not mark a newly submitted take unfollowable before the provider receipt arrives", async () => {
@@ -221,21 +220,17 @@ describe("videoJobs", () => {
     vi.stubGlobal("fetch", fetch);
     const request = { storyId: story.id, shotNo: 3, stableShotId: "imported-shot-3", imageId: frame.id,
       prompt: "Fly forward", directorPromptApproved: true };
-    expect((await startShotVideoJob({ ...request, shotNo: 4, stableShotId: "other-shot" }, 1)).status).toBe("error");
     expect((await startShotVideoJob(request, 2)).status).toBe("error");
     expect(fetch).not.toHaveBeenCalled();
+    const crossShot = await startShotVideoJob({ ...request, shotNo: 4, stableShotId: "other-shot" }, 1);
+    expect(crossShot.status).toBe("ok");
     const result = await startShotVideoJob(request, 1);
     expect(result.status).toBe("ok");
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
     if (result.status === "ok") expect(result.take.sourceImageId).toBe(frame.id);
-    await updateStory(story.id, 1, { body: { shots: [{ ...shots[0],
-      generationParams: JSON.stringify({ storyboardFrameRoles: { referenceImageIds: [frame.id] } }) }] } });
-    expect((await startShotVideoJob(request, 1)).status).toBe("error");
-    expect(fetch).toHaveBeenCalledTimes(1);
-    await updateStory(story.id, 1, { body: { shots } });
     await createImageSignal({ userId: 1, storyId: story.id, imageId: frame.id, action: "swipe_left", metadata: null });
     expect((await startShotVideoJob(request, 1)).status).toBe("error");
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   async function selectImage(storyId: number, imageId: number) {
@@ -439,7 +434,7 @@ describe("videoJobs", () => {
     expect(requestBody.prompt).toContain("next selected frame");
   });
 
-  it("rejects a pending source image before submitting a video job", async () => {
+  it("rejects a rejected source image before submitting a video job", async () => {
     const story = await createStory({
       userId: 1,
       projectId: null,
@@ -463,9 +458,16 @@ describe("videoJobs", () => {
       shotIdentity: "shot-01",
       imageUrl: await sourceFixture("AAAA"),
       imageKey: null,
-      prompt: "pending frame",
+      prompt: "rejected frame",
       generationType: "initial",
-      isCurrent: true,
+      isCurrent: false,
+    });
+    await createImageSignal({
+      userId: 1,
+      storyId: story.id,
+      imageId: image.id,
+      action: "swipe_left",
+      metadata: null,
     });
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
@@ -483,9 +485,88 @@ describe("videoJobs", () => {
 
     expect(result).toEqual({
       status: "error",
-      error: "首帧图不存在或不属于当前镜头",
+      error: "首帧图不存在或不可用",
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("allows rendering a video using a same-story image from another shot or unassigned pool", async () => {
+    const story = await createStory({
+      userId: 1,
+      projectId: null,
+      title: "跨镜头图片渲染",
+      body: {
+        shots: [
+          {
+            stableShotId: "shot-01",
+            shotIdentity: "shot-01",
+            shotNo: 1,
+            subject: "窗边",
+          },
+          {
+            stableShotId: "shot-02",
+            shotIdentity: "shot-02",
+            shotNo: 2,
+            subject: "走廊",
+          },
+        ],
+      },
+    });
+    const otherShotImage = await createGeneratedImage({
+      projectId: null,
+      storyId: story.id,
+      userId: 1,
+      shotNo: "SH02",
+      shotIdentity: "shot-02",
+      imageUrl: await sourceFixture("AAAA"),
+      imageKey: null,
+      prompt: "shot 02 frame",
+      generationType: "initial",
+      isCurrent: true,
+    });
+    const unassignedImage = await createGeneratedImage({
+      projectId: null,
+      storyId: story.id,
+      userId: 1,
+      shotNo: null,
+      shotIdentity: null,
+      imageUrl: await sourceFixture("BBBB"),
+      imageKey: null,
+      prompt: "unassigned frame",
+      generationType: "initial",
+      isCurrent: false,
+    });
+    const fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ taskId: "task-cross-shot" }),
+    }));
+    vi.stubGlobal("fetch", fetch);
+
+    const fromOtherShot = await startShotVideoJob(
+      {
+        storyId: story.id,
+        shotNo: 1,
+        stableShotId: "shot-01",
+        imageId: otherShotImage.id,
+        prompt: "gentle camera move",
+        directorPromptApproved: true,
+      },
+      1
+    );
+    expect(fromOtherShot.status).toBe("ok");
+
+    const fromUnassigned = await startShotVideoJob(
+      {
+        storyId: story.id,
+        shotNo: 1,
+        stableShotId: "shot-01",
+        imageId: unassignedImage.id,
+        prompt: "gentle camera move",
+        directorPromptApproved: true,
+      },
+      1
+    );
+    expect(fromUnassigned.status).toBe("ok");
   });
 
   it("rejects a stale video compilation id before calling the provider", async () => {
@@ -1297,6 +1378,13 @@ it("falls back from retired Vidu 404 to WaveSpeed start-end Q2 Turbo and polls i
         return new Response("404 page not found", { status: 404 });
       }
       if (target.endsWith("/ws/api/v3/vidu/start-end-to-video-q2-turbo")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { prompt?: string };
+        expect(body.prompt).toContain("镜头快速的往后拉");
+        expect(body.prompt).not.toContain("图1 图2");
+        expect(body.prompt).not.toContain("就这两个图片作为前后帧");
+        expect(body.prompt).not.toContain("【时间轴情绪与节奏】");
+        expect(body.prompt).toContain("同一3D实景与统一天空定位");
+        expect(body.prompt).toContain("严禁两片天空拼接");
         return new Response(JSON.stringify({ data: { id: "ws-vidu-99" } }), { status: 200 });
       }
       if (target.endsWith("/ws/api/v3/predictions/ws-vidu-99/result")) {
@@ -1317,7 +1405,7 @@ it("falls back from retired Vidu 404 to WaveSpeed start-end Q2 Turbo and polls i
         stableShotId: "vidu-ws-shot",
         imageId: startImg.id,
         nextReferenceImageId: endImg.id,
-        prompt: "Push from start to end.",
+        prompt: "图1 图2 就这两个图片作为前后帧，镜头快速的往后拉 【时间轴情绪与节奏】起势 · 压低蓄势（62/100 · 蓄势）",
         durationSec: 5,
         directorPromptApproved: true,
       },

@@ -85,9 +85,8 @@ export async function manageVisualPreference(input: Owner & { action: "save" | "
 async function visualReadingContext(input: Owner & { imageId: number; instruction: string; language?: string }) {
   const { body } = await owned(input);
   const image = await getGeneratedImageById(input.imageId);
-  if (!image || image.userId !== input.userId || image.storyId !== input.storyId ||
-      (input.stableShotId && image.shotIdentity && image.shotIdentity !== input.stableShotId))
-    throw new TRPCError({ code: "NOT_FOUND", message: "图片不存在或不属于当前镜头 / Image not found in this shot" });
+  if (!image || image.userId !== input.userId || image.storyId !== input.storyId)
+    throw new TRPCError({ code: "NOT_FOUND", message: "图片不存在或不属于当前故事 / Image not found in this story" });
   const stableShotId = image.shotIdentity ?? input.stableShotId ?? null;
   const preferences = await visualPreferences({ ...input, stableShotId: stableShotId ?? undefined });
   const imageVersion = digest([image.id, image.imageKey, image.imageUrl, image.shotIdentity, image.shotNo]);

@@ -185,6 +185,7 @@ export type TimelineVideoSource = {
   sourceStartSec: number;
   sourceEndSec: number;
   sourceTimeSec: number;
+  mediaDurationSec?: number;
   offsetMs: number;
   durationMs: number;
   existingClipId: string | null;
@@ -248,6 +249,40 @@ export function timelineVideoPlaybackRate(
   const timelineDurationSec = Math.max(0, source.durationMs / 1_000);
   if (sourceDurationSec <= 0 || timelineDurationSec <= 0) return 1;
   return Math.min(4, Math.max(0.25, sourceDurationSec / timelineDurationSec));
+}
+
+export function reversedPreviewProxyUrl(
+  videoUrl: string | null | undefined
+): string | null {
+  if (!videoUrl) return null;
+  return /^\/api\/videos\/take-\d+\.(?:mp4|webm|mov)$/.test(videoUrl)
+    ? `${videoUrl}?reverse=1`
+    : null;
+}
+
+export function mapReversedProxyWindow(input: {
+  mediaDurationSec: number;
+  sourceStartSec: number;
+  sourceEndSec: number;
+  targetTimeSec: number;
+}): {
+  sourceStartSec: number;
+  sourceEndSec: number;
+  targetTimeSec: number;
+} {
+  const duration = Math.max(0, input.mediaDurationSec);
+  if (!(duration > 0) || !Number.isFinite(duration)) {
+    return {
+      sourceStartSec: input.sourceStartSec,
+      sourceEndSec: input.sourceEndSec,
+      targetTimeSec: input.targetTimeSec,
+    };
+  }
+  const clamp = (value: number) => Math.max(0, Math.min(duration, value));
+  const sourceStartSec = clamp(duration - input.sourceEndSec);
+  const sourceEndSec = Math.max(sourceStartSec, clamp(duration - input.sourceStartSec));
+  const targetTimeSec = clamp(duration - input.targetTimeSec);
+  return { sourceStartSec, sourceEndSec, targetTimeSec };
 }
 
 export function timelineVideoShouldHoldLastFrame(input: {

@@ -55,6 +55,7 @@ import {
   updateStoryTimeline as persistStoryTimeline,
   updateVideoTake,
 } from "../db";
+import { detachGeneratedImageFromShot } from "../repositories/images";
 import { getStoryTimeline as readPictureTimeline } from "../repositories/timelines";
 import { resolveCameraSequenceSegmentSlot } from "../services/shotVideoSequence";
 import { bookShotPictures, reflectVideoPictures } from "../services/bookShotPictures";
@@ -88,6 +89,7 @@ import {
   setTimelineTransitionForStory,
   moveShotGroupForStory,
   moveShotSingleForStory,
+  moveTimelineSelectionForStory,
   moveVisualClipForStory,
   removeTimelineAnchorForStory,
   rollingTrimForStory,
@@ -927,7 +929,7 @@ export const creationAgentRouter = router({
       z.object({
         storyId: z.number(),
         imageId: z.number().int().positive(),
-        targetStableShotId: z.string().min(1),
+        targetStableShotId: z.string().min(1).nullable(),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -937,6 +939,19 @@ export const creationAgentRouter = router({
           status: "error" as const,
           error: "故事不存在或无权操作",
           errorKind: "invalid" as const,
+        };
+      }
+      if (input.targetStableShotId === null) {
+        try {
+          await detachGeneratedImageFromShot(input.imageId, input.storyId, ctx.user.id);
+        } catch {
+          return { status: "error" as const, error: "图片不存在或无权操作" };
+        }
+        return {
+          status: "ok" as const,
+          imageId: input.imageId,
+          shotNo: null,
+          stableShotId: null,
         };
       }
       const target = resolveStoryShotTarget(story, input.targetStableShotId);
@@ -2375,6 +2390,46 @@ export const creationAgentRouter = router({
         userId: ctx.user.id,
         sourceShotId: input.sourceShotId,
         direction: input.direction,
+        deltaFrames: input.deltaFrames,
+      })
+    ),
+
+  /** 跨轨多选整体移动：视觉 + 字幕 + 音频及关联内容原子平移，支持一次撤销。 */
+  moveTimelineSelection: protectedProcedure
+    .input(
+      z.object({
+        storyId: z.number(),
+        visualObjects: z.array(
+          z.discriminatedUnion("type", [
+            z.object({
+              type: z.literal("story-shot"),
+              stableShotId: z.string().min(1).max(240),
+              shotNo: z.number().int().optional(),
+            }),
+            z.object({
+              type: z.literal("owned-video-clip"),
+              clipId: z.string().min(1).max(240),
+              ownerStableShotId: z.string().min(1).max(240),
+            }),
+            z.object({
+              type: z.literal("image-clip"),
+              clipId: z.string().min(1).max(240),
+              ownerStableShotId: z.string().min(1).max(240),
+            }),
+          ])
+        ),
+        subtitleCueIds: z.array(z.string().min(1).max(240)),
+        audioClipIds: z.array(z.string().min(1).max(240)),
+        deltaFrames: z.number().int(),
+      })
+    )
+    .mutation(async ({ ctx, input }) =>
+      moveTimelineSelectionForStory({
+        storyId: input.storyId,
+        userId: ctx.user.id,
+        visualObjects: input.visualObjects,
+        subtitleCueIds: input.subtitleCueIds,
+        audioClipIds: input.audioClipIds,
         deltaFrames: input.deltaFrames,
       })
     ),

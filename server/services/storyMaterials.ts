@@ -35,6 +35,7 @@ import {
   shotIdentityMatchKeys,
 } from "../../shared/shotIdentity";
 import { normalizeStoryVisualAssets } from "../../shared/visualAssets";
+import { readVideoEditHistory } from "../../shared/videoEditHistory";
 import { getStoryById, getStoryTimeline } from "../db";
 import { getStoryImageAssets } from "./imageAssets";
 import { getStoryPromptCompilationHeads } from "./promptLineage";
@@ -768,6 +769,29 @@ export function normalizeTimelineItems(
       visualClipsReplacePrimary: item.visualClipsReplacePrimary === true,
     } satisfies StoryTimelineItem;
   });
+}
+
+export function stripHeavyTimelineExtensions(
+  timeline: TimelineDocument
+): TimelineDocument {
+  if (!timeline.extensions) return timeline;
+  const {
+    videoEditHistory,
+    videoMediaVersions: _videoMediaVersions,
+    _timelineMediaOperationLedger: _ledger,
+    ...extensions
+  } = timeline.extensions;
+  const revisionVersions = readVideoEditHistory(videoEditHistory).map(
+    entry => entry.version
+  );
+  if (revisionVersions.length > 0) {
+    extensions.videoEditRevisionVersions = revisionVersions;
+  }
+  const { extensions: _rawExtensions, ...timelineRest } = timeline;
+  return {
+    ...timelineRest,
+    ...(Object.keys(extensions).length > 0 ? { extensions } : {}),
+  };
 }
 
 export function projectStoryTimelineDocument(

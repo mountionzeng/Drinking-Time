@@ -713,3 +713,65 @@ describe("transitions in the export plan", () => {
     expect(plan.transitions).toEqual([]);
   });
 });
+
+it("bridges uncovered replace-primary shells with underlying shots and exports shifted clip tails", () => {
+  const plan = buildExportPlan(
+    material({
+      shots: [
+        { stableShotId: "shot-02", shotNo: 2, currentVideo: video(1687) },
+        { stableShotId: "shot-03", shotNo: 3, currentVideo: null, videoTakes: [video(1707)] },
+      ],
+      items: [
+        {
+          stableShotId: "shot-02",
+          included: true,
+          position: 0,
+          plannedDurationMs: 6033,
+          durationFrames: 181,
+          timelineStartFrame: 84,
+          transform,
+        },
+        {
+          stableShotId: "shot-03",
+          included: true,
+          position: 1,
+          plannedDurationMs: 3700,
+          durationFrames: 111,
+          timelineStartFrame: 226,
+          transform,
+          visualClipsReplacePrimary: true,
+          visualClips: [
+            {
+              id: "owned-split-03",
+              takeId: 1707,
+              rangeId: 1,
+              sourceStableShotId: "shot-03",
+              videoUrl: "/api/videos/take-1707.mp4",
+              label: "03",
+              sourceStartSec: 3.2,
+              sourceEndSec: 8,
+              offsetMs: 1233,
+              durationMs: 3692,
+              visualLayer: 0,
+            },
+          ],
+        },
+      ],
+    })
+  );
+
+  let cursorFrame = 0;
+  const spans = plan.parts.map(part => {
+    const startFrame = cursorFrame;
+    const durationFrames = Math.round(part.durationSec * 30);
+    cursorFrame += durationFrames;
+    return { part, startFrame, endFrame: cursorFrame };
+  });
+  const coveringShot03Shell = spans.find(
+    span => span.startFrame <= 226 && span.endFrame > 226
+  );
+  expect(coveringShot03Shell?.part).toMatchObject({ kind: "source", file: "take-1687.mp4" });
+  expect(spans.some(span => span.part.kind === "source" && span.part.file === "take-1707.mp4" && span.endFrame > 337)).toBe(true);
+  expect(spans.filter(span => span.startFrame >= 84 && span.part.kind === "gap")).toEqual([]);
+  expect(plan.totalFrames).toBe(374);
+});

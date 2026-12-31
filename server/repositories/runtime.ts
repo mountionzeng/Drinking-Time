@@ -1,15 +1,19 @@
 /** Shared storage runtime: one connection, one local state, one set of write queues. */
 import { drizzle } from "drizzle-orm/mysql2";
+import { constants as fsConstants } from "node:fs";
 import {
+  copyFile,
   mkdir,
   readdir,
   readFile,
   rename,
+  rm,
   stat,
   unlink,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
+import { VIDEO_EDIT_HISTORY_LIMIT } from "../../shared/videoEditHistory";
 import { createKeyedSerialLock } from "../utils/keyedSerialLock";
 import {
   User,
@@ -283,7 +287,7 @@ export function applyDefinedValues(
 }
 
 // 默认真文件路径。测试 / 脚本只要没显式改 LOCAL_PERSIST_PATH，就会落在这里——
-// 也正是 2026-06-01 被测试空状态原子覆盖掉的那一份。下面 persistMemoryStateToDisk
+// 也正是 2026-06-01 被测试空状态原子覆盖掉的那一份。下面 persistCapturedMainPayload
 // 里的「测试防误写」会拒绝在测试环境往这个默认真文件写，哪怕有人忘了隔离。
 const DEFAULT_LOCAL_PERSIST_PATH = path.join(
   process.cwd(),
@@ -304,6 +308,11 @@ const DEFAULT_LOCAL_EDIT_SNAPSHOTS_PATH =
     ? path.join(path.dirname(LOCAL_PERSIST_PATH), "edit-snapshots-local.json")
     : `${LOCAL_PERSIST_PATH}.edit-snapshots.json`;
 
+const DEFAULT_LOCAL_STORY_TIMELINES_DIR =
+  LOCAL_PERSIST_PATH === DEFAULT_LOCAL_PERSIST_PATH
+    ? path.join(path.dirname(LOCAL_PERSIST_PATH), "story-timelines-local")
+    : `${LOCAL_PERSIST_PATH}.story-timelines`;
+
 const LOCAL_PROMPT_LINEAGE_PATH =
   process.env.LOCAL_PROMPT_LINEAGE_PATH?.trim() ||
   DEFAULT_LOCAL_PROMPT_LINEAGE_PATH;
@@ -311,6 +320,10 @@ const LOCAL_PROMPT_LINEAGE_PATH =
 const LOCAL_EDIT_SNAPSHOTS_PATH =
   process.env.LOCAL_EDIT_SNAPSHOTS_PATH?.trim() ||
   DEFAULT_LOCAL_EDIT_SNAPSHOTS_PATH;
+
+const LOCAL_STORY_TIMELINES_DIR =
+  process.env.LOCAL_STORY_TIMELINES_DIR?.trim() ||
+  DEFAULT_LOCAL_STORY_TIMELINES_DIR;
 
 // ── 本地持久化安全网（2026-06-01 数据事故后加）──
 // 文件模式是「每次改动整体重写 + 原子替换」。原子只防「写一半崩了」，不防
@@ -335,6 +348,241 @@ let lastBackupAt = 0;
 /** Last successfully written main-state JSON. Unchanged payloads skip rewrite/backup. */
 let lastWrittenMainPayload: string | null = null;
 let lastWrittenEditSnapshotsPayload: string | null = null;
+
+type PersistedTimelineRevisionEntry = {
+  ref: unknown;
+  savedAt: number;
+  payload: string;
+};
+
+type PersistedTimelineMediaVersionsEntry = {
+  ref: unknown;
+  payload: string;
+};
+
+type PersistedTimelineSidecarEntry = {
+  rowRef: StoryTimeline | null;
+  id: number;
+  version: number;
+  itemsRef: unknown;
+  updatedAtMs: number;
+  payload: string;
+  migratedTiered: boolean;
+};
+
+type CapturedTimelineBundle = {
+  key: string;
+  rowRef: StoryTimeline;
+  id: number;
+  version: number;
+  itemsRef: unknown;
+  updatedAtMs: number;
+  corePayload: string;
+  revisions: Map<number, PersistedTimelineRevisionEntry> | null;
+  mediaVersions: PersistedTimelineMediaVersionsEntry | null;
+};
+
+export type CapturedMemoryStateSnapshot = {
+  mainPayload: string;
+  timelineKeys: Set<string>;
+  dirtyTimelines: CapturedTimelineBundle[];
+};
+
+const persistedTimelineSidecars = new Map<string, PersistedTimelineSidecarEntry>();
+const persistedTimelineMediaVersions = new Map<
+  string,
+  PersistedTimelineMediaVersionsEntry
+>();
+const persistedTimelineRevisions = new Map<
+  string,
+  Map<number, PersistedTimelineRevisionEntry>
+>();
+let timelineSidecarWriteTail: Promise<void> = Promise.resolve();
+
+function timelineRowKey(
+  row: Pick<StoryTimeline, "id" | "storyId" | "userId">
+): string {
+  if (
+    typeof row.storyId === "number" &&
+    Number.isFinite(row.storyId) &&
+    typeof row.userId === "number" &&
+    Number.isFinite(row.userId)
+  ) {
+    return `${row.storyId}-${row.userId}`;
+  }
+  return `id-${row.id}`;
+}
+
+function timelineSidecarPathFromKey(key: string): string {
+  return path.join(LOCAL_STORY_TIMELINES_DIR, `timeline-${key}.json`);
+}
+
+function timelineMediaVersionsPathFromKey(key: string): string {
+  return path.join(LOCAL_STORY_TIMELINES_DIR, `media-versions-${key}.json`);
+}
+
+function timelineRevisionsDirFromKey(key: string): string {
+  return path.join(LOCAL_STORY_TIMELINES_DIR, "revisions", key);
+}
+
+function timelineRevisionPathFromKey(key: string, version: number): string {
+  return path.join(timelineRevisionsDirFromKey(key), `rev-${version}.json`);
+}
+
+function isPlainObjectRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isSplittableVideoEditHistory(
+  value: unknown
+): value is {
+  schemaVersion: 1;
+  revisions: Array<Record<string, unknown> & { version: number; savedAt?: unknown }>;
+} {
+  if (
+    !isPlainObjectRecord(value) ||
+    value.schemaVersion !== 1 ||
+    !Array.isArray(value.revisions) ||
+    value.revisions.length === 0
+  ) {
+    return false;
+  }
+  const seen = new Set<number>();
+  for (const rev of value.revisions) {
+    if (!isPlainObjectRecord(rev)) return false;
+    const version = rev.version;
+    if (
+      typeof version !== "number" ||
+      !Number.isInteger(version) ||
+      version < 0 ||
+      seen.has(version)
+    ) {
+      return false;
+    }
+    seen.add(version);
+  }
+  return true;
+}
+
+function splitTimelineForDisk(
+  key: string,
+  row: StoryTimeline
+): CapturedTimelineBundle {
+  const updatedAtMs = toDate(row.updatedAt).getTime();
+  const rawItems = row.items;
+  if (!isPlainObjectRecord(rawItems) || !("items" in rawItems)) {
+    return {
+      key,
+      rowRef: row,
+      id: row.id,
+      version: row.version,
+      itemsRef: row.items,
+      updatedAtMs,
+      corePayload: JSON.stringify(row),
+      revisions: null,
+      mediaVersions: null,
+    };
+  }
+
+  let revisions: Map<number, PersistedTimelineRevisionEntry> | null = null;
+  let mediaVersions: PersistedTimelineMediaVersionsEntry | null = null;
+  let stripped = false;
+
+  const rawHistory = rawItems.videoEditHistory;
+  if (isSplittableVideoEditHistory(rawHistory)) {
+    stripped = true;
+    revisions = new Map();
+    const cachedMap = persistedTimelineRevisions.get(key);
+    for (const rev of rawHistory.revisions) {
+      const savedAt = typeof rev.savedAt === "number" ? rev.savedAt : -1;
+      const cached = cachedMap?.get(rev.version);
+      if (cached && cached.ref === rev && cached.savedAt === savedAt) {
+        revisions.set(rev.version, cached);
+      } else {
+        revisions.set(rev.version, {
+          ref: rev,
+          savedAt,
+          payload: JSON.stringify(rev),
+        });
+      }
+    }
+  }
+
+  const rawMedia = rawItems.videoMediaVersions;
+  if (rawMedia !== undefined) {
+    stripped = true;
+    const cached = persistedTimelineMediaVersions.get(key);
+    if (cached && cached.ref === rawMedia) {
+      mediaVersions = cached;
+    } else {
+      mediaVersions = {
+        ref: rawMedia,
+        payload: JSON.stringify(rawMedia),
+      };
+    }
+  }
+
+  if (!stripped) {
+    return {
+      key,
+      rowRef: row,
+      id: row.id,
+      version: row.version,
+      itemsRef: row.items,
+      updatedAtMs,
+      corePayload: JSON.stringify(row),
+      revisions: null,
+      mediaVersions: null,
+    };
+  }
+
+  const coreItems: Record<string, unknown> = {};
+  for (const field of Object.keys(rawItems)) {
+    if (field === "videoEditHistory" && revisions !== null) continue;
+    if (field === "videoMediaVersions" && mediaVersions !== null) continue;
+    coreItems[field] = rawItems[field];
+  }
+  const coreRow: StoryTimeline = { ...row, items: coreItems };
+  return {
+    key,
+    rowRef: row,
+    id: row.id,
+    version: row.version,
+    itemsRef: row.items,
+    updatedAtMs,
+    corePayload: JSON.stringify(coreRow),
+    revisions,
+    mediaVersions,
+  };
+}
+
+function normalizeLoadedStoryTimeline(
+  item: Partial<StoryTimeline>
+): StoryTimeline {
+  return {
+    ...item,
+    createdAt: toDate(item.createdAt),
+    updatedAt: toDate(item.updatedAt),
+  } as StoryTimeline;
+}
+
+function isTimelineSidecarDefaultTestBlocked(): boolean {
+  return (
+    isTestEnv() &&
+    LOCAL_PERSIST_PATH === DEFAULT_LOCAL_PERSIST_PATH &&
+    LOCAL_STORY_TIMELINES_DIR === DEFAULT_LOCAL_STORY_TIMELINES_DIR
+  );
+}
+
+function enqueueTimelineSidecarWrite<T>(action: () => Promise<T>): Promise<T> {
+  const previous = timelineSidecarWriteTail;
+  const result = previous.catch(() => {}).then(action);
+  timelineSidecarWriteTail = result.then(
+    () => undefined,
+    () => undefined
+  );
+  return result;
+}
 
 let testWriteBlockedWarned = false;
 
@@ -587,11 +835,9 @@ function normalizeLoadedState(raw: Partial<MemoryState>) {
       updatedAt: toDate(item.updatedAt),
     })
   ) as VideoTimelineSelection[];
-  memoryState.storyTimelines = (raw.storyTimelines ?? []).map(item => ({
-    ...item,
-    createdAt: toDate(item.createdAt),
-    updatedAt: toDate(item.updatedAt),
-  })) as StoryTimeline[];
+  memoryState.storyTimelines = (raw.storyTimelines ?? []).map(item =>
+    normalizeLoadedStoryTimeline(item)
+  );
   memoryState.storyAudioAssets = (raw.storyAudioAssets ?? []).map(item => ({
     ...item,
     createdAt: toDate(item.createdAt),
@@ -806,14 +1052,259 @@ async function persistLocalEditSnapshotsToDisk(next: EditSnapshot[]) {
   lastWrittenEditSnapshotsPayload = payload;
 }
 
+type LoadedTimelineSidecar = {
+  key: string;
+  row: StoryTimeline;
+  corePayload: string;
+  migratedTiered: boolean;
+  revisions: Map<number, PersistedTimelineRevisionEntry> | null;
+  mediaVersions: PersistedTimelineMediaVersionsEntry | null;
+};
+
+async function loadExternalTimelineRevisions(key: string): Promise<{
+  entries: Array<{ version: number; parsed: Record<string, unknown>; payload: string }>;
+}> {
+  const revDir = timelineRevisionsDirFromKey(key);
+  let names: string[];
+  try {
+    names = await readdir(revDir);
+  } catch (error) {
+    const e = error as NodeJS.ErrnoException;
+    if (e.code !== "ENOENT") {
+      console.warn(`[LocalPersist] Failed to read ${revDir}:`, error);
+    }
+    return { entries: [] };
+  }
+  const entries: Array<{
+    version: number;
+    parsed: Record<string, unknown>;
+    payload: string;
+  }> = [];
+  for (const name of names) {
+    const match = /^rev-(\d+)\.json$/.exec(name);
+    if (!match) continue;
+    const versionFromName = Number(match[1]);
+    const fullPath = path.join(revDir, name);
+    try {
+      const payload = await readFile(fullPath, "utf-8");
+      const parsed = JSON.parse(payload) as unknown;
+      if (!isPlainObjectRecord(parsed)) continue;
+      const version =
+        typeof parsed.version === "number" &&
+        Number.isInteger(parsed.version) &&
+        parsed.version >= 0
+          ? parsed.version
+          : versionFromName;
+      entries.push({ version, parsed, payload });
+    } catch (error) {
+      console.warn(`[LocalPersist] Failed to load ${fullPath}:`, error);
+    }
+  }
+  entries.sort((a, b) => a.version - b.version);
+  return { entries };
+}
+
+async function loadExternalTimelineMediaVersions(key: string): Promise<{
+  parsed: unknown;
+  payload: string;
+} | null> {
+  const mediaPath = timelineMediaVersionsPathFromKey(key);
+  try {
+    const payload = await readFile(mediaPath, "utf-8");
+    return { parsed: JSON.parse(payload), payload };
+  } catch (error) {
+    const e = error as NodeJS.ErrnoException;
+    if (e.code !== "ENOENT") {
+      console.warn(`[LocalPersist] Failed to load ${mediaPath}:`, error);
+    }
+    return null;
+  }
+}
+
+async function loadLocalStoryTimelineSidecars(): Promise<
+  LoadedTimelineSidecar[]
+> {
+  let entries: string[];
+  try {
+    entries = await readdir(LOCAL_STORY_TIMELINES_DIR);
+  } catch (error) {
+    const e = error as NodeJS.ErrnoException;
+    if (e.code !== "ENOENT") {
+      console.warn(
+        `[LocalPersist] Failed to read ${LOCAL_STORY_TIMELINES_DIR}:`,
+        error
+      );
+    }
+    return [];
+  }
+  const loaded: LoadedTimelineSidecar[] = [];
+  for (const name of entries) {
+    if (!name.startsWith("timeline-") || !name.endsWith(".json")) continue;
+    const key = name.slice("timeline-".length, -".json".length);
+    const fullPath = path.join(LOCAL_STORY_TIMELINES_DIR, name);
+    try {
+      const corePayload = await readFile(fullPath, "utf-8");
+      const row = normalizeLoadedStoryTimeline(
+        JSON.parse(corePayload) as Partial<StoryTimeline>
+      );
+      const hasInlineEnvelope =
+        isPlainObjectRecord(row.items) && "items" in row.items;
+      const inlineHistorySplittable =
+        hasInlineEnvelope &&
+        isSplittableVideoEditHistory(
+          (row.items as Record<string, unknown>).videoEditHistory
+        );
+      const inlineMediaPresent =
+        hasInlineEnvelope &&
+        (row.items as Record<string, unknown>).videoMediaVersions !== undefined;
+      const migratedTiered = !inlineHistorySplittable && !inlineMediaPresent;
+
+      const [{ entries: extRevs }, extMedia] = await Promise.all([
+        loadExternalTimelineRevisions(key),
+        loadExternalTimelineMediaVersions(key),
+      ]);
+
+      let revisionsCache: Map<number, PersistedTimelineRevisionEntry> | null =
+        null;
+      let mediaCache: PersistedTimelineMediaVersionsEntry | null = null;
+
+      if (extRevs.length > 0 || extMedia !== null) {
+        const envelope: Record<string, unknown> = hasInlineEnvelope
+          ? { ...(row.items as Record<string, unknown>) }
+          : { items: row.items };
+
+        if (extRevs.length > 0) {
+          revisionsCache = new Map();
+          const byVersion = new Map<number, Record<string, unknown>>();
+          if (inlineHistorySplittable) {
+            const inlineRevs = (
+              envelope.videoEditHistory as {
+                revisions: Array<Record<string, unknown> & { version: number }>;
+              }
+            ).revisions;
+            for (const rev of inlineRevs) {
+              byVersion.set(rev.version, rev);
+            }
+          }
+          for (const ext of extRevs) {
+            byVersion.set(ext.version, ext.parsed);
+            revisionsCache.set(ext.version, {
+              ref: ext.parsed,
+              savedAt:
+                typeof ext.parsed.savedAt === "number"
+                  ? ext.parsed.savedAt
+                  : -1,
+              payload: ext.payload,
+            });
+          }
+          const mergedRevs = Array.from(byVersion.entries())
+            .sort(([a], [b]) => a - b)
+            .map(([, rev]) => rev)
+            .slice(-VIDEO_EDIT_HISTORY_LIMIT);
+          envelope.videoEditHistory = {
+            schemaVersion: 1,
+            revisions: mergedRevs,
+          };
+        }
+
+        if (extMedia !== null) {
+          const inlineEntries =
+            isPlainObjectRecord(envelope.videoMediaVersions) &&
+            Array.isArray(envelope.videoMediaVersions.entries)
+              ? envelope.videoMediaVersions.entries.length
+              : -1;
+          const extEntries =
+            isPlainObjectRecord(extMedia.parsed) &&
+            Array.isArray(extMedia.parsed.entries)
+              ? extMedia.parsed.entries.length
+              : -1;
+          if (!inlineMediaPresent || extEntries >= inlineEntries) {
+            envelope.videoMediaVersions = extMedia.parsed;
+            mediaCache = {
+              ref: extMedia.parsed,
+              payload: extMedia.payload,
+            };
+          }
+        }
+
+        row.items = envelope;
+      }
+
+      loaded.push({
+        key,
+        row,
+        corePayload,
+        migratedTiered,
+        revisions: revisionsCache,
+        mediaVersions: mediaCache,
+      });
+    } catch (error) {
+      console.warn(`[LocalPersist] Failed to load ${fullPath}:`, error);
+    }
+  }
+  return loaded;
+}
+
 export async function ensureMemoryLoaded() {
   if (memoryLoaded) return;
   if (memoryLoadPromise) return memoryLoadPromise;
 
   memoryLoadPromise = (async () => {
     try {
-      const raw = await readFile(LOCAL_PERSIST_PATH, "utf-8");
-      const parsed = JSON.parse(raw) as Partial<MemoryState>;
+      let parsed: Partial<MemoryState> = {};
+      let loadedMain = false;
+      try {
+        const raw = await readFile(LOCAL_PERSIST_PATH, "utf-8");
+        parsed = JSON.parse(raw) as Partial<MemoryState>;
+        loadedMain = true;
+      } catch (error) {
+        const e = error as NodeJS.ErrnoException;
+        if (e.code !== "ENOENT") {
+          console.warn(
+            `[LocalPersist] Failed to load ${LOCAL_PERSIST_PATH}:`,
+            error
+          );
+        }
+      }
+
+      const sidecars = await loadLocalStoryTimelineSidecars();
+      const legacyTimelines = (parsed.storyTimelines ?? []).map(item =>
+        normalizeLoadedStoryTimeline(item)
+      );
+      const mergedByKey = new Map<
+        string,
+        { row: StoryTimeline; sidecar: LoadedTimelineSidecar | null }
+      >();
+      for (const row of legacyTimelines) {
+        mergedByKey.set(timelineRowKey(row), { row, sidecar: null });
+      }
+      let sidecarLoadedCount = 0;
+      for (const sidecar of sidecars) {
+        const existing = mergedByKey.get(sidecar.key);
+        const sidecarTime = toDate(sidecar.row.updatedAt).getTime();
+        const existingTime = existing
+          ? toDate(existing.row.updatedAt).getTime()
+          : -Infinity;
+        const sidecarVersion = sidecar.row.version ?? 0;
+        const existingVersion = existing?.row.version ?? -1;
+        const sidecarWins =
+          !existing ||
+          sidecarVersion > existingVersion ||
+          (sidecarVersion === existingVersion && sidecarTime >= existingTime);
+        if (sidecarWins) {
+          mergedByKey.set(sidecar.key, {
+            row: sidecar.row,
+            sidecar,
+          });
+          sidecarLoadedCount += 1;
+        }
+      }
+
+      const mergedTimelines = Array.from(mergedByKey.values()).map(
+        entry => entry.row
+      );
+      parsed.storyTimelines = mergedTimelines;
+
       promptLineageLoadFallback = parsed.promptLineage;
       editSnapshotsLoadFallback = parsed.editSnapshots;
       parsed.promptLineage = createEmptyPromptLineageLocalState();
@@ -821,13 +1312,39 @@ export async function ensureMemoryLoaded() {
       promptLineageLoaded = false;
       editSnapshotsLoaded = false;
       normalizeLoadedState(parsed);
-      console.log(`[LocalPersist] Loaded data from ${LOCAL_PERSIST_PATH}`);
-    } catch (error) {
-      const e = error as NodeJS.ErrnoException;
-      if (e.code !== "ENOENT") {
-        console.warn(
-          `[LocalPersist] Failed to load ${LOCAL_PERSIST_PATH}:`,
-          error
+
+      persistedTimelineSidecars.clear();
+      persistedTimelineMediaVersions.clear();
+      persistedTimelineRevisions.clear();
+      for (const [key, entry] of mergedByKey.entries()) {
+        if (!entry.sidecar) continue;
+        persistedTimelineSidecars.set(key, {
+          rowRef: entry.row,
+          id: entry.row.id,
+          version: entry.row.version,
+          itemsRef: entry.row.items,
+          updatedAtMs: toDate(entry.row.updatedAt).getTime(),
+          payload: entry.sidecar.corePayload,
+          migratedTiered: entry.sidecar.migratedTiered,
+        });
+        if (entry.sidecar.revisions) {
+          persistedTimelineRevisions.set(key, entry.sidecar.revisions);
+        }
+        if (entry.sidecar.mediaVersions) {
+          persistedTimelineMediaVersions.set(key, entry.sidecar.mediaVersions);
+        }
+      }
+      memoryState.nextIds.storyTimeline = Math.max(
+        memoryState.nextIds.storyTimeline,
+        nextIdFromRows(memoryState.storyTimelines)
+      );
+
+      if (loadedMain) {
+        console.log(`[LocalPersist] Loaded data from ${LOCAL_PERSIST_PATH}`);
+      }
+      if (sidecarLoadedCount > 0) {
+        console.log(
+          `[LocalPersist] Loaded ${sidecarLoadedCount} story timeline sidecar(s) from ${LOCAL_STORY_TIMELINES_DIR}`
         );
       }
     } finally {
@@ -881,13 +1398,11 @@ async function backupBeforeWrite(nextBytes: number): Promise<void> {
   if (!shrink && !dueByTime) return;
   try {
     await mkdir(LOCAL_PERSIST_BACKUP_DIR, { recursive: true });
-    const content = await readFile(LOCAL_PERSIST_PATH, "utf-8");
     const ts = new Date().toISOString().replace(/[:.]/g, "-");
     const name = `local-persist-${ts}${shrink ? "-SHRINK" : ""}.json`;
-    await writeFile(
-      path.join(LOCAL_PERSIST_BACKUP_DIR, name),
-      content,
-      "utf-8"
+    const dest = path.join(LOCAL_PERSIST_BACKUP_DIR, name);
+    await copyFile(LOCAL_PERSIST_PATH, dest, fsConstants.COPYFILE_FICLONE).catch(
+      () => copyFile(LOCAL_PERSIST_PATH, dest)
     );
     lastBackupAt = Date.now();
     if (shrink) {
@@ -914,8 +1429,8 @@ async function backupBeforeWrite(nextBytes: number): Promise<void> {
  * 用途：标记本地 JSON 持久化写盘失败——磁盘/文件系统层面出了问题（目录不可写、
  *   磁盘满、rename 失败等），区别于 `StoryBodyRevisionConflictError` 这类"业务上
  *   合理的拒绝"。`cause` 保留原始 Node fs 错误，便于日志排查。
- * 调用入口：`persistMemoryStateToDisk` 在 mkdir/writeFile/rename 任一步失败时抛出。
- * 下游调用：经 `persistMemoryState` 传播给 db.ts 全部本地模式写函数的调用方
+ * 调用入口：`persistCapturedMainPayload` / `writeTimelineSidecarAtomically` 在 mkdir/writeFile/rename 任一步失败时抛出。
+ * 下游调用：经 `persistMemoryState` / `persistStoryTimeline` 传播给 db.ts 全部本地模式写函数的调用方
  *   （tRPC procedure 会把它转成一次 500，调用方应当当作基础设施故障处理并可重试）。
  */
 export class LocalPersistenceWriteError extends Error {
@@ -926,20 +1441,408 @@ export class LocalPersistenceWriteError extends Error {
   }
 }
 
-export async function persistMemoryStateToDisk(
+async function writeTimelineSidecarAtomically(
+  targetPath: string,
+  payload: string
+): Promise<void> {
+  if (isTimelineSidecarDefaultTestBlocked()) return;
+  const dir = path.dirname(targetPath);
+  let tmpPathWritten: string | null = null;
+  try {
+    await mkdir(dir, { recursive: true });
+    const tmpPath = localTempPath(targetPath);
+    await writeFile(tmpPath, payload, "utf-8");
+    tmpPathWritten = tmpPath;
+    await rename(tmpPath, targetPath);
+  } catch (error) {
+    if (tmpPathWritten) {
+      await unlink(tmpPathWritten).catch(() => {});
+    }
+    const wrapped = new LocalPersistenceWriteError(targetPath, error);
+    console.error("[LocalPersist]", wrapped.message);
+    throw wrapped;
+  }
+}
+
+async function unlinkTimelineSidecarIfExists(targetPath: string): Promise<void> {
+  if (isTimelineSidecarDefaultTestBlocked()) return;
+  try {
+    await unlink(targetPath);
+  } catch (error) {
+    const e = error as NodeJS.ErrnoException;
+    if (e.code !== "ENOENT") {
+      console.warn(`[LocalPersist] Failed to remove ${targetPath}:`, error);
+    }
+  }
+}
+
+async function removeTimelineBundleFiles(key: string): Promise<void> {
+  await unlinkTimelineSidecarIfExists(timelineSidecarPathFromKey(key));
+  await unlinkTimelineSidecarIfExists(timelineMediaVersionsPathFromKey(key));
+  if (!isTimelineSidecarDefaultTestBlocked()) {
+    await rm(timelineRevisionsDirFromKey(key), {
+      recursive: true,
+      force: true,
+    }).catch(error => {
+      console.warn(
+        `[LocalPersist] Failed to remove ${timelineRevisionsDirFromKey(key)}:`,
+        error
+      );
+    });
+  }
+  persistedTimelineSidecars.delete(key);
+  persistedTimelineMediaVersions.delete(key);
+  persistedTimelineRevisions.delete(key);
+}
+
+type BundleCleanupPlan = {
+  key: string;
+  removeAllRevisions: boolean;
+  evictedVersions: number[];
+  removeMediaVersions: boolean;
+};
+
+type BundleRollback = {
+  key: string;
+  previousCore: PersistedTimelineSidecarEntry | undefined;
+  wroteCore: boolean;
+  writtenRevs: Array<{
+    version: number;
+    previous: PersistedTimelineRevisionEntry | undefined;
+  }>;
+  writtenMedia: {
+    previous: PersistedTimelineMediaVersionsEntry | undefined;
+  } | null;
+};
+
+async function rollbackTimelineBundle(rollback: BundleRollback): Promise<void> {
+  if (rollback.wroteCore) {
+    const corePath = timelineSidecarPathFromKey(rollback.key);
+    try {
+      if (rollback.previousCore) {
+        await writeTimelineSidecarAtomically(
+          corePath,
+          rollback.previousCore.payload
+        );
+        persistedTimelineSidecars.set(rollback.key, rollback.previousCore);
+      } else {
+        await unlinkTimelineSidecarIfExists(corePath);
+        persistedTimelineSidecars.delete(rollback.key);
+      }
+    } catch (error) {
+      console.warn(`[LocalPersist] Failed to roll back ${corePath}:`, error);
+    }
+  }
+
+  if (rollback.writtenMedia) {
+    const mediaPath = timelineMediaVersionsPathFromKey(rollback.key);
+    try {
+      if (rollback.writtenMedia.previous) {
+        await writeTimelineSidecarAtomically(
+          mediaPath,
+          rollback.writtenMedia.previous.payload
+        );
+        persistedTimelineMediaVersions.set(
+          rollback.key,
+          rollback.writtenMedia.previous
+        );
+      } else {
+        await unlinkTimelineSidecarIfExists(mediaPath);
+        persistedTimelineMediaVersions.delete(rollback.key);
+      }
+    } catch (error) {
+      console.warn(`[LocalPersist] Failed to roll back ${mediaPath}:`, error);
+    }
+  }
+
+  for (let i = rollback.writtenRevs.length - 1; i >= 0; i -= 1) {
+    const item = rollback.writtenRevs[i];
+    const revPath = timelineRevisionPathFromKey(rollback.key, item.version);
+    try {
+      if (item.previous) {
+        await writeTimelineSidecarAtomically(revPath, item.previous.payload);
+        let map = persistedTimelineRevisions.get(rollback.key);
+        if (!map) {
+          map = new Map();
+          persistedTimelineRevisions.set(rollback.key, map);
+        }
+        map.set(item.version, item.previous);
+      } else {
+        await unlinkTimelineSidecarIfExists(revPath);
+        const map = persistedTimelineRevisions.get(rollback.key);
+        if (map) {
+          map.delete(item.version);
+          if (map.size === 0) persistedTimelineRevisions.delete(rollback.key);
+        }
+      }
+    } catch (error) {
+      console.warn(`[LocalPersist] Failed to roll back ${revPath}:`, error);
+    }
+  }
+}
+
+async function applyBundleCleanup(plan: BundleCleanupPlan): Promise<void> {
+  if (plan.removeAllRevisions) {
+    if (!isTimelineSidecarDefaultTestBlocked()) {
+      await rm(timelineRevisionsDirFromKey(plan.key), {
+        recursive: true,
+        force: true,
+      }).catch(() => {});
+    }
+    persistedTimelineRevisions.delete(plan.key);
+  } else if (plan.evictedVersions.length > 0) {
+    const map = persistedTimelineRevisions.get(plan.key);
+    for (const version of plan.evictedVersions) {
+      await unlinkTimelineSidecarIfExists(
+        timelineRevisionPathFromKey(plan.key, version)
+      );
+      map?.delete(version);
+    }
+    if (map && map.size === 0) persistedTimelineRevisions.delete(plan.key);
+  }
+
+  if (plan.removeMediaVersions) {
+    await unlinkTimelineSidecarIfExists(
+      timelineMediaVersionsPathFromKey(plan.key)
+    );
+    persistedTimelineMediaVersions.delete(plan.key);
+  }
+}
+
+async function writeTimelineBundleAtomically(
+  bundle: CapturedTimelineBundle
+): Promise<{ rollback: BundleRollback; cleanup: BundleCleanupPlan } | null> {
+  const previousCore = persistedTimelineSidecars.get(bundle.key);
+  const previousMedia = persistedTimelineMediaVersions.get(bundle.key);
+  const previousRevs = persistedTimelineRevisions.get(bundle.key);
+
+  const dirtyRevs: Array<[number, PersistedTimelineRevisionEntry]> = [];
+  if (bundle.revisions) {
+    for (const [version, entry] of bundle.revisions.entries()) {
+      if (previousRevs?.get(version)?.payload !== entry.payload) {
+        dirtyRevs.push([version, entry]);
+      }
+    }
+  }
+  const mediaDirty =
+    bundle.mediaVersions !== null &&
+    previousMedia?.payload !== bundle.mediaVersions.payload;
+  const coreDirty =
+    !previousCore ||
+    previousCore.payload !== bundle.corePayload ||
+    !previousCore.migratedTiered;
+
+  const evictedVersions: number[] = [];
+  if (bundle.revisions && previousRevs) {
+    for (const version of previousRevs.keys()) {
+      if (!bundle.revisions.has(version)) evictedVersions.push(version);
+    }
+  }
+  const removeAllRevisions =
+    bundle.revisions === null &&
+    previousRevs !== undefined &&
+    previousRevs.size > 0;
+  const removeMediaVersions =
+    bundle.mediaVersions === null && previousMedia !== undefined;
+
+  if (
+    dirtyRevs.length === 0 &&
+    !mediaDirty &&
+    !coreDirty &&
+    evictedVersions.length === 0 &&
+    !removeAllRevisions &&
+    !removeMediaVersions
+  ) {
+    return null;
+  }
+
+  const rollback: BundleRollback = {
+    key: bundle.key,
+    previousCore,
+    wroteCore: false,
+    writtenRevs: [],
+    writtenMedia: null,
+  };
+
+  try {
+    // 1. Write external tiers first so a crash never leaves core pointing to
+    // missing revision/media-version files.
+    for (const [version, entry] of dirtyRevs) {
+      const prev = previousRevs?.get(version);
+      await writeTimelineSidecarAtomically(
+        timelineRevisionPathFromKey(bundle.key, version),
+        entry.payload
+      );
+      let map = persistedTimelineRevisions.get(bundle.key);
+      if (!map) {
+        map = new Map();
+        persistedTimelineRevisions.set(bundle.key, map);
+      }
+      map.set(version, entry);
+      rollback.writtenRevs.push({ version, previous: prev });
+    }
+
+    if (mediaDirty && bundle.mediaVersions) {
+      await writeTimelineSidecarAtomically(
+        timelineMediaVersionsPathFromKey(bundle.key),
+        bundle.mediaVersions.payload
+      );
+      persistedTimelineMediaVersions.set(bundle.key, bundle.mediaVersions);
+      rollback.writtenMedia = { previous: previousMedia };
+    }
+
+    // 2. Atomically switch the hot core row last.
+    if (coreDirty) {
+      await writeTimelineSidecarAtomically(
+        timelineSidecarPathFromKey(bundle.key),
+        bundle.corePayload
+      );
+      persistedTimelineSidecars.set(bundle.key, {
+        rowRef: bundle.rowRef,
+        id: bundle.id,
+        version: bundle.version,
+        itemsRef: bundle.itemsRef,
+        updatedAtMs: bundle.updatedAtMs,
+        payload: bundle.corePayload,
+        migratedTiered: true,
+      });
+      rollback.wroteCore = true;
+    }
+  } catch (error) {
+    await rollbackTimelineBundle(rollback);
+    throw error;
+  }
+
+  return {
+    rollback,
+    cleanup: {
+      key: bundle.key,
+      removeAllRevisions,
+      evictedVersions,
+      removeMediaVersions,
+    },
+  };
+}
+
+export async function persistStoryTimeline(
+  storyId: number,
+  userId: number,
+  onFailure?: () => void
+): Promise<void> {
+  // Capture the target row and split only dirty tiers synchronously before
+  // the first await so a later mutation can never hitchhike into this batch.
+  const row =
+    memoryState.storyTimelines.find(
+      timeline => timeline.storyId === storyId && timeline.userId === userId
+    ) ?? null;
+  const key = `${storyId}-${userId}`;
+  const bundle = row ? splitTimelineForDisk(key, row) : null;
+
+  return enqueueTimelineSidecarWrite(async () => {
+    try {
+      if (bundle) {
+        const result = await writeTimelineBundleAtomically(bundle);
+        if (result) await applyBundleCleanup(result.cleanup);
+      } else if (
+        persistedTimelineSidecars.has(key) ||
+        persistedTimelineMediaVersions.has(key) ||
+        persistedTimelineRevisions.has(key)
+      ) {
+        await removeTimelineBundleFiles(key);
+      }
+    } catch (error) {
+      onFailure?.();
+      throw error;
+    }
+  });
+}
+
+export function captureMemoryStatePersistenceSnapshot(
   state: MemoryState = memoryState
-) {
-  // Capture this batch synchronously, before the first filesystem await. A
-  // later caller may mutate memoryState while mkdir/backup/write is pending;
-  // that mutation belongs to the next coalescer batch and must not hitchhike
-  // into this batch's durable payload. Edit snapshots and prompt lineage live
-  // in sidecar files and must not be cloned or rewritten here.
+): CapturedMemoryStateSnapshot {
   const {
     promptLineage: _promptLineage,
     editSnapshots: _editSnapshots,
+    storyTimelines,
     ...mainState
   } = state;
-  await persistCapturedMainPayload(JSON.stringify(mainState));
+  const mainPayload = JSON.stringify(mainState);
+  const timelineKeys = new Set<string>();
+  const dirtyTimelines: CapturedTimelineBundle[] = [];
+  for (const row of storyTimelines) {
+    const key = timelineRowKey(row);
+    timelineKeys.add(key);
+    const updatedAtMs = toDate(row.updatedAt).getTime();
+    const cached = persistedTimelineSidecars.get(key);
+    if (
+      cached &&
+      cached.rowRef === row &&
+      cached.id === row.id &&
+      cached.version === row.version &&
+      cached.itemsRef === row.items &&
+      cached.updatedAtMs === updatedAtMs
+    ) {
+      continue;
+    }
+    dirtyTimelines.push(splitTimelineForDisk(key, row));
+  }
+  return { mainPayload, timelineKeys, dirtyTimelines };
+}
+
+export async function persistCapturedStateSnapshot(
+  snapshot: CapturedMemoryStateSnapshot
+): Promise<void> {
+  const rollbacks: BundleRollback[] = [];
+  const cleanups: BundleCleanupPlan[] = [];
+  if (snapshot.dirtyTimelines.length > 0) {
+    await enqueueTimelineSidecarWrite(async () => {
+      try {
+        for (const bundle of snapshot.dirtyTimelines) {
+          const result = await writeTimelineBundleAtomically(bundle);
+          if (result) {
+            rollbacks.push(result.rollback);
+            cleanups.push(result.cleanup);
+          }
+        }
+      } catch (error) {
+        for (let i = rollbacks.length - 1; i >= 0; i -= 1) {
+          await rollbackTimelineBundle(rollbacks[i]);
+        }
+        throw error;
+      }
+    });
+  }
+
+  try {
+    await persistCapturedMainPayload(snapshot.mainPayload);
+  } catch (error) {
+    if (rollbacks.length > 0) {
+      await enqueueTimelineSidecarWrite(async () => {
+        for (let i = rollbacks.length - 1; i >= 0; i -= 1) {
+          await rollbackTimelineBundle(rollbacks[i]);
+        }
+      });
+    }
+    throw error;
+  }
+
+  // Apply revision evictions and remove sidecars for deleted stories only
+  // after main state commits durably.
+  const staleKeys: string[] = [];
+  for (const key of persistedTimelineSidecars.keys()) {
+    if (!snapshot.timelineKeys.has(key)) staleKeys.push(key);
+  }
+  if (cleanups.length > 0 || staleKeys.length > 0) {
+    await enqueueTimelineSidecarWrite(async () => {
+      for (const cleanup of cleanups) {
+        await applyBundleCleanup(cleanup);
+      }
+      for (const key of staleKeys) {
+        if (snapshot.timelineKeys.has(key)) continue;
+        await removeTimelineBundleFiles(key);
+      }
+    });
+  }
 }
 
 type PendingWrite = {
@@ -1027,10 +1930,10 @@ function createWriteCoalescer(
  *   `updateStoryBodyIfRevision` 与 `updateStoryTimeline` 在失败时做了按字段回滚；其余
  *   本地模式写函数（User、Shot 等约 50+ 处）在磁盘失败后会正确抛出异常，但它们
  *   已经生效的内存态变更不会被撤销，且可能被后续任意一次成功的写盘操作顺带落
- *   盘（因为 persistMemoryStateToDisk 每次都是序列化当前完整的 memoryState）。
+ *   盘（因为 persistCapturedStateSnapshot 每次都会持久化当前完整的 mainState）。
  *   这是已知的、有意收窄的范围，不是遗漏。
  * 调用入口：db.ts 内所有本地模式写函数（Story、User、Shot 等约 50+ 处）。
- * 下游调用：persistMemoryStateToDisk。
+ * 下游调用：persistCapturedStateSnapshot。
  */
 let localPersistenceWriteTail: Promise<void> = Promise.resolve();
 
@@ -1047,34 +1950,34 @@ export function enqueueLocalPersistenceWrite<T>(
 }
 
 /**
- * Resolve once every scheduled local JSON write (main state, edit snapshots)
- * has landed or failed. Used by graceful shutdown so a restart never leaves a
- * half-written `.tmp` behind. Never rejects; callers bound it with a timeout.
+ * Resolve once every scheduled local JSON write (main state, edit snapshots,
+ * story timeline sidecars) has landed or failed. Used by graceful shutdown so a
+ * restart never leaves a half-written `.tmp` behind. Never rejects; callers
+ * bound it with a timeout.
  */
 export async function flushLocalPersistence(): Promise<void> {
   for (let round = 0; round < 20; round++) {
     const pumps = Array.from(activeWritePumps);
     const tail = localPersistenceWriteTail;
-    await Promise.allSettled([...pumps, tail]);
-    if (activeWritePumps.size === 0 && tail === localPersistenceWriteTail) return;
+    const timelineTail = timelineSidecarWriteTail;
+    await Promise.allSettled([...pumps, tail, timelineTail]);
+    if (
+      activeWritePumps.size === 0 &&
+      tail === localPersistenceWriteTail &&
+      timelineTail === timelineSidecarWriteTail
+    ) {
+      return;
+    }
   }
 }
 
-export function frozenMemoryStateSnapshot(state: MemoryState): MemoryState {
-  return structuredClone(state);
-}
-
 export const persistMemoryState = createWriteCoalescer(() => {
-  // Capture only the main-state JSON at batch creation. structuredClone of the
-  // whole memoryState also walked the 20MB+ edit-snapshot sidecar and blocked
-  // the event loop on every auth-touch persist.
-  const {
-    promptLineage: _promptLineage,
-    editSnapshots: _editSnapshots,
-    ...mainState
-  } = memoryState;
-  const payload = JSON.stringify(mainState);
-  return enqueueLocalPersistenceWrite(() => persistCapturedMainPayload(payload));
+  // Capture main-state JSON + dirty timeline sidecars synchronously at batch
+  // creation without structuredClone-ing the entire memoryState.
+  const snapshot = captureMemoryStatePersistenceSnapshot(memoryState);
+  return enqueueLocalPersistenceWrite(() =>
+    persistCapturedStateSnapshot(snapshot)
+  );
 });
 
 async function persistCapturedMainPayload(payload: string) {
@@ -1339,6 +2242,9 @@ export function resetMemoryStateForTesting(): void {
   Object.assign(memoryState, createEmptyMemoryState());
   lastWrittenMainPayload = null;
   lastWrittenEditSnapshotsPayload = null;
+  persistedTimelineSidecars.clear();
+  persistedTimelineMediaVersions.clear();
+  persistedTimelineRevisions.clear();
   lastBackupAt = 0;
   promptLineageLoaded = true;
   promptLineageLoadFallback = undefined;

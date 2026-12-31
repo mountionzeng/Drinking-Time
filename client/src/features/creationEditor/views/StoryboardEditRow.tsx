@@ -133,14 +133,20 @@ import {
 import {
   SubtitleRowHeader,
   SubtitleTrackRow,
+  type SubtitleMovePreview,
 } from "../timelineMedia/SubtitleTrackRow";
 import { AudioTrackSection } from "../timelineMedia/AudioTrackRow";
 import { AddTimelineMediaMenu } from "../timelineMedia/AddTimelineMediaMenu";
 import { TimelineMediaInspector } from "../timelineMedia/TimelineMediaInspector";
 import {
+  TimelineMarqueeOverlay,
+  useTimelineSelectionController,
+} from "../timelineSelectionMarquee";
+import {
   findTimelineContextAudio,
   findTimelineContextGap,
   renderTimelineContextActionBar,
+  useTimelineSubtitleContextActions,
   useTimelineUndoAction,
   type TimelineContextBarSelectionDomain,
 } from "./TimelineContextActionBar";
@@ -1319,6 +1325,7 @@ function StoryboardEditTrack({
         aria-valuetext={formatStoryboardTimestamp(timeline.playheadMs)}
         data-testid="storyboard-edit-track"
         data-storyboard-visual-layer={0}
+        data-timeline-marquee-surface="true"
         className="relative isolate h-11 w-full cursor-text touch-none rounded-none bg-muted/30 outline-none focus-visible:ring-2 focus-visible:ring-primary/35"
         onPointerDown={startRangeDrag}
         onPointerMove={moveRangeDrag}
@@ -2239,10 +2246,6 @@ export function StoryboardEditRow({
     useState<VisualObjectRef | null | undefined>(undefined);
   const [lastSelectedDomain, setLastSelectedDomain] =
     useState<TimelineContextBarSelectionDomain>("visual");
-  const [multiSelect, setMultiSelect] = useState(false);
-  const [batchSelection, setBatchSelection] = useState<{ objects: VisualObjectRef[]; layer: number } | null>(null);
-  const [batchPending, setBatchPending] = useState(false);
-  const [confirmBatch, setConfirmBatch] = useState<typeof batchSelection>(null);
   const [confirmTrackDelete, setConfirmTrackDelete] = useState<
     | { kind: "visual"; layer: number; clipCount: number }
     | { kind: "subtitle"; trackId: string; trackNumber: number; label: string; cueIds: string[] }
@@ -2252,9 +2255,7 @@ export function StoryboardEditRow({
   const [dismissedSubtitleTrackIds, setDismissedSubtitleTrackIds] = useState<ReadonlySet<string>>(() => new Set());
   const [trackDeletePending, setTrackDeletePending] = useState(false);
   const [trackDeleteError, setTrackDeleteError] = useState<string | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const batchLock = useRef(false);
-  const multipleSelectedKeys = useMemo(() => new Set(batchSelection?.objects.map(visualObjectRefKey) ?? []), [batchSelection]);
+  const selectionCtrlRef = useRef<ReturnType<typeof useTimelineSelectionController> | null>(null);
   const focusReturnRef = useRef<HTMLElement | null>(null);
   const pendingGuardRef = useRef(createVisualObjectPendingGuard());
   const pendingMenuItemRef = useRef<HTMLElement | null>(null);
@@ -2279,15 +2280,6 @@ export function StoryboardEditRow({
     () => isStorySessionTokenCurrent(renderedStorySessionToken),
     [isStorySessionTokenCurrent, renderedStorySessionToken]
   );
-  const childTimeline = useMemo<StoryboardBoardTimeline>(
-    () => ({
-      ...timeline,
-      get playheadMs() { return timeline.playheadMs; },
-      multipleSelectedKeys,
-      isStorySessionCurrent: isRenderedStorySessionCurrent,
-    }),
-    [isRenderedStorySessionCurrent, timeline, multipleSelectedKeys]
-  );
   const trackRef = useRef<HTMLDivElement | null>(null);
   const rowRef = useRef<HTMLDivElement | null>(null);
   const selectedVisualObject =
@@ -2309,8 +2301,8 @@ export function StoryboardEditRow({
             })());
   const selectVisualObject = useCallback(
     (object: VisualObjectRef | null, target: HTMLElement, followShot = true) => {
-      if (batchLock.current) return;
-      setBatchSelection(null);
+      if (selectionCtrlRef.current?.batchLock.current) return;
+      selectionCtrlRef.current?.clearMultiSelection();
       if (object != null) setLastSelectedDomain("visual");
       focusReturnRef.current = target;
       if (controlledSelectedVisualObject === undefined) {
@@ -2334,12 +2326,7 @@ export function StoryboardEditRow({
     asyncSessionGuardRef.current.commit(renderedStorySessionToken);
     if (storySessionKeyRef.current === timeline.storySessionKey) return;
     storySessionKeyRef.current = timeline.storySessionKey;
-    setMultiSelect(false);
-    setBatchSelection(null);
-    setBatchPending(false);
-    setConfirmBatch(null);
-    setDeleteError(null);
-    batchLock.current = false;
+    selectionCtrlRef.current?.resetAll();
     if (controlledSelectedVisualObject === undefined)
       setLocalSelectedVisualObject(null);
     onSelectVisualObject?.(null);
@@ -2454,83 +2441,6 @@ export function StoryboardEditRow({
     timeline.storySessionKey,
     selectionFingerprint,
   );
-  useEffect(() => {
-    setBatchSelection(selection => {
-      if (!selection) return selection;
-      const objects = selection.objects.filter(object => selectableVisuals.some(candidate =>
-        candidate.layer === selection.layer && visualObjectRefKey(candidate.object) === visualObjectRefKey(object)));
-      return objects.length === selection.objects.length ? selection : null;
-    });
-  }, [selectionFingerprint]);
-  const captureSelection = (event: React.MouseEvent | React.PointerEvent, select: boolean) => {
-    const target = (event.target as HTMLElement).closest<HTMLElement>("[data-visual-object-type]");
-    if (!target) return;
-    if (!(multiSelect || event.metaKey || event.ctrlKey || event.shiftKey)) {
-      if (select) setBatchSelection(null);
-      return;
-    }
-    event.stopPropagation();
-    if (!select || timeline.writePending || batchLock.current) return;
-    event.preventDefault();
-    const match = selectableVisuals.find(({ object }) => object.type === target.dataset.visualObjectType &&
-      (object.type === "story-shot" ? object.stableShotId === target.dataset.visualObjectId :
-        object.clipId === target.dataset.visualObjectId && object.ownerStableShotId === target.dataset.visualOwner));
-    if (!match) return;
-    target.focus({ preventScroll: true });
-    const baseObjects =
-      batchSelection?.layer === match.layer
-        ? batchSelection.objects
-        : batchSelection == null &&
-            selectedVisualObject != null &&
-            selectedSingleLayer === match.layer &&
-            visualObjectRefKey(selectedVisualObject) !==
-              visualObjectRefKey(match.object)
-          ? [selectedVisualObject]
-          : [];
-    const key = visualObjectRefKey(match.object);
-    const nextObjects = baseObjects.some(
-      object => visualObjectRefKey(object) === key
-    )
-      ? baseObjects.filter(object => visualObjectRefKey(object) !== key)
-      : [...baseObjects, match.object];
-    if (nextObjects.length === 0) {
-      setBatchSelection(null);
-      setMultiSelect(false);
-    } else {
-      setMultiSelect(true);
-      setBatchSelection({ layer: match.layer, objects: nextObjects });
-    }
-  };
-  const deleteBatch = async (confirmed = false) => {
-    const selection = confirmed ? confirmBatch : batchSelection;
-    if (!selection?.objects.length || !timeline.onDeleteSelectedVisualObjects || batchLock.current) return;
-    if (confirmed && selection !== batchSelection) {
-      setDeleteError("所选画面已删除或换层，请重新选择后删除");
-      return;
-    }
-    if (timeline.writePending || isNudgePending()) {
-      (confirmed ? setDeleteError : setStatusMessage)("另一个剪辑操作仍在保存");
-      return;
-    }
-    setDeleteError(null);
-    if (!confirmed) { setConfirmBatch(batchSelection); return; }
-    const { objects, layer } = selection;
-    const sessionToken = renderedStorySessionToken;
-    batchLock.current = true;
-    setBatchPending(true);
-    try {
-      await timeline.onDeleteSelectedVisualObjects(objects, layer);
-      if (isStorySessionTokenCurrent(sessionToken)) {
-        setConfirmBatch(null);
-        setBatchSelection(null);
-        setStatusMessage("已删除所选画面，可撤销或从历史版本恢复");
-      }
-    } catch (error) {
-      if (isStorySessionTokenCurrent(sessionToken)) setDeleteError(error instanceof Error ? error.message : "删除失败");
-    } finally {
-      if (isStorySessionTokenCurrent(sessionToken)) { batchLock.current = false; setBatchPending(false); }
-    }
-  };
   const visualObjectLayer = (object: VisualObjectRef): number | null => {
     if (object.type === "story-shot") {
       const item = timelineItems.find(
@@ -2557,7 +2467,7 @@ export function StoryboardEditRow({
   };
   const requestSingleDelete = (object: VisualObjectRef): boolean => {
     if (!timeline.onDeleteSelectedVisualObjects) return false;
-    if (batchLock.current) return true;
+    if (selectionCtrl.batchLock.current) return true;
     if (timeline.writePending || isNudgePending()) {
       setStatusMessage("另一个剪辑操作仍在保存");
       return true;
@@ -2565,18 +2475,49 @@ export function StoryboardEditRow({
     const layer = visualObjectLayer(object);
     if (layer == null) return true;
     const selection = { layer, objects: [object] };
-    setBatchSelection(selection);
-    setDeleteError(null);
+    selectionCtrl.setBatchSelection(selection, false);
+    selectionCtrl.setDeleteError(null);
     setObjectMenu(null);
-    setConfirmBatch(selection);
+    selectionCtrl.setConfirmBatch(selection);
     return true;
   };
   const selectedSingleLayer = selectedVisualObject
     ? visualObjectLayer(selectedVisualObject)
     : null;
+  const subtitle = timeline.subtitle;
+  const resolvedSubtitleState = subtitle
+    ? { tracks: subtitle.tracks ? [...subtitle.tracks] : [{ id: SUBTITLE_TRACK_ID, cues: [...subtitle.cues] }] }
+    : null;
+  const selectedSubtitleCue = timeline.subtitle?.cues.find(cue => cue.id === timeline.subtitle?.selectedCueId) ?? null;
+  const selectedAudio = findTimelineContextAudio(timeline.audio?.audioState.tracks, timeline.audio?.selectedClipId);
   const visualLayerState =
     timeline.visualLayerState ??
     resolveTimelineVisualLayerState(null, timelineItems, timelineOverlays);
+  const selectionCtrl = useTimelineSelectionController({
+    storySessionKey: timeline.storySessionKey,
+    document: { items: timelineItems, overlays: [...timelineOverlays], visualLayerState: { count: visualLayerState.explicitCount, hidden: visualLayerState.hidden } },
+    subtitleState: resolvedSubtitleState,
+    audioState: timeline.audio?.audioState ?? null,
+    selectableVisuals,
+    selectedVisualObject,
+    selectedSingleLayer,
+    selectedSubtitleCueId: selectedSubtitleCue?.id ?? null,
+    selectedAudioClipId: timeline.audio?.selectedClipId ?? null,
+    viewport,
+    writePending: timeline.writePending === true,
+    isNudgePending,
+    isCurrentSession: isRenderedStorySessionCurrent,
+    onMoveTimelineSelection: timeline.onMoveTimelineSelection,
+    onDeleteSelectedVisualObjects: timeline.onDeleteSelectedVisualObjects,
+    onSeek: timeline.onSeek,
+    setStatusMessage,
+  });
+  selectionCtrlRef.current = selectionCtrl;
+  const { multiSelect, batchSelection, setBatchSelection, batchPending, confirmBatch, setConfirmBatch, deleteError, setDeleteError, multipleSelectedKeys, captureSelection, deleteBatch } = selectionCtrl;
+  const childTimeline = useMemo<StoryboardBoardTimeline>(
+    () => ({ ...timeline, get playheadMs() { return timeline.playheadMs; }, multipleSelectedKeys, isStorySessionCurrent: isRenderedStorySessionCurrent }),
+    [isRenderedStorySessionCurrent, timeline, multipleSelectedKeys]
+  );
   const persistedLayerState = {
     count: visualLayerState.explicitCount,
     hidden: visualLayerState.hidden,
@@ -2932,13 +2873,21 @@ export function StoryboardEditRow({
         })
         .then(result => {
           if (!isStorySessionTokenCurrent(sessionToken)) return;
-          setStatusMessage(
-            result.applied
-              ? transition
-                ? `已设置转场：${TRANSITION_LABELS[transition.kind]}`
-                : "已去掉转场"
-              : (result.reason ?? "设置转场失败")
-          );
+          const message = result.applied
+            ? transition
+              ? `已设置转场：${TRANSITION_LABELS[transition.kind]}`
+              : "已去掉转场"
+            : (result.reason ?? "设置转场失败");
+          setStatusMessage(message);
+          if (result.applied) toast.success(message);
+          else toast.error(message);
+        })
+        .catch(error => {
+          if (!isStorySessionTokenCurrent(sessionToken)) return;
+          const message =
+            error instanceof Error ? error.message : "设置转场失败";
+          setStatusMessage(message);
+          toast.error(message);
         })
         .finally(() => {
           if (isStorySessionTokenCurrent(sessionToken)) setPendingAction(null);
@@ -3103,7 +3052,7 @@ export function StoryboardEditRow({
     if (batchSelection?.objects.length && (event.key === "Delete" || event.key === "Backspace")) {
       event.preventDefault(); event.stopPropagation(); void deleteBatch(); return;
     }
-    if (event.key === "Escape" && multiSelect) { setBatchSelection(null); setMultiSelect(false); return; }
+    if (event.key === "Escape" && multiSelect) { selectionCtrl.clearMultiSelection(); return; }
     const shortcut = storyboardEditShortcut(event);
     if (!shortcut) return;
     // Never turn a cleared/missing image selection into a delete-at-playhead.
@@ -3284,15 +3233,7 @@ export function StoryboardEditRow({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
 
-  const subtitle = timeline.subtitle;
-  const selectedSubtitleCue =
-    timeline.subtitle?.cues.find(
-      cue => cue.id === timeline.subtitle?.selectedCueId
-    ) ?? null;
-  const selectedAudio = findTimelineContextAudio(
-    timeline.audio?.audioState.tracks,
-    timeline.audio?.selectedClipId
-  );
+  const [subtitleMovePreview, setSubtitleMovePreview] = useState<SubtitleMovePreview | null>(null);
   const prevSubtitleCueIdRef = useRef<string | null>(selectedSubtitleCue?.id ?? null);
   const prevAudioClipIdRef = useRef<string | null>(timeline.audio?.selectedClipId ?? null);
   useEffect(() => {
@@ -3328,6 +3269,7 @@ export function StoryboardEditRow({
     timeline.audio?.storyId ?? collaborationStoryId ?? null,
     canEditVisuals
   );
+  const subtitleContextActions = useTimelineSubtitleContextActions({ storySessionKey: timeline.storySessionKey, subtitle: timeline.subtitle, selectedSubtitleCue, onGenerateNarration: timeline.audio?.onGenerateNarration });
   function peerDropTarget(target: EventTarget) {
     if (!peerDrag.current || !(target instanceof Element)) return null;
     const { clipId } = peerDrag.current;
@@ -3480,13 +3422,11 @@ export function StoryboardEditRow({
         selectableVisuals,
         visualLayerCount: visualLayerState.count,
         batchSelection,
+        multiSelectionSummary: selectionCtrl.multiSelectionSummary,
         onSelectAllLayer: (layer, objects) =>
           setBatchSelection({ layer, objects }),
         onDeleteBatch: () => void deleteBatch(),
-        onCancelMultiSelect: () => {
-          setBatchSelection(null);
-          setMultiSelect(false);
-        },
+        onCancelMultiSelect: selectionCtrl.clearMultiSelection,
         lastSelectedDomain,
         selectedVisualObject,
         selectedSingleLayer,
@@ -3520,26 +3460,13 @@ export function StoryboardEditRow({
         onRunShotAction: (action, shot, atMs) => runAction(action, shot, atMs, null),
         transitionSeams: timeline.transitionSeams,
         onSetTransition: timeline.onSetTimelineTransition ? (seam, kind) => runAction(kind ? `transition:${kind}` : "transition:none", activeShot, timeline.playheadMs, null, seam) : undefined,
-        subtitleState: timeline.subtitle
-          ? {
-              tracks: timeline.subtitle.tracks
-                ? [...timeline.subtitle.tracks]
-                : [{ id: "subtitle-main", cues: [...timeline.subtitle.cues] }],
-            }
-          : null,
+        subtitleState: resolvedSubtitleState,
         selectedSubtitleCue,
-        onClearSubtitleSelection: timeline.subtitle
-          ? () => timeline.subtitle?.onSelectCue(null)
-          : undefined,
-        onSplitSubtitle: timeline.subtitle && !timeline.subtitle.readOnly
-          ? input => void timeline.subtitle?.onSplit(input)
-          : undefined,
-        onMergeSubtitle: timeline.subtitle && !timeline.subtitle.readOnly
-          ? input => void timeline.subtitle?.onMerge(input)
-          : undefined,
-        onDeleteSubtitle: timeline.subtitle && !timeline.subtitle.readOnly
-          ? cueId => void timeline.subtitle?.onDelete(cueId)
-          : undefined,
+        ...subtitleContextActions,
+        onClearSubtitleSelection: timeline.subtitle ? () => timeline.subtitle?.onSelectCue(null) : undefined,
+        onSplitSubtitle: timeline.subtitle && !timeline.subtitle.readOnly ? input => void timeline.subtitle?.onSplit(input) : undefined,
+        onMergeSubtitle: timeline.subtitle && !timeline.subtitle.readOnly ? input => void timeline.subtitle?.onMerge(input) : undefined,
+        onDeleteSubtitle: timeline.subtitle && !timeline.subtitle.readOnly ? cueId => void timeline.subtitle?.onDelete(cueId) : undefined,
         selectedAudio,
         onClearAudioSelection: timeline.audio
           ? () => timeline.audio?.onSelectClip(null)
@@ -3618,7 +3545,8 @@ export function StoryboardEditRow({
           transfer.setData(PEER_CLIP_MIME, clip.id);
           transfer.effectAllowed = "copy";
         }} onEndCopy={() => { peerDrag.current = null; }} />
-      <div className="contents [&_[data-batch-selected=true]]:outline [&_[data-batch-selected=true]]:outline-[3px] [&_[data-batch-selected=true]]:outline-amber-400 [&_[data-batch-selected=true]]:z-30" onPointerDownCapture={event => captureSelection(event, false)} onClickCapture={event => captureSelection(event, true)} onDragStartCapture={event => { if (multiSelect) { event.preventDefault(); event.stopPropagation(); } }}
+      <TimelineMarqueeOverlay rect={selectionCtrl.marqueeRect} />
+      <div className="contents [&_[data-batch-selected=true]]:outline [&_[data-batch-selected=true]]:outline-[3px] [&_[data-batch-selected=true]]:outline-amber-400 [&_[data-batch-selected=true]]:z-30 [&_[data-multi-linked=true]]:outline [&_[data-multi-linked=true]]:outline-2 [&_[data-multi-linked=true]]:outline-dashed [&_[data-multi-linked=true]]:outline-amber-400/80 [&_[data-multi-linked=true]]:z-20" onPointerDownCapture={event => captureSelection(event, false)} onClickCapture={event => captureSelection(event, true)} onDragStartCapture={event => { if (multiSelect) { event.preventDefault(); event.stopPropagation(); } }}
 >
       {showNewLayerDropZone && (
         <StoryboardVisualLayerDropZone
@@ -3737,7 +3665,6 @@ export function StoryboardEditRow({
           />
         </div>
       </div>
-      </div>
       {/* 固定语义顺序：视觉层 → 主画面 → 字幕 → 五类声音。 */}
       {timeline.subtitle ? visibleSubtitleTracks({
         tracks: timeline.subtitle.tracks
@@ -3774,12 +3701,15 @@ export function StoryboardEditRow({
           />
           <div role="cell" style={{ gridColumn: `span ${Math.max(1, columnSpan)}` }}>
             <SubtitleTrackRow
-              binding={{ ...timeline.subtitle!, cues: track.cues }}
+              binding={{ ...timeline.subtitle!, cues: track.cues, onSelectCue: cueId => { if (cueId) setLastSelectedDomain("subtitle"); timeline.subtitle!.onSelectCue(cueId); }, onEditText: subtitleContextActions.onEditSubtitleText ?? timeline.subtitle!.onEditText }}
               trackId={track.id}
               hasAnySubtitles={timeline.subtitle!.cues.length > 0}
               viewport={viewport}
               playheadMs={timeline.playheadMs}
               disabled={timeline.writePending === true}
+              onDragMovePreview={setSubtitleMovePreview}
+              multiSelectedCueIds={selectionCtrl.multiSelectedCueIds}
+              multiLinkedCueIds={selectionCtrl.multiLinkedCueIds}
             />
           </div>
         </Fragment>
@@ -3790,12 +3720,17 @@ export function StoryboardEditRow({
           versions={timeline.audio.versions}
           storyId={timeline.audio.storyId}
           audioState={timeline.audio.audioState}
+          subtitleState={resolvedSubtitleState}
+          subtitleMovePreview={subtitleMovePreview}
+          multiSelectedClipIds={selectionCtrl.multiSelectedClipIds}
+          multiLinkedClipIds={selectionCtrl.multiLinkedClipIds}
+          multiCarvedPreviews={selectionCtrl.multiCarvedPreviews}
           viewport={viewport}
           playheadMs={timeline.playheadMs}
           selectedClipId={timeline.audio.selectedClipId}
           pending={timeline.audio.pending}
           error={timeline.audio.error}
-          onSelectClip={timeline.audio.onSelectClip}
+          onSelectClip={clipId => { if (clipId) setLastSelectedDomain("audio"); timeline.audio!.onSelectClip(clipId); }}
           onMove={timeline.audio.onMove}
           onTrim={timeline.audio.onTrim}
           onSplit={timeline.audio.onSplit}
@@ -3849,6 +3784,7 @@ export function StoryboardEditRow({
         </>
       )}
       </div>
+      </div>
       {timeline.audio &&
       timeline.formalAudioPresent !== true &&
       timeline.audioClips.length > 0 ? (
@@ -3884,11 +3820,7 @@ export function StoryboardEditRow({
             style={{ gridColumn: `span ${Math.max(1, columnSpan)}` }}
           >
             <TimelinePositionView fallbackMs={timeline.playheadMs}>{ms => <TimelineMediaInspector
-              subtitleState={{
-                tracks: subtitle.tracks ? [...subtitle.tracks] : [
-                  { id: "subtitle-main", cues: [...subtitle.cues] },
-                ],
-              }}
+              subtitleState={resolvedSubtitleState!}
               selectedCue={selectedSubtitleCue}
               audioState={timeline.audio?.audioState}
               selectedAudioClipId={timeline.audio?.selectedClipId}

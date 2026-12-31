@@ -28,7 +28,6 @@ import {
   editSubtitleText,
   initializeSubtitleCues,
   mergeSubtitleCue,
-  moveSubtitleCue,
   normalizeSubtitleState,
   splitSubtitleCue,
   trimSubtitleCueEnd,
@@ -45,8 +44,7 @@ import {
   alignSubtitlesToNarrationClip,
   findCuesByBinding,
   markBoundNarrationTextStale,
-  moveBoundSpeech,
-  resolveImplicitSpeechPartnerIds,
+  moveSubtitleCueWithSpeech,
 } from "../../shared/timelineSpeechBinding";
 import {
   loadOwnedStoryVisualAggregate,
@@ -975,63 +973,19 @@ export function moveSubtitleCueForStory(input: {
       },
     },
     (state, ids, timeline) => {
-      const cue = allSubtitleCues(state).find(c => c.id === input.cueId);
-      if (cue) {
-        const audio = normalizeAudioState(timeline.extensions[AUDIO_SLICE_KEY]);
-        const partner = resolveImplicitSpeechPartnerIds(state, audio, {
-          cueId: input.cueId,
-        });
-        if (partner && partner.narrationClipId) {
-          const deltaFrames = input.toStartFrame - cue.startFrame;
-          if (deltaFrames === 0) {
-            return { status: "ok", state, changed: false };
-          }
-          let workingSub = state;
-          let workingAudio = audio;
-          let bindingId = partner.bindingId;
-          if (!bindingId) {
-            bindingId = ids.next();
-            const cueSet = new Set(partner.subtitleCueIds);
-            workingSub = {
-              tracks: workingSub.tracks.map(track => ({
-                ...track,
-                cues: track.cues.map(c =>
-                  cueSet.has(c.id) ? { ...c, speechBindingId: bindingId! } : c
-                ),
-              })),
-            };
-            workingAudio = {
-              tracks: workingAudio.tracks.map(t =>
-                t.kind === "narration"
-                  ? {
-                      ...t,
-                      clips: t.clips.map(c =>
-                        c.id === partner.narrationClipId
-                          ? { ...c, speechBindingId: bindingId! }
-                          : c
-                      ),
-                    }
-                  : t
-              ),
-            };
-          }
-          const moved = moveBoundSpeech(workingSub, workingAudio, {
-            bindingId,
-            deltaFrames,
-          });
-          if (moved.status === "error") return moved;
-          return {
-            status: "ok",
-            state: moved.subtitleState,
-            nextAudioState: moved.audioState,
-            changed: moved.changed,
-          };
-        }
-      }
-      return moveSubtitleCue(state, {
+      const audio = normalizeAudioState(timeline.extensions[AUDIO_SLICE_KEY]);
+      const moved = moveSubtitleCueWithSpeech(state, audio, {
         cueId: input.cueId,
         toStartFrame: input.toStartFrame,
+        nextId: () => ids.next(),
       });
+      if (moved.status === "error") return moved;
+      return {
+        status: "ok",
+        state: moved.subtitleState,
+        ...(moved.audioState === audio ? {} : { nextAudioState: moved.audioState }),
+        changed: moved.changed,
+      };
     }
   );
 }

@@ -3,6 +3,8 @@ import {
   STORY_TIMELINE_FPS,
   timelineFramesToMs,
   timelineImageClipStartFrame,
+  timelineMsToFrames,
+  timelineOffsetMsToFrames,
   type StoryTimelineImageClip,
   type StoryTimelineItem,
   type StoryTimelineOverlay,
@@ -100,8 +102,70 @@ export function buildTimelineLayout(
     });
 }
 
+export type TimelineItemVisualSpan = {
+  startFrame: number;
+  endFrame: number;
+  visualLayer: number;
+};
+
+/**
+ * 镜头在时间轴上真实占据的画面区间。
+ * 拆段/右移后进入 visualClipsReplacePrimary 的镜头只按独立视频片段计入覆盖，
+ * 不再拿旧主壳空档去遮挡下层画面或截断拖出旧 endFrame 的片段尾部。
+ */
+export function timelineRowVisualSpans(
+  row: TimelineLayoutRow
+): TimelineItemVisualSpan[] {
+  const itemLayer = normalizeVisualLayer(row.item.visualLayer);
+  if (row.item.visualClipsReplacePrimary) {
+    const clips = row.item.visualClips ?? [];
+    if (clips.length === 0) return [];
+    const standalone = clips.filter(clip => !isBookPacingVisualClip(clip));
+    if (standalone.length > 0) {
+      return standalone.map(clip => {
+        const startFrame = Math.max(
+          0,
+          row.startFrame + timelineOffsetMsToFrames(clip.offsetMs)
+        );
+        return {
+          startFrame,
+          endFrame: startFrame + Math.max(1, timelineMsToFrames(clip.durationMs)),
+          visualLayer: normalizeVisualLayer(clip.visualLayer ?? row.item.visualLayer),
+        };
+      });
+    }
+  }
+  return [
+    {
+      startFrame: row.startFrame,
+      endFrame: row.endFrame,
+      visualLayer: itemLayer,
+    },
+  ];
+}
+
+function matchingRowVisualLayer(
+  row: TimelineLayoutRow,
+  lookupFrame: number,
+  hidden?: ReadonlySet<number>
+): number | null {
+  let best: number | null = null;
+  for (const span of timelineRowVisualSpans(row)) {
+    if (lookupFrame < span.startFrame || lookupFrame >= span.endFrame) continue;
+    if (hidden?.has(span.visualLayer)) continue;
+    if (best == null || span.visualLayer > best) best = span.visualLayer;
+  }
+  return best;
+}
+
 export function timelineTotalFrames(rows: readonly TimelineLayoutRow[]): number {
-  return rows.reduce((maximum, row) => Math.max(maximum, row.endFrame), 0);
+  return rows.reduce((maximum, row) => {
+    const rowEnd = timelineRowVisualSpans(row).reduce(
+      (end, span) => Math.max(end, span.endFrame),
+      0
+    );
+    return Math.max(maximum, rowEnd);
+  }, 0);
 }
 
 export function timelineTotalMs(rows: readonly TimelineLayoutRow[]): number {
@@ -125,10 +189,16 @@ export function effectiveItemVisualLayer(item: StoryTimelineItem): number {
 }
 
 /** 镜头行的统一优先级；预览、剪辑行、导出共用同一份。 */
-export function timelineRowVisualPriority(row: TimelineLayoutRow): VisualPriority {
+export function timelineRowVisualPriority(
+  row: TimelineLayoutRow,
+  visualLayerOverride?: number
+): VisualPriority {
   return {
     anchored: isAnchored(row),
-    visualLayer: effectiveItemVisualLayer(row.item),
+    visualLayer:
+      visualLayerOverride != null
+        ? normalizeVisualLayer(visualLayerOverride)
+        : effectiveItemVisualLayer(row.item),
     stackOrder: row.stackOrder,
     position: row.item.position,
     tieId: row.item.stableShotId,
@@ -137,21 +207,24 @@ export function timelineRowVisualPriority(row: TimelineLayoutRow): VisualPriorit
 
 export function resolveTimelineFrame(
   rows: readonly TimelineLayoutRow[],
-  frame: number
+  frame: number,
+  hiddenVisualLayers?: readonly number[]
 ): TimelineResolution {
   const lookupFrame = Math.max(0, Math.floor(frame));
-  const candidates = rows.filter(
-    row =>
-      row.item.included !== false &&
-      lookupFrame >= row.startFrame &&
-      lookupFrame < row.endFrame
+  const hidden = hiddenVisualLayerSet(hiddenVisualLayers);
+  const candidates = rows.flatMap(row => {
+    if (row.item.included === false) return [];
+    const layer = matchingRowVisualLayer(row, lookupFrame, hidden);
+    return layer == null ? [] : [{ row, layer }];
+  });
+  const winner = pickVisualWinner(candidates, candidate =>
+    timelineRowVisualPriority(candidate.row, candidate.layer)
   );
-  const winner = pickVisualWinner(candidates, timelineRowVisualPriority);
   if (!winner) return { kind: "gap", frame: lookupFrame };
   return {
     kind: "shot",
-    row: winner,
-    localFrame: lookupFrame - winner.startFrame,
+    row: winner.row,
+    localFrame: lookupFrame - winner.row.startFrame,
   };
 }
 
@@ -189,29 +262,32 @@ export function resolveTimelineDocumentFrame(input: {
 }): TimelineDocumentResolution {
   const lookupFrame = Math.max(0, Math.floor(input.frame));
   const hidden = hiddenVisualLayerSet(input.hiddenVisualLayers);
-  // 先按全部素材排版，再丢掉隐藏层的行：隐藏一层不能改变其它层的隐式起点。
+  // 先按全部素材排版：隐藏一层或拆段空壳不能改变其它层的隐式起点。
   const allRows = buildTimelineLayout(input.items);
-  const rows = allRows.filter(
-    row => !hidden.has(effectiveItemVisualLayer(row.item))
+  const anchored = allRows.flatMap(row => {
+    if ((row.item.anchors?.length ?? 0) === 0 || row.item.included === false) {
+      return [];
+    }
+    const layer = matchingRowVisualLayer(row, lookupFrame, hidden);
+    return layer == null ? [] : [{ row, layer }];
+  });
+  const anchoredWinner = pickVisualWinner(anchored, candidate =>
+    timelineRowVisualPriority(candidate.row, candidate.layer)
   );
-  const anchored = rows.filter(
-    row =>
-      (row.item.anchors?.length ?? 0) > 0 &&
-      row.item.included !== false &&
-      lookupFrame >= row.startFrame &&
-      lookupFrame < row.endFrame
-  );
-  const anchoredWinner = pickVisualWinner(anchored, timelineRowVisualPriority);
   if (anchoredWinner) {
     return {
       kind: "shot",
-      row: anchoredWinner,
-      localFrame: lookupFrame - anchoredWinner.startFrame,
+      row: anchoredWinner.row,
+      localFrame: lookupFrame - anchoredWinner.row.startFrame,
     };
   }
   const migratedOverlayShots = new Set(
-    rows
-      .filter(row => effectiveItemVisualLayer(row.item) > 0)
+    allRows
+      .filter(row =>
+        timelineRowVisualSpans(row).some(
+          span => !hidden.has(span.visualLayer) && span.visualLayer > 0
+        )
+      )
       .map(row => row.item.stableShotId)
   );
   const overlay = pickVisualWinner(
@@ -224,13 +300,21 @@ export function resolveTimelineDocumentFrame(input: {
     ),
     overlayVisualPriority
   );
-  const itemResolution = resolveTimelineFrame(rows, lookupFrame);
+  const itemResolution = resolveTimelineFrame(
+    allRows,
+    lookupFrame,
+    input.hiddenVisualLayers
+  );
   if (
     overlay &&
     (itemResolution.kind === "gap" ||
       compareVisualPriority(
         overlayVisualPriority(overlay),
-        timelineRowVisualPriority(itemResolution.row)
+        timelineRowVisualPriority(
+          itemResolution.row,
+          matchingRowVisualLayer(itemResolution.row, lookupFrame, hidden) ??
+            undefined
+        )
       ) > 0)
   ) {
     if (lookupFrame >= overlay.mediaEndFrame) {
@@ -451,9 +535,13 @@ export function resolveTimelineVisualFrame(input: {
       localFrame: frame - image.startFrame,
     };
   }
+  const hidden = hiddenVisualLayerSet(input.hiddenVisualLayers);
   const documentPriority =
     document.kind === "shot"
-      ? timelineRowVisualPriority(document.row)
+      ? timelineRowVisualPriority(
+          document.row,
+          matchingRowVisualLayer(document.row, frame, hidden) ?? undefined
+        )
       : overlayVisualPriority(document.overlay);
   if (
     compareVisualPriority(imageClipVisualPriority(image), documentPriority) <= 0

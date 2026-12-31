@@ -112,8 +112,8 @@ export async function proposeShotContentEdit(input: {
   const all = await getStoryGeneratedImages(input.storyId, input.userId);
   if (exact) {
     const shotNo = Number(shot.shotNo) || index + 1;
-    const image = all.find(i => i.id === exact.imageId && i.userId === input.userId && i.shotIdentity === input.stableShotId);
-    if (!image || exact.shotNo !== shotNo) return { error: "指定图片不属于这个镜头，尚未调用模型 / Image does not belong to this shot; no model was called" };
+    const image = all.find(i => i.id === exact.imageId && i.userId === input.userId);
+    if (!image || exact.shotNo !== shotNo) return { error: "指定图片不存在或不属于当前故事，尚未调用模型 / Image not found in this story; no model was called" };
     return { stableShotId: input.stableShotId, shotNo, clauses: [],
       images: [{ imageId: image.id, imageUrl: image.imageUrl, role: "reference", timeSec: null, signature: null, label: "指定图片 / Selected image" }],
       proposals: [{ imageId: image.id, instruction: input.text, clauses: [], confidence: "high", reasons: [], alternatives: [] }] };

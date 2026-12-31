@@ -231,7 +231,7 @@ const TIMEOUT_MS = 30_000;
 // The API's async_result polling is free, so keep the paid task alive instead
 // of declaring a healthy pending job failed after the old three-minute limit.
 const GPT_IMAGE_GENERATION_TIMEOUT_MS = 600_000;
-const GPT_IMAGE_POLL_INTERVAL_MS = 2_000;
+const GPT_IMAGE_POLL_INTERVAL_MS = 1_200;
 const GPT_MASKED_EDIT_TIMEOUT_MS = 120_000;
 // 无遮罩的 gpt-image 编辑以前借用通用的 30 秒上限，因为这条路总是带遮罩才走到。
 // 遮罩变可选、又开始一次发多张参考图之后，实测单次要 45～55 秒，30 秒必然 timeout。
@@ -673,13 +673,42 @@ async function readImageInput(
   };
 }
 
+const REFERENCE_UPLOAD_COMPRESS_THRESHOLD_BYTES = 350_000;
+const REFERENCE_UPLOAD_MAX_EDGE = 1536;
+const REFERENCE_UPLOAD_JPEG_QUALITY = 88;
+
+async function compressReferenceDataUrl(
+  source: { bytes: Uint8Array; mimeType: string }
+): Promise<string> {
+  if (source.bytes.byteLength > REFERENCE_UPLOAD_COMPRESS_THRESHOLD_BYTES) {
+    try {
+      const compressed = await sharp(Buffer.from(source.bytes), {
+        limitInputPixels: 64_000_000,
+      })
+        .rotate()
+        .resize(REFERENCE_UPLOAD_MAX_EDGE, REFERENCE_UPLOAD_MAX_EDGE, {
+          fit: "inside",
+          withoutEnlargement: true,
+        })
+        .flatten({ background: "#ffffff" })
+        .jpeg({ quality: REFERENCE_UPLOAD_JPEG_QUALITY })
+        .toBuffer();
+      if (compressed.byteLength > 0 && compressed.byteLength < source.bytes.byteLength) {
+        return `data:image/jpeg;base64,${compressed.toString("base64")}`;
+      }
+    } catch {
+      // Fallback to original bytes when sharp cannot decode.
+    }
+  }
+  return `data:${source.mimeType};base64,${Buffer.from(source.bytes).toString("base64")}`;
+}
+
 async function imageInputDataUrl(
   imageUrl: string,
   fetcher: Fetcher
 ): Promise<string> {
   const source = await readImageInput(imageUrl, fetcher);
-  const b64 = Buffer.from(source.bytes).toString("base64");
-  return `data:${source.mimeType};base64,${b64}`;
+  return compressReferenceDataUrl(source);
 }
 
 
@@ -1292,8 +1321,7 @@ async function generate302FluxKontext(
   if (isCircuitOpen("gpt-image", KONTEXT_HEALTH_MODEL)) return imageCooldownResult("gpt-image", KONTEXT_HEALTH_MODEL);
   try {
     const source = await readImageInput(referenceImageUrl, fetcher);
-    const b64 = Buffer.from(source.bytes).toString("base64");
-    const dataUrl = `data:${source.mimeType};base64,${b64}`;
+    const dataUrl = await compressReferenceDataUrl(source);
     const identityDataUrl = options.referenceIdentityImageUrl
       ? await imageInputDataUrl(options.referenceIdentityImageUrl, fetcher)
       : dataUrl;

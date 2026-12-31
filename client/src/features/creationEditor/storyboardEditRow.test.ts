@@ -667,15 +667,15 @@ describe("storyboard edit shortcuts", () => {
     expect(press("s", { isComposing: true })).toBeNull();
   });
 
-  it("steps five seconds with the arrows and one frame with shift", () => {
-    expect(STORYBOARD_EDIT_ARROW_SEEK_MS).toBe(5000);
+  it("steps one second with the arrows and one frame with shift", () => {
+    expect(STORYBOARD_EDIT_ARROW_SEEK_MS).toBe(1000);
     expect(press("ArrowRight")).toEqual({
       kind: "seekBy",
-      deltaMs: 5000,
+      deltaMs: 1000,
     });
     expect(press("ArrowLeft")).toEqual({
       kind: "seekBy",
-      deltaMs: -5000,
+      deltaMs: -1000,
     });
     expect(press("ArrowRight", { shiftKey: true })).toEqual({
       kind: "seekBy",

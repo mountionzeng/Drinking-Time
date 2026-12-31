@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ResolvedTimelineTransition } from "@shared/timelineTransition";
-import { previewTransitionLayers } from "./previewTransitionStyle";
+import {
+  previewTransitionLayers,
+  resolveActivePreviewTransition,
+} from "./previewTransitionStyle";
 
 const join = (kind: ResolvedTimelineTransition["kind"]): ResolvedTimelineTransition => ({
   leftStableShotId: "a",
@@ -53,5 +56,61 @@ describe("previewTransitionLayers", () => {
     expect(early.outgoing.translateXPercent).toBe(0);
     expect(mid.incoming.translateXPercent).toBe(50);
     expect(mid.outgoing.translateXPercent).toBe(-50);
+  });
+});
+
+describe("resolveActivePreviewTransition", () => {
+  it("matches dipBlack, dipWhite, and blink in the first half without a standby video", () => {
+    for (const kind of ["dipBlack", "dipWhite", "blink"] as const) {
+      expect(
+        resolveActivePreviewTransition({
+          transitions: [join(kind)],
+          transitionFrame: 85,
+          activeStableShotId: "a",
+          standbyStableShotId: null,
+        })
+      ).toEqual({ join: join(kind), outgoingIsMain: true });
+    }
+  });
+
+  it("still requires matching standby video for crossfade and slide on outgoing frames", () => {
+    for (const kind of ["crossfade", "slide"] as const) {
+      expect(
+        resolveActivePreviewTransition({
+          transitions: [join(kind)],
+          transitionFrame: 85,
+          activeStableShotId: "a",
+          standbyStableShotId: null,
+        })
+      ).toBeNull();
+      expect(
+        resolveActivePreviewTransition({
+          transitions: [join(kind)],
+          transitionFrame: 85,
+          activeStableShotId: "a",
+          standbyStableShotId: "b",
+        })
+      ).toEqual({ join: join(kind), outgoingIsMain: true });
+    }
+  });
+
+  it("keeps the transition alive at boundaryFrame while activeStableShotId catches up, then hands off", () => {
+    const crossfade = join("crossfade");
+    expect(
+      resolveActivePreviewTransition({
+        transitions: [crossfade],
+        transitionFrame: 90,
+        activeStableShotId: "a",
+        standbyStableShotId: "b",
+      })
+    ).toEqual({ join: crossfade, outgoingIsMain: true });
+    expect(
+      resolveActivePreviewTransition({
+        transitions: [crossfade],
+        transitionFrame: 90,
+        activeStableShotId: "b",
+        standbyStableShotId: null,
+      })
+    ).toEqual({ join: crossfade, outgoingIsMain: false });
   });
 });

@@ -28,6 +28,7 @@ import {
   magnetDetachForStory,
   moveShotGroupForStory,
   moveShotSingleForStory,
+  moveTimelineSelectionForStory,
   moveVisualClipForStory,
   pasteVisualImageForStory,
   placeExtractedFrameForStory,
@@ -2580,4 +2581,113 @@ describe("播放头解析成「这里是哪一镜」", () => {
     });
     expect(untouched.stableShotId).toBeNull();
   });
+});
+
+it("returns a lightweight timeline without videoEditHistory on successful visual commands", async () => {
+  const storyId = await seedStoryWithExplicitPositions();
+  const moved = await moveShotSingleForStory({
+    storyId,
+    userId: USER_ID,
+    stableShotId: "sh-01",
+    deltaFrames: 30,
+  });
+  expect(moved.status).toBe("ok");
+  if (moved.status === "ok") {
+    expect(moved.timeline?.version).toBe(moved.timelineVersion);
+    expect(moved.timeline?.items.length).toBeGreaterThan(0);
+    expect(moved.timeline?.extensions?.videoEditHistory).toBeUndefined();
+    expect(moved.timeline?.extensions?.videoMediaVersions).toBeUndefined();
+  }
+});
+
+it("moves mixed shot + SFX + 1:N subtitles & carved narration atomically and restores all slices in one undo", async () => {
+  const storyId = await seedStoryWithExplicitPositions();
+  const base = (await getStoryTimeline(storyId, USER_ID))!;
+  const items = (base.items as any[]).map((item, i) => ({
+    ...item,
+    timelineStartFrame: i === 0 ? 100 : 220,
+    durationFrames: 120,
+  }));
+  await updateStoryTimeline({
+    storyId,
+    userId: USER_ID,
+    expectedVersion: base.version,
+    items,
+    overlays: [],
+    visualLayerState: { count: 1, hidden: [] },
+    extensions: {
+      subtitleTracks: {
+        tracks: [
+          {
+            id: "subtitle",
+            cues: [
+              { id: "c1", startFrame: 100, durationFrames: 80, text: "第一句", provenance: { kind: "manual" }, textRevision: 1, sourceTextRevision: 1, textEdited: false, timingEdited: false },
+              { id: "c2", startFrame: 190, durationFrames: 60, text: "第二句", provenance: { kind: "manual" }, textRevision: 1, sourceTextRevision: 1, textEdited: false, timingEdited: false },
+              { id: "c3", startFrame: 260, durationFrames: 90, text: "第三句", provenance: { kind: "manual" }, textRevision: 1, sourceTextRevision: 1, textEdited: false, timingEdited: false },
+            ],
+          },
+        ],
+      },
+      audioTracks: {
+        tracks: [
+          {
+            kind: "narration",
+            muted: false,
+            defaultGain: 1,
+            clips: [
+              { id: "nar-long", assetId: 92, timelineStartFrame: 100, sourceInFrame: 500, sourceOutFrame: 750, durationFrames: 250, gain: 1, muted: false, fadeInFrames: 2, fadeOutFrames: 3 },
+            ],
+          },
+          {
+            kind: "sfx",
+            muted: false,
+            defaultGain: 1,
+            clips: [
+              { id: "sfx-1", assetId: 77, timelineStartFrame: 110, sourceInFrame: 0, sourceOutFrame: 45, durationFrames: 45, gain: 1, muted: false, fadeInFrames: 0, fadeOutFrames: 0, linkedShotId: "sh-01" },
+            ],
+          },
+        ],
+      },
+    },
+  });
+
+  const moved = await moveTimelineSelectionForStory({
+    storyId,
+    userId: USER_ID,
+    visualObjects: [{ type: "story-shot", stableShotId: "sh-01" }],
+    subtitleCueIds: ["c1", "c2"],
+    audioClipIds: [],
+    deltaFrames: 30,
+  });
+  expect(moved.status).toBe("ok");
+  if (moved.status !== "ok") return;
+  expect(moved.changed).toBe(true);
+
+  let tl = (await getStoryTimeline(storyId, USER_ID))!;
+  expect((tl.items as any[]).find(i => i.stableShotId === "sh-01").timelineStartFrame).toBe(130);
+  expect((tl.items as any[]).find(i => i.stableShotId === "sh-02").timelineStartFrame).toBe(220);
+  let audTracks = (tl.extensions?.audioTracks as any).tracks;
+  expect(audTracks.find((t: any) => t.kind === "sfx").clips[0].timelineStartFrame).toBe(140);
+  let narClips = audTracks.find((t: any) => t.kind === "narration").clips;
+  expect(narClips).toHaveLength(2);
+  expect(narClips[0]).toMatchObject({ timelineStartFrame: 130, sourceInFrame: 500, sourceOutFrame: 655, durationFrames: 155 });
+  expect(narClips[1]).toMatchObject({ id: "nar-long", timelineStartFrame: 255, sourceInFrame: 655, sourceOutFrame: 750, durationFrames: 95 });
+  let cues = (tl.extensions?.subtitleTracks as any).tracks[0].cues;
+  expect(cues.map((c: any) => c.startFrame)).toEqual([130, 220, 260]);
+
+  const undone = await undoVisualEditForStory({
+    storyId,
+    userId: USER_ID,
+  });
+  expect(undone.status).toBe("ok");
+
+  tl = (await getStoryTimeline(storyId, USER_ID))!;
+  expect((tl.items as any[]).find(i => i.stableShotId === "sh-01").timelineStartFrame).toBe(100);
+  audTracks = (tl.extensions?.audioTracks as any).tracks;
+  expect(audTracks.find((t: any) => t.kind === "sfx").clips[0].timelineStartFrame).toBe(110);
+  narClips = audTracks.find((t: any) => t.kind === "narration").clips;
+  expect(narClips).toHaveLength(1);
+  expect(narClips[0]).toMatchObject({ id: "nar-long", timelineStartFrame: 100, sourceInFrame: 500, sourceOutFrame: 750, durationFrames: 250 });
+  cues = (tl.extensions?.subtitleTracks as any).tracks[0].cues;
+  expect(cues.map((c: any) => c.startFrame)).toEqual([100, 190, 260]);
 });

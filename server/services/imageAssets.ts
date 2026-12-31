@@ -1,6 +1,7 @@
 import { isWechatImportImage, readOwnedWechatImage } from "./wechatVideoImage";
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
+import sharp from "sharp";
 import type { GeneratedImage, ImageSignal } from "../../drizzle/schema";
 import {
   canonicalizeShotNo,
@@ -264,12 +265,52 @@ export async function resolveImageAvailability(
   }
 }
 
-export async function materializeImageInput(imageUrl: string, userId?: number): Promise<string> {
+export type MaterializeImageInputOptions = {
+  maxUploadEdge?: number;
+  jpegQuality?: number;
+  compressThresholdBytes?: number;
+};
+
+async function encodeImageInputDataUrl(
+  rawBytes: Uint8Array,
+  mimeType: string,
+  options?: MaterializeImageInputOptions
+): Promise<string> {
+  const threshold = options?.compressThresholdBytes ?? 350_000;
+  if (options?.maxUploadEdge && rawBytes.byteLength > threshold) {
+    try {
+      const compressed = await sharp(Buffer.from(rawBytes), {
+        limitInputPixels: 64_000_000,
+      })
+        .rotate()
+        .resize(options.maxUploadEdge, options.maxUploadEdge, {
+          fit: "inside",
+          withoutEnlargement: true,
+        })
+        .flatten({ background: "#ffffff" })
+        .jpeg({ quality: options.jpegQuality ?? 88 })
+        .toBuffer();
+      if (compressed.byteLength > 0 && compressed.byteLength < rawBytes.byteLength) {
+        return `data:image/jpeg;base64,${compressed.toString("base64")}`;
+      }
+    } catch {
+      // Fallback to original bytes when sharp cannot decode.
+    }
+  }
+  return `data:${mimeType};base64,${Buffer.from(rawBytes).toString("base64")}`;
+}
+
+export async function materializeImageInput(
+  imageUrl: string,
+  userId?: number,
+  options?: MaterializeImageInputOptions
+): Promise<string> {
   if (isWechatImportImage(imageUrl)) {
     const bytes = userId ? await readOwnedWechatImage(imageUrl, userId) : null;
     if (!bytes) throw new Error("无权读取微信导入的图片或图片已失效");
     const extension = imageUrl.slice(imageUrl.lastIndexOf(".") + 1);
-    return `data:image/${extension === "jpg" ? "jpeg" : extension};base64,${bytes.toString("base64")}`;
+    const mimeType = `image/${extension === "jpg" ? "jpeg" : extension}`;
+    return encodeImageInputDataUrl(bytes, mimeType, options);
   }
   const localPath = localImagePathForUrl(imageUrl);
   if (!localPath) return imageUrl;
@@ -281,7 +322,7 @@ export async function materializeImageInput(imageUrl: string, userId?: number): 
       : extension === ".webp"
         ? "image/webp"
         : "image/png";
-  return `data:${mimeType};base64,${bytes.toString("base64")}`;
+  return encodeImageInputDataUrl(bytes, mimeType, options);
 }
 
 export async function resolveAssetAvailability(

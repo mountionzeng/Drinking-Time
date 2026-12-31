@@ -15,15 +15,15 @@ import {
 } from "../../drizzle/schema";
 import {
   MemoryState,
+  captureMemoryStatePersistenceSnapshot,
   enqueueLocalPersistenceWrite,
   ensureMemoryLoaded,
-  frozenMemoryStateSnapshot,
   getDb,
   memoryState,
   nextMemoryId,
   now,
-  persistMemoryState,
-  persistMemoryStateToDisk,
+  persistCapturedStateSnapshot,
+  persistStoryTimeline,
   withLocalAggregateMutationLock,
   withLocalStoryLock,
   withLocalTimelineLock,
@@ -74,6 +74,22 @@ export async function getStoryTimeline(
     )
     .limit(1);
   return row ? storyTimelineView(row) : null;
+}
+
+function coreTimelineSignature(value: unknown): string {
+  const decoded = decodeStoryTimelinePayload(value);
+  const {
+    videoEditHistory: _history,
+    videoMediaVersions: _mediaHistory,
+    _timelineMediaOperationLedger: _ledger,
+    ...extensions
+  } = decoded.extensions ?? {};
+  return JSON.stringify({
+    items: decoded.items,
+    overlays: decoded.overlays,
+    visualLayerState: decoded.visualLayerState,
+    extensions,
+  });
 }
 
 export async function updateStoryTimeline(input: {
@@ -176,7 +192,7 @@ export async function updateStoryTimeline(input: {
                 memoryState.storyTimelines.splice(index, 1);
               }
             };
-            await persistMemoryState(rollback);
+            await persistStoryTimeline(input.storyId, input.userId, rollback);
             return storyTimelineView(row);
           }
           if (existing.version !== input.expectedVersion) {
@@ -188,7 +204,8 @@ export async function updateStoryTimeline(input: {
           const nextItems = buildPayload(existing, story?.body);
           if (
             input.recordVideoRevision &&
-            JSON.stringify(nextItems) === JSON.stringify(existing.items)
+            coreTimelineSignature(nextItems) ===
+              coreTimelineSignature(existing.items)
           )
             return storyTimelineView(existing);
           const nextVersion = previousVersion + 1;
@@ -210,7 +227,7 @@ export async function updateStoryTimeline(input: {
               existing.updatedAt = previousUpdatedAt;
             }
           };
-          await persistMemoryState(rollback);
+          await persistStoryTimeline(input.storyId, input.userId, rollback);
           return storyTimelineView(existing);
         })
       )
@@ -425,9 +442,9 @@ export async function updateStoryAndTimelineAtomic(input: {
                 : [...memoryState.storyTimelines, nextTimeline],
             nextIds,
           };
-          const frozenNextState = frozenMemoryStateSnapshot(nextState);
+          const snapshot = captureMemoryStatePersistenceSnapshot(nextState);
           await enqueueLocalPersistenceWrite(() =>
-            persistMemoryStateToDisk(frozenNextState)
+            persistCapturedStateSnapshot(snapshot)
           );
           memoryState.stories[storyIndex] = nextStory;
           if (timelineIndex >= 0) {
@@ -671,9 +688,9 @@ export async function applyStoryTimelineOverlayAtomic(input: {
               i === takeIndex ? nextTake : row
             ),
           };
-          const snapshot = frozenMemoryStateSnapshot(nextState);
+          const snapshot = captureMemoryStatePersistenceSnapshot(nextState);
           await enqueueLocalPersistenceWrite(() =>
-            persistMemoryStateToDisk(snapshot)
+            persistCapturedStateSnapshot(snapshot)
           );
           memoryState.stories[storyIndex] = nextStory;
           memoryState.storyTimelines[timelineIndex] = nextTimeline;
@@ -975,8 +992,9 @@ export async function insertTransitionShotAtomic(input: {
                 : [...memoryState.storyTimelines, savedTimeline],
             nextIds,
           };
+          const snapshot = captureMemoryStatePersistenceSnapshot(nextState);
           await enqueueLocalPersistenceWrite(() =>
-            persistMemoryStateToDisk(frozenMemoryStateSnapshot(nextState))
+            persistCapturedStateSnapshot(snapshot)
           );
           memoryState.stories[storyIndex] = nextStory;
           if (timelineIndex >= 0)
@@ -1159,8 +1177,9 @@ export async function restoreSplitStoryShotAtomic(input: {
               i === timelineIndex ? nextTimeline : row
             ),
           };
+          const snapshot = captureMemoryStatePersistenceSnapshot(nextState);
           await enqueueLocalPersistenceWrite(() =>
-            persistMemoryStateToDisk(frozenMemoryStateSnapshot(nextState))
+            persistCapturedStateSnapshot(snapshot)
           );
           memoryState.stories[storyIndex] = nextStory;
           memoryState.storyTimelines[timelineIndex] = nextTimeline;

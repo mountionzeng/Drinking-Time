@@ -6,6 +6,8 @@ import {
   findCuesByBinding,
   markBoundNarrationTextStale,
   moveBoundSpeech,
+  moveSubtitleCueWithSpeech,
+  previewSubtitleCueSpeechMove,
   resolveImplicitSpeechPartnerIds,
   speechBindingSummary,
   splitBoundSpeech,
@@ -18,6 +20,7 @@ import {
   type TimelineAudioState,
 } from "./timelineAudioModel";
 import {
+  SCREEN_TEXT_TRACK_ID,
   SUBTITLE_TRACK_ID,
   type SubtitleCue,
   type TimelineSubtitleState,
@@ -271,5 +274,219 @@ describe("timelineSpeechBinding", () => {
     const allCues = flowed.subtitleState.tracks[0].cues;
     expect(allCues[0]).toMatchObject({ startFrame: 60, durationFrames: 90 });
     expect(allCues[1]).toMatchObject({ startFrame: 168, durationFrames: 120 });
+  });
+
+  it("moves 1:1 cue together with its narration clip and clamps cleanly at frame 0", () => {
+    let seq = 0;
+    const subs = subtitle([{ id: "c1", startFrame: 30, durationFrames: 90, text: "单句字幕" }]);
+    const audio = audioWithNarration(30); // [30, 120)
+    const preview = previewSubtitleCueSpeechMove(subs, audio, {
+      cueId: "c1",
+      deltaFrames: 25,
+    });
+    expect(preview).toEqual({
+      narrationClipId: "narr-1",
+      sliceStart: 30,
+      sliceEnd: 120,
+      movedStart: 55,
+      movedEnd: 145,
+      deltaFrames: 25,
+      isFullClip: true,
+    });
+
+    const moved = moveSubtitleCueWithSpeech(subs, audio, {
+      cueId: "c1",
+      toStartFrame: 55,
+      nextId: () => `id-${++seq}`,
+    });
+    expect(moved.status).toBe("ok");
+    if (moved.status !== "ok") return;
+    expect(moved.changed).toBe(true);
+    const movedCue = moved.subtitleState.tracks[0].cues[0];
+    const movedClip = moved.audioState.tracks.find(t => t.kind === "narration")!.clips[0];
+    expect(movedCue.startFrame).toBe(55);
+    expect(movedCue.timingEdited).toBe(true);
+    expect(movedClip.timelineStartFrame).toBe(55);
+    expect(movedCue.speechBindingId).toBe("id-1");
+    expect(movedClip.speechBindingId).toBe("id-1");
+
+    // Moving left past frame 0 clamps both cue and clip cleanly at 0.
+    const clamped = moveSubtitleCueWithSpeech(
+      subtitle([{ id: "c1", startFrame: 20, durationFrames: 60, text: "靠前" }]),
+      audioWithNarration(10),
+      { cueId: "c1", toStartFrame: 0, nextId: () => `id-${++seq}` }
+    );
+    expect(clamped.status).toBe("ok");
+    if (clamped.status !== "ok") return;
+    expect(clamped.subtitleState.tracks[0].cues[0].startFrame).toBe(10);
+    expect(clamped.audioState.tracks.find(t => t.kind === "narration")!.clips[0].timelineStartFrame).toBe(0);
+  });
+
+  it("carves and moves only the dragged cue's audio slice for a 1:N multi-cue narration clip", () => {
+    const makeMultiState = () => {
+      const subs = subtitle([
+        { id: "c1", startFrame: 2328, durationFrames: 114, text: "这张合影里" },
+        { id: "c2", startFrame: 2454, durationFrames: 67, text: "最右是彭正谟" },
+        { id: "c3", startFrame: 2535, durationFrames: 126, text: "能这样安安稳稳" },
+      ]);
+      const inserted = insertAudioClip(emptyAudioState(), {
+        id: "narr-long",
+        kind: "narration",
+        assetId: 92,
+        timelineStartFrame: 2328,
+        sourceInFrame: 1326,
+        sourceOutFrame: 1665, // dur 339 -> [2328, 2667)
+      });
+      if (inserted.status !== "ok") throw new Error("setup");
+      return { subs, audio: inserted.state };
+    };
+
+    // Moving the FIRST cue carves [2328, 2448] (midpoint between 2442 and 2454).
+    const firstCase = makeMultiState();
+    const previewFirst = previewSubtitleCueSpeechMove(firstCase.subs, firstCase.audio, {
+      cueId: "c1",
+      deltaFrames: -30,
+    });
+    expect(previewFirst).toEqual({
+      narrationClipId: "narr-long",
+      sliceStart: 2328,
+      sliceEnd: 2448,
+      movedStart: 2298,
+      movedEnd: 2418,
+      deltaFrames: -30,
+      isFullClip: false,
+    });
+
+    let seq = 0;
+    const movedFirst = moveSubtitleCueWithSpeech(firstCase.subs, firstCase.audio, {
+      cueId: "c1",
+      toStartFrame: 2298,
+      nextId: () => `f-${++seq}`,
+    });
+    expect(movedFirst.status).toBe("ok");
+    if (movedFirst.status !== "ok") return;
+    const firstClips = movedFirst.audioState.tracks.find(t => t.kind === "narration")!.clips;
+    expect(firstClips).toHaveLength(2);
+    expect(firstClips[0]).toMatchObject({
+      timelineStartFrame: 2298,
+      sourceInFrame: 1326,
+      sourceOutFrame: 1446,
+      durationFrames: 120,
+      fadeOutFrames: 3,
+    });
+    expect(firstClips[1]).toMatchObject({
+      id: "narr-long",
+      timelineStartFrame: 2448,
+      sourceInFrame: 1446,
+      sourceOutFrame: 1665,
+      durationFrames: 219,
+      fadeInFrames: 2,
+    });
+    const firstCues = movedFirst.subtitleState.tracks[0].cues;
+    expect(firstCues.find(c => c.id === "c1")?.startFrame).toBe(2298);
+    expect(firstCues.find(c => c.id === "c2")?.startFrame).toBe(2454);
+    expect(firstCues.find(c => c.id === "c3")?.startFrame).toBe(2535);
+    expect(firstCues.find(c => c.id === "c1")?.speechBindingId).toBe(firstClips[0].speechBindingId);
+    expect(firstCues.find(c => c.id === "c2")?.speechBindingId).toBe(firstClips[1].speechBindingId);
+    expect(firstCues.find(c => c.id === "c3")?.speechBindingId).toBe(firstClips[1].speechBindingId);
+
+    // Moving the MIDDLE cue carves [2448, 2528] leaving left and right remainders untouched.
+    const midCase = makeMultiState();
+    let midSeq = 0;
+    const movedMid = moveSubtitleCueWithSpeech(midCase.subs, midCase.audio, {
+      cueId: "c2",
+      toStartFrame: 2484, // +30
+      nextId: () => `m-${++midSeq}`,
+    });
+    expect(movedMid.status).toBe("ok");
+    if (movedMid.status !== "ok") return;
+    const midClips = movedMid.audioState.tracks.find(t => t.kind === "narration")!.clips;
+    expect(midClips).toHaveLength(3);
+    expect(midClips[0]).toMatchObject({
+      id: "narr-long",
+      timelineStartFrame: 2328,
+      sourceInFrame: 1326,
+      sourceOutFrame: 1446,
+      durationFrames: 120,
+    });
+    expect(midClips[1]).toMatchObject({
+      timelineStartFrame: 2478,
+      sourceInFrame: 1446,
+      sourceOutFrame: 1526,
+      durationFrames: 80,
+    });
+    expect(midClips[2]).toMatchObject({
+      timelineStartFrame: 2528,
+      sourceInFrame: 1526,
+      sourceOutFrame: 1665,
+      durationFrames: 139,
+    });
+    const midCues = movedMid.subtitleState.tracks[0].cues;
+    expect(midCues.find(c => c.id === "c1")?.startFrame).toBe(2328);
+    expect(midCues.find(c => c.id === "c2")?.startFrame).toBe(2484);
+    expect(midCues.find(c => c.id === "c3")?.startFrame).toBe(2535);
+    expect(midCues.find(c => c.id === "c1")?.speechBindingId).toBe(midClips[0].speechBindingId);
+    expect(midCues.find(c => c.id === "c2")?.speechBindingId).toBe(midClips[1].speechBindingId);
+    expect(midCues.find(c => c.id === "c3")?.speechBindingId).toBe(midClips[2].speechBindingId);
+  });
+
+  it("keeps screen-text moves audio-untouched and pairs short (<15f) cues inside narration", () => {
+    const subs: TimelineSubtitleState = {
+      tracks: [
+        {
+          id: SUBTITLE_TRACK_ID,
+          cues: [
+            {
+              id: "short-cue",
+              startFrame: 45,
+              durationFrames: 10,
+              text: "走！",
+              provenance: { kind: "manual" },
+              textRevision: 1,
+              sourceTextRevision: 1,
+              textEdited: false,
+              timingEdited: false,
+            },
+          ],
+        },
+        {
+          id: SCREEN_TEXT_TRACK_ID,
+          cues: [
+            {
+              id: "screen-1",
+              startFrame: 30,
+              durationFrames: 60,
+              text: "1945年",
+              provenance: { kind: "manual" },
+              textRevision: 1,
+              sourceTextRevision: 1,
+              textEdited: false,
+              timingEdited: false,
+            },
+          ],
+        },
+      ],
+    };
+    const audio = audioWithNarration(30); // [30, 120)
+
+    const screenMoved = moveSubtitleCueWithSpeech(subs, audio, {
+      cueId: "screen-1",
+      toStartFrame: 80,
+      nextId: () => "unused",
+    });
+    expect(screenMoved.status).toBe("ok");
+    if (screenMoved.status !== "ok") return;
+    expect(screenMoved.audioState).toBe(audio);
+    expect(screenMoved.subtitleState.tracks[1].cues[0].startFrame).toBe(80);
+
+    const shortMoved = moveSubtitleCueWithSpeech(subs, audio, {
+      cueId: "short-cue",
+      toStartFrame: 75, // +30
+      nextId: () => "b-short",
+    });
+    expect(shortMoved.status).toBe("ok");
+    if (shortMoved.status !== "ok") return;
+    expect(shortMoved.subtitleState.tracks[0].cues[0].startFrame).toBe(75);
+    expect(shortMoved.audioState.tracks.find(t => t.kind === "narration")!.clips[0].timelineStartFrame).toBe(60);
   });
 });

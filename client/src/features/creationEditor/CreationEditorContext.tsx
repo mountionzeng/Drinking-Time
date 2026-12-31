@@ -20,7 +20,11 @@ import {
   type PropsWithChildren,
 } from "react";
 import { trpc } from "@/lib/trpc";
-import { useTimelineCommands, replayVisualOperationOnce } from "./useTimelineCommands";
+import {
+  mergeTimelineIntoStoryMaterial,
+  useTimelineCommands,
+  replayVisualOperationOnce,
+} from "./useTimelineCommands";
 import type { NarrativeJob, StoryShot } from "@/features/storyAgent/types";
 import {
   resolveEditCandidatePlans,
@@ -213,6 +217,7 @@ type CreationEditorContextValue = {
     direction: "left" | "right",
     deltaFrames: number
   ) => Promise<{ applied: boolean; reason?: string }>;
+  moveTimelineSelection: (selection: import("@shared/timelineSelectionMove").TimelineMultiSelection, deltaFrames: number) => Promise<{ applied: boolean; reason?: string }>;
   /**
    * Absolute rows for the current story, already resolved for gaps and
    * overlaps. Every surface should read placement from here.
@@ -377,7 +382,7 @@ type CreationEditorContextValue = {
   useImageOnTimelineShot: (imageId: number, stableShotId: string) => Promise<void>;
   assignStoryImageToShot: (input: {
     imageId: number;
-    targetStableShotId: string;
+    targetStableShotId: string | null;
   }) => Promise<void>;
   deleteStoryImage: (imageId: number) => Promise<void>;
   deleteExtractedFrame: (imageId: number) => Promise<void>;
@@ -2155,6 +2160,7 @@ export function CreationEditorProvider({
   // 它是一层独立职责，不是本 Context 的一部分。
   const {
     moveTimelineGroup,
+    moveTimelineSelection,
     moveTimelineShot,
     addTimelineAnchorAtFrame,
     removeTimelineAnchorFromShot,
@@ -2179,6 +2185,11 @@ export function CreationEditorProvider({
   } = useTimelineCommands({
     activeStoryId: activeId,
     refetchStoryMaterial: storyMaterialQuery.refetch,
+    applyTimelineUpdate: useCallback((storyId: number, timeline: Parameters<typeof mergeTimelineIntoStoryMaterial>[1]) => {
+      utils.storyAgent.storyMaterialState.setData({ storyId }, prev =>
+        prev ? mergeTimelineIntoStoryMaterial(prev, timeline) : prev
+      );
+    }, [utils.storyAgent.storyMaterialState]),
     writeLock: timelineWriteLockRef.current,
   });
 
@@ -2279,12 +2290,9 @@ export function CreationEditorProvider({
           setSpineServerRevision(result.story.revision);
         }
       }
-      await Promise.all([
-        utils.storyAgent.storyGet.invalidate({ id: storyId }),
-        utils.storyAgent.storyList.invalidate(),
-        utils.storyAgent.storyMaterialState.invalidate({ storyId }),
-      ]);
-      await Promise.all([storyQuery.refetch(), storyMaterialQuery.refetch()]);
+      utils.storyAgent.storyGet.setData({ id: storyId }, result.story);
+      void utils.storyAgent.storyList.invalidate();
+      await storyMaterialQuery.refetch();
       return savedShot;
     };
     const queued = storyShotSaveQueueRef.current.then(save, save);
@@ -3103,7 +3111,7 @@ export function CreationEditorProvider({
 
   const assignStoryImageToShot = async (input: {
     imageId: number;
-    targetStableShotId: string;
+    targetStableShotId: string | null;
   }) => {
     if (activeId == null) throw new Error("故事尚未加载，无法绑定图片");
     const result = await assignStoryImageToShotMut.mutateAsync({
@@ -3113,7 +3121,9 @@ export function CreationEditorProvider({
     if (result.status !== "ok") {
       throw new Error(result.error || "图片绑定失败");
     }
-    await syncAdoptedFrame(input.imageId, input.targetStableShotId);
+    if (input.targetStableShotId != null) {
+      await syncAdoptedFrame(input.imageId, input.targetStableShotId);
+    }
     await Promise.all([
       storyImagesQuery.refetch(),
       storyVideoAssetsQuery.refetch(),
@@ -3621,7 +3631,13 @@ export function CreationEditorProvider({
 
   useEffect(() => {
     const tl = storyMaterialQuery.data?.timeline;
-    if (activeId != null && tl) syncPersistedUndoHistory(activeId, tl.version, readVideoEditHistory(tl.extensions?.videoEditHistory).map(r => r.version));
+    if (activeId != null && tl) {
+      const compact = tl.extensions?.videoEditRevisionVersions;
+      const versions = Array.isArray(compact)
+        ? compact.filter((v): v is number => typeof v === "number")
+        : readVideoEditHistory(tl.extensions?.videoEditHistory).map(r => r.version);
+      syncPersistedUndoHistory(activeId, tl.version, versions);
+    }
   }, [activeId, storyMaterialQuery.data?.timeline]);
 
   useEffect(() => {
@@ -4106,7 +4122,7 @@ export function CreationEditorProvider({
 
   const liveCommands = {
     addShotToTimeline, removeShotFromTimeline, moveShotInTimeline, reorderShotInTimeline,
-    moveTimelineShot, moveTimelineGroup, manageTimelineVisualLayer,
+    moveTimelineShot, moveTimelineGroup, moveTimelineSelection, manageTimelineVisualLayer,
     addTimelineAnchorAtFrame, removeTimelineAnchor: removeTimelineAnchorFromShot,
     trimTimelineItemEdge, rollTimelineJoin, detachTimelineMagnet, setTimelineTransition,
     resetTimelineShots, generateShotVoice, updateShotDuration,

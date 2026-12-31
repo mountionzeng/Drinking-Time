@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { StoryTimelineItem } from "./storyMaterial";
-import { planTimelineTransitionSet, resolveTimelineTransitions } from "./timelineCommands";
+import { buildTimelineLayout } from "./timelineLayout";
+import {
+  planTimelineTransitionSet,
+  resolveTimelineTransitions,
+  timelineTransitionSeams,
+} from "./timelineCommands";
 import {
   normalizeTimelineTransition,
   transitionProgress,
@@ -215,5 +220,79 @@ describe("planTimelineTransitionSet", () => {
       transition: { kind: "wipe", durationFrames: 12 } as never,
     });
     expect(plan.kind).toBe("blocked");
+  });
+
+  it("supports overlapping adjacent shots and visualClipsReplacePrimary punch-in seams", () => {
+    const overlapping = [
+      item("a", 0, 367, 90), // [367, 457)
+      item("b", 1, 456, 118), // [456, 574) — 1-frame overlap
+    ];
+    expect(timelineTransitionSeams(buildTimelineLayout(overlapping))).toEqual([
+      {
+        leftStableShotId: "a",
+        rightStableShotId: "b",
+        boundaryFrame: 456,
+        leftVisibleFrames: 89,
+        rightVisibleFrames: 118,
+      },
+    ]);
+    const plan = planTimelineTransitionSet({
+      items: overlapping,
+      leftStableShotId: "a",
+      rightStableShotId: "b",
+      transition: { kind: "crossfade", durationFrames: 18 },
+    });
+    expect(plan.kind).toBe("ok");
+    if (plan.kind !== "ok") return;
+    expect(resolveTimelineTransitions(plan.items)).toEqual([
+      {
+        leftStableShotId: "a",
+        rightStableShotId: "b",
+        boundaryFrame: 456,
+        kind: "crossfade",
+        durationFrames: 18,
+      },
+    ]);
+
+    const punchIn: StoryTimelineItem[] = [
+      item("v1", 0, 0, 200, { visualLayer: 0 }),
+      item("v2", 1, 60, 60, {
+        visualLayer: 1,
+        visualClipsReplacePrimary: true,
+        visualClips: [
+          {
+            id: "vc-1",
+            takeId: 1,
+            rangeId: 1,
+            sourceStableShotId: "v2",
+            videoUrl: "/api/videos/take-1.mp4",
+            label: "01段",
+            visualLayer: 1,
+            sourceStartSec: 0,
+            sourceEndSec: 2,
+            offsetMs: 0,
+            durationMs: 2000,
+          },
+        ],
+      }),
+    ];
+    expect(timelineTransitionSeams(buildTimelineLayout(punchIn))).toEqual([
+      {
+        leftStableShotId: "v1",
+        rightStableShotId: "v2",
+        boundaryFrame: 60,
+        leftVisibleFrames: 60,
+        rightVisibleFrames: 60,
+      },
+      {
+        leftStableShotId: "v2",
+        rightStableShotId: "v1",
+        boundaryFrame: 120,
+        leftVisibleFrames: 60,
+        rightVisibleFrames: 80,
+      },
+    ]);
+    // Hidden layer V2 does not create cut seams.
+    expect(timelineTransitionSeams(buildTimelineLayout(punchIn), [1])).toEqual([]);
   });
 });

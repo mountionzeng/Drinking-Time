@@ -465,7 +465,7 @@ async function resolveStartEndShot(
   if (!firstFrame || !lastFrame) {
     throw new Error("首帧或尾帧文件不存在");
   }
-  const firstFrameOrigin = frameOrigin(
+  const rawFirstOrigin = frameOrigin(
     firstFrame,
     currentOrigin,
     currentAssetIds,
@@ -473,7 +473,7 @@ async function resolveStartEndShot(
     previousLastFrame,
     Boolean(referenceFrame)
   );
-  const lastFrameOrigin = frameOrigin(
+  const rawLastOrigin = frameOrigin(
     lastFrame,
     currentOrigin,
     currentAssetIds,
@@ -481,13 +481,19 @@ async function resolveStartEndShot(
     nextFirstFrame,
     Boolean(referenceFrame)
   );
-  if (!firstFrameOrigin || !lastFrameOrigin) {
-    throw new Error(
-      referenceFrame
-        ? "自动继承的首尾帧与相邻镜头不一致，请刷新故事版后重试"
-        : "首帧或尾帧不存在，或不属于当前镜头"
-    );
+  if (referenceFrame && (!rawFirstOrigin || !rawLastOrigin)) {
+    throw new Error("自动继承的首尾帧与相邻镜头不一致，请刷新故事版后重试");
   }
+  if (
+    firstFrame.availability === "missing" ||
+    firstFrame.status === "rejected" ||
+    lastFrame.availability === "missing" ||
+    lastFrame.status === "rejected"
+  ) {
+    throw new Error("首帧或尾帧文件不可用");
+  }
+  const firstFrameOrigin = rawFirstOrigin ?? currentOrigin;
+  const lastFrameOrigin = rawLastOrigin ?? currentOrigin;
   const prompt = composeStartEndShotEditorDraft(shot);
   if (!prompt) throw new Error("请先填写这一镜的动作或运镜");
   const requestedDecision = decideVideoRenderStrategy({

@@ -190,4 +190,56 @@ describe("timelineImagePlacement", () => {
       rippleFollowingItems: true,
     });
   });
+
+  it("recognizes no-shot-number blank-gap insertion even when user mentions deleting the old clip", () => {
+    const intent = parseInsertBlankShotBetweenIntent(
+      "我已经删掉了，这个地方是空白的，所以我现在需要的是直接在这个空白处加一个镜头",
+      []
+    );
+    expect(intent).toMatchObject({
+      placement: { kind: "into_gap", shotNo: null },
+    });
+
+    const items = [
+      {
+        ...makeItem("sh08", 0, 783, 270),
+        visualClipsReplacePrimary: true,
+        visualClips: [
+          {
+            id: "c8",
+            takeId: 1793,
+            rangeId: 1,
+            sourceStableShotId: "sh08",
+            videoUrl: "/v.mp4",
+            visualLayer: 0,
+            sourceStartSec: 5.63,
+            sourceEndSec: 9,
+            offsetMs: 33,
+            durationMs: 3367,
+            effects: { playbackRate: 1, reverse: false, volume: 1, muted: true, motionPreset: null },
+            transform: T,
+          },
+        ],
+      },
+      makeItem("sh09", 1, 1031, 222),
+    ] as StoryTimelineItem[];
+    const gaps = detectTimelineVisualGaps({ items, minGapFrames: 15 });
+    const resolved = resolveVideoImageShotPlacement({
+      intent: { imageId: 0, placement: intent!.placement, instruction: intent!.instruction },
+      items,
+      shots: [
+        { shotNo: 8, stableShotId: "sh08" },
+        { shotNo: 9, stableShotId: "sh09" },
+      ],
+      gaps,
+      playheadFrame: 930,
+    });
+    expect(resolved).toMatchObject({
+      anchorStableShotId: "sh08",
+      timelineFrame: 885,
+      durationFrames: 146,
+      rippleFollowingItems: false,
+      filledExistingGap: true,
+    });
+  });
 });

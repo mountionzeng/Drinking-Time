@@ -34,8 +34,8 @@ const STORYBOARD_EDIT_MIN_SELECTION_MS = 80;
 /** 走带和微调时长的最小步长，按 30fps 算一帧。 */
 export const STORYBOARD_EDIT_FRAME_MS = 1000 / 30;
 
-/** 左右方向键一次走多远：5 秒，整数帧，时间条和整个编辑区共用这一个值。 */
-export const STORYBOARD_EDIT_ARROW_SEEK_FRAMES = 150;
+/** 左右方向键一次走多远：1 秒（30 帧），整数帧，时间条和整个编辑区共用这一个值。 */
+export const STORYBOARD_EDIT_ARROW_SEEK_FRAMES = 30;
 export const STORYBOARD_EDIT_ARROW_SEEK_MS = (STORYBOARD_EDIT_ARROW_SEEK_FRAMES * 1000) / 30;
 const STORYBOARD_MAGNET_THRESHOLD_PX = 8;
 
@@ -584,7 +584,11 @@ export function storyboardEditTimingAt(
   const winner = storyboardTimingWinnerAt(timings, timeMs);
   if (winner) return winner;
   // 正好停在整条的收尾上时仍然算作最后结束的那一镜；其余空档一律 null。
-  const endingHere = timings.filter(timing => timing.endMs === timeMs);
+  const endingHere = timings.filter(timing =>
+    timing.visualSpans !== undefined
+      ? timing.visualSpans.some(span => span.endMs === timeMs)
+      : timing.endMs === timeMs
+  );
   if (endingHere.length === 0) return null;
   return [...endingHere].sort(
     (left, right) => right.stackOrder - left.stackOrder
@@ -1125,7 +1129,7 @@ export function storyboardVisualObjectShortcutRoute(input: {
 }
 
 /**
- * 快捷键照搬主流剪辑软件：空格走带、JKL、左右 5 秒（Shift 一帧）、上下跳切点、
+ * 快捷键照搬主流剪辑软件：空格走带、JKL、左右一秒（Shift 一帧）、上下跳切点、
  * I/O 打入出点、S 切割、⌫ 删除。按键路由层负责避让聊天框等文字输入。
  */
 export function storyboardEditShortcut(event: {
@@ -1167,7 +1171,7 @@ export function storyboardEditShortcut(event: {
   switch (event.key) {
     case " ":
       return { kind: "togglePlay" };
-    // 左右一次走 5 秒，一秒太窄；需要微调时按住 Shift 逐帧。
+    // 左右一次走一秒（30 帧）；需要微调时按住 Shift 逐帧。
     case "ArrowLeft":
       return {
         kind: "seekBy",

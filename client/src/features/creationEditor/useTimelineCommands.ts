@@ -1,7 +1,10 @@
 import { useCallback } from "react";
+import type { TimelineMultiSelection } from "@shared/timelineSelectionMove";
 import type { TimelineVisualLayerAction } from "@shared/timelineVisualLayers";
 import type {
+  StoryMaterialState,
   StoryTimelineImageTextOverlay,
+  TimelineDocument,
   TimelineJoinTransition,
   TimelineTransform,
   TimelineVideoEffects,
@@ -56,17 +59,62 @@ type TimelineWriteLock = {
   ): Promise<T>;
 };
 
+export function mergeTimelineIntoStoryMaterial(
+  prev: StoryMaterialState,
+  timeline: TimelineDocument
+): StoryMaterialState {
+  const itemById = new Map(timeline.items.map(item => [item.stableShotId, item]));
+  const shots = prev.shots.map(shot => {
+    const timelineItem = itemById.get(shot.stableShotId) ?? null;
+    if (timelineItem === shot.timelineItem) return shot;
+    const fromVisualClips =
+      timelineItem?.visualClipsReplacePrimary && timelineItem.visualClips?.length
+        ? timelineItem.visualClips
+            .map(clip =>
+              shot.videoTakes.find(
+                take =>
+                  take.id === clip.takeId &&
+                  take.status === "available" &&
+                  Boolean(take.videoUrl)
+              )
+            )
+            .find((take): take is NonNullable<typeof take> => Boolean(take)) ?? null
+        : null;
+    const currentVideo =
+      fromVisualClips ??
+      shot.videoTakes.find(
+        take =>
+          take.id === timelineItem?.primaryVideoEdit?.takeId &&
+          take.status === "available" &&
+          Boolean(take.videoUrl)
+      ) ??
+      shot.videoTakes.find(
+        take =>
+          take.isTimelineSelected &&
+          take.status === "available" &&
+          Boolean(take.videoUrl) &&
+          !take.isStale
+      ) ??
+      null;
+    return { ...shot, timelineItem, currentVideo };
+  });
+  return { ...prev, timeline, shots };
+}
+
 export type TimelineCommandDeps = {
   /** 当前故事；为空时所有命令直接返回未执行。 */
   activeStoryId: number | null;
-  /** 写入成功后重新拉取权威状态。 */
+  /** 写入成功后重新拉取权威状态（回退路径）。 */
   refetchStoryMaterial: () => Promise<unknown>;
+  /** 写成功且服务端返回轻量 timeline 时原地合并缓存，避免整包 refetch。 */
+  applyTimelineUpdate?: (storyId: number, timeline: TimelineDocument) => void;
   /** 串行化：上一步剪辑还在保存时不接受下一步。 */
   writeLock: TimelineWriteLock;
 };
 
 export function useTimelineCommands(deps: TimelineCommandDeps) {
   const moveShotGroupMut = trpc.creationAgent.moveShotGroup.useMutation();
+  const moveTimelineSelectionMut = trpc.creationAgent.moveTimelineSelection.useMutation();
   const moveShotSingleMut = trpc.creationAgent.moveShotSingle.useMutation();
   const rollingTrimMut = trpc.creationAgent.rollingTrimTimeline.useMutation();
   const detachMagnetMut = trpc.creationAgent.detachTimelineMagnet.useMutation();
@@ -94,7 +142,8 @@ export function useTimelineCommands(deps: TimelineCommandDeps) {
   const splitOwnedVideoClipMut =
     trpc.creationAgent.splitOwnedVideoClip.useMutation();
 
-  const { activeStoryId, refetchStoryMaterial, writeLock } = deps;
+  const { activeStoryId, refetchStoryMaterial, applyTimelineUpdate, writeLock } =
+    deps;
 
   const run = useCallback(
     async (
@@ -104,6 +153,7 @@ export function useTimelineCommands(deps: TimelineCommandDeps) {
         anchorId?: string;
         error?: string;
         receipt?: VisualEditReceipt;
+        timeline?: TimelineDocument;
       }>,
       failureReason: string
     ): Promise<TimelineCommandOutcome> => {
@@ -133,7 +183,11 @@ export function useTimelineCommands(deps: TimelineCommandDeps) {
                   // 两者都只占一格，图层与素材由服务端一次完整回退。
                   recordTimelineCommandUndo(storyId, result.receipt);
                 }
-                await refetchStoryMaterial();
+                if (result.timeline && applyTimelineUpdate) {
+                  applyTimelineUpdate(storyId, result.timeline);
+                } else {
+                  await refetchStoryMaterial();
+                }
                 return {
                   applied: true,
                   ...(result.anchorId === undefined
@@ -153,7 +207,7 @@ export function useTimelineCommands(deps: TimelineCommandDeps) {
         { applied: false, reason: "上一步剪辑还在保存中" }
       );
     },
-    [activeStoryId, refetchStoryMaterial, writeLock]
+    [activeStoryId, refetchStoryMaterial, applyTimelineUpdate, writeLock]
   );
 
   const moveTimelineGroup = useCallback(
@@ -169,6 +223,20 @@ export function useTimelineCommands(deps: TimelineCommandDeps) {
         "批量移动失败"
       ),
     [moveShotGroupMut, run]
+  );
+
+  const moveTimelineSelection = useCallback(
+    (selection: TimelineMultiSelection, deltaFrames: number) =>
+      run(
+        storyId =>
+          moveTimelineSelectionMut.mutateAsync({
+            storyId,
+            ...selection,
+            deltaFrames,
+          }),
+        "多选移动失败"
+      ),
+    [moveTimelineSelectionMut, run]
   );
 
   const moveTimelineShot = useCallback(
@@ -525,6 +593,7 @@ export function useTimelineCommands(deps: TimelineCommandDeps) {
     resetTimelineShots,
     removeTimelineVideoClip,
     moveTimelineGroup,
+    moveTimelineSelection,
     moveTimelineShot,
     addTimelineAnchorAtFrame,
     removeTimelineAnchorFromShot,

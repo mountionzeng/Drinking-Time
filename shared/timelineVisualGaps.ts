@@ -1,12 +1,10 @@
-import { isBookPacingVisualClip } from "./bookVideoPacing";
 import {
   STORY_TIMELINE_FPS,
   timelineFramesToMs,
-  timelineMsToFrames,
   type StoryTimelineItem,
 } from "./storyMaterial";
 import { normalizeAudioState } from "./timelineAudioModel";
-import { buildTimelineLayout, durationFramesForItem } from "./timelineLayout";
+import { buildTimelineLayout, timelineRowVisualSpans } from "./timelineLayout";
 import { normalizeSubtitleState } from "./timelineSubtitleModel";
 
 export type TimelineVisualGapKind = "leading" | "between" | "tail";
@@ -45,39 +43,15 @@ function collectVisualCoverageSpans(
   const spans: FrameSpan[] = [];
 
   for (const row of layout) {
-    const item = row.item;
-    if (item.visualClipsReplacePrimary && item.visualClips?.length) {
-      const activeClips = item.visualClips.filter(
-        clip =>
-          !isBookPacingVisualClip(clip) &&
-          (clip.takeId > 0 || Boolean(clip.videoUrl))
-      );
-      if (activeClips.length > 0) {
-        for (const clip of activeClips) {
-          const offsetF = Math.round(
-            ((clip.offsetMs ?? 0) * STORY_TIMELINE_FPS) / 1000
-          );
-          const clipStart = Math.max(0, Math.round(row.startFrame + offsetF));
-          const clipDur = Math.max(
-            1,
-            clip.durationMs > 0
-              ? timelineMsToFrames(clip.durationMs)
-              : durationFramesForItem(item)
-          );
-          spans.push({
-            startFrame: clipStart,
-            endFrame: clipStart + clipDur,
-            stableShotId: item.stableShotId,
-          });
-        }
-        continue;
-      }
+    for (const span of timelineRowVisualSpans(row)) {
+      const startFrame = Math.max(0, Math.round(span.startFrame));
+      const endFrame = Math.max(startFrame + 1, Math.round(span.endFrame));
+      spans.push({
+        startFrame,
+        endFrame,
+        stableShotId: row.item.stableShotId,
+      });
     }
-    spans.push({
-      startFrame: Math.max(0, row.startFrame),
-      endFrame: Math.max(row.startFrame + 1, row.endFrame),
-      stableShotId: item.stableShotId,
-    });
   }
 
   spans.sort((a, b) => a.startFrame - b.startFrame || a.endFrame - b.endFrame);
@@ -157,6 +131,12 @@ export function findVisualGapAtPlayhead(input: {
     endMs: number;
     startFrame?: number;
     durationFrames?: number;
+    visualSpans?: ReadonlyArray<{
+      startMs: number;
+      endMs: number;
+      startFrame?: number;
+      endFrame?: number;
+    }>;
   }>;
   playheadMs: number;
   totalMs?: number | null;
@@ -165,7 +145,23 @@ export function findVisualGapAtPlayhead(input: {
   if (!input.timings.length || input.playheadMs < 0) return null;
   const minGapFrames = Math.max(1, Math.round(input.minGapFrames ?? 15));
   const rawSpans: FrameSpan[] = input.timings
-    .map(timing => {
+    .flatMap(timing => {
+      if (timing.visualSpans !== undefined) {
+        return timing.visualSpans.map(span => {
+          const startFrame =
+            span.startFrame != null
+              ? Math.max(0, Math.round(span.startFrame))
+              : Math.max(0, Math.round((span.startMs * STORY_TIMELINE_FPS) / 1000));
+          const endFrame =
+            span.endFrame != null
+              ? Math.max(startFrame + 1, Math.round(span.endFrame))
+              : Math.max(
+                  startFrame + 1,
+                  Math.round((span.endMs * STORY_TIMELINE_FPS) / 1000)
+                );
+          return { startFrame, endFrame, stableShotId: timing.stableShotId };
+        });
+      }
       const startFrame =
         timing.startFrame != null
           ? Math.max(0, Math.round(timing.startFrame))
@@ -177,9 +173,10 @@ export function findVisualGapAtPlayhead(input: {
               startFrame + 1,
               Math.round((timing.endMs * STORY_TIMELINE_FPS) / 1000)
             );
-      return { startFrame, endFrame, stableShotId: timing.stableShotId };
+      return [{ startFrame, endFrame, stableShotId: timing.stableShotId }];
     })
     .sort((a, b) => a.startFrame - b.startFrame || a.endFrame - b.endFrame);
+  if (!rawSpans.length) return null;
   const merged = mergeSpans(rawSpans);
   const playheadFrame = Math.max(
     0,

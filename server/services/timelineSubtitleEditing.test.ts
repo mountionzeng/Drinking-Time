@@ -925,3 +925,149 @@ it("syncSubtitlesFromSourceForStory unifies book-shot and standalone story subti
   const tlEmpty = (await getStoryTimeline(emptyStoryId, USER_ID))!;
   expect((tlEmpty.extensions?.subtitleTracks as any).tracks[0].id).toBe("subtitle");
 });
+
+it("carves and moves a single cue's narration slice inside a 1:N clip and undoes atomically", async () => {
+  const storyId = await seedStory();
+  const base = (await getStoryTimeline(storyId, USER_ID))!;
+  const seededCues = [
+    {
+      id: "cue-1",
+      startFrame: 100,
+      durationFrames: 80,
+      text: "第一句",
+      provenance: { kind: "manual" as const },
+      textRevision: 1,
+      sourceTextRevision: 1,
+      textEdited: false,
+      timingEdited: false,
+    },
+    {
+      id: "cue-2",
+      startFrame: 190,
+      durationFrames: 60,
+      text: "第二句",
+      provenance: { kind: "manual" as const },
+      textRevision: 1,
+      sourceTextRevision: 1,
+      textEdited: false,
+      timingEdited: false,
+    },
+    {
+      id: "cue-3",
+      startFrame: 260,
+      durationFrames: 90,
+      text: "第三句",
+      provenance: { kind: "manual" as const },
+      textRevision: 1,
+      sourceTextRevision: 1,
+      textEdited: false,
+      timingEdited: false,
+    },
+  ];
+  await updateStoryTimeline({
+    storyId,
+    userId: USER_ID,
+    expectedVersion: base.version,
+    items: base.items,
+    extensions: {
+      ...base.extensions,
+      subtitleTracks: { tracks: [{ id: "subtitle", cues: seededCues }] },
+      audioTracks: {
+        tracks: [
+          {
+            kind: "narration",
+            muted: false,
+            defaultGain: 1,
+            clips: [
+              {
+                id: "nar-long",
+                assetId: 92,
+                timelineStartFrame: 100,
+                sourceInFrame: 500,
+                sourceOutFrame: 750,
+                durationFrames: 250,
+                gain: 1,
+                muted: false,
+                fadeInFrames: 2,
+                fadeOutFrames: 3,
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+
+  // Move cue-1 earlier by 30 frames: carves [100, 185] -> [70, 155], remainder stays at [185, 350]
+  const moved1 = await moveSubtitleCueForStory({
+    storyId,
+    userId: USER_ID,
+    operation: nextOp(),
+    cueId: "cue-1",
+    toStartFrame: 70,
+  });
+  expect(moved1).toMatchObject({ status: "ok", changed: true });
+
+  let tl = (await getStoryTimeline(storyId, USER_ID))!;
+  let narClips = (tl.extensions?.audioTracks as any).tracks.find((t: any) => t.kind === "narration").clips;
+  let cues = (tl.extensions?.subtitleTracks as any).tracks[0].cues;
+  expect(narClips).toHaveLength(2);
+  expect(narClips[0]).toMatchObject({
+    timelineStartFrame: 70,
+    sourceInFrame: 500,
+    sourceOutFrame: 585,
+    durationFrames: 85,
+  });
+  expect(narClips[1]).toMatchObject({
+    id: "nar-long",
+    timelineStartFrame: 185,
+    sourceInFrame: 585,
+    sourceOutFrame: 750,
+    durationFrames: 165,
+  });
+  expect(cues.map((c: any) => ({ id: c.id, startFrame: c.startFrame }))).toEqual([
+    { id: "cue-1", startFrame: 70 },
+    { id: "cue-2", startFrame: 190 },
+    { id: "cue-3", startFrame: 260 },
+  ]);
+
+  // Undo restores the unsplit narration clip AND original cue-1 startFrame atomically.
+  const undone1 = await undoLatestTimelineMediaEditForStory({
+    storyId,
+    userId: USER_ID,
+    operation: nextOp(),
+  });
+  expect(undone1.status).toBe("ok");
+  tl = (await getStoryTimeline(storyId, USER_ID))!;
+  narClips = (tl.extensions?.audioTracks as any).tracks.find((t: any) => t.kind === "narration").clips;
+  cues = (tl.extensions?.subtitleTracks as any).tracks[0].cues;
+  expect(narClips).toHaveLength(1);
+  expect(narClips[0]).toMatchObject({
+    id: "nar-long",
+    timelineStartFrame: 100,
+    sourceInFrame: 500,
+    sourceOutFrame: 750,
+    durationFrames: 250,
+  });
+  expect(cues.find((c: any) => c.id === "cue-1").startFrame).toBe(100);
+
+  // Move middle cue-2 later by 20 frames: splits cleanly into 3 clips (left, moved middle, right).
+  const moved2 = await moveSubtitleCueForStory({
+    storyId,
+    userId: USER_ID,
+    operation: nextOp(),
+    cueId: "cue-2",
+    toStartFrame: 210,
+  });
+  expect(moved2).toMatchObject({ status: "ok", changed: true });
+  tl = (await getStoryTimeline(storyId, USER_ID))!;
+  narClips = (tl.extensions?.audioTracks as any).tracks.find((t: any) => t.kind === "narration").clips;
+  cues = (tl.extensions?.subtitleTracks as any).tracks[0].cues;
+  expect(narClips).toHaveLength(3);
+  expect(narClips[0]).toMatchObject({ id: "nar-long", timelineStartFrame: 100, sourceInFrame: 500, sourceOutFrame: 585, durationFrames: 85 });
+  expect(narClips[1]).toMatchObject({ timelineStartFrame: 205, sourceInFrame: 585, sourceOutFrame: 655, durationFrames: 70 });
+  expect(narClips[2]).toMatchObject({ timelineStartFrame: 255, sourceInFrame: 655, sourceOutFrame: 750, durationFrames: 95 });
+  expect(cues.find((c: any) => c.id === "cue-1").startFrame).toBe(100);
+  expect(cues.find((c: any) => c.id === "cue-2").startFrame).toBe(210);
+  expect(cues.find((c: any) => c.id === "cue-3").startFrame).toBe(260);
+});

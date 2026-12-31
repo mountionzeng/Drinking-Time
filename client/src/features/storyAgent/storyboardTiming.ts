@@ -6,6 +6,7 @@ import {
 import {
   buildTimelineLayout,
   resolveTimelineFrame,
+  timelineRowVisualSpans,
   timelineTotalMs,
   type TimelineLayoutRow,
 } from "@shared/timelineLayout";
@@ -43,6 +44,14 @@ export type StoryboardTimingRow = {
   visualLayer: number;
   /** 这一镜身上的位置锚点（绝对帧）。有锚点就永远压过别人。 */
   anchorFrames: number[];
+  /** visualClipsReplacePrimary 镜头实际可见的视频片段区间（毫秒与整数帧）；未设则用 startMs..endMs。 */
+  visualSpans?: Array<{
+    startMs: number;
+    endMs: number;
+    startFrame: number;
+    endFrame: number;
+    visualLayer: number;
+  }>;
 };
 
 export function storyboardTimingShotId(
@@ -105,6 +114,17 @@ function rowFromLayout(
     stackOrder: row.stackOrder,
     visualLayer: normalizeVisualLayer(row.item.visualLayer),
     anchorFrames: (row.item.anchors ?? []).map(anchor => anchor.timelineFrame),
+    ...(row.item.visualClipsReplacePrimary
+      ? {
+          visualSpans: timelineRowVisualSpans(row).map(span => ({
+            startMs: timelineFramesToMs(span.startFrame),
+            endMs: timelineFramesToMs(span.endFrame),
+            startFrame: span.startFrame,
+            endFrame: span.endFrame,
+            visualLayer: span.visualLayer,
+          })),
+        }
+      : {}),
   };
 }
 
@@ -178,7 +198,15 @@ export function buildStoryboardTimingRows(
 export function storyboardTimingTotalMs(
   rows: readonly StoryboardTimingRow[]
 ): number {
-  return rows.reduce((maximum, row) => Math.max(maximum, row.endMs), 0);
+  return rows.reduce((maximum, row) => {
+    if (row.visualSpans !== undefined) {
+      return row.visualSpans.reduce(
+        (end, span) => Math.max(end, span.endMs),
+        maximum
+      );
+    }
+    return Math.max(maximum, row.endMs);
+  }, 0);
 }
 
 /**
@@ -195,21 +223,34 @@ export function storyboardTimingWinnerAt(
   hiddenVisualLayers: readonly number[] = []
 ): StoryboardTimingRow | null {
   const hidden = hiddenVisualLayerSet(hiddenVisualLayers);
-  const candidates = rows.filter(
-    row =>
-      timeMs >= row.startMs &&
-      timeMs < row.endMs &&
-      !hidden.has(normalizeVisualLayer(row.visualLayer))
-  );
+  const candidates = rows.flatMap(row => {
+    if (row.visualSpans !== undefined) {
+      let bestLayer: number | null = null;
+      for (const span of row.visualSpans) {
+        if (timeMs < span.startMs || timeMs >= span.endMs) continue;
+        const layer = normalizeVisualLayer(span.visualLayer);
+        if (hidden.has(layer)) continue;
+        if (bestLayer == null || layer > bestLayer) bestLayer = layer;
+      }
+      return bestLayer == null ? [] : [{ row, visualLayer: bestLayer }];
+    }
+    const layer = normalizeVisualLayer(row.visualLayer);
+    if (timeMs < row.startMs || timeMs >= row.endMs || hidden.has(layer)) {
+      return [];
+    }
+    return [{ row, visualLayer: layer }];
+  });
   // 老调用点会传只填了一部分字段的行，这里对缺失字段保持宽容：
   // 判赢家不该因为少一个 anchorFrames 就整条崩掉。
-  return pickVisualWinner(candidates, row => ({
-    anchored: (row.anchorFrames?.length ?? 0) > 0,
-    visualLayer: normalizeVisualLayer(row.visualLayer),
-    stackOrder: row.stackOrder ?? 0,
-    position: row.position,
-    tieId: row.stableShotId,
-  }));
+  return (
+    pickVisualWinner(candidates, candidate => ({
+      anchored: (candidate.row.anchorFrames?.length ?? 0) > 0,
+      visualLayer: candidate.visualLayer,
+      stackOrder: candidate.row.stackOrder ?? 0,
+      position: candidate.row.position,
+      tieId: candidate.row.stableShotId,
+    }))?.row ?? null
+  );
 }
 
 /** 所有结构边界（每一镜的头和尾），排好序去重，用来做切点导航。 */
@@ -217,7 +258,13 @@ export function storyboardTimingBoundariesMs(
   rows: readonly StoryboardTimingRow[]
 ): number[] {
   return Array.from(
-    new Set(rows.flatMap(row => [row.startMs, row.endMs]))
+    new Set(
+      rows.flatMap(row =>
+        row.visualSpans !== undefined
+          ? row.visualSpans.flatMap(span => [span.startMs, span.endMs])
+          : [row.startMs, row.endMs]
+      )
+    )
   ).sort((left, right) => left - right);
 }
 

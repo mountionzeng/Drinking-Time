@@ -1,5 +1,9 @@
 import { STORY_TIMELINE_FPS, type StoryTimelineItem } from "./storyMaterial";
-import { buildTimelineLayout, type TimelineLayoutRow } from "./timelineLayout";
+import {
+  buildTimelineLayout,
+  timelineRowVisualSpans,
+  type TimelineLayoutRow,
+} from "./timelineLayout";
 import type { TimelineVisualGap } from "./timelineVisualGaps";
 
 const CN_NUM = "[0-9一二两三四五六七八九十百]+";
@@ -233,7 +237,7 @@ export function parseInsertBlankShotBetweenIntent(
   const text = stripTokens(rawText);
   if (!text || text.length > 160) return null;
   if (
-    /书稿|文章|正文|绘本|配乐|旁白|字幕|调亮|调暗|删掉|删除/.test(text) ||
+    /书稿|文章|正文|绘本|配乐|旁白|字幕|调亮|调暗/.test(text) ||
     /[？?]|要不要|能不能|合适吗|好不好/.test(text)
   ) {
     return null;
@@ -279,7 +283,34 @@ export function parseInsertBlankShotBetweenIntent(
       return { placement: { kind: "before", shotNo }, instruction: text };
     }
   }
+  if (/空白|空档|缺口/.test(text)) {
+    const shotMatch = new RegExp(`第\\s*(${CN_NUM})\\s*镜`, "u").exec(text);
+    return {
+      placement: {
+        kind: "into_gap",
+        shotNo: shotMatch ? parseCnOrArabic(shotMatch[1]) : null,
+      },
+      instruction: text,
+    };
+  }
+  if (/(?:这个地方|这地方|这里|这儿|当前位置|播放头)/.test(text)) {
+    return { placement: { kind: "at_context" }, instruction: text };
+  }
   return null;
+}
+
+function visualRowBounds(row: TimelineLayoutRow): {
+  startFrame: number;
+  endFrame: number;
+} {
+  const spans = timelineRowVisualSpans(row);
+  if (spans.length === 0) {
+    return { startFrame: row.startFrame, endFrame: row.endFrame };
+  }
+  return {
+    startFrame: Math.min(...spans.map(s => s.startFrame)),
+    endFrame: Math.max(...spans.map(s => s.endFrame)),
+  };
 }
 
 type ShotRef = {
@@ -343,17 +374,19 @@ export function resolveVideoImageShotPlacement(input: {
     const leftRow = findRowByShotNo(orderedRows, input.shots, placement.leftShotNo);
     const rightRow = findRowByShotNo(orderedRows, input.shots, placement.rightShotNo);
     if (!leftRow) return null;
-    if (rightRow && rightRow.startFrame > leftRow.endFrame) {
-      const gapFrames = rightRow.startFrame - leftRow.endFrame;
+    const leftBounds = visualRowBounds(leftRow);
+    const rightBounds = rightRow ? visualRowBounds(rightRow) : null;
+    if (rightBounds && rightBounds.startFrame > leftBounds.endFrame) {
+      const gapFrames = rightBounds.startFrame - leftBounds.endFrame;
       if (gapFrames >= 15) {
         const matchedGap = findOverlappingGap(
           input.gaps,
-          leftRow.endFrame,
-          rightRow.startFrame
+          leftBounds.endFrame,
+          rightBounds.startFrame
         );
         return {
           anchorStableShotId: leftRow.item.stableShotId,
-          timelineFrame: leftRow.endFrame,
+          timelineFrame: leftBounds.endFrame,
           durationFrames: gapFrames,
           visualLayer: 0,
           rippleFollowingItems: false,
@@ -365,7 +398,7 @@ export function resolveVideoImageShotPlacement(input: {
     }
     return {
       anchorStableShotId: leftRow.item.stableShotId,
-      timelineFrame: leftRow.endFrame,
+      timelineFrame: leftBounds.endFrame,
       durationFrames: DEFAULT_STATIC_IMAGE_SHOT_FRAMES,
       visualLayer: 0,
       rippleFollowingItems: true,
@@ -378,11 +411,12 @@ export function resolveVideoImageShotPlacement(input: {
   if (placement.kind === "after") {
     const row = findRowByShotNo(orderedRows, input.shots, placement.shotNo);
     if (!row) return null;
+    const rowBounds = visualRowBounds(row);
     const trailingGap = input.gaps.find(
       g =>
         g.kind !== "leading" &&
         (g.prevStableShotId === row.item.stableShotId ||
-          Math.abs(g.startFrame - row.endFrame) <= 15)
+          Math.abs(g.startFrame - rowBounds.endFrame) <= 15)
     );
     if (trailingGap && trailingGap.durationFrames >= 15) {
       return {
@@ -398,10 +432,10 @@ export function resolveVideoImageShotPlacement(input: {
     }
     return {
       anchorStableShotId: row.item.stableShotId,
-      timelineFrame: row.endFrame,
+      timelineFrame: rowBounds.endFrame,
       durationFrames: DEFAULT_STATIC_IMAGE_SHOT_FRAMES,
       visualLayer: 0,
-      rippleFollowingItems: row.endFrame < orderedRows[orderedRows.length - 1].endFrame,
+      rippleFollowingItems: rowBounds.endFrame < orderedRows[orderedRows.length - 1].endFrame,
       dialogueSummary: "",
       filledExistingGap: false,
       label: `第 ${pad(placement.shotNo)} 镜之后`,
@@ -490,7 +524,7 @@ export function resolveVideoImageShotPlacement(input: {
           g =>
             g.kind !== "leading" &&
             (g.prevStableShotId === byShot.item.stableShotId ||
-              Math.abs(g.startFrame - byShot.endFrame) <= 15)
+              Math.abs(g.startFrame - visualRowBounds(byShot).endFrame) <= 15)
         )
       : null) ??
     (playhead != null

@@ -18,6 +18,9 @@ import {
   type AudioTrack,
   type TimelineAudioState,
 } from "@shared/timelineAudioModel";
+import { previewSubtitleCueSpeechMove } from "@shared/timelineSpeechBinding";
+import type { TimelineSubtitleState } from "@shared/timelineSubtitleModel";
+import type { SubtitleMovePreview } from "./SubtitleTrackRow";
 import {
   frameToPx,
   pxDeltaToFrame,
@@ -241,6 +244,8 @@ function AudioClipMenu({ target, clip, label, pending, onClose, onSplit, onTrim,
   );
 }
 
+export type LinkedMovePreview = NonNullable<ReturnType<typeof previewSubtitleCueSpeechMove>>;
+
 export function AudioTrackRow({
   storyId,
   track,
@@ -250,6 +255,10 @@ export function AudioTrackRow({
   selectedClipId,
   pending,
   error,
+  linkedMovePreview,
+  multiSelectedClipIds,
+  multiLinkedClipIds,
+  multiCarvedPreviews,
   onSelectClip,
   onMove,
   onTrim,
@@ -265,6 +274,10 @@ export function AudioTrackRow({
   selectedClipId: string | null;
   pending: boolean;
   error: string | null;
+  linkedMovePreview?: LinkedMovePreview | null;
+  multiSelectedClipIds?: ReadonlySet<string>;
+  multiLinkedClipIds?: ReadonlySet<string>;
+  multiCarvedPreviews?: ReadonlyArray<{ movedStart: number; movedEnd: number }>;
 } & AudioTrackRowCallbacks) {
   const _ui = useDesktopUiText();
   const [drag, setDrag] = useState<AudioDragState | null>(null);
@@ -436,6 +449,7 @@ export function AudioTrackRow({
       aria-label={_ui("{0}轨", [trackDisplayLabel])}
       data-storyboard-audio-layer={track.kind}
       data-storyboard-audio-track-id={trackId}
+      data-timeline-marquee-surface="true"
       data-testid={`storyboard-audio-track-${trackId}`}
       onPointerMove={updateDrag}
       onPointerUp={finishDrag}
@@ -443,7 +457,16 @@ export function AudioTrackRow({
     >
       {track.clips.map(clip => {
         const activeDrag = drag?.clipId === clip.id ? drag : null;
-        const ghost = audioClipDragGhost(clip, activeDrag);
+        const linkedFullShift =
+          linkedMovePreview?.isFullClip &&
+          linkedMovePreview.narrationClipId === clip.id
+            ? linkedMovePreview.deltaFrames
+            : 0;
+        const baseGhost = audioClipDragGhost(clip, activeDrag);
+        const ghost =
+          linkedFullShift !== 0
+            ? { ...baseGhost, timelineStartFrame: baseGhost.timelineStartFrame + linkedFullShift }
+            : baseGhost;
         const placement = audioClipPlacement(ghost, viewport);
         const selected = selectedClipId === clip.id;
         const assetName = audioAssets.find(asset => asset.id === clip.assetId)?.displayName;
@@ -461,7 +484,9 @@ export function AudioTrackRow({
             aria-keyshortcuts="Shift+F10 ContextMenu Delete Backspace"
             data-testid={`storyboard-audio-clip-${clip.id}`}
             data-selected={selected ? "true" : "false"}
-            className={`absolute bottom-0 top-0 overflow-hidden rounded-[2px] border ${profile.tone} ${clip.muted || track.muted ? "opacity-45" : ""} ${activeDrag?.passedThreshold ? "opacity-70" : ""}`}
+            data-batch-selected={multiSelectedClipIds?.has(clip.id) ? "true" : undefined}
+            data-multi-linked={multiLinkedClipIds?.has(clip.id) ? "true" : undefined}
+            className={`absolute bottom-0 top-0 overflow-hidden rounded-[2px] border ${profile.tone} ${clip.muted || track.muted ? "opacity-45" : ""} ${activeDrag?.passedThreshold ? "opacity-70" : ""} ${linkedFullShift !== 0 ? "opacity-70 ring-1 ring-primary/60" : ""}`}
             style={{ left: placement.leftPx, width: placement.widthPx }}
             onPointerDown={event => beginDrag(event, clip, "move")}
             onClick={() => onSelectClip(clip.id)}
@@ -523,6 +548,44 @@ export function AudioTrackRow({
               onKeyDown={event => onHandleKeyDown(event, clip, "end")}
             />
           </div>
+        );
+      })}
+      {linkedMovePreview && !linkedMovePreview.isFullClip ? (
+        <div
+          data-testid="storyboard-audio-linked-move-preview"
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-0 top-0 z-20 rounded-[2px] border border-dashed border-primary bg-primary/15"
+          style={(() => {
+            const p = audioClipPlacement(
+              {
+                timelineStartFrame: linkedMovePreview.movedStart,
+                durationFrames: Math.max(
+                  1,
+                  linkedMovePreview.movedEnd - linkedMovePreview.movedStart
+                ),
+              },
+              viewport
+            );
+            return { left: p.leftPx, width: p.widthPx };
+          })()}
+        />
+      ) : null}
+      {multiCarvedPreviews?.map((slice, idx) => {
+        const p = audioClipPlacement(
+          {
+            timelineStartFrame: slice.movedStart,
+            durationFrames: Math.max(1, slice.movedEnd - slice.movedStart),
+          },
+          viewport
+        );
+        return (
+          <div
+            key={`multi-carved-${idx}`}
+            data-testid="storyboard-audio-multi-carved-preview"
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-0 top-0 z-20 rounded-[2px] border border-dashed border-amber-500 bg-amber-400/20"
+            style={{ left: p.leftPx, width: p.widthPx }}
+          />
         );
       })}
       {menu && menuClip && (
@@ -748,11 +811,21 @@ export function AudioTrackSection({
   onAddMusicTrack,
   onRemoveMusicTrack,
   onSetTrackMuted,
+  subtitleState,
+  subtitleMovePreview,
+  multiSelectedClipIds,
+  multiLinkedClipIds,
+  multiCarvedPreviews,
   columnSpan = 1,
 }: {
   versions?: VideoMediaVersionBinding;
   storyId: number;
   audioState: TimelineAudioState;
+  subtitleState?: TimelineSubtitleState | null;
+  subtitleMovePreview?: SubtitleMovePreview | null;
+  multiSelectedClipIds?: ReadonlySet<string>;
+  multiLinkedClipIds?: ReadonlySet<string>;
+  multiCarvedPreviews?: ReadonlyArray<{ movedStart: number; movedEnd: number }>;
   viewport: TimelineViewport;
   playheadMs: number;
   selectedClipId: string | null;
@@ -889,6 +962,10 @@ export function AudioTrackSection({
 
   const visibleTracksUnsorted = showEmpty ? orderedTracks : contentTracks;
   const visibleTracks = [...visibleTracksUnsorted].sort((a, b) => (a.sourceTrack?.index ?? 100) - (b.sourceTrack?.index ?? 100));
+  const linkedNarrationMovePreview =
+    subtitleState && subtitleMovePreview
+      ? previewSubtitleCueSpeechMove(subtitleState, audioState, subtitleMovePreview)
+      : null;
   return (
     <>
       {audioAssets.length > 0 ? (
@@ -1067,6 +1144,10 @@ export function AudioTrackSection({
                 selectedClipId={selectedClipId}
                 pending={pending}
                 error={error}
+                linkedMovePreview={track.kind === "narration" ? linkedNarrationMovePreview : null}
+                multiSelectedClipIds={multiSelectedClipIds}
+                multiLinkedClipIds={multiLinkedClipIds}
+                multiCarvedPreviews={track.kind === "narration" ? multiCarvedPreviews : undefined}
                 onSelectClip={onSelectClip}
                 onMove={onMove}
                 onTrim={onTrim}

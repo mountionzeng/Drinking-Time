@@ -2138,12 +2138,13 @@ export function StoryboardReviewBoard({
 
   const currentCreationShots = useRef(creationShots);
   currentCreationShots.current = creationShots;
+  const storyWarehouseImage = (id: number) => materialState?.warehouseImages?.find(i => i.id === id && i.availability !== "missing" && i.status !== "rejected");
   const renderConfiguredShotImages = async (
     shot: StoryShot, creationShot: CreationEditorShot | undefined, index: number, settings: ShotImageRenderSettings, request?: NonNullable<ChatMessage["imageRerenderAction"]>, skipCostConfirmation?: boolean, automaticVideoFrame = false
   ): Promise<StoryboardImageRerenderResult> => {
     if (!creationShot || !onGenerateShotImages || !canStartImageRenderRef.current(shot.shotNo)) return { status: "cancelled", message: "镜头正在渲染或尚未加载" };
-    if (request?.imageId && !storyboardEditableImage(creationShot, request.imageId))
-      return { status: "error", message: "所选图片已不属于这个镜头，请重新选择" };
+    if (request?.imageId && !storyboardEditableImage(creationShot, request.imageId) && !storyWarehouseImage(request.imageId))
+      return { status: "error", message: "所选图片已不可用，请重新选择" };
     const pending = matrixDraftsRef.current.get(storyShotInsertIdentity(shot, index) ?? "");
     const effective = storyboardRenderShotWithDraft(creationShot, shot, pending);
     if (automaticVideoFrame && !effective.promptDraft?.trim()) effective.promptDraft = storyboardAutomaticVideoShot(effective).videoPrompt;
@@ -2152,7 +2153,7 @@ export function StoryboardReviewBoard({
       previousShots: creationShots.slice(0, Math.max(0, creationShots.indexOf(creationShot))),
       canStart: () => canStartImageRenderRef.current(shot.shotNo) && (!request?.imageId || currentCreationShots.current.some(current =>
         (current.stableShotId ?? current.shotIdentity) === (creationShot.stableShotId ?? creationShot.shotIdentity) &&
-        Boolean(storyboardEditableImage(current, request.imageId!)))),
+        Boolean(storyboardEditableImage(current, request.imageId!) || storyWarehouseImage(request.imageId!)))),
       start: () => { beginShotRender(shot.shotNo); onSelectShot?.(shot.shotNo); },
       finish: () => finishShotRender(shot.shotNo), generate: onGenerateShotImages,
     });
@@ -2213,9 +2214,9 @@ export function StoryboardReviewBoard({
     );
     const selectedFrames = storyboardShotFrameImages(creationShot);
     const selectedFrame = request?.imageId != null
-      ? selectedFrames.find(frame => frame.id === request.imageId) : undefined;
+      ? selectedFrames.find(frame => frame.id === request.imageId) ?? storyWarehouseImage(request.imageId) : undefined;
     if (request?.imageId != null && !selectedFrame) {
-      const message = `所选图片 #${request.imageId} 已不属于这个镜头，请重新选择；本次不会提交付费生成`;
+      const message = `所选图片 #${request.imageId} 已不可用，请重新选择；本次不会提交付费生成`;
       setImageRenderError(message);
       toast.error(message); return { status: "error", message };
     }

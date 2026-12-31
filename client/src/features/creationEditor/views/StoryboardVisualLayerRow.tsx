@@ -205,6 +205,10 @@ export type StoryboardBoardTimeline = {
     direction: "left" | "right";
     deltaFrames: number;
   }) => Promise<{ applied: boolean; reason?: string }>;
+  onMoveTimelineSelection?: (
+    selection: import("@shared/timelineSelectionMove").TimelineMultiSelection,
+    deltaFrames: number
+  ) => Promise<{ applied: boolean; reason?: string }>;
   /**
    * 拖镜头本体：只移动这一镜，同方向的邻居原地不动。批量移动是六点抓手的
    * 单独手势（onMoveTimelineGroup），两者不共用同一个拖动入口。
@@ -2461,6 +2465,7 @@ export function StoryboardVisualLayerRow({
           style={{ height: `${VISUAL_TRACK_BASE_REM}rem` }}
           data-testid={`storyboard-visual-layer-track-${visualLayer + 1}`}
           data-storyboard-visual-layer={visualLayer}
+          data-timeline-marquee-surface="true"
           aria-label={_ui("视觉层 {0} 时间线", [visualLayer + 1])}
           role="button"
           tabIndex={0}

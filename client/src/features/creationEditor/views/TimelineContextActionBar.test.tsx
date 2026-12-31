@@ -2,12 +2,18 @@ import {
   DEFAULT_TIMELINE_TRANSFORM,
   DEFAULT_TIMELINE_VIDEO_EFFECTS,
 } from "@shared/storyMaterial";
-import type { TimelineSubtitleState } from "@shared/timelineSubtitleModel";
+import {
+  SCREEN_TEXT_TRACK_ID,
+  type TimelineSubtitleState,
+} from "@shared/timelineSubtitleModel";
 import type { AudioClip, AudioTrack } from "@shared/timelineAudioModel";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { clearContextBarActionRankingForTesting } from "../contextBarActionRanking";
+import {
+  clearContextBarActionRankingForTesting,
+  recordContextBarActionUsage,
+} from "../contextBarActionRanking";
 import {
   findTimelineContextGap,
   renderTimelineContextActionBar,
@@ -1080,5 +1086,273 @@ describe("shot transition control in context action bar", () => {
     const html = renderToStaticMarkup(withSeam as React.ReactElement);
     expect(html).toContain("context-bar-shot-transition");
     expect(html).toContain("转场·闪黑");
+  });
+
+  it("renders inline subtitle editor when onEditSubtitleText is provided and hides voice update button until text changes", () => {
+    const subtitleState: TimelineSubtitleState = {
+      tracks: [
+        {
+          id: "subtitle",
+          cues: [
+            {
+              id: "cue-edit-1",
+              startFrame: 0,
+              durationFrames: 60,
+              text: "这张合影里，最左是父亲，最右是母亲。",
+              provenance: { kind: "manual" },
+              textRevision: 3,
+              sourceTextRevision: 1,
+              textEdited: false,
+              timingEdited: false,
+            },
+          ],
+        },
+      ],
+    };
+    const cue = subtitleState.tracks[0].cues[0];
+    const onEditSubtitleText = vi.fn();
+    const onUpdateSubtitleVoice = vi.fn();
+    const tree = renderTimelineContextActionBar(
+      baseProps({
+        lastSelectedDomain: "subtitle",
+        subtitleState,
+        selectedSubtitleCue: cue,
+        onEditSubtitleText,
+        onUpdateSubtitleVoice,
+      })
+    );
+    const html = renderToStaticMarkup(tree as React.ReactElement);
+    expect(html).toContain("字幕 ·");
+    expect(html).toContain('data-testid="context-bar-subtitle-input"');
+    expect(html).toContain('data-timeline-media-keyboard="true"');
+    expect(html).toContain("这张合影里，最左是父亲，最右是母亲。");
+    expect(html).not.toContain("context-bar-subtitle-update-voice");
+  });
+
+  it("shows 更新对应声音？ right after editing input and calls onUpdateSubtitleVoice with cue id", () => {
+    const subtitleState: TimelineSubtitleState = {
+      tracks: [
+        {
+          id: "subtitle",
+          cues: [
+            {
+              id: "cue-edit-2",
+              startFrame: 0,
+              durationFrames: 60,
+              text: "修改后的字幕文字",
+              provenance: { kind: "manual" },
+              textRevision: 4,
+              sourceTextRevision: 1,
+              textEdited: true,
+              timingEdited: false,
+            },
+          ],
+        },
+      ],
+    };
+    const cue = subtitleState.tracks[0].cues[0];
+    const onUpdateSubtitleVoice = vi.fn();
+    const tree = renderTimelineContextActionBar(
+      baseProps({
+        lastSelectedDomain: "subtitle",
+        subtitleState,
+        selectedSubtitleCue: cue,
+        onEditSubtitleText: vi.fn(),
+        subtitleNeedsVoiceUpdate: true,
+        onUpdateSubtitleVoice,
+      })
+    );
+    const html = renderToStaticMarkup(tree as React.ReactElement);
+    expect(html).toContain("context-bar-subtitle-input");
+    expect(html).toContain("context-bar-subtitle-update-voice");
+    expect(html).toContain("更新对应声音？");
+    const buttons = collectNodes(tree).filter(n => n.type === "button");
+    buttons
+      .find(b => b.props["data-testid"] === "context-bar-subtitle-update-voice")!
+      .props.onClick();
+    expect(onUpdateSubtitleVoice).toHaveBeenCalledWith("cue-edit-2");
+  });
+
+  it("labels screen-text cues as 屏幕文字 and never shows 更新对应声音？", () => {
+    const subtitleState: TimelineSubtitleState = {
+      tracks: [
+        {
+          id: SCREEN_TEXT_TRACK_ID,
+          cues: [
+            {
+              id: "screen-cue-1",
+              startFrame: 0,
+              durationFrames: 60,
+              text: "一九四五年秋",
+              provenance: { kind: "manual" },
+              textRevision: 1,
+              sourceTextRevision: 1,
+              textEdited: false,
+              timingEdited: false,
+            },
+          ],
+        },
+      ],
+    };
+    const tree = renderTimelineContextActionBar(
+      baseProps({
+        lastSelectedDomain: "subtitle",
+        subtitleState,
+        selectedSubtitleCue: subtitleState.tracks[0].cues[0],
+        onEditSubtitleText: vi.fn(),
+        subtitleNeedsVoiceUpdate: true,
+        onUpdateSubtitleVoice: vi.fn(),
+      })
+    );
+    const html = renderToStaticMarkup(tree as React.ReactElement);
+    expect(html).toContain("屏幕文字 ·");
+    expect(html).not.toContain("context-bar-subtitle-update-voice");
+  });
+
+  it("renders 转场 button for owned-video-clip selections but not image-clip selections", () => {
+    const seams = [
+      {
+        leftStableShotId: "shot-1",
+        rightStableShotId: "shot-2",
+        boundaryFrame: 120,
+        kind: "dipBlack" as const,
+        disabledReason: null,
+      },
+    ];
+    const ownedTree = renderTimelineContextActionBar(
+      baseProps({
+        shots: [shot1, shot2],
+        selectedVisualObject: {
+          type: "owned-video-clip",
+          clipId: "vc-1",
+          ownerStableShotId: "shot-2",
+        },
+        selectedSingleLayer: 1,
+        playheadMs: 4500,
+        playheadFrame: 135,
+        transitionSeams: seams,
+        onSetTransition: vi.fn(),
+        onRunVisualCommand: vi.fn(),
+      })
+    );
+    const ownedHtml = renderToStaticMarkup(ownedTree as React.ReactElement);
+    expect(ownedHtml).toContain("context-bar-visual-transition");
+    expect(ownedHtml).toContain("转场·闪黑");
+
+    const imageTree = renderTimelineContextActionBar(
+      baseProps({
+        shots: [shot1, shot2],
+        selectedVisualObject: {
+          type: "image-clip",
+          clipId: "img-1",
+          ownerStableShotId: "shot-2",
+        },
+        selectedSingleLayer: 1,
+        playheadMs: 4500,
+        playheadFrame: 135,
+        transitionSeams: seams,
+        onSetTransition: vi.fn(),
+        onRunVisualCommand: vi.fn(),
+      })
+    );
+    expect(renderToStaticMarkup(imageTree as React.ReactElement)).not.toContain(
+      "context-bar-visual-transition"
+    );
+  });
+
+  it("shows cross-domain multi-select summary and hides same-layer batch delete", () => {
+    const tree = renderTimelineContextActionBar(
+      baseProps({
+        multiSelect: true,
+        batchSelection: null,
+        multiSelectionSummary: {
+          visualCount: 2,
+          subtitleCount: 2,
+          audioCount: 0,
+          linkedCount: 2,
+        },
+        onCancelMultiSelect: vi.fn(),
+      })
+    );
+    const html = renderToStaticMarkup(tree as React.ReactElement);
+    expect(html).toContain("已选 4 项（2 画面 · 2 字幕） · +2 关联 · 拖动任一项一起移动");
+    expect(html).not.toContain("批量删除");
+    expect(html).not.toContain("全选 V");
+    expect(html).toContain("取消");
+  });
+
+  it("pins 转场 immediately before usage-ranked actions in both shot and visual-clip domains", () => {
+    clearContextBarActionRankingForTesting();
+    for (let i = 0; i < 4; i += 1) {
+      for (const action of ["delete", "split", "extract", "chat", "reverse", "speed"]) {
+        recordContextBarActionUsage("shot", action);
+        recordContextBarActionUsage("visual-clip", action);
+      }
+    }
+    const seams = [
+      {
+        leftStableShotId: "shot-1",
+        rightStableShotId: "shot-2",
+        boundaryFrame: 120,
+        kind: "crossfade" as const,
+        disabledReason: null,
+      },
+    ];
+
+    const shotTree = renderTimelineContextActionBar(
+      baseProps({
+        shots: [shot1, shot2],
+        activeShot: shot2,
+        playheadMs: 4500,
+        playheadFrame: 135,
+        canSplitAt: () => true,
+        canExtractAt: () => true,
+        canDeleteShot: true,
+        onRunShotAction: vi.fn(),
+        transitionSeams: seams,
+        onSetTransition: vi.fn(),
+      })
+    );
+    const shotHtml = renderToStaticMarkup(shotTree as React.ReactElement);
+    const shotTransitionIdx = shotHtml.indexOf("context-bar-shot-transition");
+    expect(shotTransitionIdx).toBeGreaterThan(-1);
+    for (const testId of [
+      "context-bar-shot-delete",
+      "context-bar-shot-split",
+      "context-bar-shot-extract",
+      "context-bar-shot-chat",
+    ]) {
+      const idx = shotHtml.indexOf(testId);
+      expect(idx).toBeGreaterThan(shotTransitionIdx);
+    }
+
+    const clipTree = renderTimelineContextActionBar(
+      baseProps({
+        shots: [shot1, shot2],
+        selectedVisualObject: {
+          type: "owned-video-clip",
+          clipId: "vc-1",
+          ownerStableShotId: "shot-2",
+        },
+        selectedSingleLayer: 1,
+        playheadMs: 4500,
+        playheadFrame: 135,
+        transitionSeams: seams,
+        onSetTransition: vi.fn(),
+        onRunVisualCommand: vi.fn(),
+        canDeleteSelectedVisualObjects: true,
+      })
+    );
+    const clipHtml = renderToStaticMarkup(clipTree as React.ReactElement);
+    const clipTransitionIdx = clipHtml.indexOf("context-bar-visual-transition");
+    expect(clipTransitionIdx).toBeGreaterThan(-1);
+    for (const testId of [
+      "delete-selected-visual-object",
+      "context-bar-visual-chat",
+    ]) {
+      const idx = clipHtml.indexOf(testId);
+      expect(idx).toBeGreaterThan(clipTransitionIdx);
+    }
+    clearContextBarActionRankingForTesting();
   });
 });

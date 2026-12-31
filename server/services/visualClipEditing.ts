@@ -44,7 +44,12 @@ import {
   pasteImageClipboardSnapshot,
 } from "../../shared/visualObjectOperations";
 import { buildTimelineLayout } from "../../shared/timelineLayout";
-import { normalizeAudioState } from "../../shared/timelineAudioModel";
+import { normalizeAudioState, type TimelineAudioState } from "../../shared/timelineAudioModel";
+import { normalizeSubtitleState } from "../../shared/timelineSubtitleModel";
+import {
+  planTimelineSelectionMove,
+  type TimelineMultiSelection,
+} from "../../shared/timelineSelectionMove";
 import { loadVisualSyncedAudioAssetDurations } from "./storyAudioAssets";
 import {
   restoreVisualLinkedAudioTracks,
@@ -99,7 +104,12 @@ import {
   createVideoTakeRange,
   getStoryVideoTakeRanges,
 } from "../repositories/videos";
-import { getStoryMaterialState, projectStoryTimelineDocument } from "./storyMaterials";
+import type { TimelineDocument } from "../../shared/storyMaterial";
+import {
+  getStoryMaterialState,
+  projectStoryTimelineDocument,
+  stripHeavyTimelineExtensions,
+} from "./storyMaterials";
 import { normalizeLegacyOverlay } from "../../shared/legacyOverlayNormalization";
 import { getStoryRevision, prepareStoryBody } from "./storySync";
 import { shotIdentityFromShot } from "../../shared/shotIdentity";
@@ -115,6 +125,8 @@ export type VisualClipEditResult =
       /** 打标命令返回新锚点 id，其余命令没有。 */
       anchorId?: string;
       receipt?: VisualEditReceipt;
+      /** 写成功后返回的轻量时间线（不含历史大字段），供前端原地合并避免整包 refetch。 */
+      timeline?: TimelineDocument;
     }
   | {
       status: "error";
@@ -163,14 +175,29 @@ async function loadVisualEditDocument(
  * 冲突会自动重读重试一次：服务端是读完立刻写，冲突窗口只有这一瞬，
  * 真撞上基本都是别处刚好写完。重试仍冲突才交回给用户。
  */
-type VisualEditMutation = (document: VisualEditDocument) =>
+type VisualEditMutationResult =
   | {
       status: "ok";
       document: VisualEditDocument;
       changed?: boolean;
       anchorId?: string;
+      nextExtensions?: Record<string, unknown>;
+      skipAutoAudioSync?: boolean;
+      beforeExtensionsExact?: Record<string, unknown>;
     }
   | { status: "error"; message: string };
+
+type VisualEditMutationContext = {
+  rawExtensions?: Record<string, unknown>;
+  loadAudioAssetDurations: (
+    audioState: TimelineAudioState
+  ) => Promise<ReadonlyMap<number, number>>;
+};
+
+type VisualEditMutation = (
+  document: VisualEditDocument,
+  context: VisualEditMutationContext
+) => VisualEditMutationResult | Promise<VisualEditMutationResult>;
 
 const CONFLICT_RETRY_LIMIT = 1;
 
@@ -401,7 +428,14 @@ async function withVisualEditDocument(
         errorKind: "invalid",
       };
     }
-    const result = mutate(normalized.document);
+    const result = await mutate(normalized.document, {
+      rawExtensions: row?.extensions,
+      loadAudioAssetDurations: audioState =>
+        loadVisualSyncedAudioAssetDurations(
+          { storyId: input.storyId, userId: input.userId },
+          audioState
+        ),
+    });
     if (result.status === "error") {
       return { status: "error", error: result.message, errorKind: "invalid" };
     }
@@ -413,7 +447,9 @@ async function withVisualEditDocument(
     try {
       const rawAudioTracks = row?.extensions?.audioTracks;
       const syncedAudio =
-        !input.restoreExtensions && rawAudioTracks !== undefined
+        !input.restoreExtensions &&
+        !result.skipAutoAudioSync &&
+        rawAudioTracks !== undefined
           ? await (async () => {
               const audioState = normalizeAudioState(rawAudioTracks);
               const assetDurationFramesById = await loadVisualSyncedAudioAssetDurations(
@@ -432,6 +468,7 @@ async function withVisualEditDocument(
           : null;
       const nextExtensions =
         input.restoreExtensions ??
+        result.nextExtensions ??
         (syncedAudio?.changed
           ? { audioTracks: syncedAudio.state }
           : undefined);
@@ -443,6 +480,9 @@ async function withVisualEditDocument(
         document: result.document,
         ...(nextExtensions === undefined ? {} : { extensions: nextExtensions }),
       });
+      const timeline = stripHeavyTimelineExtensions(
+        projectStoryTimelineDocument(story, saved)
+      );
       if (input.recordUndo !== false) {
         // 写成功之后才记，否则失败的命令会在撤销栈里留下一格空转。
         const receipt = recordVisualEditUndo({
@@ -451,6 +491,9 @@ async function withVisualEditDocument(
           operation,
           before: loaded.document,
           ...(syncedAudio?.changed ? { beforeAudioTracks: rawAudioTracks } : {}),
+          ...(result.beforeExtensionsExact !== undefined
+            ? { beforeExtensionsExact: result.beforeExtensionsExact }
+            : {}),
           beforeTimelineVersion: loaded.version,
           afterTimelineVersion: saved.version,
           commandDigest,
@@ -463,6 +506,7 @@ async function withVisualEditDocument(
             ? {}
             : { anchorId: result.anchorId }),
           receipt: publicVisualEditReceipt(receipt),
+          timeline,
         };
       }
       return {
@@ -470,6 +514,7 @@ async function withVisualEditDocument(
         timelineVersion: saved.version,
         changed: true,
         ...(result.anchorId === undefined ? {} : { anchorId: result.anchorId }),
+        timeline,
       };
     } catch (error) {
       if (
@@ -1179,6 +1224,70 @@ export async function moveShotGroupForStory(input: {
  * 这三件必须原子：拆成两次写入的话，中途失败会留下「层改了但位置没改」或者
  * 「overlay 删了但镜头没上去」这种没人能修的半状态。
  */
+export async function moveTimelineSelectionForStory(input: {
+  storyId: number;
+  userId: number;
+  deltaFrames: number;
+} & TimelineMultiSelection): Promise<VisualClipEditResult> {
+  return withVisualEditDocument(
+    {
+      storyId: input.storyId,
+      userId: input.userId,
+      failureMessage: "多选移动失败",
+    },
+    async (document, context) => {
+      const rawSubtitle = context.rawExtensions?.subtitleTracks;
+      const rawAudio = context.rawExtensions?.audioTracks;
+      const subtitleState = normalizeSubtitleState(rawSubtitle);
+      const audioState = normalizeAudioState(rawAudio);
+      const assetDurationFramesById =
+        rawAudio !== undefined
+          ? await context.loadAudioAssetDurations(audioState)
+          : undefined;
+      const planned = planTimelineSelectionMove({
+        document,
+        subtitleState,
+        audioState,
+        selection: {
+          visualObjects: input.visualObjects,
+          subtitleCueIds: input.subtitleCueIds,
+          audioClipIds: input.audioClipIds,
+        },
+        deltaFrames: input.deltaFrames,
+        assetDurationFramesById,
+        nextId: () => randomUUID(),
+      });
+      if (planned.status === "error") {
+        return { status: "error", message: planned.message };
+      }
+      if (!planned.changed) {
+        return { status: "ok", document, changed: false };
+      }
+      const nextExtensions: Record<string, unknown> = {};
+      const beforeExtensionsExact: Record<string, unknown> = {};
+      if (planned.subtitleChanged) {
+        nextExtensions.subtitleTracks = planned.subtitleState;
+        beforeExtensionsExact.subtitleTracks =
+          rawSubtitle === undefined ? subtitleState : rawSubtitle;
+      }
+      if (planned.audioChanged) {
+        nextExtensions.audioTracks = planned.audioState;
+        beforeExtensionsExact.audioTracks =
+          rawAudio === undefined ? audioState : rawAudio;
+      }
+      return {
+        status: "ok",
+        document: planned.document,
+        changed: true,
+        skipAutoAudioSync: true,
+        ...(Object.keys(nextExtensions).length > 0
+          ? { nextExtensions, beforeExtensionsExact }
+          : {}),
+      };
+    }
+  );
+}
+
 export async function moveShotSingleForStory(input: {
   storyId: number;
   userId: number;
@@ -1960,10 +2069,22 @@ export async function undoVisualEditForStory(input: {
       entry.status === "consumed" &&
       entry.undoResultTimelineVersion !== undefined
     ) {
+      const aggregate = await loadOwnedStoryVisualAggregate({
+        storyId: input.storyId,
+        userId: input.userId,
+      });
+      const timeline =
+        aggregate?.timeline &&
+        aggregate.timeline.version === entry.undoResultTimelineVersion
+          ? stripHeavyTimelineExtensions(
+              projectStoryTimelineDocument(aggregate.story, aggregate.timeline)
+            )
+          : undefined;
       return {
         status: "ok",
         timelineVersion: entry.undoResultTimelineVersion,
         changed: true,
+        ...(timeline ? { timeline } : {}),
       };
     }
     if ("replayOnly" in entry) {
@@ -2090,7 +2211,9 @@ export async function undoVisualEditForStory(input: {
         };
       }
     }
+    const restoredExtensionsExact = entry.beforeExtensionsExact;
     const restoredAudio =
+      restoredExtensionsExact === undefined &&
       entry.beforeAudioTracks !== undefined &&
       current.extensions?.audioTracks !== undefined
         ? restoreVisualLinkedAudioTracks(
@@ -2106,9 +2229,11 @@ export async function undoVisualEditForStory(input: {
         recordUndo: false,
         lockHeld: true,
         retryConflicts: false,
-        ...(restoredAudio !== undefined
-          ? { restoreExtensions: { audioTracks: restoredAudio } }
-          : {}),
+        ...(restoredExtensionsExact !== undefined
+          ? { restoreExtensions: restoredExtensionsExact }
+          : restoredAudio !== undefined
+            ? { restoreExtensions: { audioTracks: restoredAudio } }
+            : {}),
       },
       () => ({ status: "ok", document: entry.before })
     );

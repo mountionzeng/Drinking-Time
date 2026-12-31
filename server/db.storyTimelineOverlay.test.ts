@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("node:fs/promises", async importOriginal => {
@@ -59,9 +59,13 @@ function failNextPersistenceWriteAfterGate() {
 }
 
 describe("story timeline overlay persistence", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     resetMemoryStateForTesting();
     vi.mocked(writeFile).mockClear();
+    await rm(`${process.env.LOCAL_PERSIST_PATH!}.story-timelines`, {
+      recursive: true,
+      force: true,
+    });
   });
 
   it("round-trips overlays and preserves them when an ordinary timeline edit saves items", async () => {
@@ -348,9 +352,13 @@ describe("story timeline overlay persistence", () => {
 });
 
 describe("Story and Timeline aggregate CAS", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     resetMemoryStateForTesting();
     vi.mocked(writeFile).mockClear();
+    await rm(`${process.env.LOCAL_PERSIST_PATH!}.story-timelines`, {
+      recursive: true,
+      force: true,
+    });
   });
 
   async function seedAggregate(userId = 1, title = "aggregate") {
@@ -545,18 +553,22 @@ describe("Story and Timeline aggregate CAS", () => {
       await readFile(process.env.LOCAL_PERSIST_PATH!, "utf8")
     ) as {
       stories: Array<{ id: number; body: { marker: string } }>;
-      storyTimelines: Array<{ storyId: number; version: number }>;
+      storyTimelines?: unknown;
     };
+    expect(disk.storyTimelines).toBeUndefined();
     expect(
       disk.stories.find(row => row.id === otherStory.storyId)?.body
     ).toMatchObject({ marker: "other-after" });
     expect(
       disk.stories.find(row => row.id === aggregateStory.storyId)?.body
     ).toMatchObject({ marker: "aggregate-after" });
-    expect(
-      disk.storyTimelines.find(row => row.storyId === aggregateStory.storyId)
-        ?.version
-    ).toBe(2);
+    const aggregateSidecar = JSON.parse(
+      await readFile(
+        `${process.env.LOCAL_PERSIST_PATH!}.story-timelines/timeline-${aggregateStory.storyId}-1.json`,
+        "utf8"
+      )
+    ) as { storyId: number; version: number };
+    expect(aggregateSidecar.version).toBe(2);
   });
 
   it("never captures another Story's tentative body after that write rolls back", async () => {
@@ -754,16 +766,20 @@ describe("Story and Timeline aggregate CAS", () => {
         id: number;
         body: { marker?: string; _revision: number };
       }>;
-      storyTimelines: Array<{ storyId: number }>;
+      storyTimelines?: unknown;
     };
+    expect(disk.storyTimelines).toBeUndefined();
     expect(disk.stories.find(row => row.id === failing.id)?.body).toMatchObject(
       {
         _revision: 1,
       }
     );
-    expect(disk.storyTimelines.some(row => row.storyId === failing.id)).toBe(
-      false
-    );
+    await expect(
+      readFile(
+        `${process.env.LOCAL_PERSIST_PATH!}.story-timelines/timeline-${failing.id}-1.json`,
+        "utf8"
+      )
+    ).rejects.toMatchObject({ code: "ENOENT" });
     expect(
       disk.stories.find(row => row.id === succeeding.storyId)?.body
     ).toMatchObject({ marker: "successful-after-legacy-failure" });
@@ -782,9 +798,13 @@ describe("timeline extension slices survive every visual writer (U1 sentinels)",
     { kind: "music", clips: [{ id: "audio-clip-1", assetId: 42 }] },
   ];
 
-  beforeEach(() => {
+  beforeEach(async () => {
     resetMemoryStateForTesting();
     vi.mocked(writeFile).mockClear();
+    await rm(`${process.env.LOCAL_PERSIST_PATH!}.story-timelines`, {
+      recursive: true,
+      force: true,
+    });
   });
 
   async function seedTimelineWithSentinels(title: string) {

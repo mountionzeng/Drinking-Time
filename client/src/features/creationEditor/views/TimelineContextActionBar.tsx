@@ -1,11 +1,14 @@
 import React, {
   useCallback,
+  useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
 import {
+  SCREEN_TEXT_TRACK_ID,
   subtitleMergeAvailability,
   subtitleSplitAvailability,
   type SubtitleCue,
@@ -53,6 +56,11 @@ import type {
   StoryboardEditShot,
   StoryboardTransitionSeam,
 } from "./StoryboardVisualLayerRow";
+import {
+  shouldSubmitSubtitleBlur,
+  shouldSubmitSubtitleEnter,
+  type SubtitleTrackBinding,
+} from "../timelineMedia/SubtitleTrackRow";
 
 export type TimelineContextBarSelectionDomain = "visual" | "subtitle" | "audio";
 
@@ -99,6 +107,12 @@ export function findTimelineContextGap(
     endMs: number;
     startFrame?: number;
     durationFrames?: number;
+    visualSpans?: ReadonlyArray<{
+      startMs: number;
+      endMs: number;
+      startFrame?: number;
+      endFrame?: number;
+    }>;
   }>,
   playheadMs: number,
   enabled: boolean,
@@ -168,6 +182,12 @@ export type TimelineContextActionBarProps = {
   selectableVisuals: ReadonlyArray<{ object: VisualObjectRef; layer: number }>;
   visualLayerCount: number;
   batchSelection: { layer: number; objects: VisualObjectRef[] } | null;
+  multiSelectionSummary?: {
+    visualCount: number;
+    subtitleCount: number;
+    audioCount: number;
+    linkedCount: number;
+  } | null;
   onSelectAllLayer?: (layer: number, objects: VisualObjectRef[]) => void;
   onDeleteBatch?: () => void;
   onCancelMultiSelect?: () => void;
@@ -224,6 +244,13 @@ export type TimelineContextActionBarProps = {
   subtitleState: TimelineSubtitleState | null;
   selectedSubtitleCue: SubtitleCue | null;
   onClearSubtitleSelection?: () => void;
+  onEditSubtitleText?: (input: {
+    cueId: string;
+    text: string;
+    expectedTextRevision: number;
+  }) => Promise<boolean | void> | boolean | void;
+  subtitleNeedsVoiceUpdate?: boolean;
+  onUpdateSubtitleVoice?: (cueId: string) => Promise<boolean | void> | void;
   onSplitSubtitle?: (input: {
     cueId: string;
     splitFrame: number;
@@ -293,6 +320,231 @@ export function useTimelineUndoAction(
   };
 }
 
+export function isScreenTextSubtitleCue(
+  state: TimelineSubtitleState | null | undefined,
+  cueId: string
+): boolean {
+  if (!state) return false;
+  return state.tracks.some(
+    track =>
+      track.id === SCREEN_TEXT_TRACK_ID &&
+      track.cues.some(cue => cue.id === cueId)
+  );
+}
+
+function findSubtitleCueInBinding(
+  subtitle:
+    | Pick<SubtitleTrackBinding, "cues" | "tracks">
+    | null
+    | undefined,
+  cueId: string
+): SubtitleCue | undefined {
+  if (!subtitle) return undefined;
+  const fromTracks = subtitle.tracks
+    ?.flatMap(track => track.cues)
+    .find(cue => cue.id === cueId);
+  return fromTracks ?? subtitle.cues.find(cue => cue.id === cueId);
+}
+
+export function useTimelineSubtitleContextActions(input: {
+  storySessionKey?: string | null;
+  subtitle?: Pick<
+    SubtitleTrackBinding,
+    "readOnly" | "cues" | "tracks" | "onEditText"
+  > | null;
+  selectedSubtitleCue: SubtitleCue | null;
+  onGenerateNarration?: (subtitleCueId: string) => Promise<boolean>;
+}): Pick<
+  TimelineContextActionBarProps,
+  "onEditSubtitleText" | "subtitleNeedsVoiceUpdate" | "onUpdateSubtitleVoice"
+> {
+  const { storySessionKey, subtitle, selectedSubtitleCue, onGenerateNarration } =
+    input;
+  const [editedOriginalTextByCueId, setEditedOriginalTextByCueId] = useState<
+    Record<string, string>
+  >({});
+
+  useEffect(() => {
+    setEditedOriginalTextByCueId({});
+  }, [storySessionKey]);
+
+  const handleEditSubtitleText = useCallback(
+    async (args: {
+      cueId: string;
+      text: string;
+      expectedTextRevision: number;
+    }) => {
+      if (!subtitle || subtitle.readOnly) return false;
+      const previousText = findSubtitleCueInBinding(subtitle, args.cueId)?.text;
+      const saved = await subtitle.onEditText(args);
+      if (saved !== false && previousText !== undefined && args.text !== previousText) {
+        setEditedOriginalTextByCueId(prev => {
+          const original = prev[args.cueId] ?? previousText;
+          if (args.text === original) {
+            if (!(args.cueId in prev)) return prev;
+            const next = { ...prev };
+            delete next[args.cueId];
+            return next;
+          }
+          if (prev[args.cueId] === original) return prev;
+          return { ...prev, [args.cueId]: original };
+        });
+      }
+      return saved;
+    },
+    [subtitle]
+  );
+
+  const handleUpdateSubtitleVoice = useCallback(
+    async (cueId: string) => {
+      if (!onGenerateNarration) return false;
+      const generated = await onGenerateNarration(cueId);
+      if (generated) {
+        setEditedOriginalTextByCueId(prev => {
+          if (!(cueId in prev)) return prev;
+          const next = { ...prev };
+          delete next[cueId];
+          return next;
+        });
+        toast.success("旁白候选已生成，请在下方「属性」栏试听并采用");
+      }
+      return generated;
+    },
+    [onGenerateNarration]
+  );
+
+  const isScreenText = selectedSubtitleCue
+    ? isScreenTextSubtitleCue(
+        subtitle?.tracks ? { tracks: [...subtitle.tracks] } : null,
+        selectedSubtitleCue.id
+      )
+    : false;
+  const subtitleNeedsVoiceUpdate = Boolean(
+    selectedSubtitleCue &&
+      !isScreenText &&
+      onGenerateNarration &&
+      editedOriginalTextByCueId[selectedSubtitleCue.id] !== undefined
+  );
+
+  return {
+    onEditSubtitleText:
+      subtitle && !subtitle.readOnly ? handleEditSubtitleText : undefined,
+    subtitleNeedsVoiceUpdate,
+    onUpdateSubtitleVoice: onGenerateNarration
+      ? handleUpdateSubtitleVoice
+      : undefined,
+  };
+}
+
+function TimelineContextSubtitleInput({
+  cue,
+  label,
+  disabled,
+  ui,
+  onCommit,
+}: {
+  cue: SubtitleCue;
+  label: string;
+  disabled: boolean;
+  ui: TimelineContextActionBarProps["ui"];
+  onCommit: NonNullable<TimelineContextActionBarProps["onEditSubtitleText"]>;
+}) {
+  const [draft, setDraft] = useState(cue.text);
+  const [saving, setSaving] = useState(false);
+  const composingRef = useRef(false);
+  const submittedRef = useRef(false);
+  const canceledRef = useRef(false);
+
+  useEffect(() => {
+    setDraft(cue.text);
+    submittedRef.current = false;
+    canceledRef.current = false;
+  }, [cue.id, cue.text, cue.textRevision]);
+
+  const commit = useCallback(async () => {
+    if (submittedRef.current || saving) return;
+    if (draft === cue.text) return;
+    if (!draft.trim()) {
+      setDraft(cue.text);
+      toast.info(ui("字幕文字不能为空，已保留原文"));
+      return;
+    }
+    submittedRef.current = true;
+    setSaving(true);
+    try {
+      const saved = await onCommit({
+        cueId: cue.id,
+        text: draft,
+        expectedTextRevision: cue.textRevision,
+      });
+      if (saved === false) {
+        toast.error(ui("字幕保存失败，请重试"));
+      }
+    } catch {
+      toast.error(ui("字幕保存失败，请重试"));
+    } finally {
+      submittedRef.current = false;
+      setSaving(false);
+    }
+  }, [cue.id, cue.text, cue.textRevision, draft, onCommit, saving, ui]);
+
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5">
+      <span
+        data-testid="context-bar-target-badge"
+        className="shrink-0 whitespace-nowrap text-[11px] font-medium text-foreground/70"
+      >
+        {label} ·
+      </span>
+      <input
+        type="text"
+        data-testid="context-bar-subtitle-input"
+        data-timeline-media-keyboard="true"
+        aria-label={ui("编辑字幕文字")}
+        title={ui("直接修改字幕文字，回车或失焦保存")}
+        placeholder={ui("输入字幕文字")}
+        value={draft}
+        disabled={disabled || saving}
+        className="h-6 min-w-[160px] w-[240px] max-w-[40vw] shrink-0 rounded-full border border-[var(--panel-border)] bg-background px-2.5 text-[11px] text-foreground transition-colors hover:border-[var(--nayin-accent)]/60 focus:border-[var(--nayin-accent)] focus:outline-none focus:ring-1 focus:ring-[var(--nayin-accent)] disabled:cursor-not-allowed disabled:opacity-50"
+        onChange={event => {
+          canceledRef.current = false;
+          setDraft(event.target.value);
+        }}
+        onCompositionStart={() => {
+          composingRef.current = true;
+        }}
+        onCompositionEnd={() => {
+          composingRef.current = false;
+        }}
+        onKeyDown={event => {
+          event.stopPropagation();
+          if (event.key === "Escape") {
+            event.preventDefault();
+            canceledRef.current = true;
+            setDraft(cue.text);
+            event.currentTarget.blur();
+            return;
+          }
+          if (shouldSubmitSubtitleEnter(event.nativeEvent)) {
+            event.preventDefault();
+            void commit();
+            event.currentTarget.blur();
+          }
+        }}
+        onBlur={() => {
+          if (canceledRef.current) {
+            canceledRef.current = false;
+            return;
+          }
+          if (shouldSubmitSubtitleBlur(composingRef.current)) {
+            void commit();
+          }
+        }}
+      />
+    </span>
+  );
+}
+
 // 样式抄「基于当前内容生成」那类按钮（见 StudioCreateMenu）：圆角 pill、
 // 边框 --panel-border、文字 --nayin-accent，随五行风格切换。
 const BTN_CLASS =
@@ -338,8 +590,12 @@ export function renderTimelineContextActionBar(
   const selectedShotContainsPlayhead =
     props.selectedVisualObject?.type === "story-shot" &&
     props.selectedVisualShot != null
-      ? props.playheadMs >= props.selectedVisualShot.timing.startMs &&
-        props.playheadMs <= props.selectedVisualShot.timing.endMs
+      ? props.selectedVisualShot.timing.visualSpans !== undefined
+        ? props.selectedVisualShot.timing.visualSpans.some(
+            span => props.playheadMs >= span.startMs && props.playheadMs <= span.endMs
+          )
+        : props.playheadMs >= props.selectedVisualShot.timing.startMs &&
+          props.playheadMs <= props.selectedVisualShot.timing.endMs
       : true;
   const canFillWithShot = Boolean(
     props.onFillGapWithShot &&
@@ -397,49 +653,68 @@ export function renderTimelineContextActionBar(
   let domainControls: ReactNode = null;
 
   if (domain === "multi-select") {
+    const summary = props.multiSelectionSummary;
+    const isCrossDomain = Boolean(
+      summary && (summary.subtitleCount > 0 || summary.audioCount > 0 || (!props.batchSelection && summary.visualCount > 0))
+    );
+    const totalCount = summary
+      ? summary.visualCount + summary.subtitleCount + summary.audioCount
+      : props.batchSelection?.objects.length ?? 0;
+    const parts = summary
+      ? [
+          summary.visualCount > 0 ? ui("{0} 画面", [summary.visualCount]) : "",
+          summary.subtitleCount > 0 ? ui("{0} 字幕", [summary.subtitleCount]) : "",
+          summary.audioCount > 0 ? ui("{0} 音频", [summary.audioCount]) : "",
+        ].filter(Boolean)
+      : [];
+    const badgeText = isCrossDomain
+      ? `${ui("已选 {0} 项", [totalCount])}${parts.length ? `（${parts.join(" · ")}）` : ""}${summary?.linkedCount ? ` · +${summary.linkedCount} ${ui("关联")}` : ""} · ${ui("拖动任一项一起移动")}`
+      : props.batchSelection
+        ? ui("V{0} · 已选 {1} 项", [
+            props.batchSelection.layer + 1,
+            props.batchSelection.objects.length,
+          ])
+        : ui("多选模式");
     domainControls = (
       <>
-        {badge(
-          props.batchSelection
-            ? ui("V{0} · 已选 {1} 项", [
-                props.batchSelection.layer + 1,
-                props.batchSelection.objects.length,
-              ])
-            : ui("多选模式")
-        )}
-        {Array.from({ length: props.visualLayerCount }, (_, layer) => {
-          const layerObjects = props.selectableVisuals
-            .filter(item => item.layer === layer)
-            .map(item => item.object);
-          if (!layerObjects.length) return null;
-          return (
-            <button
-              key={layer}
-              type="button"
-              className={BTN_CLASS}
-              disabled={props.batchPending || props.writePending}
-              onClick={() => props.onSelectAllLayer?.(layer, layerObjects)}
-            >
-              {ui("全选 V{0}", [layer + 1])}
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          className={BTN_DANGER_CLASS}
-          disabled={
-            !props.batchSelection?.objects.length ||
-            props.batchPending ||
-            props.writePending
-          }
-          onClick={() => props.onDeleteBatch?.()}
-        >
-          {props.batchPending
-            ? ui("正在删除…")
-            : props.batchSelection?.objects.length
-              ? ui("批量删除 ({0})", [props.batchSelection.objects.length])
-              : ui("批量删除")}
-        </button>
+        {badge(badgeText)}
+        {!isCrossDomain
+          ? Array.from({ length: props.visualLayerCount }, (_, layer) => {
+              const layerObjects = props.selectableVisuals
+                .filter(item => item.layer === layer)
+                .map(item => item.object);
+              if (!layerObjects.length) return null;
+              return (
+                <button
+                  key={layer}
+                  type="button"
+                  className={BTN_CLASS}
+                  disabled={props.batchPending || props.writePending}
+                  onClick={() => props.onSelectAllLayer?.(layer, layerObjects)}
+                >
+                  {ui("全选 V{0}", [layer + 1])}
+                </button>
+              );
+            })
+          : null}
+        {!isCrossDomain ? (
+          <button
+            type="button"
+            className={BTN_DANGER_CLASS}
+            disabled={
+              !props.batchSelection?.objects.length ||
+              props.batchPending ||
+              props.writePending
+            }
+            onClick={() => props.onDeleteBatch?.()}
+          >
+            {props.batchPending
+              ? ui("正在删除…")
+              : props.batchSelection?.objects.length
+                ? ui("批量删除 ({0})", [props.batchSelection.objects.length])
+                : ui("批量删除")}
+          </button>
+        ) : null}
         <button
           type="button"
           data-testid="context-bar-cancel-multi-select"
@@ -600,11 +875,38 @@ export function renderTimelineContextActionBar(
         ),
       });
     }
+    const isScreenText = isScreenTextSubtitleCue(props.subtitleState, cue.id);
+    const label = isScreenText ? ui("屏幕文字") : ui("字幕");
     domainControls = (
       <>
-        {badge(
-          ui("字幕 · 「{0}」", [snippetText(cue.text) || ui("空白字幕")])
+        {props.onEditSubtitleText ? (
+          <TimelineContextSubtitleInput
+            key={cue.id}
+            cue={cue}
+            label={label}
+            disabled={busy}
+            ui={ui}
+            onCommit={props.onEditSubtitleText}
+          />
+        ) : (
+          badge(
+            ui("{0} · 「{1}」", [label, snippetText(cue.text) || ui("空白字幕")])
+          )
         )}
+        {props.subtitleNeedsVoiceUpdate &&
+        props.onUpdateSubtitleVoice &&
+        !isScreenText ? (
+          <button
+            type="button"
+            data-testid="context-bar-subtitle-update-voice"
+            className={BTN_ACTIVE_CLASS}
+            disabled={busy}
+            title={ui("文字已修改，点击重新生成对应旁白声音")}
+            onClick={() => void props.onUpdateSubtitleVoice?.(cue.id)}
+          >
+            {ui("更新对应声音？")}
+          </button>
+        ) : null}
         {orderContextBarActions("subtitle", subtitleActions).map(item => item.node)}
         {props.onClearSubtitleSelection ? (
           <button
@@ -848,6 +1150,37 @@ export function renderTimelineContextActionBar(
         ),
       });
     }
+    const clipSeams =
+      obj.type === "owned-video-clip" &&
+      clipOwnerShot &&
+      props.onSetTransition &&
+      props.transitionSeams
+        ? resolveShotTransitionSeams(
+            clipOwnerShot,
+            props.shots ?? [clipOwnerShot],
+            props.transitionSeams,
+            props.playheadFrame
+          )
+        : null;
+    const clipTransitionControl =
+      clipOwnerShot && clipSeams && (clipSeams.incoming || clipSeams.outgoing) ? (
+        <TimelineTransitionControl
+          key="transition"
+          seams={clipSeams}
+          defaultSide={defaultTransitionSeamSide(
+            clipSeams,
+            clipOwnerShot.timing,
+            props.playheadMs
+          )}
+          disabled={busy}
+          buttonClassName={BTN_CLASS}
+          activeButtonClassName={BTN_ACTIVE_CLASS}
+          testId="context-bar-visual-transition"
+          onSelectTransition={(seam, kind) => {
+            props.onSetTransition?.(seam, kind);
+          }}
+        />
+      ) : null;
     if (props.onRunVisualCommand && can("chat")) {
       visualClipActions.push({
         id: "chat",
@@ -969,6 +1302,7 @@ export function renderTimelineContextActionBar(
     domainControls = (
       <>
         {badge(clipBadgeLabel)}
+        {clipTransitionControl}
         {orderContextBarActions("visual-clip", visualClipActions).map(item => item.node)}
         {props.onClearVisualSelection ? (
           <button
@@ -1146,32 +1480,28 @@ export function renderTimelineContextActionBar(
         ? resolveShotTransitionSeams(
             shot,
             props.shots ?? [shot],
-            props.transitionSeams
+            props.transitionSeams,
+            props.playheadFrame
           )
         : null;
-    if (shotSeams && (shotSeams.incoming || shotSeams.outgoing)) {
-      shotActions.push({
-        id: "transition",
-        node: (
-          <TimelineTransitionControl
-            key="transition"
-            seams={shotSeams}
-            defaultSide={defaultTransitionSeamSide(
-              shotSeams,
-              shot.timing,
-              props.playheadMs
-            )}
-            disabled={busy}
-            buttonClassName={BTN_CLASS}
-            activeButtonClassName={BTN_ACTIVE_CLASS}
-            onSelectTransition={(seam, kind) => {
-              recordContextBarActionUsage("shot", "transition");
-              props.onSetTransition?.(seam, kind);
-            }}
-          />
-        ),
-      });
-    }
+    const shotTransitionControl =
+      shotSeams && (shotSeams.incoming || shotSeams.outgoing) ? (
+        <TimelineTransitionControl
+          key="transition"
+          seams={shotSeams}
+          defaultSide={defaultTransitionSeamSide(
+            shotSeams,
+            shot.timing,
+            props.playheadMs
+          )}
+          disabled={busy}
+          buttonClassName={BTN_CLASS}
+          activeButtonClassName={BTN_ACTIVE_CLASS}
+          onSelectTransition={(seam, kind) => {
+            props.onSetTransition?.(seam, kind);
+          }}
+        />
+      ) : null;
     if (props.onRunShotAction) {
       shotActions.push({
         id: "chat",
@@ -1312,6 +1642,7 @@ export function renderTimelineContextActionBar(
     domainControls = (
       <>
         {badge(ui("第 {0} 镜 · V{1}", [shot.shotLabel, shotLayer + 1]))}
+        {shotTransitionControl}
         {orderContextBarActions("shot", shotActions).map(item => item.node)}
       </>
     );

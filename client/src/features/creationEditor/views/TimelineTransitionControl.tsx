@@ -25,10 +25,29 @@ export type ShotTransitionSeams = {
   outgoing: ShotTransitionSeamOption | null;
 };
 
+function pickClosestSeam(
+  matches: readonly StoryboardTransitionSeam[],
+  preferredFrame?: number
+): StoryboardTransitionSeam | null {
+  if (matches.length === 0) return null;
+  if (preferredFrame == null || matches.length === 1) return matches[0];
+  let best = matches[0];
+  let bestDist = Math.abs(best.boundaryFrame - preferredFrame);
+  for (let i = 1; i < matches.length; i += 1) {
+    const dist = Math.abs(matches[i].boundaryFrame - preferredFrame);
+    if (dist < bestDist) {
+      best = matches[i];
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
 export function resolveShotTransitionSeams(
   shot: Pick<StoryboardEditShot, "stableShotId" | "shotLabel">,
   shots: readonly Pick<StoryboardEditShot, "stableShotId" | "shotLabel">[],
-  transitionSeams: readonly StoryboardTransitionSeam[] | undefined
+  transitionSeams: readonly StoryboardTransitionSeam[] | undefined,
+  preferredFrame?: number
 ): ShotTransitionSeams {
   if (!transitionSeams || transitionSeams.length === 0) {
     return { incoming: null, outgoing: null };
@@ -36,12 +55,14 @@ export function resolveShotTransitionSeams(
   const labelOf = (stableShotId: string) =>
     shots.find(candidate => candidate.stableShotId === stableShotId)?.shotLabel ??
     shot.shotLabel;
-  const incomingSeam =
-    transitionSeams.find(seam => seam.rightStableShotId === shot.stableShotId) ??
-    null;
-  const outgoingSeam =
-    transitionSeams.find(seam => seam.leftStableShotId === shot.stableShotId) ??
-    null;
+  const incomingSeam = pickClosestSeam(
+    transitionSeams.filter(seam => seam.rightStableShotId === shot.stableShotId),
+    preferredFrame
+  );
+  const outgoingSeam = pickClosestSeam(
+    transitionSeams.filter(seam => seam.leftStableShotId === shot.stableShotId),
+    preferredFrame
+  );
   return {
     incoming: incomingSeam
       ? {
@@ -144,7 +165,7 @@ export function TimelineTransitionControl({
       </PopoverTrigger>
       <PopoverContent
         align="start"
-        side="top"
+        side="bottom"
         sideOffset={8}
         collisionPadding={8}
         data-testid="context-bar-shot-transition-popover"

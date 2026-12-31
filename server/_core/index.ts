@@ -43,6 +43,7 @@ import {
 } from "../services/audioMedia";
 import { recoverStaleAudioImports } from "../services/storyAudioImport";
 import { localVideoDir } from "../services/videoMedia";
+import { ensureReversedVideoProxy } from "../services/videoReverseProxy";
 import { renderTransitionVideoFrame } from "../services/videoEndpointFrames";
 import { resolveMediaRouteUserId } from "./mediaRouteAuth";
 import { registerPersonalMemoryMediaRoute } from "./personalMemoryMediaRoute";
@@ -325,8 +326,21 @@ async function startServer() {
       res.status(404).end();
       return;
     }
+    let servePath = full;
+    if (match && req.query.reverse === "1") {
+      try {
+        servePath = await ensureReversedVideoProxy(full);
+      } catch (error) {
+        console.warn(
+          "[/api/videos] 倒放预览代理生成失败：",
+          error instanceof Error ? error.message : String(error)
+        );
+        res.status(503).end();
+        return;
+      }
+    }
     res.setHeader("Cache-Control", "private, max-age=3600");
-    res.sendFile(full);
+    res.sendFile(servePath);
   });
   // 浏览器直接播放 S3 音频不需要 CORS，但解码真实波形必须读取音频字节。
   // 这里按故事归属和片段 ID 校验后同源转发，绝不接受客户端传入的任意 URL。

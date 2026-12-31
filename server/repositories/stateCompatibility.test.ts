@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Persisted field names from the pre-refactor format, independent of the registry.
@@ -237,9 +237,22 @@ describe("local state schema compatibility", () => {
       const saved = JSON.parse(await readFile(file, "utf8"));
       expect(saved.nextIds).toEqual(runtime.memoryState.nextIds);
       for (const [, collection] of legacyCollections) {
-        if (collection === "editSnapshots") continue;
+        if (collection === "editSnapshots" || collection === "storyTimelines") continue;
         expect(saved[collection]).toMatchObject(rows[collection]);
       }
+      expect(saved.storyTimelines).toBeUndefined();
+      const timelineFiles = (await readdir(file + ".story-timelines")).filter(
+        name => name.startsWith("timeline-") && name.endsWith(".json")
+      );
+      expect(timelineFiles).toHaveLength(rows.storyTimelines.length);
+      const savedTimelines = await Promise.all(
+        timelineFiles.map(async name =>
+          JSON.parse(
+            await readFile(`${file}.story-timelines/${name}`, "utf8")
+          )
+        )
+      );
+      expect(savedTimelines).toMatchObject(rows.storyTimelines);
       const snapshots = JSON.parse(await readFile(file + ".edit-snapshots.json", "utf8"));
       expect(snapshots).toMatchObject(rows.editSnapshots);
 

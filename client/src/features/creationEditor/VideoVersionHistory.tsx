@@ -17,12 +17,13 @@ export function VideoVersionHistory({ storyId, disabled = false }: { storyId: nu
   const [restoreTarget, setRestoreTarget] = useState<{ version: number; currentVersion: number } | null>(null);
   const lock = useRef(false);
   const query = trpc.publishingDraft.finishedProduct.useQuery({ storyId }, { enabled: open && !disabled });
+  const historyQuery = trpc.storyAgent.storyVideoEditHistory.useQuery({ storyId }, { enabled: open && !disabled });
   const bookPlans = trpc.bookVideo.list.useQuery({ storyId }, { enabled: open && !disabled });
   const confirmedPlans = confirmedBookVideoVersions(bookPlans.data?.records ?? []);
   const mutation = trpc.publishingDraft.updateFinishedProduct.useMutation();
   const { materialState, restoreVisualRevision, editorSessionEpoch, visualEditSessionReady } = useCreationEditor();
   const material = materialState?.storyId === storyId ? materialState : null;
-  const revisions = readVideoEditHistory(material?.timeline.extensions?.videoEditHistory);
+  const revisions = readVideoEditHistory(historyQuery.data?.videoEditHistory ?? material?.timeline.extensions?.videoEditHistory);
   const takes = new Map([
     ...(material?.reusableVideoTakes ?? []),
     ...(material?.unassignedVideoTakes ?? []),
@@ -48,6 +49,7 @@ export function VideoVersionHistory({ storyId, disabled = false }: { storyId: nu
         operation: { editorSessionEpoch, operationId: crypto.randomUUID() },
         version, expectedTimelineVersion: currentVersion,
       });
+      await historyQuery.refetch();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "恢复失败，请重试");
     } finally { lock.current = false; setBusy(false); }
