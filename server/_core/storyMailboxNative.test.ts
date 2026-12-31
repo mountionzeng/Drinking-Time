@@ -1281,6 +1281,33 @@ it("supports workspace.createWebInvite/revokeWebInvite across scopes with idempo
   expect(joinedFilmBody).toContain(String(film1At));
   expect(joinedFilmBody).not.toContain(String(film2At));
 
+  const { startReceivedFilm } = await import("../repositories/startReceivedFilm");
+  const { collaborationPreferences } = await import("../repositories/storyMailboxCollaborationReview");
+  expect(await collaborationPreferences(2, joinedFilm.storyId)).toContainEqual(expect.objectContaining({ receivedFilms: [film1At] }));
+  const original = structuredClone(memoryState.stories.find(st => st.id === storyId)!.body);
+  await expect(startReceivedFilm(1, joinedFilm.storyId, film1At)).rejects.toThrow();
+  await expect(startReceivedFilm(2, joinedFilm.storyId, film2At)).rejects.toThrow();
+  await Promise.all([1,2].map(() => startReceivedFilm(2, joinedFilm.storyId, film1At)));
+  const copies = memoryState.videoTakes.filter(t => t.storyId === joinedFilm.storyId);
+  expect(copies).toHaveLength(1);
+  expect(copies[0].videoKey).not.toBe(takeKey);
+  expect(memoryState.storyTimelines.filter(t => t.storyId === joinedFilm.storyId)).toMatchObject([
+    {items:[{stableShotId:copies[0].stableShotId,primaryVideoEdit:{takeId:copies[0].id,sourceEndSec:2}}]}
+  ]);
+  expect(memoryState.stories.find(st => st.id === storyId)!.body).toEqual(original);
+
+  const latest = await (await ws(owner, {
+    op:"createWebInvite", ref, mode:"edit", scopeKind:"films", filmExportedAts:[film2At], requestId: randomUUID(),
+  })).json() as Record<string, any>;
+  const copy = await joinMailboxCollaboration(2, {id:latest.id, proof:latest.path.split("/").at(-1)!});
+  const draft = memoryState.stories.find(st => st.id === copy.storyId)!;
+  const saved = draft.body;
+  draft.body = {...saved as object, shots:[{stableShotId:"mine"}]};
+  await expect(startReceivedFilm(2, copy.storyId, film2At)).rejects.toMatchObject({code:"CONFLICT"});
+  draft.body = {...saved as object, _revision:2, summary:"保留我的修改"};
+  await startReceivedFilm(2, copy.storyId, film2At);
+  expect(draft.body).toMatchObject({_revision:3, summary:"保留我的修改", shots:[{shotNo:1}]});
+
   // Exporting a newer film3At does NOT leak into the existing film1At-only collaboration thread
   const film3At = +at + 10_000;
   const film3Key = `export-${storyId}-${film3At}.mp4`;
@@ -1315,6 +1342,7 @@ it("supports workspace.createWebInvite/revokeWebInvite across scopes with idempo
   // 5. revokeWebInvite reports alreadyRevoked: false -> true, and unknown id returns invite_not_found
   const revokeRes = await (await ws(owner, { op: "revokeWebInvite", ref, inviteId: filmInvite.id })).json() as Record<string, any>;
   expect(revokeRes).toMatchObject({ status: "ok", id: filmInvite.id, alreadyRevoked: false });
+  await expect(startReceivedFilm(2, joinedFilm.storyId, film1At)).rejects.toThrow();
   const revokeAgain = await (await ws(owner, { op: "revokeWebInvite", ref, inviteId: filmInvite.id })).json() as Record<string, any>;
   expect(revokeAgain).toMatchObject({ status: "ok", id: filmInvite.id, alreadyRevoked: true });
   const revokeMissing = await (await ws(owner, { op: "revokeWebInvite", ref, inviteId: randomUUID() })).json() as Record<string, any>;

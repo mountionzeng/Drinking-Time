@@ -184,6 +184,10 @@ export async function collaborationPreferences(userId:number,storyId:number) {
     const scope = describeCollaborationScope(origin.snapshot);
     return {
       threadId:thread.id,
+      receivedFilms: thread.recipientId === userId && thread.copyStoryId === storyId
+        ? (scope.grantedFilmExportedAts ?? []).filter(at =>
+            Boolean(origin.snapshot.videoFiles[`/api/videos/export-${thread.sourceStoryId}-${at}.mp4`]))
+        : [],
       authorName:peer.authorName,
       scopeKind: scope.scopeKind,
       grantedChapterIds: scope.grantedChapterIds,

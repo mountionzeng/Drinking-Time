@@ -796,11 +796,25 @@ describeMysql("story mailbox MySQL transactions", () => {
           command: { op: "createWebInvite", ref: storyRef, mode: "view", scopeKind: "full", requestId: randomUUID() },
         });
         expect(wsFullInvite).toMatchObject({ status: "ok", mode: "view", scopeKind: "full" });
+        const joined = await run({
+          action: "joinCollaboration", userId: lateId, id: wsFilmInvite.id,
+          proof: String(wsFilmInvite.path).split("/").at(-1)!,
+        });
+        expect(joined.storyId).toBeGreaterThan(0);
+        const clip = { action: "startReceivedFilm", userId: lateId, storyId: joined.storyId, exportedAt: film1At };
+        const startAt = Date.now() + 500;
+        const starts = await Promise.all([run({...clip, startAt}), run({...clip, startAt})]);
+        expect(starts).toEqual([{storyId:joined.storyId}, {storyId:joined.storyId}]);
+        for (const table of ["video_takes", "story_timelines", "video_timeline_selections"]) {
+          const [rows] = await db.execute<mysql.RowDataPacket[]>(`SELECT id FROM ${table} WHERE storyId = ? AND userId = ?`, [joined.storyId, lateId]);
+          expect(rows).toHaveLength(1);
+        }
         const wsRevoke = await run({
           action: "workspace", subject: ownerSubject,
           command: { op: "revokeWebInvite", ref: storyRef, inviteId: wsFilmInvite.id },
         });
         expect(wsRevoke).toMatchObject({ status: "ok", id: wsFilmInvite.id, alreadyRevoked: false });
+        expect(await run(clip)).toMatchObject({ error: "NOT_FOUND" });
         const wsRevokeAgain = await run({
           action: "workspace", subject: ownerSubject,
           command: { op: "revokeWebInvite", ref: storyRef, inviteId: wsFilmInvite.id },

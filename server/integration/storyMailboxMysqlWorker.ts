@@ -95,6 +95,8 @@ try {
     result = await caller.collaborationPreferences({storyId:input.storyId});
   else if (input.action === "changeCollaborationPreference")
     result = await caller.changeCollaborationPreference({storyId:input.storyId,threadId:input.threadId,field:input.field,enabled:input.enabled});
+  else if (input.action === "startReceivedFilm")
+    result = await caller.startReceivedFilm({ storyId: input.storyId, exportedAt: input.exportedAt });
   else if (input.action === "joinCollaboration")
     result = await caller.joinCollaboration({ id: input.id, proof: input.proof });
   else if (input.action === "refreshCollaborations")
