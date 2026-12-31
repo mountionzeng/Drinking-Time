@@ -60,6 +60,8 @@ import {
   uploadFileToVidu,
 } from "./videoTransition302";
 import { refreshBookSegment } from "./bookMotion302";
+import { resolveStartEndFrameOrder } from "../../shared/startEndFrameConsistency";
+import { frameRiskMessage, startEndFramePreflight } from "./startEndFramePreflight";
 
 function current302Origin(): string {
   return httpsOriginFrom(ENV.api302BaseUrl) || DEFAULT_302_BASE_URL;
@@ -101,6 +103,9 @@ type ResolvedStartEndShot = {
   firstFrameOrigin: ResolvedFrameOrigin;
   lastFrameOrigin: ResolvedFrameOrigin;
   renderDecision: VideoRenderDecision;
+  consistencyWarning?: string;
+  suggestedImageId?: number;
+  orderNotice?: string;
 };
 
 type ResolvedFrameOrigin = {
@@ -492,9 +497,13 @@ async function resolveStartEndShot(
   ) {
     throw new Error("首帧或尾帧文件不可用");
   }
-  const firstFrameOrigin = rawFirstOrigin ?? currentOrigin;
-  const lastFrameOrigin = rawLastOrigin ?? currentOrigin;
-  const prompt = composeStartEndShotEditorDraft(shot);
+  const order = resolveStartEndFrameOrder({ prompt: composeStartEndShotEditorDraft(shot), firstImageId: firstFrame.id, lastImageId: lastFrame.id });
+  const firstFrameOrigin = (order.swapped ? rawLastOrigin : rawFirstOrigin) ?? currentOrigin;
+  const lastFrameOrigin = (order.swapped ? rawFirstOrigin : rawLastOrigin) ?? currentOrigin;
+  const prompt = order.prompt;
+  const warning = await startEndFramePreflight(firstFrame, lastFrame, assets);
+  const consistencyWarning = warning ? frameRiskMessage(warning) : undefined;
+  const orderNotice = order.swapped ? `首帧 #${order.firstImageId} → 尾帧 #${order.lastImageId}（已按你的描述调换顺序）` : undefined;
   if (!prompt) throw new Error("请先填写这一镜的动作或运镜");
   const requestedDecision = decideVideoRenderStrategy({
     action: text(shot.action),
@@ -526,9 +535,12 @@ async function resolveStartEndShot(
     subtitle: text(shot.dialogue) || null,
     storyTitle: story.title,
     storyBody: story.body,
-    config,
-    firstFrame,
-    lastFrame,
+    config: { ...config, firstFrameImageId: order.firstImageId, lastFrameImageId: order.lastImageId },
+    firstFrame: order.swapped ? lastFrame : firstFrame,
+    lastFrame: order.swapped ? firstFrame : lastFrame,
+    consistencyWarning,
+    suggestedImageId: warning?.suggestedImageId,
+    orderNotice,
     referenceFrame,
     characterReferenceImageUrl: characterReferenceImageUrl(shot),
     firstFrameOrigin,
@@ -569,6 +581,9 @@ function estimateForResolved(
         }
       : {}),
     localMotion: resolved.renderDecision.localMotion,
+    consistencyWarning: resolved.consistencyWarning,
+    suggestedImageId: resolved.suggestedImageId,
+    orderNotice: resolved.orderNotice,
     firstFrame: {
       imageId: resolved.firstFrame.id,
       imageUrl: resolved.firstFrame.imageUrl,
@@ -660,6 +675,7 @@ export async function startEndShotVideoJob(
     stableShotId: string;
     rerenderRequestId?: string;
     confirmedEstimatedCny: number;
+    confirmedFrameRisk?: string;
   },
   userId: number
 ): Promise<
@@ -681,6 +697,9 @@ export async function startEndShotVideoJob(
     userId
   );
   const estimate = estimateForResolved(resolved);
+  if (resolved.consistencyWarning && input.confirmedFrameRisk !== `${resolved.firstFrame.id}:${resolved.lastFrame.id}:${resolved.consistencyWarning}`) {
+    return { status: "error", error: resolved.consistencyWarning, estimate };
+  }
   const safeguardedPrompt = withVideoVisualFidelity(resolved.prompt);
   if (Math.abs(input.confirmedEstimatedCny - estimate.estimatedCny) > 0.001) {
     return {

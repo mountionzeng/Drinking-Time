@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { cleanScenePromptDraft } from "../../shared/shotSpatialMemory";
+import { resolveStartEndFrameOrder } from "../../shared/startEndFrameConsistency";
 
 import {
   VIDEO_VISUAL_FIDELITY_CLAUSE_EN,
@@ -21,7 +23,7 @@ const START_END_SPATIAL_MARKER = "同一3D实景与统一天空定位";
  * anchor frames as two pasted pictures.
  */
 export function sanitizeStartEndUserPrompt(raw: string): string {
-  const original = raw.trim();
+  const original = resolveStartEndFrameOrder({ prompt: raw, firstImageId: 1, lastImageId: 2 }).prompt.trim();
   if (!original) return "";
   const cleaned = original
     .replace(/【时间轴情绪与节奏】[\s\S]*?(?=\n{2,}|Art\s*V\d+:|$)/gi, " ")
@@ -493,7 +495,7 @@ export function compileVideoPromptEngineering(
   const emotionPacing = clean(current.emotionPacing, 240);
   const clipPacing = clean(clipOnlyLines(current.emotionPacing), 240);
   const clipBeat = join(
-    [current.intent, input.subtitle, current.dialogue],
+    [cleanScenePromptDraft(current.intent), input.subtitle, current.dialogue],
     "让这一镜的动作服务当前叙事节拍，不把台词直接画进画面"
   );
   const narrativeBeat = join(

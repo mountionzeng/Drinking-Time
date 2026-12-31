@@ -143,6 +143,7 @@ export function resolveShotSpatialAnchor(input: {
   shots: EstablishingShotLike[];
   currentShotNo: number;
   currentStableShotId: string;
+  confirmedSceneImageId?: number | null;
 }): ResolvedShotSpatialAnchor {
   const userIds = Array.from(
     new Set(
@@ -174,6 +175,12 @@ export function resolveShotSpatialAnchor(input: {
     };
   }
 
+  const confirmedId = input.confirmedSceneImageId;
+  const confirmedUrl = confirmedId ? findImageUrlById(input.shots, confirmedId) : null;
+  if (confirmedId && confirmedUrl) return {
+    source: "auto-widest", imageIds: [confirmedId], anchorImageId: confirmedId,
+    anchorImageUrl: confirmedUrl, anchorShotNo: input.currentShotNo, label: `已定稿场景 #${confirmedId}`,
+  };
   const widest = selectWidestEstablishingAnchor({
     shots: input.shots,
     currentShotNo: input.currentShotNo,

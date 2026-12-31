@@ -54,6 +54,22 @@ const state = {
   reusableVideoTakes: [],
 } as unknown as StoryMaterialState;
 describe("shot archive projection", () => {
+  it("does not absorb base-layer image history and keeps the referenced image's own shot", () => {
+    const material = {
+      ...state,
+      warehouseImages: [image(1, "b", { rawShotNo: "SH01" }), image(3, "b"), image(4, null)],
+      timeline: { items: [
+        { stableShotId: "a", timelineStartFrame: 0, durationFrames: 90, visualLayer: 1 },
+        { stableShotId: "b", timelineStartFrame: 84, durationFrames: 181, visualLayer: 0 },
+      ] },
+    } as StoryMaterialState;
+    const groups = buildWarehouseShotGroups({ storyId: 7, shots, materialState: material });
+    const imagesIn = (id: string) => groups.find(group => group.id === id)?.items.filter(item => item.kind === "image");
+    expect(imagesIn("a")?.map(item => item.id)).toEqual([1]);
+    expect(imagesIn("b")?.map(item => item.id)).toEqual([3, 1]);
+    expect(imagesIn("a")?.[0]).toMatchObject({ stableShotId: "b", ready: true });
+    expect(imagesIn(UNASSIGNED_MEDIA)?.[0]).toMatchObject({ stableShotId: null, ready: true });
+  });
   it("includes explicitly reused timeline video in each referencing shot while leaving other shots alone", () => {
     const material = { ...state, timeline: { items: [{ stableShotId: "b", primaryVideoEdit: { takeId: 10 } }] } } as StoryMaterialState;
     const groups = buildWarehouseShotGroups({ storyId: 7, shots, materialState: material });

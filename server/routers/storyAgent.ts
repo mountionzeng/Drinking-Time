@@ -212,6 +212,9 @@ import {
   timelineMsToFrames,
 } from "../../shared/storyMaterial";
 import { shotIdentityFromShot } from "../../shared/shotIdentity";
+import { cleanScenePromptDraft, sceneRevisionFromAdoptedImage } from "../../shared/shotSpatialMemory";
+import { requestsStaticSceneChange } from "../../shared/startEndFrameConsistency";
+import { persistShotSpatialMemoryToStory } from "../services/sceneVisualHookPlan";
 import {
   initializeStoryboardFieldVersions,
   recordStoryboardFieldVersions,
@@ -1230,7 +1233,7 @@ export const storyAgentRouter = router({
         storyId: input.storyId,
         userId: ctx.user.id,
         stableShotId: input.stableShotId,
-        patch: input.patch,
+        patch: typeof input.patch?.promptDraft === "string" ? { ...input.patch, promptDraft: cleanScenePromptDraft(input.patch.promptDraft) } : input.patch,
         metadata: input.metadata,
       });
       if (result.status === "error") {
@@ -3824,6 +3827,12 @@ export const storyAgentRouter = router({
               stableShotId: shotIdentity, imageId: image.id,
             });
             if (placement.status === "error") timelinePlacementWarning = placement.error;
+            else if (input.shotNo && input.explicitInstruction && requestsStaticSceneChange(input.explicitInstruction)) {
+              await persistShotSpatialMemoryToStory(input.storyId, ctx.user.id, {
+                stableShotId: shotIdentity, shotNo: input.shotNo,
+                ...sceneRevisionFromAdoptedImage({ ...image, prompt: input.explicitInstruction }),
+              });
+            }
           } catch (error) {
             timelinePlacementWarning = error instanceof Error ? error.message : "图层保存失败";
           }
@@ -3944,6 +3953,15 @@ export const storyAgentRouter = router({
         });
         if (!promoted) {
           return { status: "error" as const, error: "图片不存在或无权操作" };
+        }
+        const sceneStory = promoted.image.shotIdentity ? await getStoryById(input.storyId, ctx.user.id) : null;
+        const sceneBody = sceneStory?.body as { shots?: unknown[] } | undefined;
+        const sceneShot = Array.isArray(sceneBody?.shots) ? sceneBody.shots.find(s => shotIdentityFromShot(s) === promoted.image.shotIdentity) : null;
+        if (sceneShot && typeof sceneShot === "object" && "shotNo" in sceneShot && promoted.image.shotIdentity) {
+          const sceneShotNo = Number(String(sceneShot.shotNo).replace(/^SH/i, ""));
+          if (sceneShotNo > 0) await persistShotSpatialMemoryToStory(input.storyId, ctx.user.id, {
+            stableShotId: promoted.image.shotIdentity, shotNo: sceneShotNo, ...sceneRevisionFromAdoptedImage(promoted.image),
+          });
         }
         return { id: promoted.signal.id };
       }

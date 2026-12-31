@@ -14,9 +14,9 @@ import { normalizePublishingDraftState } from "../../shared/publishingDraft";
 import {
   ensureShotIdentities,
   normalizeShotIdentity,
-  shotIdentityMatchKeys,
   shotIdentityFromShot,
 } from "../../shared/shotIdentity";
+import { resolveShotImageOwner } from "../../shared/shotImageOwnership";
 import { VISUAL_ASSET_IMAGE_SHOT_NO } from "../../shared/visualAssets";
 import { localImageDir } from "./imageGen";
 import { imageChoiceSignals, manualImageChoice } from "../repositories/imageChoices";
@@ -96,7 +96,6 @@ export function projectImageAssets({
   const latestSignals = imageChoiceSignals(signals);
   const validIdentities = new Set(
     validShotIdentities
-      .flatMap(identity => shotIdentityMatchKeys(identity))
       .map(identity => normalizeShotIdentity(identity))
       .filter((identity): identity is string => Boolean(identity))
   );
@@ -114,21 +113,16 @@ export function projectImageAssets({
           ? "style_reference"
           : "story_frame";
     const canonicalShotNo = canonicalizeShotNo(image.shotNo);
-    const shotIdentity =
-      normalizeShotIdentity(
-        (image as { shotIdentity?: string | null }).shotIdentity
-      ) ??
-      (canonicalShotNo
-        ? (shotIdentityByShotNo.get(canonicalShotNo) ?? null)
-        : null);
-    const isIdentityAssigned = Boolean(
-      shotIdentity && validIdentities.has(shotIdentity)
-    );
-    const isLegacyShotAssigned = Boolean(
-      (!shotIdentity || validIdentities.size === 0) &&
-        canonicalShotNo &&
-        validShots.has(canonicalShotNo)
-    );
+    const storedShotIdentity = normalizeShotIdentity(image.shotIdentity);
+    const genjiNumber = /^genji-s(\d+)$/.exec(storedShotIdentity ?? "")?.[1];
+    const legacyNumber = genjiNumber !== undefined ? canonicalizeShotNo(Number(genjiNumber)) : canonicalShotNo;
+    const owner = resolveShotImageOwner({
+      shotIdentity: storedShotIdentity,
+      liveShotIds: validIdentities,
+      legacyShotId: legacyNumber ? shotIdentityByShotNo.get(legacyNumber) : null,
+    });
+    const shotIdentity = owner ?? storedShotIdentity;
+    const isLegacyShotAssigned = Boolean(!storedShotIdentity && validIdentities.size === 0 && canonicalShotNo && validShots.has(canonicalShotNo));
     const assignment =
       kind === "visual_asset"
         ? "visual_asset"
@@ -136,7 +130,7 @@ export function projectImageAssets({
         ? "publishing_cover"
         : kind === "style_reference"
           ? "style_reference"
-          : isIdentityAssigned || isLegacyShotAssigned
+          : owner || isLegacyShotAssigned
             ? "shot"
             : "unassigned";
     const status =

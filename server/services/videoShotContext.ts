@@ -9,6 +9,7 @@ import {
   confirmedShotScene,
   formatSpatialRelationsBlock,
 } from "../../shared/shotSceneDirection";
+import { cleanScenePromptDraft } from "../../shared/shotSpatialMemory";
 import type { VideoPromptShotContext } from "./videoPromptDirector";
 
 export function storyVideoContext(
@@ -119,7 +120,7 @@ export function storyVideoContext(
       cameraAngle: value("cameraAngle"),
       cameraHeight: value("cameraHeight"),
       lens: value("lens"),
-      intent: value("intent"),
+      intent: cleanScenePromptDraft(value("intent")) || cleanScenePromptDraft(value("promptDraft")),
       ...(shot === current && emotionPacing ? { emotionPacing } : {}),
       ...(value("location") ? { location: value("location") } : {}),
       subject: value("subject"),

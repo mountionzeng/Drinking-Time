@@ -28,6 +28,7 @@ import { readBookShotChapter, shotDirections, shotMediaDirections } from "../../
 import { suggestBookPictureSequence } from "../../shared/bookShotActions";
 import { visualReadingCandidates } from "./visualEditUnderstanding";
 import { withDeadline } from "./providerDeadline";
+import { cleanScenePromptDraft, findShotSpatialMemory } from "../../shared/shotSpatialMemory";
 
 type Scope = { storyId: number; userId: number; stableShotId: string };
 type Input = Scope & { imageId?: number; adjustment?: string; localTargets?: string[] };
@@ -50,7 +51,7 @@ function readLayout(content: unknown, hasImage: boolean) {
 function shotSource(input: Scope, body: Record<string, unknown>) {
   const shot = (Array.isArray(body.shots) ? body.shots.map(creationRecord) : []).find(s => s.stableShotId === input.stableShotId);
   if (!shot) throw new Error("未找到当前镜头，请重新打开。");
-  const source = [...new Set([shot.promptDraft || shot.scriptText, shot.subject, shot.action, shot.location, shot.timeLight]
+  const source = [...new Set([cleanScenePromptDraft(shot.promptDraft) || shot.scriptText, shot.subject, shot.action, shot.location, shot.timeLight]
     .flatMap(v => typeof v === "string" && v.trim() ? [stillVisualDescription(v)] : []).filter(Boolean))].join("\n");
   const facts = shotSceneFacts(body, shot);
   return { shot, source, facts, basisKey: creationFingerprint([input.storyId, input.userId, input.stableShotId, source, facts]) };
@@ -101,13 +102,14 @@ async function readingContext(input: Scope) {
     modules.flatMap(m => m?.text ? [m.text] : []).join("\n");
   const source = bookShot ? bookText : bookText || shotText;
   const rawPicture = bookDirections ? (bookDirections.picture.length ? bookDirections.picture : bookDirections.other).join("\n")
-    : shot.promptDraft || shot.scriptText;
+    : cleanScenePromptDraft(shot.promptDraft) || shot.scriptText;
   const explicitSequence = typeof rawPicture === "string" ? suggestBookPictureSequence(rawPicture) : null;
   const pictureSequence = explicitSequence && explicitSequence.descriptions.length > 1 ? explicitSequence : undefined;
-  const basisKey = creationFingerprint(pictureSequence ? [shotKey, bookText, pictureSequence] : [shotKey, bookText]);
+  const confirmedSceneId = findShotSpatialMemory(body, { stableShotId: input.stableShotId })?.confirmedSceneImageId;
+  const basisKey = creationFingerprint(pictureSequence ? [shotKey, bookText, pictureSequence, confirmedSceneId] : [shotKey, bookText, confirmedSceneId]);
   return { sources: current?.sources, localSources: current?.localSources, basis: { basisKey, shotKey, source, shotText: bookShot ? source : shotText, facts,
     pictureSequence, subject: !bookShot && typeof shot.subject === "string" ? shot.subject : undefined, confirmed: current?.confirmed ?? "", reading: current?.reading, images,
-    defaultImageId: target.currentImage?.selectionSource === "explicit" && images.some(i => i.id === target.currentImage?.id) ? target.currentImage.id : null } };
+    defaultImageId: confirmedSceneId && images.some(i => i.id === confirmedSceneId) ? confirmedSceneId : target.currentImage?.selectionSource === "explicit" && images.some(i => i.id === target.currentImage?.id) ? target.currentImage.id : null } };
 }
 export async function sceneReadingBasis(input: Scope) {
   return (await readingContext(input)).basis;

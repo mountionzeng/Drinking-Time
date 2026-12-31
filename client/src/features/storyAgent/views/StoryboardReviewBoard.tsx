@@ -20,6 +20,7 @@ import { useVisualProductionWorkflow } from "./useVisualProductionWorkflow";
 import { askMediaChatConfirmation } from "../mediaChatSession";
 import { completeChatVideo } from "./chatVideoCompletion";
 import { useShotImageRender } from "./useShotImageRender";
+import { startEndFrameRiskAlternatives } from "./startEndFrameRiskAlternatives";
 import { ShotImageRenderControl, loadShotRenderSettings, shotRenderReferenceOptions } from "./ShotImageRenderControl";
 import { quoteShotImages, type ShotImageRenderSettings, type ShotRenderReferences } from "@shared/shotImageRender";
 import type { StoryMaterialState } from "@shared/storyMaterial";
@@ -2791,6 +2792,7 @@ export function StoryboardReviewBoard({
       skipCostConfirmation?: boolean;
       approvedVideoCny?: number;
       sourceImage?: { imageId: number; imageUrl: string };
+      singleImageOnly?: boolean;
       onSubmitted?: (takeId: number) => void;
     } = {}
   ) => {
@@ -2952,7 +2954,7 @@ export function StoryboardReviewBoard({
         effectiveGenerationParams,
         Math.max(0.1, (effectiveShot.durationMs ?? 5_000) / 1_000)
       );
-      if (startEndConfig) {
+      if (startEndConfig && !options.singleImageOnly) {
         if (
           !stableShotId ||
           !onEstimateStartEndShotVideo ||
@@ -2964,16 +2966,16 @@ export function StoryboardReviewBoard({
         if (options.skipCostConfirmation && estimate.estimatedCny > (options.approvedVideoCny ?? -1) + 0.001) throw new Error("本镜费用已变化，请单独确认后生成");
         const usesLocalTransform =
           estimate.renderStrategy === "local-transform";
-        const frameConstraintNotice = estimate.frameConstraintWarning
-          ? `\n\n注意：${estimate.frameConstraintWarning}`
-          : "";
+        const frameConstraintNotice = [estimate.orderNotice, estimate.frameConstraintWarning, estimate.consistencyWarning]
+          .filter(Boolean).map(notice => `\n\n${notice}`).join("");
+        const riskAlternatives = startEndFrameRiskAlternatives({ estimate, singleImage: frame => void submitPreparedShotVideo(shot, creationShot, { sourceImage: frame, singleImageOnly: true, isCurrent: options.isCurrent }), sameSceneAngle: (id, instruction) => void renderConfiguredShotImages(shot, creationShot, shotIndex, loadShotRenderSettings(storyId ?? 0, stableShotId ?? String(shot.shotNo), materialState), { storyId: storyId ?? null, stableShotId, shotNo: shot.shotNo, cueCode: label, imageId: id, instruction }) });
         const confirmed =
           options.skipCostConfirmation ||
           await confirmImageCost(
             usesLocalTransform
               ? `${label} 已判断为简单缩放、平移或定格：${estimate.renderReason} 将在本机免费生成，0.00 算力，不会请求 302；会创建新 Take 并保留旧版本。确认生成？`
               : `${label} 已先保存本镜文字，视频模型会收到：\n${intentSummary || "当前镜头表格中的动作与运镜"}\n\n人物版本：${continuityChoice?.label ?? "当前镜头"}。并使用首帧 ${estimate.firstFrame.label}（图 #${estimate.firstFrame.imageId}）和末帧 ${estimate.lastFrame.label}（图 #${estimate.lastFrame.imageId}）重新渲染。${frameConstraintNotice}\n\n判断：${estimate.renderReason} 预计${formatComputeQuote(estimate.estimatedCny).replace(/算力$/, _ui("算力"))}，时长 ${estimate.durationSec} 秒、${estimate.resolution}、1:1；会创建新 Take 并保留旧版本。确认提交？`,
-            `第 ${label} 镜将按最新要求生成 1 条 ${estimate.durationSec} 秒视频，预计最多 ${formatComputeQuote(estimate.estimatedCny)}${estimate.analysisEstimatedCny ? "（含导演读图）" : ""}。使用本镜图片 #${estimate.firstFrame.imageId} 和 #${estimate.lastFrame.imageId} 作为首尾参考。${frameConstraintNotice}\n生成后在这里预览，再决定是否放入镜头。`
+            `第 ${label} 镜将按最新要求生成 1 条 ${estimate.durationSec} 秒视频，预计最多 ${formatComputeQuote(estimate.estimatedCny)}${estimate.analysisEstimatedCny ? "（含导演读图）" : ""}。使用本镜图片 #${estimate.firstFrame.imageId} 和 #${estimate.lastFrame.imageId} 作为首尾参考。${frameConstraintNotice}\n生成后在这里预览，再决定是否放入镜头。`, riskAlternatives
           );
         if (!confirmed || options.isCurrent?.() === false) {
           toast.info(`${label} 已取消视频生成，未产生费用`);
@@ -2986,6 +2988,7 @@ export function StoryboardReviewBoard({
           costConfirmation: {
             accepted: true,
             estimatedCny: estimate.estimatedCny,
+            ...(estimate.consistencyWarning ? { confirmedFrameRisk: `${estimate.firstFrame.imageId}:${estimate.lastFrame.imageId}:${estimate.consistencyWarning}` } : {}),
           },
         })) as { takeId?: number } | undefined;
         if (result?.takeId) options.onSubmitted?.(result.takeId);

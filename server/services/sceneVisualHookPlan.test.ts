@@ -1,5 +1,13 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { selectWidestEstablishingAnchor } from "./sceneVisualHookPlan";
+
+it("adds the fixed-object constraint only to the same-scene camera-angle prompt", () => {
+  const source = readFileSync(resolve(process.cwd(), "server/services/sceneVisualHookPlan.ts"), "utf8");
+  expect(source).toContain("sameSceneCameraAngleConstraint(input.instruction, retainScene ? existingSpatialMemory : null)");
+  expect(source).toContain("${staticObjectConstraint ?");
+});
 
 describe("selectWidestEstablishingAnchor", () => {
   it("picks the widest confirmed earlier-shot current image over a tight/reverse draft", () => {
