@@ -1784,3 +1784,134 @@ it("blocks a revoked peer from reopening a shared web invitation without affecti
   })).resolves.toMatchObject({ repeated: false });
   expect(await getStoryById(storyId, 1)).not.toBeNull();
 });
+
+it("surfaces full-story (selection:null) returned films across bookFilm, updates, and shelf while rejecting excluded or revoked returns", async () => {
+  vi.stubEnv("CHAPTER_STORE_ENABLED", "true");
+  vi.stubEnv("WECHAT_MAILBOX_ALLOWED_USER_IDS", "1,2");
+  const owner = "shiguang:" + "c".repeat(64);
+  const peer = "shiguang:" + "d".repeat(64);
+  const at = new Date();
+  for (const [id, name, subject] of [
+    [1, "岱", owner],
+    [2, "Jane", peer],
+  ] as const) {
+    memoryState.users.push({ id, name } as User);
+    memoryState.accountIdentities.push({
+      id, userId: id, provider: "wechat", subject, verifiedAt: at, createdAt: at, updatedAt: at,
+    });
+  }
+  const { id: storyId } = await createStory({ userId: 1, title: "满城", body: {} });
+  const nativeId = "story-native-mancheng-1";
+  memoryState.storyChapters.push({
+    id: 201, storyId, userId: 1, position: 0, title: "第一章",
+    blocks: {
+      body: "原文内容", blockIds: ["b1"], containsAiText: false,
+      settings: null, coverKey: null, bodyTextureKey: null, images: {}, illustrations: [],
+      wechatImport: {
+        storyId: nativeId,
+        revisionId: "rev-1",
+        version: 1,
+        importedAt: at.toISOString(),
+        modules: [],
+        warnings: [],
+      },
+    },
+    layout: null, version: 1, createdAt: at, updatedAt: at,
+  });
+  const filmAt = +at;
+  const takeKey = `export-${storyId}-${filmAt}.mp4`;
+  await mkdir(localVideoDir(), { recursive: true });
+  execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "color=black:size=96x96:duration=2", "-an", path.join(localVideoDir(), takeKey)]);
+  const { rememberStoryFinishedFilm } = await import("../repositories/storyFinishedFilm");
+  await rememberStoryFinishedFilm(1, storyId, {
+    videoUrl: `/api/videos/${takeKey}`, durationSec: 2, createdAt: filmAt,
+    shotRanges: [{ shotNo: 1, shotId: "s1", startMs: 0, endMs: 2000 }],
+  });
+  const { webStoryRef } = await import("../services/wechatStoryRef");
+  const ref = webStoryRef(owner, 1, storyId);
+  const ws = (subject: string, command: Record<string, unknown>) =>
+    post({ action: "workspace", subject, command }, randomUUID());
+  const filmReqId = randomUUID();
+  const inviteRes = await (await ws(owner, {
+    op: "createWebInvite", ref, mode: "edit", scopeKind: "films", filmExportedAts: [filmAt], requestId: filmReqId,
+  })).json() as Record<string, any>;
+  expect(inviteRes.status).toBe("ok");
+  const joined = await joinMailboxCollaboration(2, { id: inviteRes.id, proof: inviteRes.path.split("/").at(-1)! });
+
+  // Prepare an edited export on Jane's copy
+  const returnAt = Date.now();
+  const returnKey = `export-${joined.storyId}-${returnAt}.mp4`;
+  await copyFile(path.join(localVideoDir(), takeKey), path.join(localVideoDir(), returnKey));
+  const returnVideoUrl = "/api/videos/" + returnKey;
+  const copyStory = memoryState.stories.find(st => st.id === joined.storyId)!;
+  copyStory.body = {
+    ...(copyStory.body as object),
+    latestTimelineExport: {
+      videoUrl: returnVideoUrl, createdAt: returnAt, durationSec: 2.04,
+      shotRanges: [{ shotNo: 1, shotId: "cut", startMs: 0, endMs: 2040 }],
+    },
+  };
+
+  // Explicit send with selection excluding the export must be rejected
+  const { previewMailboxStory, sendMailboxStory } = await import("../repositories/storyMailboxActions");
+  const { mailboxContactId } = await import("../repositories/storyMailbox");
+  memoryState.storyChapters.push({
+    id: 202, storyId: joined.storyId, userId: 2, position: 0, title: "随记",
+    blocks: {
+      body: "不含成片的文字", blockIds: ["b2"], containsAiText: false,
+      settings: null, coverKey: null, bodyTextureKey: null, images: {}, illustrations: [],
+    },
+    layout: null, version: 1, createdAt: at, updatedAt: at,
+  });
+  const excludedSel = { version: 1 as const, keys: ["paragraph:202:b2"] };
+  const previewExcluded = await previewMailboxStory(2, joined.storyId, excludedSel);
+  await sendMailboxStory(2, {
+    storyId: joined.storyId, contactId: mailboxContactId(2, 1), selection: excludedSel,
+    requestId: randomUUID(), fingerprint: previewExcluded.fingerprint, note: "不包含成片",
+  });
+  const bookExcluded = await (await post({ action: "bookFilm", subject: owner, storyId: nativeId }, randomUUID())).json() as Record<string, any>;
+  expect(bookExcluded.peerFilms).toBeUndefined();
+
+  // Default full-story send (selection: undefined/null) MUST be accepted
+  const previewFull = await previewMailboxStory(2, joined.storyId);
+  await sendMailboxStory(2, {
+    storyId: joined.storyId, contactId: mailboxContactId(2, 1),
+    requestId: randomUUID(), fingerprint: previewFull.fingerprint, note: "满城短版验收回传",
+  });
+
+  // bookFilm surfaces peerFilms for BOTH native-linked and story-web-* refs
+  for (const sid of [nativeId, ref]) {
+    const res = await (await post({ action: "bookFilm", subject: owner, storyId: sid }, randomUUID())).json() as Record<string, any>;
+    expect(res.peerFilms).toHaveLength(1);
+    expect(res.peerFilms[0]).toMatchObject({
+      authorName: "Jane",
+      durationSec: 2,
+      note: "满城短版验收回传",
+    });
+    const mediaPath = new URL(res.peerFilms[0].url).pathname;
+    expect((await fetch(new URL(mediaPath, base), { headers: { range: "bytes=0-3" } })).status).toBe(206);
+  }
+
+  // updates summarizes filmOnly letter without falsely claiming chapter text changed
+  const upd = await (await ws(owner, { op: "updates", ref })).json() as Record<string, any>;
+  expect(upd.tracks).toHaveLength(1);
+  expect(upd.letters[0]).toMatchObject({ summary: "回传了成片 · 2.0 秒" });
+  expect(upd.letters[0].contentTypes).not.toContain("text");
+
+  // shelf attaches nativeStoryId and peerUpdates
+  const shelf = await (await ws(owner, { op: "shelf" })).json() as Record<string, any>;
+  const bookRow = shelf.books.find((b: any) => b.ref === ref);
+  expect(bookRow).toMatchObject({
+    nativeStoryId: nativeId,
+    peerUpdates: [expect.objectContaining({ authorName: "Jane", summary: "回传了成片 · 2.0 秒", filmSec: 2 })],
+  });
+
+  // Revoke removes peerFilms and shelf.peerUpdates immediately
+  const revokeRes = await (await ws(owner, { op: "revokeWebInvite", ref, inviteId: inviteRes.id })).json() as Record<string, any>;
+  expect(revokeRes).toMatchObject({ status: "ok", alreadyRevoked: false });
+  const afterRevoke = await (await post({ action: "bookFilm", subject: owner, storyId: nativeId }, randomUUID())).json() as Record<string, any>;
+  expect(afterRevoke.peerFilms).toBeUndefined();
+  const shelfAfterRevoke = await (await ws(owner, { op: "shelf" })).json() as Record<string, any>;
+  const bookAfterRevoke = shelfAfterRevoke.books.find((b: any) => b.ref === ref);
+  expect(bookAfterRevoke.peerUpdates).toBeUndefined();
+}, 30_000);

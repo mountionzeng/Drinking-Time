@@ -1,4 +1,8 @@
-import { workspaceRequest, executeWorkspace } from "../services/wechatWorkspace";
+import {
+  workspaceRequest,
+  executeWorkspace,
+  listReturnedPeerFilms,
+} from "../services/wechatWorkspace";
 import {
   PeopleCollaborationError,
   inspectPeopleCollaboration,
@@ -244,19 +248,25 @@ export async function executeNativeMailbox(
     }
     if (!film) {
       const native = await findNativeStory(subject, input.storyId);
-      const state = native
-        ? await readStoryFilmState({ userId: native.userId, storyId: native.storyId })
-        : null;
-      const story = native ? await getStoryById(native.storyId, native.userId) : undefined;
+      const [state, story, peerFilms] = await Promise.all([
+        native ? readStoryFilmState({ userId: native.userId, storyId: native.storyId }) : null,
+        native ? getStoryById(native.storyId, native.userId) : undefined,
+        native ? listReturnedPeerFilms(subject, native.userId, native.storyId) : [],
+      ]);
       const videoIntent = readVideoIntentFromBody(story?.body);
       if (state) {
         return { film: null, versions: state.versions, draft: state.draft, capabilities: state.capabilities,
-          ...(videoIntent ? { videoIntent } : {}) };
+          ...(videoIntent ? { videoIntent } : {}),
+          ...(peerFilms.length ? { peerFilms } : {}) };
       }
       return { film: null, versions: [], draft: null, capabilities: READ_ONLY_FILM_CAPABILITIES,
-        ...(videoIntent ? { videoIntent } : {}) };
+        ...(videoIntent ? { videoIntent } : {}),
+        ...(peerFilms.length ? { peerFilms } : {}) };
     }
-    const state = await readStoryFilmState({ userId: film.userId, storyId: film.storyId, filmCreatedAt: film.createdAt });
+    const [state, peerFilms] = await Promise.all([
+      readStoryFilmState({ userId: film.userId, storyId: film.storyId, filmCreatedAt: film.createdAt }),
+      listReturnedPeerFilms(subject, film.userId, film.storyId),
+    ]);
     const expires = Date.now() + 20 * 60 * 1000;
     const signature = handoffMac(`book-film:${film.userId}:${film.storyId}:${film.createdAt}:${expires}`);
     return {
@@ -269,6 +279,7 @@ export async function executeNativeMailbox(
       versions: state?.versions ?? [],
       draft: state?.draft ?? null,
       capabilities: state?.capabilities ?? filmCapabilities({ canPlay: true, canEdit: false, canShare: true }),
+      ...(peerFilms.length ? { peerFilms } : {}),
     };
   }
   if (input.action === "saveBookFilmEdits") {

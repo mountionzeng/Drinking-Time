@@ -255,7 +255,7 @@ export async function returnedFilm(
   if (!sent || sent.createdAt < thread.createdAt || sent.snapshot.collaboration) return;
   const pkg = sent.snapshot;
   const film = readStoryFinishedFilm(pkg.body.latestTimelineExport, copy);
-  if (!film || !pkg.selection?.keys.includes("export:" + mailboxDigest(["timeline", film.videoUrl]))) return;
+  if (!film || (pkg.selection && !pkg.selection.keys.includes("export:" + mailboxDigest(["timeline", film.videoUrl])))) return;
   const file = pkg.videoFiles[film.videoUrl];
   if (!file || !/^mailbox-[a-f0-9-]{36}\.mp4$/.test(file)) return;
   const id = "returned-film:" + sent.id;
@@ -263,6 +263,8 @@ export async function returnedFilm(
   const frames = timelineMsToFrames(film.durationSec * 1000);
   return {
     id, revision, authorName: sent.authorName,
+    note: typeof sent.note === "string" ? sent.note : "",
+    createdAt: sent.createdAt.getTime(),
     placement: {revision, start: 0, frames, shot: id, existed: false},
     segment: { file, startSec: 0, sourceDurationSec: film.durationSec, durationSec: film.durationSec,
       effects: DEFAULT_TIMELINE_VIDEO_EFFECTS, transform: DEFAULT_TIMELINE_TRANSFORM,

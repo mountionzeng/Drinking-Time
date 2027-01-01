@@ -1,4 +1,6 @@
-import { getDb } from "../repositories/runtime";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import { storyChapters } from "../../drizzle/schema";
+import { getDb, memoryState } from "../repositories/runtime";
 import {
   workspacePublishing,
   saveWorkspacePublishing,
@@ -25,6 +27,7 @@ import { getStoryTimeline } from "../repositories/timelines";
 import {
   mailboxGone,
   mailboxEntry,
+  mailboxThreads,
   markMailboxRead,
 } from "../repositories/storyMailbox";
 import { ownedStoryMedia } from "../repositories/storyMailboxPeerAssets";
@@ -260,12 +263,13 @@ type UpdateContentType = "text" | "video" | "subtitle" | "audio" | "image";
 
 function letterContentTypes(
   changes: readonly { kind?: string }[],
-  trackClips: readonly { kind: string }[]
+  trackClips: readonly { kind: string }[],
+  filmOnly = false
 ): UpdateContentType[] {
   const found = new Set<UpdateContentType>();
   for (const change of changes) {
     const kind = change?.kind;
-    if (kind === "text" || kind === "chapters" || kind === "chapterVersions")
+    if (!filmOnly && (kind === "text" || kind === "chapters" || kind === "chapterVersions"))
       found.add("text");
     else if (kind === "videos" || kind === "videoVersions" || kind === "timelineItems" || kind === "exports")
       found.add("video");
@@ -282,21 +286,70 @@ function letterContentTypes(
 }
 
 function summarizeLetter(
-  letter: { joined: boolean; changes: readonly { kind?: string }[] },
+  letter: { joined: boolean; filmOnly?: boolean; changes: readonly { kind?: string }[] },
   trackClips: readonly { summary: string; kind: string; change: string }[]
 ): string {
   const meaningfulClip = trackClips.find(clip => clip.change !== "removed") ?? trackClips[0];
   if (meaningfulClip) return meaningfulClip.summary;
   if (letter.joined) return "加入了协作";
-  const hasText = letter.changes.some(c =>
-    c.kind === "text" || c.kind === "chapters" || c.kind === "chapterVersions"
-  );
-  if (hasText) return "更新了章节内容";
+  if (!letter.filmOnly) {
+    const hasText = letter.changes.some(c =>
+      c.kind === "text" || c.kind === "chapters" || c.kind === "chapterVersions"
+    );
+    if (hasText) return "更新了章节内容";
+  }
   const hasVideo = letter.changes.some(c =>
     c.kind === "videos" || c.kind === "videoVersions" || c.kind === "timelineItems" || c.kind === "exports"
   );
-  if (hasVideo) return "更新了剪辑内容";
+  if (hasVideo || letter.filmOnly) return "更新了剪辑内容";
   return "保存了新版本";
+}
+
+export interface ReturnedPeerFilm {
+  threadId: string;
+  clipId: string;
+  revision: string;
+  authorName: string;
+  durationSec: number;
+  createdAt: number;
+  note?: string;
+  url: string;
+}
+
+export async function listReturnedPeerFilms(
+  subject: string,
+  userId: number,
+  storyId: number
+): Promise<ReturnedPeerFilm[]> {
+  const [pairs, preferences, db] = await Promise.all([
+    storyCollaborations(userId, storyId),
+    collaborationPreferences(userId, storyId),
+    getDb(),
+  ]);
+  const allowedAll = new Set(preferences.map(item => item.threadId));
+  const allowedVideo = new Set(
+    preferences.filter(item => item.hasVideoAccess).map(item => item.threadId)
+  );
+  const url = mediaUrlFor(subject, userId, storyId);
+  const out: ReturnedPeerFilm[] = [];
+  for (const pair of pairs) {
+    if (!allowedAll.has(pair.thread.id) || allowedVideo.has(pair.thread.id)) continue;
+    const sent = await returnedFilm(pair, userId, storyId, db);
+    if (!sent) continue;
+    const durationSec = Math.round(sent.segment.durationSec * 10) / 10;
+    const note = sent.note.trim().slice(0, 300);
+    out.push({
+      threadId: pair.thread.id,
+      clipId: sent.id,
+      revision: sent.revision,
+      authorName: sent.authorName,
+      durationSec,
+      createdAt: sent.createdAt,
+      ...(note ? { note } : {}),
+      url: url(sent, pair.thread.id),
+    });
+  }
+  return out.sort((a, b) => b.createdAt - a.createdAt).slice(0, 50);
 }
 
 async function updates(subject: string, userId: number, storyId: number) {
@@ -373,21 +426,30 @@ async function updates(subject: string, userId: number, storyId: number) {
         };
       }),
     }));
-  const returnedTracks = [];
-  const db = await getDb();
-  for (const pair of await storyCollaborations(userId, storyId)) {
-    if (!allowedAll.has(pair.thread.id) || allowedVideo.has(pair.thread.id)) continue;
-    const sent = await returnedFilm(pair, userId, storyId, db);
-    if (!sent) continue;
-    const durationMs = Math.round(sent.segment.durationSec * 1000);
-    const summary = "回传了成片 · " + (durationMs / 1000).toFixed(1) + " 秒";
-    const canAdopt = Array.isArray(timeline?.items) && timeline.items.some(item => item?.included !== false);
-    returnedTracks.push({ id: pair.thread.id, authorName: sent.authorName, assets: [], clips: [{
-      id: sent.id, revision: sent.revision, kind: "video", change: "added", startMs: 0, durationMs,
-      label: summary, summary, url: url(sent, pair.thread.id), canPreview: true, canAdopt,
-      ...(!canAdopt ? {adoptUnavailableReason: "请先在自己的剪辑里放入一个镜头。"} : {}),
-    }] });
-  }
+  const returned = await listReturnedPeerFilms(subject, userId, storyId);
+  const canAdoptReturned = Array.isArray(timeline?.items) && timeline.items.some(item => item?.included !== false);
+  const returnedTracks = returned.map(item => {
+    const summary = "回传了成片 · " + item.durationSec.toFixed(1) + " 秒";
+    return {
+      id: item.threadId,
+      authorName: item.authorName,
+      assets: [],
+      clips: [{
+        id: item.clipId,
+        revision: item.revision,
+        kind: "video",
+        change: "added",
+        startMs: 0,
+        durationMs: Math.round(item.durationSec * 1000),
+        label: summary,
+        summary,
+        url: item.url,
+        canPreview: true,
+        canAdopt: canAdoptReturned,
+        ...(!canAdoptReturned ? { adoptUnavailableReason: "请先在自己的剪辑里放入一个镜头。" } : {}),
+      }],
+    };
+  });
   const allTracks = [...tracks, ...returnedTracks];
   const trackByThread = new Map(allTracks.map(track => [track.id, track]));
   return {
@@ -403,11 +465,13 @@ async function updates(subject: string, userId: number, storyId: number) {
           ...item,
           contentTypes: letterContentTypes(
             item.changes as { kind?: string }[],
-            trackClips
+            trackClips,
+            item.filmOnly
           ),
           summary: summarizeLetter(
             {
               joined: item.joined,
+              filmOnly: item.filmOnly,
               changes: item.changes as { kind?: string }[],
             },
             trackClips
@@ -815,14 +879,94 @@ async function run(
       input.offset ?? 0,
       60
     );
+    const storyIds = page.stories.map(s => s.id);
+    const nativeByStory = new Map<number, string>();
+    const collabStoryIds = new Set<number>();
+    if (storyIds.length) {
+      const [db, threads] = await Promise.all([getDb(), mailboxThreads(userId)]);
+      for (const t of threads) {
+        if (t.copyStoryId === null) continue;
+        collabStoryIds.add(t.senderId === userId ? t.sourceStoryId : t.copyStoryId);
+      }
+      if (db) {
+        const rows = await db
+          .select({
+            storyId: storyChapters.storyId,
+            nativeStoryId: sql<string | null>`JSON_UNQUOTE(JSON_EXTRACT(${storyChapters.blocks}, '$.wechatImport.storyId'))`,
+          })
+          .from(storyChapters)
+          .where(and(eq(storyChapters.userId, userId), inArray(storyChapters.storyId, storyIds)));
+        for (const row of rows) {
+          if (row.nativeStoryId && /^story-[a-z0-9-]{1,100}$/.test(row.nativeStoryId) && !nativeByStory.has(row.storyId)) {
+            nativeByStory.set(row.storyId, row.nativeStoryId);
+          }
+        }
+      } else {
+        for (const ch of memoryState.storyChapters) {
+          const nid = ch.blocks.wechatImport?.storyId;
+          if (ch.userId === userId && storyIds.includes(ch.storyId) && nid && /^story-[a-z0-9-]{1,100}$/.test(nid) && !nativeByStory.has(ch.storyId)) {
+            nativeByStory.set(ch.storyId, nid);
+          }
+        }
+      }
+    }
+    const books = await Promise.all(
+      page.stories.map(async s => {
+        const nativeStoryId = nativeByStory.get(s.id);
+        let peerUpdates: Array<{ authorName: string; summary: string; savedAt: string; filmSec?: number }> = [];
+        if (collabStoryIds.has(s.id)) {
+          const [peers, returned, prefs] = await Promise.all([
+            mailboxCollaborationUpdates(userId, s.id),
+            listReturnedPeerFilms(subject, userId, s.id),
+            collaborationPreferences(userId, s.id),
+          ]);
+          const allowedAll = new Set(prefs.map(item => item.threadId));
+          const returnedByThread = new Map(returned.map(item => [item.threadId, item]));
+          const seenThreads = new Set<string>();
+          peerUpdates = peers
+            .filter(item => allowedAll.has(item.threadId))
+            .map(item => {
+              seenThreads.add(item.threadId);
+              const rf = returnedByThread.get(item.threadId);
+              const summary = rf
+                ? `回传了成片 · ${rf.durationSec.toFixed(1)} 秒`
+                : summarizeLetter(
+                    { joined: item.joined, filmOnly: item.filmOnly, changes: item.changes as { kind?: string }[] },
+                    []
+                  );
+              return {
+                authorName: rf?.authorName ?? item.authorName,
+                summary,
+                savedAt: rf ? new Date(rf.createdAt).toISOString() : item.savedAt,
+                ...(rf ? { filmSec: rf.durationSec } : {}),
+              };
+            });
+          for (const rf of returned) {
+            if (seenThreads.has(rf.threadId)) continue;
+            peerUpdates.push({
+              authorName: rf.authorName,
+              summary: `回传了成片 · ${rf.durationSec.toFixed(1)} 秒`,
+              savedAt: new Date(rf.createdAt).toISOString(),
+              filmSec: rf.durationSec,
+            });
+          }
+          peerUpdates = peerUpdates
+            .sort((a, b) => Date.parse(b.savedAt) - Date.parse(a.savedAt))
+            .slice(0, 5);
+        }
+        return {
+          ref: webStoryRef(subject, userId, s.id),
+          title: s.title || "未命名故事",
+          updatedAt: s.updatedAt instanceof Date ? s.updatedAt.toISOString() : "",
+          ...(nativeStoryId ? { nativeStoryId } : {}),
+          ...(peerUpdates.length ? { peerUpdates } : {}),
+        };
+      })
+    );
     return {
       ...ok,
       nextOffset: page.nextOffset,
-      books: page.stories.map(s => ({
-        ref: webStoryRef(subject, userId, s.id),
-        title: s.title || "未命名故事",
-        updatedAt: s.updatedAt instanceof Date ? s.updatedAt.toISOString() : "",
-      })),
+      books,
     };
   }
   if (input.op === "sendContext") return sendContextFor(subject, userId, input);
