@@ -1713,13 +1713,27 @@ it("blocks a revoked peer from reopening a shared web invitation without affecti
     },
     layout: null, version: 1, createdAt: at, updatedAt: at,
   });
+  const exportedAt = +at;
+  const exportKey = `export-${storyId}-${exportedAt}.mp4`;
+  await mkdir(localVideoDir(), { recursive: true });
+  await writeFile(path.join(localVideoDir(), exportKey), Buffer.from("0123456789abcdef"));
+  const { rememberStoryFinishedFilm } = await import("../repositories/storyFinishedFilm");
+  await rememberStoryFinishedFilm(1, storyId, {
+    videoUrl: `/api/videos/${exportKey}`, durationSec: 2, createdAt: exportedAt,
+    shotRanges: [{ shotNo: 1, shotId: "s1", startMs: 0, endMs: 2000 }],
+  });
   const preview = await alice.preview({ storyId });
   const issued = await alice.prepareFriendInvite({
     storyId, mode: "edit", requestId: randomUUID(), fingerprint: preview.fingerprint,
   });
   const invite = { id: issued.id, proof: issued.path.split("/").at(-1)! };
   const bobJoin = await bob.joinCollaboration(invite);
-  expect(await bob.collaborationInvite(invite)).toMatchObject({ copyStoryId: bobJoin.storyId });
+  const bobInviteView = await bob.collaborationInvite(invite);
+  expect(bobInviteView).toMatchObject({ copyStoryId: bobJoin.storyId });
+  const bobMediaUrl = ("document" in bobInviteView ? bobInviteView.document?.media.find(m => m.finished)?.url : undefined);
+  expect(bobMediaUrl).toContain("&u=2&");
+  const bobMediaLive = new URL(new URL(bobMediaUrl!).pathname + new URL(bobMediaUrl!).search, base);
+  expect((await fetch(bobMediaLive, { headers: { range: "bytes=0-3" } })).status).toBe(206);
 
   const revoked = await revokePeopleCollaboration(subject(1), {
     storyId: webStoryRef(subject(1), 1, storyId),
@@ -1728,14 +1742,45 @@ it("blocks a revoked peer from reopening a shared web invitation without affecti
   });
   expect(revoked).toMatchObject({ status: "ok", alreadyRevoked: false, revokedThreads: 1 });
 
+  // Still inside the 20-minute signature window, Bob's viewer-bound media URL is immediately rejected.
+  expect((await fetch(bobMediaLive, { headers: { range: "bytes=0-3" } })).status).toBe(404);
   await expect(bob.collaborationInvite(invite)).rejects.toMatchObject({ code: "NOT_FOUND" });
   await expect(bob.joinCollaboration(invite)).rejects.toMatchObject({ code: "NOT_FOUND" });
-  expect(await carol.collaborationInvite(invite)).toMatchObject({
+
+  // Returning edits from the revoked copy back to the author is refused with zero new writes.
+  const entriesBeforeSend = memoryState.storyMailboxEntries.length;
+  const threadsBeforeSend = memoryState.storyMailboxThreads.length;
+  const bobSendPreview = await bob.preview({ storyId: bobJoin.storyId });
+  await expect(bob.send({
+    contactId: mailboxContactId(2, 1),
+    storyId: bobJoin.storyId,
+    requestId: randomUUID(),
+    fingerprint: bobSendPreview.fingerprint,
+    note: "",
+  })).rejects.toMatchObject({ code: "NOT_FOUND" });
+  expect(memoryState.storyMailboxEntries).toHaveLength(entriesBeforeSend);
+  expect(memoryState.storyMailboxThreads).toHaveLength(threadsBeforeSend);
+
+  const carolView = await carol.collaborationInvite(invite);
+  expect(carolView).toMatchObject({
     canEdit: true,
     copyStoryId: null,
     document: { chapters: [{ title: "第一章", text: "只有获准好友可见" }] },
   });
+  const carolMediaUrl = ("document" in carolView ? carolView.document?.media.find(m => m.finished)?.url : undefined);
+  expect(carolMediaUrl).toContain("&u=3&");
+  const carolMediaLive = new URL(new URL(carolMediaUrl!).pathname + new URL(carolMediaUrl!).search, base);
+  expect((await fetch(carolMediaLive, { headers: { range: "bytes=0-3" } })).status).toBe(206);
   const carolJoin = await carol.joinCollaboration(invite);
   expect(carolJoin.storyId).toBeGreaterThan(0);
+  // Carol (not revoked) can still explicitly send back from her copy.
+  const carolSendPreview = await carol.preview({ storyId: carolJoin.storyId });
+  await expect(carol.send({
+    contactId: mailboxContactId(3, 1),
+    storyId: carolJoin.storyId,
+    requestId: randomUUID(),
+    fingerprint: carolSendPreview.fingerprint,
+    note: "",
+  })).resolves.toMatchObject({ repeated: false });
   expect(await getStoryById(storyId, 1)).not.toBeNull();
 });

@@ -79,6 +79,52 @@ export async function sendMailboxStory(
   try {
     return await withMailboxPair(userId, contact.peerId, async sql => {
       await requireMailboxPair(sql, userId, contact.peerId);
+      const collabThreads = sql
+        ? await sql
+            .select()
+            .from(s.storyMailboxThreads)
+            .where(
+              and(
+                eq(s.storyMailboxThreads.senderId, contact.peerId),
+                eq(s.storyMailboxThreads.recipientId, userId),
+                eq(s.storyMailboxThreads.copyStoryId, input.storyId)
+              )
+            )
+        : memoryState.storyMailboxThreads.filter(
+            t =>
+              t.senderId === contact.peerId &&
+              t.recipientId === userId &&
+              t.copyStoryId === input.storyId
+          );
+      if (collabThreads.length) {
+        let sawCollaboration = false;
+        let hasActiveCollaboration = false;
+        for (const t of collabThreads) {
+          const [origin] = sql
+            ? await sql
+                .select({ snapshot: s.storyMailboxEntries.snapshot })
+                .from(s.storyMailboxEntries)
+                .where(eq(s.storyMailboxEntries.id, t.id))
+            : memoryState.storyMailboxEntries.filter(e => e.id === t.id);
+          const collaboration = origin?.snapshot.collaboration;
+          if (!collaboration) continue;
+          sawCollaboration = true;
+          if (collaboration.revokedAt) continue;
+          const handoff = await getMailboxHandoff(collaboration.handoffId, sql);
+          if (
+            mailboxHandoffEnabled() &&
+            handoff?.confirmedAt &&
+            handoff.snapshot.shareCollaboration &&
+            handoff.shareHash === collaboration.generation &&
+            handoff.userId === t.senderId &&
+            handoff.sourceStoryId === t.sourceStoryId
+          ) {
+            hasActiveCollaboration = true;
+            break;
+          }
+        }
+        if (sawCollaboration && !hasActiveCollaboration) throw mailboxGone();
+      }
       const [old] = sql
         ? await sql
             .select()
@@ -154,6 +200,7 @@ export async function refreshMailboxThread(userId: number, threadId: string) {
         : memoryState.storyMailboxEntries.filter(e => e.id === threadId);
       const collaboration = origin?.snapshot.collaboration;
       if (collaboration) {
+        if (collaboration.revokedAt) return { added: 0 };
         const handoff = await getMailboxHandoff(collaboration.handoffId, sql);
         if (!mailboxHandoffEnabled() || !handoff?.confirmedAt || handoff.shareHash !== collaboration.generation ||
             handoff.userId !== current.senderId || handoff.sourceStoryId !== current.sourceStoryId) return { added: 0 };

@@ -86,7 +86,7 @@ export function nativeMailboxText(pkg: StoryMailboxHandoff["snapshot"]) {
   return { title: pkg.title, chapters };
 }
 
-export function nativeMailboxDocument(row: StoryMailboxHandoff, mine: boolean) {
+export function nativeMailboxDocument(row: StoryMailboxHandoff, mine: boolean, viewerUserId?: number) {
   const pkg = row.snapshot;
   const { chapters } = nativeMailboxText(pkg);
   const images = [
@@ -98,11 +98,16 @@ export function nativeMailboxDocument(row: StoryMailboxHandoff, mine: boolean) {
     ),
   ].filter((v): v is string => Boolean(v));
   const expires = Date.now() + 20 * 60 * 1000;
+  const viewer = !mine && Number.isSafeInteger(viewerUserId) && (viewerUserId as number) > 0
+    ? (viewerUserId as number)
+    : undefined;
   const entries = nativeMailboxMedia(row);
   const filmIndex = nativeFinishedMediaIndex(entries);
   const media = entries.flatMap((m, index) => {
+    const tokenScope = viewer ? `:u=${viewer}` : "";
+    const viewerQuery = viewer ? `&u=${viewer}` : "";
     const url = m.file
-      ? `${mailboxPublicOrigin()}/api/mailbox-native-media/${row.id}/${index}?e=${expires}&token=${handoffMac(`media:${row.id}:${index}:${expires}:${row.shareHash ?? "private"}`)}`
+      ? `${mailboxPublicOrigin()}/api/mailbox-native-media/${row.id}/${index}?e=${expires}${viewerQuery}&token=${handoffMac(`media:${row.id}:${index}:${expires}:${row.shareHash ?? "private"}${tokenScope}`)}`
       : safeUrl(m.url);
     return url ? [{ kind: m.kind, label: m.label, url, ...(index === filmIndex ? { finished: true as const,
       ...("completedAt" in m && m.completedAt ? { exportedAt: m.completedAt } : {}),

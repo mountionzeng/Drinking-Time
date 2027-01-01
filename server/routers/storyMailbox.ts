@@ -77,7 +77,7 @@ export const storyMailboxRouter = router({
         const copyStoryId = own ? null : await existingCollaboratorCopy(web, ctx.user.id, Boolean(web.snapshot.shareCollaboration));
         return { title: web.snapshot.title, partial: Boolean(web.snapshot.selection), own, ...(own ? { sourceStoryId: web.sourceStoryId } : {}), canEdit: Boolean(web.snapshot.shareCollaboration),
           copyStoryId,
-          document: nativeMailboxDocument(web, false) };
+          document: nativeMailboxDocument(web, false, own ? undefined : ctx.user.id) };
       }
       const { row } = await authorizeMailboxCollaboration(ctx.user.id, input);
       await assertCollaboratorNotRevoked(row, ctx.user.id);

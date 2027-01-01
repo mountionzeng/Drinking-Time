@@ -36,6 +36,7 @@ import {
   mailboxPublicOrigin,
 } from "../services/storyMailboxNativeView";
 import { authoredCollaborations, mailboxCollaborationUpdates } from "../repositories/storyMailboxCollaborationReview";
+import { assertCollaboratorNotRevoked } from "../repositories/storyMailboxImport";
 import { refreshMailboxThread } from "../repositories/storyMailboxActions";
 import { MAX_MAILBOX_AVATAR_BASE64, saveCollaborationAvatar } from "../repositories/storyMailboxAvatar";
 import { desktopCollaborationPath } from "../repositories/storyMailboxCollaboration";
@@ -508,7 +509,9 @@ export function storyMailboxNativeMediaRoutes() {
     try {
       const e = Number(req.query.e),
         index = Number(req.params.index),
-        token = String(req.query.token || "");
+        token = String(req.query.token || ""),
+        hasViewer = req.query.u !== undefined,
+        viewer = hasViewer ? Number(req.query.u) : undefined;
       if (
         !mailboxHandoffEnabled() ||
         !Number.isSafeInteger(e) ||
@@ -516,16 +519,24 @@ export function storyMailboxNativeMediaRoutes() {
         e > Date.now() + 20 * 60 * 1000 ||
         !Number.isSafeInteger(index) ||
         index < 0 ||
+        (hasViewer && (!Number.isSafeInteger(viewer) || (viewer as number) <= 0)) ||
         !/^[a-f0-9]{64}$/.test(token)
       )
         return res.sendStatus(404);
       const row = await getMailboxHandoff(req.params.id);
       if (!row?.confirmedAt) return res.sendStatus(404);
       const expected = handoffMac(
-        `media:${row.id}:${index}:${e}:${row.shareHash ?? "private"}`
+        `media:${row.id}:${index}:${e}:${row.shareHash ?? "private"}${hasViewer ? `:u=${viewer}` : ""}`
       );
       if (!timingSafeEqual(Buffer.from(expected), Buffer.from(token)))
         return res.sendStatus(404);
+      if (hasViewer) {
+        try {
+          await assertCollaboratorNotRevoked(row, viewer as number);
+        } catch {
+          return res.sendStatus(404);
+        }
+      }
       const m = nativeMailboxMedia(row)[index];
       if (!m?.file) return res.sendStatus(404);
       if (
