@@ -79,7 +79,7 @@ export async function adoptPeerAsset(userId: number, input: AdoptPeerClip) {
       let assetId: number | undefined;
       if (edit?.mediaKind === "subtitle") {
         const state = payload.extensions?.subtitleTracks == null ? projectLegacyTimelineMedia(target.body).subtitleState : normalizeSubtitleState(payload.extensions.subtitleTracks);
-        let track = state.tracks.find(t => t.id === input.targetTrackId);
+        let track = input.targetTrackId ? state.tracks.find(t => t.id === input.targetTrackId) : state.tracks[0];
         if (!track || !edit.label?.trim()) throw conflict();
         if (track.cues.some(c => overlaps(c.startFrame, c.durationFrames))) {
           if (state.tracks.some(t => t.cues.some(c => c.startFrame === start && c.durationFrames === edit.durationFrames && c.text === edit.label)))

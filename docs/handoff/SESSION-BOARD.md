@@ -1,5 +1,11 @@
 # 会话看板 · 谁正在动什么
 
+2027-01-01 已释放 · B-web 纯成片协作提示及邮箱详情本地修复。65 项回归通过，含 A-mini 跨仓契约；类型和账本通过。待测试站更新后以故事 5、6 核对 6 秒原稿和约 5 秒回传片，保留原稿及授权。
+
+已释放 · 测试站 e306918f 已验证收件人独立剪辑。补齐原作者人物页读取显式回传成片、预览鉴权与采用确认。61 项回归通过，采用只在临时测试稿验证，未改动原作者原稿。
+
+已释放 · B-web 受邀成片独立剪辑。测试站 68451dee 尚未更新。只读核对故事 5 → 6 的成片内容一致，均为 6 秒，授权仍有效。96 项回归、3 项跨仓、1 项隔离 MySQL 并发和撤权专项通过。待 QA 更新后在故事 6 的视频页选择「开始剪辑 → 剪辑收到的成片」，验证保存、回传、作者稿未变及撤权。保留 QA 字体与现有测试数据，勿动正式环境。
+
 2026-12-29 已释放。codex/work-aesthetics-1229 书稿已选图色样、同版排版调整及测试（已并入方案 A 整合）。
 
 2026-12-29 主仓镜头首帧采用、时间线引用与旧视频提示，保留原剪辑和付费确认。
@@ -96,7 +102,19 @@
 
 ## 当前在场
 
+2027-01-01 已本地整合至 `integrate/release-20270101`（合并 `feat/story-dev-20261228` `7e398d0b` + `feat/wechat-collab-1230` `3007815b`，未 push `main`、未部署）。
+
 2026-12-31 已合入本地 `feat/story-dev-20261228`（`ef8b4300` ← `a9f0337e`，未 push `main`、未部署）：**图片镜头强绑定（包 1）、跨关键帧场景定位（包 2）与首尾帧顺序/风险预检（包 3）**，以及 **A2 多层配乐创建面板升级（`496518b2`）**。常驻控件零净增，已清理叠层整组吞并旧图与重复音符按钮逻辑。
+
+2026-12-30 独立测试站已升级至 `68451dee`（`dt-collab-qa-68451dee`，`127.0.0.1:3001`，Node `24.18.0`），配合 Agent A 开展第二测试云 `comfortable-takin-d5drwpd8253c4d` 联合验收（暂不进行其他部署）：隔离测试库 `drinking_time_mobile_staging_collab_1129` 已备份至 `/private/tmp/sg-qa-1230-68451dee/`（无迁移、零写入），白名单保持 `1,5184` 并继承 4 项 PM2 覆盖变量；187/187 产物校验、公网 `/healthz` & `/readyz` 200、未签名 `401`、`sendContext`/`inspectCollaboration` 只读签名冒烟均通过。回滚基线 `dt-collab-qa-3dfb3533-duet`（`qa-3dfb3533`）完整保留。正式站 `drinking-time`（PID `679497`）未触碰。**运行环境要求**：ECS 默认 `node` 为 `20.20.2`，PM2 启动必须显式指定 `--interpreter /opt/node-v24.18.0-linux-x64/bin/node`（避免 `undici@8.12.3` 启动崩溃），已写入 `docs/aliyun-deploy-runbook.md`。
+
+2026-12-30 联合验收（对接 `A-mini` `c4ccc03`）完成并本地提交（`feat/wechat-collab-1230` / `story-send-20261230/B-web`，未合并/未推送/未发布）：修复 `wechatPeopleCollaboration.ts`（按 `peerHash`/`peerUserId` 撤权不再受 `relationId !== invitationId` 或 Web QR 影响、撤权后置核验 `409 revoke_incomplete`、修正 `alreadyRevoked`、补存 `peoplePeerSubject` 使 `pending_web_login` 登录前后 `peerSubject` 一致）、`storyMailboxHandoff.ts` / `wechatWorkspace.ts`（`revokeWebInvite` 返回 `alreadyRevoked` 与 `invite_not_found`，`createWebInvite` 省略 `null` 字段且 `mode:view` 报 `hasVideoAccess:false`）；新增跨仓真实模块契约测试 `wechatCrossRepoContract.test.ts`（3/3）并整理回复第七/九节及 A 端 4 处待修项。验证：`pnpm check` 0 错、8 组单测/跨仓契约 119/119、隔离临时 `--skip-networking` MySQL（`?socketPath=` 零警告）6/6、`pnpm feature:validate` 107 卡、`pnpm migration:verify` 47 迁移通过。零新增网页可见控件、未改 `A-mini`、无 `.webdev/` 数据。
+
+2026-12-30 第四轮安全加固完成并本地提交（`feat/wechat-collab-1230` / `story-send-20261230/B-web`，未合并/未推送/未发布）：① `grantVersion` 启用后拒收无版本号旧 `sync`/`revoke`（`409 stale_grant_version`）；② `peopleGrantWatermarks` 增加 `grantFingerprint`，同版本不同内容返 `409 grant_version_conflict`、同内容重试幂等；③ `syncPeopleCollaboration`/`revokePeopleCollaboration` 接入进程内串行锁 + MySQL `GET_LOCK` 跨进程锁，确保并发授权/撤权收敛到最高有效操作并移除旧误撤回滚；④ `workspace.createWebInvite` 强拒绝缺 `mode`、缺 `scopeKind`、空数组范围及 `requireApproval:true`（绝不默认 `full`/`edit` 或降级）。验证：`pnpm check` 0 错、7 组单测 116/116、隔离临时 `--skip-networking` MySQL（`?socketPath=` 零警告）6/6、`pnpm feature:validate` 107 卡、`pnpm migration:verify` 47 迁移通过。零新增网页可见控件、未改 `A-mini`、无 `.webdev/` 数据。
+
+2026-12-30 第三轮完成并本地提交（`feat/wechat-collab-1230` / `story-send-20261230/B-web`，未合并/未推送/未发布）：响应 `2026-12-30-agent-a-audit-reply.md` 补齐三项后端能力：① 新增 `workspace.createWebInvite` / `workspace.revokeWebInvite` 返回真实 HTTPS 邀请链接与撤销（支持 4 种 `scopeKind`、`edit`/`view`、`requestId` 幂等，明确拒绝 `requireApproval:true` 与独立副本，`sendContext.actions.webInviteLink` 增加 `supportsPublicApproval:false`）；② 在 `account_memory_spaces.state.peopleGrantWatermarks` 实现单调 `grantVersion` 水位防回放（不增内容 `revision`），支持 `revokeCollaboration(reason:"demoted_to_reader")`、幂等重试（`alreadyRevoked`）与 `409 stale_grant_version` 拒绝旧请求恢复权限，`inspectCollaboration` 透出 `grantVersion`/`grantState`；③ 补齐指定成片不自动泄露后续新成片 `film3At` 验证与交接文档三档视频边界说明（并反馈 `A-mini` `collaborationScope.js` 误拒 `chapter-web-<40hex>` → `chapterId:0`）。验证：`pnpm check` 0 错、7 组单测 116/116、隔离临时 `--skip-networking` MySQL 26.7.0 `storyMailbox.mysql.test.ts` 6/6、`pnpm feature:validate` 107 卡、`pnpm migration:verify` 47 迁移通过。零新增网页可见控件、未改 `A-mini`、无 `.webdev/` 数据。
+
+2026-12-30 完成并本地提交（`feat/wechat-collab-1230` / `story-send-20261230/B-web`，基线 `daca4195`，未合并/未推送/未发布）：复用网页既有共创接通小程序「人物」「发送」「朋友的回信」。修复 `wechatPeopleCollaboration.ts` 权限变更漏洞（移除 `existingScope === "full"` 短路，`allowScopeUpdate: true` 先校验新快照再撤销旧线程/单人 handoff/pending，不误伤共用 QR 协作者、保留历史独立副本）；新增 `films` 与 `chapters_and_films` 独立授权范围（指定成片不开放文章/原素材/时间线/后续成片）；`inspectCollaboration` 支持整书列出已有网页协作者（含 `peerSubject`）。验证：`pnpm check` 0 错、`storyMailboxNative.test.ts` 15/15、6 组单测 93/93（含 `SHIGUANG_TEST_ROOT=A-mini`）、隔离临时 `--skip-networking` MySQL 26.7.0 `storyMailbox.mysql.test.ts` 6/6、`pnpm feature:validate` 107 卡、`pnpm migration:verify` 通过；独立接口交接文档见 `../2026-12-30-agent-b-api-handoff.md`。零新增网页可见控件、未改 `A-mini`、无 `.webdev/` 数据。待 A-mini 对接及双账号真机联调。
 
 2026-12-27 已合入 `origin/main`（`feat/video-edit-gen-20261225` / `drinking-time-video-20261225`，未部署生产）：**视频剪辑与生成里程碑全量收敛并推送**——① **Kling 4.5 Preview 与空间/机位记忆**：北京直连 `kling-4.5-480p`/`1080p`（3–45s，默认纯 Foley 音效自动分离 `sfx` 轨，480p 实测校准 `0.40 units/s`）、两级自动空间定位（`shared/shotSpatialAnchor.ts`）、镜头空间与情绪机位记忆（`shared/shotSpatialMemory.ts` → `story.body.shotSpatialMemory` + `MEMORY.md`）、全片人物定妆自动继承与 `GPT Image 2` 串行同轴多帧生成；② **两组独立剪辑框与整片连贯有声书**：人声+字幕 ↔ 视频+音效解耦联动（`shared/timelineSpeechBinding.ts`、`shared/timelineVisualAudioSync.ts`、`shared/continuousNarrationPlan.ts`），火山直连 `seed-tts-2.0` + FFmpeg 两遍响度平滑母带（`narrationMastering.ts`）+ Whisper teacher-forced 对齐（`align-book-narration.py` / `narrationAlignment.ts`）+ 整片有声书报价/生成（`wholeFilmNarration.ts`）；③ **剪辑与生图体验修复**：倍速滑块失灵修复与向上弹出（`TimelineVideoSpeedControl.tsx`）、纯图片轨停留帧引用修复（`pausedFrameReference.ts`）、对话直达生图工作台（`sceneVisualHook.ts` / `storyChatIntentRouter.ts`）、`ImageGenerationComposer` 左右独立滚动与 `图N` 引用高亮、`matchesWorkingTimeline` 修复演进时间线误入旧只读预览、时间线操作栏删 `上移/下移` 与 `锚点/取消锚点` 改为左侧固定 `返回`（净减 1 控件，`StoryboardEditRow.tsx` 降至 `3959` 行）。**验证**：`pnpm check` 0 错、40 组变动单测全绿、`pnpm build`（含 `verify:draft-safety` 85/85）通过、`migration:verify`（46）/ `feature:validate`（105）/ `miniprogram:check`（215/215）通过。**待办**：今晚双仓统一部署前请核对并轮换测试用临时 `KLING_API_KEY`。
 

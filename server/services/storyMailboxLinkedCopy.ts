@@ -37,6 +37,18 @@ async function setPending(subjectHash: string, storyId: string, save: boolean) {
   });
 }
 
+export async function clearPendingShelfCopy(subject: string, handoffId: string) {
+  const subjectHash = handoffMac("pending-shelf:" + subject);
+  const prefix = `story-received-${handoffId}-`;
+  const db = await getDb();
+  const rows = db
+    ? await db.select().from(pending).where(eq(pending.subjectHash, subjectHash))
+    : memoryState.pendingMailboxCopies.filter(p => p.subjectHash === subjectHash);
+  const matched = rows.filter(row => row.storyId.startsWith(prefix));
+  for (const row of matched) await setPending(subjectHash, row.storyId, false);
+  return matched.length;
+}
+
 export async function resumeShelfCopies(subject: string) {
   const subjectHash = handoffMac("pending-shelf:" + subject);
   const db = await getDb();

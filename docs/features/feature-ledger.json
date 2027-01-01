@@ -14,7 +14,12 @@
       ],
       "owners": [
         "server/services/wechatWorkspace.ts",
+        "server/services/wechatPeopleCollaboration.ts",
         "server/repositories/keepGrantedFilm.ts",
+        "server/repositories/startReceivedFilm.ts",
+        "server/repositories/storyMailboxAdoptClip.ts",
+        "client/src/features/bookVideo/BookVideoStartButton.tsx",
+        "client/src/features/creationEditor/views/EditingNleWorkspace.tsx",
         "git:shiguang-jiayi-hackathon:cloudfunctions/storyBooks/webBook.js",
         "server/services/shiguangStoryAuthorityClient.ts",
         "server/services/webLogin.ts",
@@ -71,6 +76,7 @@
       ],
       "replaces": [],
       "knownGaps": [
+        "成片副本独立起剪待隔离测试站新构建实测，需复核剪辑、回传及撤权。",
         "网页作品的人物邀请与成片保留仅在隔离数据验证。需要 storyBooks 与测试后端配置独立 STORY_WEB_PEOPLE_SECRET 和 STORY_WEB_PEOPLE_ENABLED。撤销不收回已保存副本，已签发的成片播放链接最长仍有效 20 分钟。",
         "同账号真机双向互改待用户本人扫码体验；模拟器已通过，不等同真机验收。",
         "协作者独立版本只读核对通过（未采用时摘要不变）；主动采用与撤权需可恢复的专用测试稿，现有《满城》协作稿不用于破坏性验证。",
@@ -78,6 +84,13 @@
         "本人非受限自建原稿的扫码写授权需网页、两个云函数与客户端共同支持。旧凭据不提权，独立副本不迁移。小程序原生自建故事同步单独验收。"
       ],
       "history": [
+        {"date":"2026-12-31","kind":"fix","summary":"作者工作区读取受邀副本明确寄回的时间线成片。预览、采用分别校验原关系、收发人、快照版本与撤权，不开放副本私有剪辑。storyMailboxNative 覆盖未发送不可见、分段播放、采用冲突及撤权。"},
+        {"date":"2026-12-31","kind":"fix","summary":"已领取的指定成片可在视频空状态选择独立起剪，沿用已有入口。服务端校验现行授权与原始范围，仅复制副本本地成片，拒绝覆盖已有剪辑。storyMailboxNative 测试覆盖历史和最新成片、撤权、重复与原稿隔离。"},
+        {"date":"2026-12-30","kind":"fix","summary":"联合验收（对接 A-mini c4ccc03）修复 4 处后端缺口：① revokePeerCollaborationsInternal 按 peerHash/peerUserId 撤权（不再因 relationId !== peopleInvitationId 或 Web QR 跳过撤权），增加撤权后置核验（409 revoke_incomplete）并修正 alreadyRevoked（totalRevoked===0 才为 true）；② 内部快照补存 peoplePeerSubject，整书 inspectCollaboration 的 pending_web_login 返回真实 peerSubject，保证登录前后 relationId 一致且不重复列出；③ revokeFriendInvite / workspace.revokeWebInvite 返回 alreadyRevoked 与 invite_not_found；④ createWebInvite 省略 null 范围字段且 mode:view 返回 hasVideoAccess:false。新增跨仓真实模块契约测试 wechatCrossRepoContract.test.ts，整理 A 端 4 处待修项至交接文档。零新增网页可见控件。"},
+        {"date":"2026-12-30","kind":"security","summary":"第四轮权限安全加固：启用 grantVersion(>0) 后拒收无版本号 sync/revoke（409 stale_grant_version）；记录 grantFingerprint 拦截同版本不同内容请求（409 grant_version_conflict，同内容重试幂等）；sync/revoke 增加进程内串行锁 + MySQL GET_LOCK 跨进程互斥保证并发收敛到最高有效操作并移除旧回滚误撤；workspace.createWebInvite 改为 fail-closed，mode 与 scopeKind 缺失或空数组一律返回 status:invalid（绝不默认 edit/full 或自动降级 requireApproval:true）。零新增网页可见控件。"},
+        {"date":"2026-12-30","kind":"feature","summary":"第三轮补齐 Agent A 审计回执缺口：新增 workspace.createWebInvite 与 workspace.revokeWebInvite 返回真实可复制/可生成二维码的 HTTPS 邀请链接（支持 4 种 scopeKind、edit/view、幂等 requestId，明确拒绝 requireApproval:true 与独立副本，sendContext 暴露 supportsPublicApproval:false）；在 account_memory_spaces.state.peopleGrantWatermarks 增加单调 grantVersion 水位防回放（不增内容 revision），支持 demoted_to_reader 与撤权幂等重试（alreadyRevoked）并拒绝 stale_grant_version。零新增网页可见控件，未改 A-mini、未合并、未推送、未部署。"},
+        {"date":"2026-12-30","kind":"feature","summary":"修复 wechatPeopleCollaboration 已有协作缩权/变更逻辑（移除 full 短路，allowScopeUpdate 先校验打包新范围再精准撤销旧线程/单人 handoff/pending，不误伤共用网页 QR 协作者、保留历史副本）；新增 films 与 chapters_and_films 独立授权范围（指定成片不开放文章/原素材/时间线/后续成片）；inspectCollaboration 支持不传 peerSubject 整书识别网页已有协作者；单测 15/15 与隔离临时 MySQL 集成测试 6/6 均通过，接口交接文档已写至共享上级目录。未合入主线、未推送、未部署。"},
+        {"date":"2026-12-30","kind":"feature","summary":"补齐 keepGrantedFilm 回传成片仅入原作品素材库（destinationRef）、workspace.sendContext 发送卡片范围核验、镜头变更事实摘要（缩短/加长/移动第 N 镜）、字幕无 targetTrackId 采用、纯文字局部协作开关与单线程精准撤权，并新增 people 签名通道 inspectCollaboration/syncCollaboration/revokeCollaboration 互认与待登录自动建稿。零新增网页可见控件。待与 A-mini 云函数及双账号真机联调。"},
         {"date":"2026-12-27","kind":"feature","summary":"人物按章和成片版本授权。允许保留的作者可从单版成片开始自己的时间线，按人和成片去重，不带原工程、分镜或未选素材。普通桥接签名不能创建此副本。"},
         {"date":"2026-12-27","kind":"fix","summary":"书架按故事、章节和时间线的最新时间戳在数据库排序和分页，修复跨时区偏差。已验证同账号才复用列表，切号和未确认身份不显示上次的作品。协作邀请权限与副本查询收归仓库层。"},
         {"date":"2026-12-27","kind":"feature","summary":"微信 #1 与《满城》（storyId 1）在测试站完成同账号双向文字同步。网页写入后模拟器读到，模拟器改写后网页约 15 秒内自动更新，时间线 v1 与协作者 v8 摘要不变。网页打开故事不再自动建空白章节。小程序首页与人生之书共用作品列表。真机未验。"},
@@ -17346,6 +17359,11 @@
           "date": "2026-12-26",
           "kind": "feature",
           "summary": "网页和微信工作页按同一协作关系保存推送、接收与已读状态。采用正文会检查当前章节或发布稿版本，已有剪辑继续独立。"
+        },
+        {
+          "date": "2027-01-01",
+          "kind": "fix",
+          "summary": "纯成片协作按授权范围显示回信，不把副本差异标成正文变化或成片删除。详情复用 returnedFilm 核验最近明确寄回的成片，仅返回时长。CollaborationUpdateNotice.test.tsx 和 storyMailboxNative.test.ts 覆盖发送前后。待测试站页面复验。"
         },
         {"date":"2026-12-26","kind":"fix","summary":"好友时间线的声音块可试听并拖入已授权的新音频，复用新素材权限及版本校验。采用完整音频，未复制源裁剪和混音，待双账号浏览器验证。","evidence":["server/storyMailboxCollaborationFlow.test.ts","client/src/features/creationEditor/views/CollaborationVideoTrackRows.test.tsx"]},
         {"date":"2026-12-25","kind":"fix","summary":"章节采用时按邀请与接收快照中的共同音频键还原本地编号。长素材链接不再挤出采用按钮。","evidence":["server/routers.storyMailbox.test.ts"]},

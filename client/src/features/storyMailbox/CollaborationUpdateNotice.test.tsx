@@ -2,6 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CollaborationUpdateNotice } from "./CollaborationUpdateNotice";
+import { FilmReviewSummary } from "./CollaborationReviewDialog";
 import { CollaborationTextDiff } from "./CollaborationTextDiff";
 import { UiLanguageContext } from "@/features/uiLanguage/UiLanguage";
 
@@ -66,6 +67,17 @@ const render = (node: React.ReactElement) =>
   );
 
 describe("CollaborationUpdateNotice", () => {
+  it("shows the latest explicit return separately from private edits", () => {
+    expect(render(<FilmReviewSummary />)).not.toMatch(/正文|回传|移除/);
+    expect(render(<FilmReviewSummary seconds={5.033} />)).toContain("5.0 秒");
+  });
+  it("does not describe a film-only copy as a chapter change or assume a return", () => {
+    fixtures.updates[0].filmOnly = true;
+    const html = render(<CollaborationUpdateNotice storyId={7} />);
+    expect(html).toContain("好友岱 更新了成片协作版本");
+    expect(html).toContain("查看回信");
+    expect(html).not.toMatch(/修改了这一章|回传了/);
+  });
   it("shows who changed the chapter and offers the comparison", () => {
     const markup = render(<CollaborationUpdateNotice storyId={7} />);
     expect(markup).toContain("好友岱 修改了这一章");

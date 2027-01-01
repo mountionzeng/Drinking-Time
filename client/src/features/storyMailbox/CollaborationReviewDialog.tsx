@@ -10,6 +10,13 @@ import {
 } from "@/components/ui/dialog";
 import { CollaborationTextDiff } from "./CollaborationTextDiff";
 
+export function FilmReviewSummary({ seconds }: { seconds?: number }) {
+  const t = useUiText();
+  return <p className="text-sm text-muted-foreground">{seconds
+    ? t("好友最近回传的成片为 {0} 秒，可在邮箱查看。", [seconds.toFixed(1)])
+    : t("本次只共享成片，双方可以独立剪辑。")}</p>;
+}
+
 /**
  * 好友某个协作版本的对照弹窗：按句高亮「修改前 / 修改后」，逐章采用。
  * 顶部提示条和书稿「版本」下拉都复用同一个弹窗，避免两套对照。
@@ -81,7 +88,9 @@ export function CollaborationReviewDialog({
           <p role="alert">{t("暂时无法读取这个协作版本。")}</p>
         ) : (
           <div className="min-w-0 space-y-5">
-            {(review.data?.chapters.length ?? 0) === 0 ? (
+            {review.data?.filmOnly ? (
+              <FilmReviewSummary seconds={review.data.returnedFilmSeconds} />
+            ) : (review.data?.chapters.length ?? 0) === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {t("这次保存没有改动可对照的正文。")}
               </p>

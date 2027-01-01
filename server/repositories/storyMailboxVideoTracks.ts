@@ -78,7 +78,17 @@ export function mailboxVideoChanges(baseline: VideoData, latest: VideoData, adop
   for (const [id, { fingerprint, source: _, ...clip }] of after) {
     const previous = before.get(id);
     if (previous?.fingerprint !== fingerprint)
-      changes.push({ ...clip, change: previous ? "updated" : "added", ...(adoptable ? { revision: fingerprint } : {}) });
+      changes.push({
+        ...clip,
+        ...(previous
+          ? {
+              previousStartFrame: previous.startFrame,
+              previousDurationFrames: previous.durationFrames,
+            }
+          : {}),
+        change: previous ? "updated" : "added",
+        ...(adoptable ? { revision: fingerprint } : {}),
+      });
   }
   for (const [id, { fingerprint: _, source: _source, ...clip }] of before) {
     if (!after.has(id)) changes.push({ ...clip, change: "removed" });

@@ -1,4 +1,10 @@
 import { workspaceRequest, executeWorkspace } from "../services/wechatWorkspace";
+import {
+  PeopleCollaborationError,
+  inspectPeopleCollaboration,
+  revokePeopleCollaboration,
+  syncPeopleCollaboration,
+} from "../services/wechatPeopleCollaboration";
 import { keepGrantedFilm } from "../repositories/keepGrantedFilm";
 import { nativeFilmProofPattern, prepareNativeFilmShare, readNativeFilmShare, resolveNativeFilmShare } from "../repositories/storyMailboxFilmShare";
 import { saveNativeStoryBrief, saveNativeStoryVideoIntent } from "../repositories/storyMailboxBookFilm";
@@ -64,10 +70,52 @@ const nativeBriefSchema = z.object({
   artStyle: z.string().trim().min(1).max(80).optional(),
   aspectRatio: z.enum(["1:1", "4:3", "3:4", "16:9", "9:16", "2:3", "3:2"]).optional(),
 }).strict();
+const shiguangSubjectSchema = z.string().regex(/^shiguang:[0-9a-f]{64}$/);
+const webFilmRef = z.string().regex(/^story-web-[1-9]\d{0,14}-[a-f0-9]{32}$/);
+const peopleInvitationIdSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const requestSchema = z.discriminatedUnion("action", [
   workspaceRequest,
-  z.object({ action:z.literal("keepGrantedFilm"), owner:z.string().regex(/^shiguang:[0-9a-f]{64}$/),
-    storyId:z.string().regex(/^story-web-[1-9]\d{0,14}-[a-f0-9]{32}$/), exportedAt:z.number().int().positive().safe() }).strict(),
+  z
+    .object({
+      action: z.literal("keepGrantedFilm"),
+      owner: shiguangSubjectSchema,
+      storyId: webFilmRef,
+      destinationRef: webFilmRef.optional(),
+      exportedAt: z.number().int().positive().safe(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("inspectCollaboration"),
+      storyId: webFilmRef,
+      peerSubject: shiguangSubjectSchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("syncCollaboration"),
+      storyId: webFilmRef,
+      peerSubject: shiguangSubjectSchema,
+      invitationId: peopleInvitationIdSchema,
+      invitationStatus: z.enum(["approved", "pending", "revoked"]),
+      role: z.enum(["author", "reader"]),
+      scopeKind: z.enum(["full", "chapters", "films", "chapters_and_films"]),
+      chapterIds: z.array(z.number().int().nonnegative()).min(1).max(30).optional(),
+      filmExportedAts: z.array(z.number().int().positive().safe()).min(1).max(30).optional(),
+      allowScopeUpdate: z.boolean().optional(),
+      grantVersion: z.number().int().positive().safe().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("revokeCollaboration"),
+      storyId: webFilmRef,
+      peerSubject: shiguangSubjectSchema,
+      invitationId: peopleInvitationIdSchema.optional(),
+      grantVersion: z.number().int().positive().safe().optional(),
+      reason: z.enum(["revoked", "left", "demoted_to_reader"]).optional(),
+    })
+    .strict(),
   z.object({ action: z.literal("receiveBook"), id: z.string().uuid(), token: receiptToken }).strict(),
   z.object({ action: z.literal("savedBook"), storyId: z.string().regex(/^story-received-[0-9a-f-]{36}-[0-9a-f]{44}$/), view: z.literal("source").optional() }).strict(),
   z
@@ -150,6 +198,12 @@ export async function executeNativeMailbox(
 ) {
   if (input.action === "workspace") return executeWorkspace(subject,input.command);
   if (input.action === "keepGrantedFilm") return keepGrantedFilm(subject,input);
+  if (input.action === "inspectCollaboration")
+    return inspectPeopleCollaboration(subject, input);
+  if (input.action === "syncCollaboration")
+    return syncPeopleCollaboration(subject, input);
+  if (input.action === "revokeCollaboration")
+    return revokePeopleCollaboration(subject, input);
   if (input.action === "shareBookFilm" || input.action === "shareMailboxFilm")
     return prepareNativeFilmShare(subject, input);
   if (input.action === "readSharedFilm") return readNativeFilmShare(input.proof, subject);
@@ -343,17 +397,23 @@ export function storyMailboxNativeRoutes() {
         !(await accountDatabaseReady())
       )
         return res.status(503).json({ error: "mailbox_unavailable" });
-      // The people service signs only its read subset and the explicit copy.
-      // A normal mini-program bridge request cannot assert a copy grant.
+      // The people service signs only its read subset, explicit copy, and
+      // collaboration sync/revoke. A normal mini-program bridge request cannot
+      // assert a copy grant or people collaboration mutation.
       const peopleKey=process.env.STORY_WEB_PEOPLE_SECRET || "";
       const {action,command}=req.body??{};
+      const peopleOnlyAction =
+        action === "keepGrantedFilm" ||
+        action === "inspectCollaboration" ||
+        action === "syncCollaboration" ||
+        action === "revokeCollaboration";
       const fromPeople=process.env.STORY_WEB_PEOPLE_ENABLED==="true" &&
         peopleKey.length>=32 && peopleKey!==secret &&
-        (action==="keepGrantedFilm" || action==="bookFilm" ||
-          (action==="workspace" && ["read","chapter"].includes(command?.op))) &&
+        (peopleOnlyAction || action==="bookFilm" ||
+          (action==="workspace" && ["read","chapter","sendContext"].includes(command?.op))) &&
         hasValidBridgeSignature(req,peopleKey,now);
       if (
-        (!fromPeople && (action==="keepGrantedFilm" || !hasValidBridgeSignature(req, secret, now))) ||
+        (!fromPeople && (peopleOnlyAction || !hasValidBridgeSignature(req, secret, now))) ||
         !(await claimShiguangBridgeNonce(
           req.header("x-shiguang-timestamp")!,
           req.header("x-shiguang-nonce")!,
@@ -365,13 +425,28 @@ export function storyMailboxNativeRoutes() {
       if (!/^shiguang:[0-9a-f]{64}$/.test(subject || ""))
         return res.status(400).json({ error: "invalid_input" });
       if(fromPeople){
-        const pilot=new Set((process.env.STORY_WEB_PEOPLE_USER_IDS || "").split(",").map(id=>id.trim()));
-        const subjects=action==="keepGrantedFilm"?[subject,raw.owner]:[subject];
-        for(const identity of subjects){
-          if(typeof identity!=="string" || !/^shiguang:[0-9a-f]{64}$/.test(identity))
-            return res.status(400).json({error:"invalid_input"});
-          const user=await findWechatWalletOwner(identity,true);
-          if(!user || !pilot.has(String(user)))return res.status(403).json({error:"not_in_pilot"});
+        const pilot=new Set((process.env.STORY_WEB_PEOPLE_USER_IDS || "").split(",").map(id=>id.trim()).filter(Boolean));
+        if (action === "inspectCollaboration" || action === "syncCollaboration" || action === "revokeCollaboration") {
+          const ownerUser = await findWechatWalletOwner(subject, true);
+          if (!ownerUser || !pilot.has(String(ownerUser)))
+            return res.status(403).json({ error: "not_in_pilot" });
+          if (action === "inspectCollaboration" && raw.peerSubject === undefined) {
+            // Whole-story collaborator listing only requires the verified owner in pilot.
+          } else {
+            if (typeof raw.peerSubject !== "string" || !/^shiguang:[0-9a-f]{64}$/.test(raw.peerSubject))
+              return res.status(400).json({ error: "invalid_input" });
+            const peerUser = await findWechatWalletOwner(raw.peerSubject, true);
+            if (peerUser && !pilot.has(String(peerUser)))
+              return res.status(403).json({ error: "not_in_pilot" });
+          }
+        } else {
+          const subjects=action==="keepGrantedFilm"?[subject,raw.owner]:[subject];
+          for(const identity of subjects){
+            if(typeof identity!=="string" || !/^shiguang:[0-9a-f]{64}$/.test(identity))
+              return res.status(400).json({error:"invalid_input"});
+            const user=await findWechatWalletOwner(identity,true);
+            if(!user || !pilot.has(String(user)))return res.status(403).json({error:"not_in_pilot"});
+          }
         }
       }
       const allowed = raw.action === "workspace"
@@ -384,7 +459,9 @@ export function storyMailboxNativeRoutes() {
         requestSchema.parse(raw)
       );
       return res.json(result);
-    } catch {
+    } catch (error) {
+      if (error instanceof PeopleCollaborationError)
+        return res.status(error.status).json({ error: error.code, message: error.message });
       return res.status(409).json({ error: "mailbox_unavailable" });
     }
   });

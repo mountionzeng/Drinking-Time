@@ -15,6 +15,7 @@ import { syncWarehouseShot } from "../warehouseShotMedia";
 import { extractShotSfxIntent } from "../timelineMedia/videoAudioSeparationFeedback";
 import { useUiText as useDesktopUiText } from "@/features/uiLanguage/UiLanguage";
 import { Clapperboard, Loader2 } from "lucide-react";
+import { trpc } from "@/lib/trpc";
 import { BookVideoStartButton } from "@/features/bookVideo/BookVideoStartButton";
 import {
   useCallback,
@@ -1244,6 +1245,12 @@ export default function EditingNleWorkspace({
     totalMs: boardTimelineTotalMs,
     shotIdOf: chipShotId,
   }, playbackClock);
+  const received = trpc.storyMailbox.collaborationPreferences.useQuery(
+    { storyId: activeStoryId ?? 0 },
+    { enabled: Boolean(activeStoryId && !edition && !shots.length && !materialState?.unassignedVideoTakes?.length), retry: false }
+  );
+  const films = materialState?.unassignedVideoTakes?.length ? [] :
+    received.data?.flatMap(row => row.receivedFilms ?? []) ?? [];
   const pausedTimelineVersion = creationEditor.materialState?.timeline.version;
   const adoptPeerClip = useAdoptPeerClip();
   useEffect(() => {
@@ -2731,16 +2738,16 @@ export default function EditingNleWorkspace({
           <p className="mt-4 text-base font-semibold tracking-tight text-foreground">
             {isGeneratingScript
               ? _ui("正在生成 Storyboard 表格…")
-              : _ui("把书里的故事，变成视频")}
+              : films.length ? _ui("剪辑好友发来的成片") : _ui("把书里的故事，变成视频")}
           </p>
           <p className="mx-auto mt-1.5 max-w-[26rem] text-xs leading-relaxed text-muted-foreground">
-            {!confirmedIntent
+            {films.length ? _ui("从完整成片开始剪辑。修改只保存在你的副本里，作者的原稿不变。") : !confirmedIntent
               ? _ui("已有书稿可以直接开始。在左侧聊清用途和风格，再一起安排画面、台词与音乐。")
               : !hasConversationSource
                 ? _ui("意图已经确认。请先在左侧说出要讲的内容，再直接生成表格。")
                 : _ui("直接使用对话原文生成镜头表，不再要求先生成 Story Card。")}
           </p>
-          {!confirmedIntent ? (
+          {!films.length && !confirmedIntent ? (
             <ol
               className="mt-6 grid grid-cols-3 gap-2 text-left"
               aria-label={_ui("新故事步骤")}
@@ -2771,6 +2778,8 @@ export default function EditingNleWorkspace({
           <BookVideoStartButton
             storyId={activeStoryId}
             disabled={isGeneratingScript}
+            receivedFilms={films}
+            onFilmStarted={creationEditor.refetch}
             directOption={{
               onGenerate: () => void generateScript(),
               busy: isGeneratingScript,
@@ -2782,7 +2791,7 @@ export default function EditingNleWorkspace({
             }}
           />
         </div>
-        <p className="mt-2 text-xs text-muted-foreground">{_ui("讨论、方案和素材表都留在左侧聊天里，随时可以打开查看。")}</p>
+        {!films.length && <p className="mt-2 text-xs text-muted-foreground">{_ui("讨论、方案和素材表都留在左侧聊天里，随时可以打开查看。")}</p>}
       </section>
     );
   }

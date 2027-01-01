@@ -49,10 +49,54 @@ try {
     result = await executeNativeMailbox(input.subject, { action: "read", id: input.id, token: input.token });
   else if (input.action === "workspace")
     result = await executeNativeMailbox(input.subject, {action:"workspace",command:input.command});
+  else if (input.action === "peopleInspect")
+    result = await executeNativeMailbox(input.subject, {
+      action: "inspectCollaboration",
+      storyId: input.storyRef,
+      ...(input.peerSubject ? { peerSubject: input.peerSubject } : {}),
+    });
+  else if (input.action === "peopleSync")
+    result = await executeNativeMailbox(input.subject, {
+      action: "syncCollaboration",
+      storyId: input.storyRef,
+      peerSubject: input.peerSubject,
+      invitationId: input.invitationId,
+      invitationStatus: input.invitationStatus,
+      role: input.role,
+      scopeKind: input.scopeKind,
+      ...(input.chapterIds ? { chapterIds: input.chapterIds } : {}),
+      ...(input.filmExportedAts ? { filmExportedAts: input.filmExportedAts } : {}),
+      ...(input.allowScopeUpdate !== undefined ? { allowScopeUpdate: input.allowScopeUpdate } : {}),
+      ...(input.grantVersion !== undefined ? { grantVersion: input.grantVersion } : {}),
+    });
+  else if (input.action === "peopleRevoke")
+    result = await executeNativeMailbox(input.subject, {
+      action: "revokeCollaboration",
+      storyId: input.storyRef,
+      peerSubject: input.peerSubject,
+      ...(input.invitationId ? { invitationId: input.invitationId } : {}),
+      ...(input.grantVersion !== undefined ? { grantVersion: input.grantVersion } : {}),
+      ...(input.reason ? { reason: input.reason } : {}),
+    });
+  else if (input.action === "keepGrantedFilm")
+    result = await executeNativeMailbox(input.subject, {
+      action: "keepGrantedFilm",
+      owner: input.owner,
+      storyId: input.storyRef,
+      ...(input.destinationRef ? { destinationRef: input.destinationRef } : {}),
+      exportedAt: input.exportedAt,
+    });
+  else if (input.action === "resumeShelfCopies") {
+    const { resumeShelfCopies } = await import("../services/storyMailboxLinkedCopy");
+    await resumeShelfCopies(input.subject);
+    result = { resumed: true };
+  }
   else if (input.action === "collaborationPreferences")
     result = await caller.collaborationPreferences({storyId:input.storyId});
   else if (input.action === "changeCollaborationPreference")
     result = await caller.changeCollaborationPreference({storyId:input.storyId,threadId:input.threadId,field:input.field,enabled:input.enabled});
+  else if (input.action === "startReceivedFilm")
+    result = await caller.startReceivedFilm({ storyId: input.storyId, exportedAt: input.exportedAt });
   else if (input.action === "joinCollaboration")
     result = await caller.joinCollaboration({ id: input.id, proof: input.proof });
   else if (input.action === "refreshCollaborations")

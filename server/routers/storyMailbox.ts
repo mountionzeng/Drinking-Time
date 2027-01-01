@@ -1,3 +1,4 @@
+import { startReceivedFilm } from "../repositories/startReceivedFilm";
 import { prepareWechatMailboxHandoff } from "../services/storyMailboxHandoff";
 import { TRPCError } from "@trpc/server";
 import { wechatLoginQrConfigured } from "../services/wechatLoginQr";
@@ -85,6 +86,9 @@ export const storyMailboxRouter = router({
     .mutation(({ ctx, input }) => joinMailboxCollaboration(ctx.user.id, input)),
   collaborations: protectedProcedure.input(z.object({ storyId: z.number().int().positive() }))
     .query(({ ctx, input }) => mailboxCollaborationUpdates(ctx.user.id, input.storyId)),
+  startReceivedFilm: protectedProcedure.input(z.object({
+    storyId: z.number().int().positive(), exportedAt: z.number().int().positive(),
+  })).mutation(({ ctx, input }) => startReceivedFilm(ctx.user.id, input.storyId, input.exportedAt)),
   collaborationPreferences: protectedProcedure.input(z.object({storyId:z.number().int().positive()}))
     .query(({ctx,input})=>collaborationPreferences(ctx.user.id,input.storyId)),
   changeCollaborationPreference: protectedProcedure.input(z.object({storyId:z.number().int().positive(),
