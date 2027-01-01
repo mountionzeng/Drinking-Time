@@ -1308,6 +1308,38 @@ it("supports workspace.createWebInvite/revokeWebInvite across scopes with idempo
   await startReceivedFilm(2, copy.storyId, film2At);
   expect(draft.body).toMatchObject({_revision:3, summary:"保留我的修改", shots:[{shotNo:1}]});
 
+  // Only the immutable, explicitly sent export flows back into the author's workspace.
+  const { previewMailboxStory, sendMailboxStory } = await import("../repositories/storyMailboxActions");
+  const { mailboxContactId } = await import("../repositories/storyMailbox");
+  const { mailboxDigest } = await import("../repositories/storyMailboxPackage");
+  const returnAt = Date.now();
+  const returnKey = `export-${joinedFilm.storyId}-${returnAt}.mp4`;
+  await copyFile(path.join(localVideoDir(), takeKey), path.join(localVideoDir(), returnKey));
+  const videoUrl = "/api/videos/" + returnKey;
+  const receiving = memoryState.stories.find(st => st.id === joinedFilm.storyId)!;
+  receiving.body = {...receiving.body as object, latestTimelineExport:{
+    videoUrl, createdAt:returnAt, durationSec:2, shotRanges:[{shotNo:1,shotId:"cut",startMs:0,endMs:2000}]
+  }};
+  const updatesForAuthor = async () => (await ws(owner,{op:"updates",ref})).json() as Promise<Record<string, any>>;
+  expect((await updatesForAuthor()).tracks).toHaveLength(0);
+  const selection = {version:1 as const, keys:["export:" + mailboxDigest(["timeline",videoUrl])]};
+  const preview = await previewMailboxStory(2,joinedFilm.storyId,selection);
+  await sendMailboxStory(2,{storyId:joinedFilm.storyId, contactId:mailboxContactId(2,1), selection,
+    requestId:randomUUID(), fingerprint:preview.fingerprint, note:""});
+  const result = await updatesForAuthor();
+  expect(result.tracks).toHaveLength(1);
+  const [returned] = result.tracks;
+  expect(returned.assets).toEqual([]);
+  expect(returned.clips).toHaveLength(1);
+  const [clip] = returned.clips;
+  expect(clip).toMatchObject({kind:"video",canPreview:true,canAdopt:true,durationMs:2000});
+  const playback = new URL(new URL(clip.url).pathname,base);
+  expect((await fetch(playback,{headers:{range:"bytes=0-3"}})).status).toBe(206);
+  expect(memoryState.storyTimelines.find(t=>t.storyId===storyId)?.version).toBe(1);
+  const place = {op:"place",ref,threadId:returned.id,clipId:clip.id,revision:clip.revision,version:1};
+  expect(await (await ws(owner,place)).json()).toMatchObject({status:"ok",version:2});
+  expect(await (await ws(owner,place)).json()).toMatchObject({status:"conflict"});
+
   // Exporting a newer film3At does NOT leak into the existing film1At-only collaboration thread
   const film3At = +at + 10_000;
   const film3Key = `export-${storyId}-${film3At}.mp4`;
@@ -1343,6 +1375,8 @@ it("supports workspace.createWebInvite/revokeWebInvite across scopes with idempo
   const revokeRes = await (await ws(owner, { op: "revokeWebInvite", ref, inviteId: filmInvite.id })).json() as Record<string, any>;
   expect(revokeRes).toMatchObject({ status: "ok", id: filmInvite.id, alreadyRevoked: false });
   await expect(startReceivedFilm(2, joinedFilm.storyId, film1At)).rejects.toThrow();
+  expect((await fetch(playback)).status).toBe(404);
+  expect((await updatesForAuthor()).tracks).toHaveLength(0);
   const revokeAgain = await (await ws(owner, { op: "revokeWebInvite", ref, inviteId: filmInvite.id })).json() as Record<string, any>;
   expect(revokeAgain).toMatchObject({ status: "ok", id: filmInvite.id, alreadyRevoked: true });
   const revokeMissing = await (await ws(owner, { op: "revokeWebInvite", ref, inviteId: randomUUID() })).json() as Record<string, any>;

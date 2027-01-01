@@ -1,3 +1,4 @@
+import { getDb } from "../repositories/runtime";
 import {
   workspacePublishing,
   saveWorkspacePublishing,
@@ -40,6 +41,7 @@ import {
   mailboxPeerVideoTracks,
   refreshStoryCollaborations,
   reviewMailboxCollaboration,
+  returnedFilm,
   adoptMailboxCollaborationChapter,
 } from "../repositories/storyMailboxCollaborationReview";
 import { adoptMailboxClip } from "../repositories/storyMailboxAdoptClip";
@@ -371,10 +373,26 @@ async function updates(subject: string, userId: number, storyId: number) {
         };
       }),
     }));
-  const trackByThread = new Map(tracks.map(track => [track.id, track]));
+  const returnedTracks = [];
+  const db = await getDb();
+  for (const pair of await storyCollaborations(userId, storyId)) {
+    if (!allowedAll.has(pair.thread.id) || allowedVideo.has(pair.thread.id)) continue;
+    const sent = await returnedFilm(pair, userId, storyId, db);
+    if (!sent) continue;
+    const durationMs = Math.round(sent.segment.durationSec * 1000);
+    const summary = "回传了成片 · " + (durationMs / 1000).toFixed(1) + " 秒";
+    const canAdopt = Array.isArray(timeline?.items) && timeline.items.some(item => item?.included !== false);
+    returnedTracks.push({ id: pair.thread.id, authorName: sent.authorName, assets: [], clips: [{
+      id: sent.id, revision: sent.revision, kind: "video", change: "added", startMs: 0, durationMs,
+      label: summary, summary, url: url(sent, pair.thread.id), canPreview: true, canAdopt,
+      ...(!canAdopt ? {adoptUnavailableReason: "请先在自己的剪辑里放入一个镜头。"} : {}),
+    }] });
+  }
+  const allTracks = [...tracks, ...returnedTracks];
+  const trackByThread = new Map(allTracks.map(track => [track.id, track]));
   return {
     ...ok,
-    tracks,
+    tracks: allTracks,
     preferences,
     version: timeline?.version ?? 0,
     letters: letters
@@ -855,7 +873,8 @@ async function run(
     return ok;
   }
   if (input.op === "place") {
-    if (!(await liveVideoPeers(userId, storyId)).has(input.threadId))
+    const peers = input.clipId.startsWith("returned-film:") ? livePeers : liveVideoPeers;
+    if (!(await peers(userId, storyId)).has(input.threadId))
       throw mailboxGone();
     const placement = {
       storyId,

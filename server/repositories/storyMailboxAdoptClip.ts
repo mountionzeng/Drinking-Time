@@ -14,7 +14,7 @@ import { probeVideoFileMetadata } from "../services/videoConform";
 import { memoryState, nextMemoryId } from "./runtime";
 import { mailboxGone, requireMailboxPair, withMailboxPair } from "./storyMailbox";
 import { canDeliverUpdate } from "./memorySpace";
-import { storyCollaborations, mailboxPeerVideoPreview, receivedVideoBaseline } from "./storyMailboxCollaborationReview";
+import { returnedFilm, storyCollaborations, mailboxPeerVideoPreview, receivedVideoBaseline } from "./storyMailboxCollaborationReview";
 import { authorTimelineForAdopt } from "./storyMailboxAdoptTimeline";
 import { getMailboxHandoff, mailboxHandoffEnabled } from "./storyMailboxHandoff";
 import { captureMailboxPackage, mailboxDigest } from "./storyMailboxPackage";
@@ -84,6 +84,7 @@ export async function adoptMailboxClip(userId: number, input: Input) {
 async function importClip(userId: number, input: Input) {
   const match = (await storyCollaborations(userId, input.storyId)).find(m => m.thread.id === input.threadId);
   if (!match || !match.thread.copyStoryId) throw mailboxGone();
+  const isReturn = input.clipId.startsWith("returned-film:");
   const author = match.thread.senderId === userId;
   const peerId = author ? match.thread.recipientId : match.thread.senderId;
   const peerStoryId = author ? match.thread.copyStoryId : match.thread.sourceStoryId;
@@ -107,7 +108,7 @@ async function importClip(userId: number, input: Input) {
       await requireMailboxPair(sql, userId, peerId);
       if (!await canDeliverUpdate(input.threadId,peerId,userId,sql)) throw mailboxGone();
       const handoff = await getMailboxHandoff(match.collaboration.handoffId, sql);
-      if (!mailboxHandoffEnabled() || !handoff?.confirmedAt || !handoff.snapshot.shareCollaboration || handoff.snapshot.selection ||
+      if (!mailboxHandoffEnabled() || !handoff?.confirmedAt || !handoff.snapshot.shareCollaboration || (!isReturn && handoff.snapshot.selection) ||
           handoff.shareHash !== match.collaboration.generation || handoff.userId !== match.thread.senderId || handoff.sourceStoryId !== match.thread.sourceStoryId) throw mailboxGone();
       if (sql) await sql.select({ id: s.stories.id }).from(s.stories).where(inArray(s.stories.id, [input.storyId, peerStoryId])).orderBy(asc(s.stories.id)).for("update");
       const [story] = sql ? await sql.select().from(s.stories).where(and(eq(s.stories.id, input.storyId), eq(s.stories.userId, userId)))
@@ -117,10 +118,10 @@ async function importClip(userId: number, input: Input) {
       const adoptedTimeline = await authorTimelineForAdopt(story, input.expectedVersion, sql, undo);
       if (!adoptedTimeline) throw conflict();
       const row = adoptedTimeline.timeline;
-      const peer = await captureMailboxPackage(peerStoryId, peerId, sql);
-      const current = { ...peer, videoFiles: undefined };
-      const placement = collaborationPlacement(baseline.snapshot, current, input.clipId);
-      const latest = changedPreviewSegment(baseline.snapshot, current, input.clipId);
+      const returned = isReturn ? await returnedFilm(match, userId, input.storyId, sql) : undefined;
+      const current = isReturn ? null : { ...await captureMailboxPackage(peerStoryId, peerId, sql), videoFiles: undefined };
+      const placement = current ? collaborationPlacement(baseline.snapshot, current, input.clipId) : returned?.placement;
+      const latest = current ? changedPreviewSegment(baseline.snapshot, current, input.clipId) : returned?.segment;
       if (!placement || placement.revision !== input.revision || mailboxDigest(latest) !== mailboxDigest(segment)) throw conflict();
       const payload = decodeStoryTimelinePayload(row.items);
       const items = payload.items as StoryTimelineItem[];

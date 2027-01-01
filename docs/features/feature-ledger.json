@@ -17,6 +17,7 @@
         "server/services/wechatPeopleCollaboration.ts",
         "server/repositories/keepGrantedFilm.ts",
         "server/repositories/startReceivedFilm.ts",
+        "server/repositories/storyMailboxAdoptClip.ts",
         "client/src/features/bookVideo/BookVideoStartButton.tsx",
         "client/src/features/creationEditor/views/EditingNleWorkspace.tsx",
         "git:shiguang-jiayi-hackathon:cloudfunctions/storyBooks/webBook.js",
@@ -83,6 +84,7 @@
         "本人非受限自建原稿的扫码写授权需网页、两个云函数与客户端共同支持。旧凭据不提权，独立副本不迁移。小程序原生自建故事同步单独验收。"
       ],
       "history": [
+        {"date":"2026-12-31","kind":"fix","summary":"作者工作区读取受邀副本明确寄回的时间线成片。预览、采用分别校验原关系、收发人、快照版本与撤权，不开放副本私有剪辑。storyMailboxNative 覆盖未发送不可见、分段播放、采用冲突及撤权。"},
         {"date":"2026-12-31","kind":"fix","summary":"已领取的指定成片可在视频空状态选择独立起剪，沿用已有入口。服务端校验现行授权与原始范围，仅复制副本本地成片，拒绝覆盖已有剪辑。storyMailboxNative 测试覆盖历史和最新成片、撤权、重复与原稿隔离。"},
         {"date":"2026-12-30","kind":"fix","summary":"联合验收（对接 A-mini c4ccc03）修复 4 处后端缺口：① revokePeerCollaborationsInternal 按 peerHash/peerUserId 撤权（不再因 relationId !== peopleInvitationId 或 Web QR 跳过撤权），增加撤权后置核验（409 revoke_incomplete）并修正 alreadyRevoked（totalRevoked===0 才为 true）；② 内部快照补存 peoplePeerSubject，整书 inspectCollaboration 的 pending_web_login 返回真实 peerSubject，保证登录前后 relationId 一致且不重复列出；③ revokeFriendInvite / workspace.revokeWebInvite 返回 alreadyRevoked 与 invite_not_found；④ createWebInvite 省略 null 范围字段且 mode:view 返回 hasVideoAccess:false。新增跨仓真实模块契约测试 wechatCrossRepoContract.test.ts，整理 A 端 4 处待修项至交接文档。零新增网页可见控件。"},
         {"date":"2026-12-30","kind":"security","summary":"第四轮权限安全加固：启用 grantVersion(>0) 后拒收无版本号 sync/revoke（409 stale_grant_version）；记录 grantFingerprint 拦截同版本不同内容请求（409 grant_version_conflict，同内容重试幂等）；sync/revoke 增加进程内串行锁 + MySQL GET_LOCK 跨进程互斥保证并发收敛到最高有效操作并移除旧回滚误撤；workspace.createWebInvite 改为 fail-closed，mode 与 scopeKind 缺失或空数组一律返回 status:invalid（绝不默认 edit/full 或自动降级 requireApproval:true）。零新增网页可见控件。"},

@@ -13,7 +13,7 @@ import { refreshMailboxThread } from "./storyMailboxActions";
 import { getDb, memoryState } from "./runtime";
 import { mailboxGone, mailboxEntry, mailboxThreads, requireMailboxPair } from "./storyMailbox";
 import { mailboxDigest, captureMailboxPackage, type MailboxPackage } from "./storyMailboxPackage";
-import { STORY_TIMELINE_FPS } from "../../shared/storyMaterial";
+import { DEFAULT_TIMELINE_TRANSFORM, DEFAULT_TIMELINE_VIDEO_EFFECTS, timelineMsToFrames, STORY_TIMELINE_FPS } from "../../shared/storyMaterial";
 import { mailboxTimelineItems as timeline, mailboxVideoChanges, mailboxMediaChanges, changedPreviewSegment } from "./storyMailboxVideoTracks";
 import { getMailboxHandoff, mailboxHandoffEnabled } from "./storyMailboxHandoff";
 import { readStoryFinishedFilm, readVersionFilm } from "./storyFinishedFilm";
@@ -223,9 +223,60 @@ async function peerVideoData(participant: Collaboration, userId: number, allowAr
   return { baseline: baseline.snapshot, latest, authorName: archived?.authorName ?? baseline.authorName, peerId, peerIsOwner, live: Boolean(useLive) };
 }
 
+// A separate, explicit send from the joined copy back to its original author.
+// Never look at the collaborator's live timeline or their unsent exports.
+export async function returnedFilm(
+  pair: Collaboration, owner: number, storyId: number,
+  db: import("./storyMailbox").MailboxSql | null
+) {
+  const {thread, collaboration} = pair;
+  const copy = thread.copyStoryId;
+  if (!copy || thread.senderId !== owner || thread.sourceStoryId !== storyId ||
+      !mailboxHandoffEnabled() || collaboration.revokedAt ||
+      !describeCollaborationScope(pair.origin.snapshot).grantedFilmExportedAts?.length) return;
+  const [original] = db ? await db.select().from(entries).where(eq(entries.id, thread.id))
+    : memoryState.storyMailboxEntries.filter(e => e.id === thread.id);
+  const grant = original?.snapshot.collaboration;
+  if (!grant || grant.revokedAt || original.receivedStoryId !== copy ||
+      grant.handoffId !== collaboration.handoffId || grant.generation !== collaboration.generation) return;
+  const live = await getMailboxHandoff(grant.handoffId, db);
+  if (!live?.confirmedAt || !live.snapshot.shareCollaboration || live.shareHash !== grant.generation ||
+      live.userId !== owner || live.sourceStoryId !== storyId ||
+      !describeCollaborationScope(live.snapshot).grantedFilmExportedAts?.length ||
+      !await canDeliverUpdate(thread.id, thread.recipientId, owner, db)) return;
+  await requireMailboxPair(db, owner, thread.recipientId);
+  const [sent] = db ? await db.select().from(entries).where(and(
+    eq(entries.senderId, thread.recipientId), eq(entries.recipientId, owner),
+    eq(entries.sourceStoryId, copy), eq(entries.kind, "sent")
+  )).orderBy(desc(entries.createdAt), desc(entries.id)).limit(1)
+    : memoryState.storyMailboxEntries.filter(e => e.senderId === thread.recipientId &&
+        e.recipientId === owner && e.sourceStoryId === copy && e.kind === "sent")
+      .sort((a,b) => +b.createdAt - +a.createdAt || b.id.localeCompare(a.id));
+  if (!sent || sent.createdAt < thread.createdAt || sent.snapshot.collaboration) return;
+  const pkg = sent.snapshot;
+  const film = readStoryFinishedFilm(pkg.body.latestTimelineExport, copy);
+  if (!film || !pkg.selection?.keys.includes("export:" + mailboxDigest(["timeline", film.videoUrl]))) return;
+  const file = pkg.videoFiles[film.videoUrl];
+  if (!file || !/^mailbox-[a-f0-9-]{36}\.mp4$/.test(file)) return;
+  const id = "returned-film:" + sent.id;
+  const revision = mailboxDigest([thread.id, id, film.videoUrl, file, film.durationSec]);
+  const frames = timelineMsToFrames(film.durationSec * 1000);
+  return {
+    id, revision, authorName: sent.authorName,
+    placement: {revision, start: 0, frames, shot: id, existed: false},
+    segment: { file, startSec: 0, sourceDurationSec: film.durationSec, durationSec: film.durationSec,
+      effects: DEFAULT_TIMELINE_VIDEO_EFFECTS, transform: DEFAULT_TIMELINE_TRANSFORM,
+      aspectRatio: null, shotNo: 0, stableShotId: id },
+  };
+}
+
 export async function mailboxPeerVideoPreview(userId: number, storyId: number, threadId: string, clipId: string, expectedRevision?: string) {
   const participant = (await storyCollaborations(userId, storyId)).find(row => row.thread.id === threadId);
   if (!participant) return;
+  if (clipId.startsWith("returned-film:")) {
+    const returned = await returnedFilm(participant, userId, storyId, await getDb());
+    return returned?.id === clipId && returned.revision === expectedRevision ? returned.segment : undefined;
+  }
   const video = await peerVideoData(participant, userId, false);
   if (!video) return;
   if (expectedRevision && mailboxVideoChanges(video.baseline, video.latest, true).find(clip => clip.id === clipId)?.revision !== expectedRevision)
