@@ -372,11 +372,12 @@ export async function mailboxCollaborationUpdates(userId: number, storyId: numbe
   const pairs = (await storyCollaborations(userId, storyId)).filter(
     p => !p.collaboration.revokedAt && (!handoffId || p.collaboration.handoffId === handoffId)
   );
-  const updates = await Promise.all(pairs.map(async ({ thread }) => {
+  const updates = await Promise.all(pairs.map(async ({ thread, origin }) => {
     if(!await canDeliverUpdate(thread.id,thread.senderId===userId?thread.recipientId:thread.senderId,userId,await getDb()))return null;
     const latest = await lastContribution(thread.id, thread.senderId === userId ? thread.recipientId : thread.senderId);
     if (!latest || latest.kind === "sent") return null;
     return { threadId: thread.id, entryId: latest.id, authorName: latest.authorName, savedAt: latest.createdAt.toISOString(),
+      filmOnly: describeCollaborationScope(origin.snapshot).scopeKind === "films",
       changes: latest.changes, joined: latest.kind === "received", seen: Boolean(latest.readAt) };
   }));
   return updates.filter(update => update !== null);
@@ -422,7 +423,9 @@ async function peerChapterMap(userId: number, storyId: number, entry: StoryMailb
 
 export async function reviewMailboxCollaboration(userId: number, storyId: number, entryId: string) {
   const entry = await mailboxEntry(userId, entryId);
-  const { mapping: localChapters } = await peerChapterMap(userId, storyId, entry);
+  const { mapping: localChapters, match } = await peerChapterMap(userId, storyId, entry);
+  const filmOnly = describeCollaborationScope(match.origin.snapshot).scopeKind === "films";
+  const returned = filmOnly ? await returnedFilm(match, userId, storyId, await getDb()) : undefined;
   const previous = await lastContribution(entry.threadId, entry.senderId, entry);
   const mine = await captureMailboxPackage(storyId, userId);
 
@@ -457,6 +460,8 @@ export async function reviewMailboxCollaboration(userId: number, storyId: number
   };
   return {
     authorName: entry.authorName, savedAt: entry.createdAt.toISOString(), changes: entry.changes,
+    filmOnly,
+    returnedFilmSeconds: returned?.segment.durationSec,
     chapters: changed,
     timeline: { mine: describe(timeline(mine)), friend: describe(friendShots, priorShots),
       removed: priorShots.flatMap((shot, index) => friendShots.some(next => next.stableShotId === shot.stableShotId) ? [] : [index + 1]) },

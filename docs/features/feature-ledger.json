@@ -17348,6 +17348,11 @@
           "kind": "feature",
           "summary": "网页和微信工作页按同一协作关系保存推送、接收与已读状态。采用正文会检查当前章节或发布稿版本，已有剪辑继续独立。"
         },
+        {
+          "date": "2027-01-01",
+          "kind": "fix",
+          "summary": "纯成片协作按授权范围显示回信，不把副本差异标成正文变化或成片删除。详情复用 returnedFilm 核验最近明确寄回的成片，仅返回时长。CollaborationUpdateNotice.test.tsx 和 storyMailboxNative.test.ts 覆盖发送前后。待测试站页面复验。"
+        },
         {"date":"2026-12-26","kind":"fix","summary":"好友时间线的声音块可试听并拖入已授权的新音频，复用新素材权限及版本校验。采用完整音频，未复制源裁剪和混音，待双账号浏览器验证。","evidence":["server/storyMailboxCollaborationFlow.test.ts","client/src/features/creationEditor/views/CollaborationVideoTrackRows.test.tsx"]},
         {"date":"2026-12-25","kind":"fix","summary":"章节采用时按邀请与接收快照中的共同音频键还原本地编号。长素材链接不再挤出采用按钮。","evidence":["server/routers.storyMailbox.test.ts"]},
         {"date":"2026-12-24","kind":"fix","summary":"双方查看已保存的修改并按章节采用。空列表继续轮询，回到前台刷新，关闭对照后再标记已读。","evidence":["server/routers.storyMailbox.test.ts"]},

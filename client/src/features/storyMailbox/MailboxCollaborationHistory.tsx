@@ -4,6 +4,7 @@ import { useUiText } from "@/features/uiLanguage/UiLanguage";
 import { changeText } from "./mailboxPresentation";
 import { useCollaborationUpdates } from "./useCollaborationUpdates";
 import { CollaborationTextDiff } from "./CollaborationTextDiff";
+import { FilmReviewSummary } from "./CollaborationReviewDialog";
 
 export function MailboxCollaborationHistory({ storyId }: { storyId: number }) {
   const t = useUiText();
@@ -40,7 +41,8 @@ export function MailboxCollaborationHistory({ storyId }: { storyId: number }) {
         {update.authorName} · {t(update.joined ? "加入了协作" : "更新了版本")}
       </button>
       <time className="ml-2 text-xs text-muted-foreground" dateTime={update.savedAt}>{new Date(update.savedAt).toLocaleString()}</time>
-      {update.changes.length > 0 && <p className="text-xs text-muted-foreground">{update.changes.map(change => changeText(change as never, t)).join(" · ")}</p>}
+      {update.filmOnly ? <p className="text-xs text-muted-foreground">{t("成片共创")}</p>
+        : update.changes.length > 0 && <p className="text-xs text-muted-foreground">{update.changes.map(change => changeText(change as never, t)).join(" · ")}</p>}
     </div>)}
     {entryId && <div className="space-y-3 border-t pt-3">
       <button type="button" className="text-xs underline" onClick={() => setEntryId("")}>{t("关闭")}</button>
@@ -56,6 +58,7 @@ export function MailboxCollaborationHistory({ storyId }: { storyId: number }) {
             </details>}
           </div>
         </details>)}
+        {review.data.filmOnly ? <FilmReviewSummary seconds={review.data.returnedFilmSeconds} /> :
         <div className="grid grid-cols-2 gap-3 text-xs">
           {([["我的剪辑线", review.data.timeline.mine], ["好友剪辑线", review.data.timeline.friend]] as const).map(([label, shots]) =>
             <div key={label} className="min-w-0">
@@ -67,8 +70,8 @@ export function MailboxCollaborationHistory({ storyId }: { storyId: number }) {
                 </li>)}
               </ol> : <p>{t("暂无剪辑片段")}</p>}
             </div>)}
-        </div>
-        {!!review.data.timeline.removed.length && <p>{t("好友移除了镜头 {0}", [review.data.timeline.removed.join("、")])}</p>}
+        </div>}
+        {!review.data.filmOnly && !!review.data.timeline.removed.length && <p>{t("好友移除了镜头 {0}", [review.data.timeline.removed.join("、")])}</p>}
       </>}
     </div>}
   </section>;

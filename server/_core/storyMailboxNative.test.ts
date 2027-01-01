@@ -1322,11 +1322,17 @@ it("supports workspace.createWebInvite/revokeWebInvite across scopes with idempo
   }};
   const updatesForAuthor = async () => (await ws(owner,{op:"updates",ref})).json() as Promise<Record<string, any>>;
   expect((await updatesForAuthor()).tracks).toHaveLength(0);
+  const { mailboxCollaborationUpdates, reviewMailboxCollaboration } = await import("../repositories/storyMailboxCollaborationReview");
+  const filmLetter = (await mailboxCollaborationUpdates(1, storyId, filmReqId))[0];
+  expect(filmLetter?.filmOnly).toBe(true);
+  const reviewFilm = () => reviewMailboxCollaboration(1, storyId, filmLetter.entryId);
+  expect((await reviewFilm()).returnedFilmSeconds).toBeUndefined();
   const selection = {version:1 as const, keys:["export:" + mailboxDigest(["timeline",videoUrl])]};
   const preview = await previewMailboxStory(2,joinedFilm.storyId,selection);
   await sendMailboxStory(2,{storyId:joinedFilm.storyId, contactId:mailboxContactId(2,1), selection,
     requestId:randomUUID(), fingerprint:preview.fingerprint, note:""});
   const result = await updatesForAuthor();
+  expect((await reviewFilm()).returnedFilmSeconds).toBe(2);
   expect(result.tracks).toHaveLength(1);
   const [returned] = result.tracks;
   expect(returned.assets).toEqual([]);

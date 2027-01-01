@@ -8,6 +8,7 @@ export type CollaborationUpdate = {
   savedAt: string;
   changes: readonly { kind: string; added?: number; removed?: number; names?: readonly string[] }[];
   joined: boolean;
+  filmOnly?: boolean;
   seen?: boolean;
 };
 

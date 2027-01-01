@@ -10,7 +10,7 @@ import {
 import { CollaborationReviewDialog } from "./CollaborationReviewDialog";
 
 /**
- * 故事编辑页顶部的「某某修改了这一章 · 查看对照」。
+ * 故事编辑页顶部的协作提示。
  * 数据完全复用 `storyMailbox.collaborations`，不另建一套。
  */
 export function CollaborationUpdateNotice({ storyId }: { storyId: number }) {
@@ -52,7 +52,9 @@ export function CollaborationUpdateNotice({ storyId }: { storyId: number }) {
         className="flex shrink-0 flex-wrap items-center gap-2 border-b border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-900 dark:text-emerald-200"
       >
         <span>
-          {latest.joined
+          {latest.filmOnly
+            ? t(latest.joined ? "{0} 加入了成片共创" : "{0} 更新了成片协作版本", [latest.authorName])
+            : latest.joined
             ? t("{0} 加入了协作，可以查看对照", [latest.authorName])
             : t("{0} 修改了这一章", [latest.authorName])}
         </span>
@@ -61,7 +63,7 @@ export function CollaborationUpdateNotice({ storyId }: { storyId: number }) {
           className="underline underline-offset-2"
           onClick={openReview}
         >
-          {t("查看对照")}
+          {t(latest.filmOnly ? "查看回信" : "查看对照")}
         </button>
         <span className="text-muted-foreground">
           <time dateTime={latest.savedAt}>
