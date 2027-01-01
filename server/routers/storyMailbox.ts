@@ -37,7 +37,7 @@ import {
   refreshStoryCollaborations, mailboxPeerVideoTracks, collaborationPreferences, changeCollaborationPreference,
 } from "../repositories/storyMailboxCollaborationReview";
 import { authorizeMailboxCollaboration, webFriendInvitation } from "../repositories/storyMailboxCollaboration";
-import { receiveMailboxStory, joinMailboxCollaboration, existingCollaboratorCopy } from "../repositories/storyMailboxImport";
+import { receiveMailboxStory, joinMailboxCollaboration, existingCollaboratorCopy, assertCollaboratorNotRevoked } from "../repositories/storyMailboxImport";
 import { AUDIO_TRACK_KINDS } from "../../shared/timelineAudioModel";
 import { adoptPeerAsset } from "../repositories/storyMailboxAdoptAsset";
 import { STORY_BRIEF_RATIOS } from "../../shared/storyBrief";
@@ -73,12 +73,14 @@ export const storyMailboxRouter = router({
       const web = await webFriendInvitation(input);
       if (web) {
         const own = web.userId === ctx.user.id;
+        if (!own) await assertCollaboratorNotRevoked(web, ctx.user.id);
         const copyStoryId = own ? null : await existingCollaboratorCopy(web, ctx.user.id, Boolean(web.snapshot.shareCollaboration));
         return { title: web.snapshot.title, partial: Boolean(web.snapshot.selection), own, ...(own ? { sourceStoryId: web.sourceStoryId } : {}), canEdit: Boolean(web.snapshot.shareCollaboration),
           copyStoryId,
           document: nativeMailboxDocument(web, false) };
       }
       const { row } = await authorizeMailboxCollaboration(ctx.user.id, input);
+      await assertCollaboratorNotRevoked(row, ctx.user.id);
       const copyStoryId = await existingCollaboratorCopy(row, ctx.user.id);
       return { title: row.snapshot.title, partial: Boolean(row.snapshot.selection), ...(copyStoryId ? { copyStoryId } : {}) };
     }),

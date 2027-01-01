@@ -809,11 +809,56 @@ describeMysql("story mailbox MySQL transactions", () => {
           const [rows] = await db.execute<mysql.RowDataPacket[]>(`SELECT id FROM ${table} WHERE storyId = ? AND userId = ?`, [joined.storyId, lateId]);
           expect(rows).toHaveLength(1);
         }
+        // Send an explicit export from the copy. Race two owners' sessions, then
+        // retry against the refreshed version and finally against a revoked grant.
+        const { mailboxDigest } = await import("../repositories/storyMailboxPackage");
+        const sentAt = Date.now();
+        const key = `export-${joined.storyId}-${sentAt}.mp4`;
+        const videoUrl = "/api/videos/" + key;
+        await copyFile(path.join(videoDir, takeKey), path.join(videoDir, key));
+        await db.execute(
+          "UPDATE stories SET body=JSON_SET(body,'$.latestTimelineExport',CAST(? AS JSON)) WHERE id=? AND userId=?",
+          [JSON.stringify({ videoUrl, durationSec: 2, createdAt: sentAt,
+            shotRanges: [{shotNo:1,shotId:"cut",startMs:0,endMs:2000}] }), joined.storyId, lateId]
+        );
+        const sending = { userId: lateId, peerId: ownerId, storyId: joined.storyId,
+          selection: {version:1, keys:["export:" + mailboxDigest(["timeline",videoUrl])]} };
+        const draft = await run({...sending, action:"preview"});
+        expect(draft.fingerprint).toBeTruthy();
+        const sent = await run({...sending, action:"send", requestId:randomUUID(), fingerprint:draft.fingerprint});
+        expect(sent).not.toHaveProperty("error");
+        const workspace = (op:string, fields:Record<string,unknown> = {}, startAt?:number) =>
+          run({ action:"workspace", subject:ownerSubject, command:{op,ref:storyRef,...fields}, startAt });
+        const updates = await workspace("updates");
+        const track = updates.tracks.find((t: {clips:{id:string}[]}) =>
+          t.clips.some(c => c.id.startsWith("returned-film:")));
+        expect(track).toBeDefined();
+        const cut = track.clips.find((c: {id: string}) => c.id.startsWith("returned-film:"));
+        const place = { threadId:track.id, clipId:cut.id, revision:cut.revision, version:updates.version };
+        const raceAt = Date.now()+1500;
+        const race = await Promise.all([workspace("place",place,raceAt),workspace("place",place,raceAt)]);
+        const accepted = race.find(r=>r.status==="ok");
+        expect(accepted).toMatchObject({version:updates.version+1});
+        expect(race.map(r => r.status).sort()).toEqual(["conflict", "ok"]);
+        const retry = {...place, version:(await workspace("updates")).version};
+        expect(await workspace("place",retry)).toEqual(accepted);
+        const [owned] = await db.execute<mysql.RowDataPacket[]>(
+          "SELECT id FROM video_takes WHERE storyId=? AND userId=? AND model='collaboration' ORDER BY id",
+          [storyId,ownerId]);
+        expect(owned.map(t=>t.id)).toEqual([returnedTakes[0].id,accepted.takeId]);
+        const [timeline] = await db.execute<mysql.RowDataPacket[]>(
+          "SELECT version,items FROM story_timelines WHERE storyId=? AND userId=?", [storyId,ownerId]);
+        expect(timeline[0].version).toBe(accepted.version);
+        expect(timeline[0].items.items[0].visualClips).toMatchObject([{takeId:accepted.takeId}]);
         const wsRevoke = await run({
           action: "workspace", subject: ownerSubject,
           command: { op: "revokeWebInvite", ref: storyRef, inviteId: wsFilmInvite.id },
         });
         expect(wsRevoke).toMatchObject({ status: "ok", id: wsFilmInvite.id, alreadyRevoked: false });
+        expect(await workspace("place", retry)).toMatchObject({ error: "NOT_FOUND" });
+        const [afterRevoke] = await db.execute<mysql.RowDataPacket[]>(
+          "SELECT version,items FROM story_timelines WHERE storyId=? AND userId=?", [storyId, ownerId]);
+        expect(afterRevoke).toEqual(timeline);
         expect(await run(clip)).toMatchObject({ error: "NOT_FOUND" });
         const wsRevokeAgain = await run({
           action: "workspace", subject: ownerSubject,

@@ -1,7 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { and, eq, inArray, asc } from "drizzle-orm";
 import { constants } from "node:fs";
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import * as s from "../../drizzle/schema";
@@ -34,6 +34,10 @@ function placementHost(rows: ReturnType<typeof buildTimelineLayout>, clipId: str
   return rows.filter(r => r.startFrame <= placement.start).sort((a, b) => b.startFrame - a.startFrame)[0] ?? rows[0];
 }
 
+function friendClipId(input: Input) {
+  return "friend-" + mailboxDigest([input.threadId, input.clipId]).slice(0, 32);
+}
+
 export function placePeerVideo(items: StoryTimelineItem[], overlays: StoryTimelineOverlay[], input: Input, p: Placement,
   host: ReturnType<typeof buildTimelineLayout>[number], takeId: number, rangeId: number, videoUrl = `/api/videos/take-${takeId}.mp4`) {
   const durationMs = timelineFramesToMs(p.frames);
@@ -43,7 +47,7 @@ export function placePeerVideo(items: StoryTimelineItem[], overlays: StoryTimeli
   if (overlay) return { items, overlays: overlays.map(o => o === overlay ? { ...o, takeId, videoUrl,
     startFrame: p.start, targetEndFrame: p.start + p.frames, endFrame: p.start + p.frames, mediaEndFrame: p.start + p.frames,
     visualLayer: input.layer, transform: DEFAULT_TIMELINE_TRANSFORM, effects: DEFAULT_TIMELINE_VIDEO_EFFECTS } : o) };
-  const editId = p.existed && input.clipId.startsWith("clip:") ? edited : "friend-" + mailboxDigest([input.threadId, input.clipId]).slice(0, 32);
+  const editId = p.existed && input.clipId.startsWith("clip:") ? edited : friendClipId(input);
   const original = buildTimelineLayout(items.filter(i => i.included !== false));
   const start = primary ? p.start : Math.min(host.startFrame, p.start);
   const length = primary ? p.frames : Math.max(host.endFrame, p.start + p.frames) - start;
@@ -128,6 +132,24 @@ async function importClip(userId: number, input: Input) {
       const host = placementHost(buildTimelineLayout(items.filter(i => i.included !== false)), input.clipId, placement);
       if (!host) throw new TRPCError({ code: "BAD_REQUEST", message: "请先在自己的画面轨放入一个镜头。" });
       const stableShotId = host.item.stableShotId;
+      // A refreshed client may confirm the same immutable return again. Check only
+      // after validating the grant, current return and locked timeline version.
+      const prior = isReturn && host.item.visualClips?.find(c => c.id === friendClipId(input));
+      if (prior) {
+        const candidate = placePeerVideo(items, [], input, placement, host, prior.takeId, prior.rangeId);
+        const expected = candidate.items.find(i => i.stableShotId === stableShotId)?.visualClips?.find(c => c.id === prior.id);
+        if (expected && mailboxDigest(prior) === mailboxDigest(expected)) {
+          const [take] = sql
+            ? await sql.select().from(s.videoTakes).where(eq(s.videoTakes.id, prior.takeId)).limit(1)
+            : memoryState.videoTakes.filter(t => t.id === prior.takeId);
+          const key = `take-${prior.takeId}.mp4`;
+          if (take?.userId === userId && take.storyId === input.storyId && take.stableShotId === stableShotId &&
+              take.model === "collaboration" && take.status === "available" && take.videoKey === key &&
+              take.videoUrl === prior.videoUrl && await stat(path.join(localVideoDir(), key)).then(f => f.size > 0, () => false)) {
+            return { version: row.version, takeId: prior.takeId };
+          }
+        }
+      }
       const durationSec = segment.durationSec;
       const at = new Date();
       const take: Omit<s.VideoTake, "id"> = { storyId: input.storyId, userId, stableShotId, model: "collaboration", provider: "local",

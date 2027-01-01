@@ -366,6 +366,22 @@ function recipientThread(handoffId: string, userId: number) {
   return { digest, id };
 }
 
+export async function assertCollaboratorNotRevoked(row: s.StoryMailboxHandoff, userId: number) {
+  const sql = await getDb();
+  const { id } = recipientThread(row.id, userId);
+  const [entry] = sql
+    ? await sql.select().from(s.storyMailboxEntries).where(eq(s.storyMailboxEntries.id, id))
+    : memoryState.storyMailboxEntries.filter(entry => entry.id === id);
+  if (
+    entry &&
+    entry.recipientId === userId &&
+    entry.senderId === row.userId &&
+    Boolean(entry.snapshot.collaboration?.revokedAt)
+  ) {
+    throw mailboxGone();
+  }
+}
+
 export async function existingCollaboratorCopy(row: s.StoryMailboxHandoff, userId: number, checkCopy = true) {
   const sql = await getDb();
   await requireMailboxPair(sql, row.userId, userId);

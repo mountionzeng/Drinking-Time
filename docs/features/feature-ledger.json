@@ -17363,6 +17363,18 @@
         {
           "date": "2027-01-01",
           "kind": "fix",
+          "summary": "同一回传成片刷新后重复采用，授权、版本和片段均匹配且本人成片仍可用时复用素材，不重复写入版本。保留过期版本冲突及撤权限制。待真机复验。",
+          "evidence": ["server/_core/storyMailboxNative.test.ts"]
+        },
+        {
+          "date": "2027-01-01",
+          "kind": "fix",
+          "summary": "按人撤销同码协作关系后，storyMailbox.collaborationInvite 对被撤权用户返回 NOT_FOUND，阻止其通过旧网页邀请链接继续读取文档与新签媒体地址；同码未撤权协作者与作者原稿不受影响。",
+          "evidence": ["server/_core/storyMailboxNative.test.ts"]
+        },
+        {
+          "date": "2027-01-01",
+          "kind": "fix",
           "summary": "纯成片协作按授权范围显示回信，不把副本差异标成正文变化或成片删除。详情复用 returnedFilm 核验最近明确寄回的成片，仅返回时长。CollaborationUpdateNotice.test.tsx 和 storyMailboxNative.test.ts 覆盖发送前后。待测试站页面复验。"
         },
         {"date":"2026-12-26","kind":"fix","summary":"好友时间线的声音块可试听并拖入已授权的新音频，复用新素材权限及版本校验。采用完整音频，未复制源裁剪和混音，待双账号浏览器验证。","evidence":["server/storyMailboxCollaborationFlow.test.ts","client/src/features/creationEditor/views/CollaborationVideoTrackRows.test.tsx"]},

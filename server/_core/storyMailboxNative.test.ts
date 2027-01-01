@@ -1345,6 +1345,14 @@ it("supports workspace.createWebInvite/revokeWebInvite across scopes with idempo
   const place = {op:"place",ref,threadId:returned.id,clipId:clip.id,revision:clip.revision,version:1};
   expect(await (await ws(owner,place)).json()).toMatchObject({status:"ok",version:2});
   expect(await (await ws(owner,place)).json()).toMatchObject({status:"conflict"});
+  const firstTimeline = await getStoryTimeline(storyId, 1);
+  const ownTakes = () => memoryState.videoTakes.filter(t => t.storyId === storyId && t.model === "collaboration");
+  expect(ownTakes()).toHaveLength(1);
+  const refreshed = await updatesForAuthor();
+  const repeat = {...place,version:refreshed.version};
+  expect(await (await ws(owner,repeat)).json()).toMatchObject({status:"ok",version:2,takeId:ownTakes()[0].id});
+  expect(ownTakes()).toHaveLength(1);
+  expect(await getStoryTimeline(storyId, 1)).toEqual(firstTimeline);
 
   // Exporting a newer film3At does NOT leak into the existing film1At-only collaboration thread
   const film3At = +at + 10_000;
@@ -1382,6 +1390,7 @@ it("supports workspace.createWebInvite/revokeWebInvite across scopes with idempo
   expect(revokeRes).toMatchObject({ status: "ok", id: filmInvite.id, alreadyRevoked: false });
   await expect(startReceivedFilm(2, joinedFilm.storyId, film1At)).rejects.toThrow();
   expect((await fetch(playback)).status).toBe(404);
+  expect((await (await ws(owner,repeat)).json() as {status:string}).status).not.toBe("ok");
   expect((await updatesForAuthor()).tracks).toHaveLength(0);
   const revokeAgain = await (await ws(owner, { op: "revokeWebInvite", ref, inviteId: filmInvite.id })).json() as Record<string, any>;
   expect(revokeAgain).toMatchObject({ status: "ok", id: filmInvite.id, alreadyRevoked: true });
@@ -1667,3 +1676,66 @@ it("enforces monotonic grantVersion anti-replay and idempotent demoted_to_reader
   const pendingList = await (await people({ action: "inspectCollaboration", subject: owner, storyId: ref })).json() as Record<string, any>;
   expect(pendingList.collaborators.find((c: any) => c.state === "pending_web_login")?.peerSubject).toBe(latePendingPeer);
 }, 30_000);
+
+it("blocks a revoked peer from reopening a shared web invitation without affecting another collaborator", async () => {
+  const { storyMailboxRouter } = await import("../routers/storyMailbox");
+  const { revokePeopleCollaboration } = await import("../services/wechatPeopleCollaboration");
+  const { webStoryRef } = await import("../services/wechatStoryRef");
+  const { getStoryById } = await import("../repositories/stories");
+  const { mailboxContactId } = await import("../repositories/storyMailbox");
+  const api = (id: number) =>
+    storyMailboxRouter.createCaller({
+      user: { id, name: id === 1 ? "林" : id === 2 ? "陈" : "周" },
+      req: {},
+      res: {},
+    } as any);
+  const at = new Date();
+  const subject = (id: number) => `shiguang:${String(id).repeat(64)}`;
+  for (const id of [1, 2, 3]) {
+    memoryState.users.push({ id, name: id === 1 ? "林" : id === 2 ? "陈" : "周" } as User);
+    memoryState.accountIdentities.push({
+      id, userId: id, provider: "wechat", subject: subject(id), verifiedAt: at, createdAt: at, updatedAt: at,
+    });
+  }
+  for (const peer of [2, 3]) {
+    memoryState.storyMailboxContacts.push(
+      { id: mailboxContactId(1, peer), ownerId: 1, peerId: peer, removedAt: null },
+      { id: mailboxContactId(peer, 1), ownerId: peer, peerId: 1, removedAt: null },
+    );
+  }
+  const alice = api(1), bob = api(2), carol = api(3);
+  const { id: storyId } = await createStory({ userId: 1, title: "同码撤权核验", body: {} });
+  memoryState.storyChapters.push({
+    id: 102, storyId, userId: 1, position: 0, title: "第一章",
+    blocks: {
+      body: "只有获准好友可见", blockIds: ["b1"], containsAiText: false,
+      settings: null, coverKey: null, bodyTextureKey: null, images: {}, illustrations: [],
+    },
+    layout: null, version: 1, createdAt: at, updatedAt: at,
+  });
+  const preview = await alice.preview({ storyId });
+  const issued = await alice.prepareFriendInvite({
+    storyId, mode: "edit", requestId: randomUUID(), fingerprint: preview.fingerprint,
+  });
+  const invite = { id: issued.id, proof: issued.path.split("/").at(-1)! };
+  const bobJoin = await bob.joinCollaboration(invite);
+  expect(await bob.collaborationInvite(invite)).toMatchObject({ copyStoryId: bobJoin.storyId });
+
+  const revoked = await revokePeopleCollaboration(subject(1), {
+    storyId: webStoryRef(subject(1), 1, storyId),
+    peerSubject: subject(2),
+    reason: "revoked",
+  });
+  expect(revoked).toMatchObject({ status: "ok", alreadyRevoked: false, revokedThreads: 1 });
+
+  await expect(bob.collaborationInvite(invite)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  await expect(bob.joinCollaboration(invite)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  expect(await carol.collaborationInvite(invite)).toMatchObject({
+    canEdit: true,
+    copyStoryId: null,
+    document: { chapters: [{ title: "第一章", text: "只有获准好友可见" }] },
+  });
+  const carolJoin = await carol.joinCollaboration(invite);
+  expect(carolJoin.storyId).toBeGreaterThan(0);
+  expect(await getStoryById(storyId, 1)).not.toBeNull();
+});
