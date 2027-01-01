@@ -8,8 +8,9 @@ import {
 } from "../db";
 import { clearVisualEditUndoForTesting } from "./visualEditUndoJournal";
 import { clearVisualEditSessionsForTesting } from "./visualEditSessionRegistry";
-import { NEW_MUSIC_TRACK_TARGET } from "../../shared/timelineAudioModel";
+import { NEW_MUSIC_TRACK_TARGET, REPLACE_MUSIC_TRACK_TARGET } from "../../shared/timelineAudioModel";
 import {
+  adjustAudioRangeForStory,
   bindSpeechForStory,
   deleteAudioClipForStory,
   insertAudioClipForStory,
@@ -169,6 +170,175 @@ describe("timelineAudioEditing", () => {
     await undoLatestTimelineMediaEditForStory({ storyId, userId: USER_ID, operation: nextOp() });
     const afterUndo = (await audioState(storyId))!.tracks.filter(t => t.kind === "music");
     expect(afterUndo).toHaveLength(1);
+  });
+  it("atomically replaces all existing clips on the music track when trackId is REPLACE_MUSIC_TRACK_TARGET and restores them on undo", async () => {
+    const storyId = await seedStory();
+    const oldAsset = await seedReadyAsset(storyId, 150);
+    const newAsset = await seedReadyAsset(storyId, 600);
+    await insertAudioClipForStory({
+      storyId,
+      userId: USER_ID,
+      operation: nextOp(),
+      kind: "music",
+      assetId: oldAsset,
+      timelineStartFrame: 0,
+    });
+    await insertAudioClipForStory({
+      storyId,
+      userId: USER_ID,
+      operation: nextOp(),
+      kind: "music",
+      assetId: oldAsset,
+      timelineStartFrame: 150,
+    });
+    const before = await audioState(storyId);
+    expect(before!.tracks.find(t => t.kind === "music")!.clips).toHaveLength(2);
+
+    const res = await insertAudioClipForStory({
+      storyId,
+      userId: USER_ID,
+      operation: nextOp(),
+      kind: "music",
+      trackId: REPLACE_MUSIC_TRACK_TARGET,
+      assetId: newAsset,
+      timelineStartFrame: 0,
+    });
+    expect(res.status).toBe("ok");
+    const after = (await audioState(storyId))!.tracks.find(t => t.kind === "music")!.clips as Array<{
+      assetId: number;
+      durationFrames: number;
+    }>;
+    expect(after).toHaveLength(1);
+    expect(after[0].assetId).toBe(newAsset);
+    expect(after[0].durationFrames).toBe(600);
+
+    await undoLatestTimelineMediaEditForStory({ storyId, userId: USER_ID, operation: nextOp() });
+    expect(await audioState(storyId)).toEqual(before);
+  });
+  it("atomically replaces only the targeted clip when replaceClipId is provided and restores it on undo", async () => {
+    const storyId = await seedStory();
+    const keepAsset = await seedReadyAsset(storyId, 90);
+    const oldAsset = await seedReadyAsset(storyId, 60);
+    const newAsset = await seedReadyAsset(storyId, 45);
+    await insertAudioClipForStory({
+      storyId,
+      userId: USER_ID,
+      operation: nextOp(),
+      kind: "sfx",
+      assetId: keepAsset,
+      timelineStartFrame: 0,
+    });
+    await insertAudioClipForStory({
+      storyId,
+      userId: USER_ID,
+      operation: nextOp(),
+      kind: "sfx",
+      assetId: oldAsset,
+      timelineStartFrame: 120,
+    });
+    const before = await audioState(storyId);
+    const beforeClips = before!.tracks.find(t => t.kind === "sfx")!.clips as Array<{
+      id: string;
+      assetId: number;
+      timelineStartFrame: number;
+    }>;
+    expect(beforeClips).toHaveLength(2);
+    const targetClip = beforeClips.find(clip => clip.assetId === oldAsset)!;
+
+    const replaced = await insertAudioClipForStory({
+      storyId,
+      userId: USER_ID,
+      operation: nextOp(),
+      kind: "sfx",
+      replaceClipId: targetClip.id,
+      assetId: newAsset,
+      timelineStartFrame: targetClip.timelineStartFrame,
+    });
+    expect(replaced.status).toBe("ok");
+    const afterClips = (await audioState(storyId))!.tracks.find(t => t.kind === "sfx")!.clips as Array<{
+      id: string;
+      assetId: number;
+      timelineStartFrame: number;
+      durationFrames: number;
+    }>;
+    expect(afterClips).toHaveLength(2);
+    expect(afterClips.find(clip => clip.assetId === keepAsset)).toBeTruthy();
+    expect(afterClips.find(clip => clip.assetId === oldAsset)).toBeUndefined();
+    expect(afterClips.find(clip => clip.assetId === newAsset)).toMatchObject({
+      timelineStartFrame: 120,
+      durationFrames: 45,
+    });
+
+    await undoLatestTimelineMediaEditForStory({ storyId, userId: USER_ID, operation: nextOp() });
+    expect(await audioState(storyId)).toEqual(before);
+  });
+  it("atomically splits at playhead and lowers gain for from-playhead mix edits, restoring intact clip on undo", async () => {
+    const storyId = await seedStory();
+    const assetId = await seedReadyAsset(storyId, 2970);
+    await insertAudioClipForStory({
+      storyId,
+      userId: USER_ID,
+      operation: nextOp(),
+      kind: "music",
+      assetId,
+      timelineStartFrame: 0,
+      gain: 1,
+    });
+    const before = await audioState(storyId);
+    const adjusted = await adjustAudioRangeForStory({
+      storyId,
+      userId: USER_ID,
+      operation: nextOp(),
+      trackId: "music",
+      range: "from-playhead",
+      startFrame: 2010,
+      mixOperation: { type: "gain-relative", multiplier: 0.55 },
+    });
+    expect(adjusted.status).toBe("ok");
+    const afterClips = (await audioState(storyId))!.tracks.find(t => t.kind === "music")!.clips as Array<{
+      timelineStartFrame: number;
+      durationFrames: number;
+      gain: number;
+    }>;
+    expect(afterClips).toHaveLength(2);
+    expect(afterClips[0]).toMatchObject({ timelineStartFrame: 0, durationFrames: 2010, gain: 1 });
+    expect(afterClips[1]).toMatchObject({ timelineStartFrame: 2010, durationFrames: 960, gain: 0.55 });
+
+    await undoLatestTimelineMediaEditForStory({ storyId, userId: USER_ID, operation: nextOp() });
+    expect(await audioState(storyId)).toEqual(before);
+  });
+  it("splits twice for window mix edits and mutates only the targeted middle window", async () => {
+    const storyId = await seedStory();
+    const assetId = await seedReadyAsset(storyId, 1200);
+    await insertAudioClipForStory({
+      storyId,
+      userId: USER_ID,
+      operation: nextOp(),
+      kind: "music",
+      assetId,
+      timelineStartFrame: 0,
+      gain: 1,
+    });
+    const adjusted = await adjustAudioRangeForStory({
+      storyId,
+      userId: USER_ID,
+      operation: nextOp(),
+      trackId: "music",
+      range: "window",
+      startFrame: 600,
+      endFrame: 690,
+      mixOperation: { type: "mute", muted: true },
+    });
+    expect(adjusted.status).toBe("ok");
+    const clips = (await audioState(storyId))!.tracks.find(t => t.kind === "music")!.clips as Array<{
+      timelineStartFrame: number;
+      durationFrames: number;
+      muted: boolean;
+    }>;
+    expect(clips).toHaveLength(3);
+    expect(clips[0]).toMatchObject({ timelineStartFrame: 0, durationFrames: 600, muted: false });
+    expect(clips[1]).toMatchObject({ timelineStartFrame: 600, durationFrames: 90, muted: true });
+    expect(clips[2]).toMatchObject({ timelineStartFrame: 690, durationFrames: 510, muted: false });
   });
   it("insert requires a ready, owned asset and defaults the source range to the asset length", async () => {
     const storyId = await seedStory();

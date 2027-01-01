@@ -523,7 +523,7 @@ describe("renderTimelineContextActionBar", () => {
       })
     );
     const html = renderToStaticMarkup(tree as React.ReactElement);
-    expect(html).toContain("音乐 1 · 100%");
+    expect(html).toContain("音乐 1 · 00:01 · 100%");
     const buttons = collectNodes(tree).filter(n => n.type === "button");
     buttons.find(b => b.props["data-testid"] === "context-bar-audio-split")!.props.onClick();
     expect(onSplitAudio).toHaveBeenCalledWith({ clipId: "aud-1", atFrame: 45 });
@@ -1356,7 +1356,7 @@ describe("shot transition control in context action bar", () => {
     clearContextBarActionRankingForTesting();
   });
 
-  it("upgrades + 音乐轨 to + 配乐 and pins 生成/叠配乐 when an A2 music clip is selected", () => {
+  it("distinguishes 画面 / 文字 / 声音 domains and renders inline audio input with auto-inferred scope", () => {
     const onOpenAudioCreation = vi.fn();
     const idleTree = renderTimelineContextActionBar(
       baseProps({
@@ -1374,8 +1374,53 @@ describe("shot transition control in context action bar", () => {
       .filter(n => n.type === "button")
       .find(b => b.props["data-testid"] === "context-bar-add-music-track")!
       .props.onClick();
-    expect(onOpenAudioCreation).toHaveBeenCalledWith("music");
+    expect(onOpenAudioCreation).toHaveBeenCalledWith("music", { scope: "story" });
 
+    // 1. Visual domain badge
+    const visualHtml = renderToStaticMarkup(
+      renderTimelineContextActionBar(baseProps()) as React.ReactElement
+    );
+    expect(visualHtml).toContain('data-context-domain="shot"');
+    expect(visualHtml).toContain('data-context-badge-category="visual"');
+    expect(visualHtml).toContain(">画面<");
+
+    // 2. Text domain badge
+    const subtitleState: TimelineSubtitleState = {
+      tracks: [
+        {
+          id: "subtitle",
+          cues: [
+            {
+              id: "cue-1",
+              startFrame: 0,
+              durationFrames: 90,
+              text: "你好世界",
+              provenance: { kind: "manual" },
+              textRevision: 1,
+              sourceTextRevision: 1,
+              textEdited: false,
+              timingEdited: false,
+            },
+          ],
+        },
+      ],
+    };
+    const textHtml = renderToStaticMarkup(
+      renderTimelineContextActionBar(
+        baseProps({
+          lastSelectedDomain: "subtitle",
+          subtitleState,
+          selectedSubtitleCue: subtitleState.tracks[0].cues[0],
+          onEditSubtitleText: vi.fn(),
+        })
+      ) as React.ReactElement
+    );
+    expect(textHtml).toContain('data-context-domain="subtitle"');
+    expect(textHtml).toContain('data-context-badge-category="text"');
+    expect(textHtml).toContain(">文字<");
+    expect(textHtml).toContain("context-bar-subtitle-input");
+
+    // 3. Audio domain badge (music) + inline input
     onOpenAudioCreation.mockClear();
     const musicTrack: AudioTrack = {
       id: "music",
@@ -1400,6 +1445,8 @@ describe("shot transition control in context action bar", () => {
     const audioTree = renderTimelineContextActionBar(
       baseProps({
         lastSelectedDomain: "audio",
+        playheadMs: 69_000,
+        playheadFrame: 2070,
         selectedAudio: { track: musicTrack, clip: musicClip },
         onSetAudioMuted: vi.fn(),
         onSetAudioGain: vi.fn(),
@@ -1408,14 +1455,89 @@ describe("shot transition control in context action bar", () => {
       })
     );
     const audioHtml = renderToStaticMarkup(audioTree as React.ReactElement);
+    expect(audioHtml).toContain('data-context-domain="audio"');
+    expect(audioHtml).toContain('data-context-badge-category="audio"');
+    expect(audioHtml).toContain(">声音<");
+    expect(audioHtml).toContain("01:09");
+    expect(audioHtml).toContain("context-bar-audio-input");
     const genIdx = audioHtml.indexOf("context-bar-audio-generate");
     expect(genIdx).toBeGreaterThan(-1);
-    expect(audioHtml).toContain("生成/叠配乐");
+    expect(audioHtml).toContain("重做配乐");
     expect(audioHtml.indexOf("context-bar-audio-mute")).toBeGreaterThan(genIdx);
-    collectNodes(audioTree)
-      .filter(n => n.type === "button")
-      .find(b => b.props["data-testid"] === "context-bar-audio-generate")!
-      .props.onClick();
-    expect(onOpenAudioCreation).toHaveBeenCalledWith("music", "__new_music__");
+
+    // 4. Audio domain badge (sfx) + 1-second placeholder
+    const sfxTrack: AudioTrack = {
+      id: "sfx",
+      label: "音效",
+      kind: "sfx",
+      muted: false,
+      defaultGain: 1,
+      clips: [],
+    };
+    const sfxClip: AudioClip = {
+      id: "sfx-clip-1",
+      assetId: 98,
+      timelineStartFrame: 2070,
+      sourceInFrame: 0,
+      sourceOutFrame: 90,
+      durationFrames: 90,
+      gain: 1,
+      muted: false,
+      fadeInFrames: 0,
+      fadeOutFrames: 0,
+    };
+    const sfxHtml = renderToStaticMarkup(
+      renderTimelineContextActionBar(
+        baseProps({
+          lastSelectedDomain: "audio",
+          playheadMs: 69_000,
+          playheadFrame: 2070,
+          selectedAudio: { track: sfxTrack, clip: sfxClip },
+          onSetAudioMuted: vi.fn(),
+          onSetAudioGain: vi.fn(),
+          onDeleteAudio: vi.fn(),
+          onOpenAudioCreation,
+        })
+      ) as React.ReactElement
+    );
+    expect(sfxHtml).toContain("音效 · 01:09 · 100%");
+    expect(sfxHtml).toContain("这1秒要改什么音效");
+    expect(sfxHtml).toContain("改音效");
+
+    // 5. Narration track also accepts inline free mix edits when onAdjustAudioRange is wired
+    const narrationTrack: AudioTrack = {
+      id: "narration",
+      label: "旁白",
+      kind: "narration",
+      muted: false,
+      defaultGain: 1,
+      clips: [],
+    };
+    const narrationClip: AudioClip = {
+      id: "nar-clip-1",
+      assetId: 92,
+      timelineStartFrame: 0,
+      sourceInFrame: 0,
+      sourceOutFrame: 2970,
+      durationFrames: 2970,
+      gain: 1,
+      muted: false,
+      fadeInFrames: 0,
+      fadeOutFrames: 0,
+    };
+    const narHtml = renderToStaticMarkup(
+      renderTimelineContextActionBar(
+        baseProps({
+          lastSelectedDomain: "audio",
+          playheadMs: 67_000,
+          playheadFrame: 2010,
+          selectedAudio: { track: narrationTrack, clip: narrationClip },
+          onAdjustAudioRange: vi.fn(async () => true),
+        })
+      ) as React.ReactElement
+    );
+    expect(narHtml).toContain("旁白 · 01:07 · 100%");
+    expect(narHtml).toContain("context-bar-audio-input");
+    expect(narHtml).not.toContain("context-bar-audio-generate");
   });
 });

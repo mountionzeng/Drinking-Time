@@ -19,8 +19,11 @@ import type {
   VisualEditReceipt,
 } from "../../shared/visualEditReceipt";
 import {
+  MAX_AUDIO_GAIN,
   NEW_MUSIC_TRACK_TARGET,
+  REPLACE_MUSIC_TRACK_TARGET,
   addMusicTrack,
+  audioClipEndFrame,
   audioTrackId,
   deleteAudioClip,
   insertAudioClip,
@@ -52,7 +55,11 @@ import {
   type SpeechBindingResult,
 } from "../../shared/timelineSpeechBinding";
 import { bindUnlinkedSfxToVideoShots } from "../../shared/timelineVisualAudioSync";
-import type { StoryTimelineItem } from "../../shared/storyMaterial";
+import { STORY_TIMELINE_FPS, type StoryTimelineItem } from "../../shared/storyMaterial";
+import type {
+  AudioMixOperation,
+  AudioMixRange,
+} from "../../shared/timelineAudioEditScope";
 import {
   normalizeSubtitleState,
   type TimelineSubtitleState,
@@ -400,6 +407,8 @@ export type InsertAudioClipCommand = {
   kind: AudioTrackKind;
   /** Optional target track id when multiple tracks share a kind (e.g. "music-2"). */
   trackId?: string;
+  /** Optional clip id to remove atomically in the same transaction before inserting the replacement. */
+  replaceClipId?: string;
   assetId: number;
   timelineStartFrame: number;
   sourceInFrame?: number;
@@ -449,6 +458,7 @@ async function insertAudioClipForStoryWithSessionPolicy(
         kind: "audio-insert",
         trackKind: input.kind,
         ...(input.trackId ? { trackId: input.trackId } : {}),
+        ...(input.replaceClipId ? { replaceClipId: input.replaceClipId } : {}),
         assetId: input.assetId,
         timelineStartFrame: input.timelineStartFrame,
         sourceInFrame: input.sourceInFrame ?? 0,
@@ -477,6 +487,37 @@ async function insertAudioClipForStoryWithSessionPolicy(
         if (!created) return { status: "error", message: "新增音乐轨失败" };
         targetState = addedTrack.state;
         targetTrackId = audioTrackId(created);
+      } else if (
+        input.kind === "music" &&
+        (input.trackId === REPLACE_MUSIC_TRACK_TARGET ||
+          input.trackId?.startsWith(`${REPLACE_MUSIC_TRACK_TARGET}:`))
+      ) {
+        const explicitId = input.trackId.includes(":")
+          ? input.trackId.slice(REPLACE_MUSIC_TRACK_TARGET.length + 1).trim()
+          : "";
+        const match =
+          audio.tracks.find(
+            t => t.kind === "music" && audioTrackId(t) === (explicitId || "music")
+          ) ?? audio.tracks.find(t => t.kind === "music");
+        if (!match) return { status: "error", message: "未找到可替换的音乐轨" };
+        const matchedId = audioTrackId(match);
+        targetState = {
+          ...audio,
+          tracks: audio.tracks.map(t =>
+            audioTrackId(t) === matchedId ? { ...t, clips: [] } : t
+          ),
+        };
+        targetTrackId = matchedId;
+      } else if (input.replaceClipId) {
+        const ownerTrack = targetState.tracks.find(track =>
+          track.clips.some(clip => clip.id === input.replaceClipId)
+        );
+        if (ownerTrack) {
+          if (!targetTrackId) targetTrackId = audioTrackId(ownerTrack);
+          const removed = deleteAudioClip(targetState, { clipId: input.replaceClipId });
+          if (removed.status !== "ok") return removed;
+          targetState = removed.state;
+        }
       }
       return audioOnly(
         insertAudioClip(targetState, {
@@ -942,6 +983,146 @@ export function setAudioClipMutedForStory(
         }),
         {}
       )
+  );
+}
+
+export function adjustAudioRangeForStory(input: {
+  storyId: number;
+  userId: number;
+  operation: VisualEditOperationRef;
+  trackId: string;
+  clipId?: string;
+  range: AudioMixRange;
+  startFrame: number;
+  endFrame?: number;
+  mixOperation: AudioMixOperation;
+}): Promise<TimelineMediaCommandResult> {
+  return runMediaCommand(
+    {
+      storyId: input.storyId,
+      userId: input.userId,
+      operation: input.operation,
+      commandPayload: {
+        kind: "audio-adjust-range",
+        trackId: input.trackId,
+        ...(input.clipId ? { clipId: input.clipId } : {}),
+        range: input.range,
+        startFrame: Math.max(0, Math.round(input.startFrame)),
+        ...(input.endFrame !== undefined
+          ? { endFrame: Math.max(0, Math.round(input.endFrame)) }
+          : {}),
+        mixOperation: input.mixOperation,
+      },
+    },
+    ({ audio }, ids) => {
+      const beforeJson = JSON.stringify(audio);
+      let state = audio;
+      const findTrack = (current: TimelineAudioState) =>
+        current.tracks.find(track => audioTrackId(track) === input.trackId);
+      const initialTrack = findTrack(state);
+      if (!initialTrack) {
+        return { status: "error", message: "未找到对应的音频轨" };
+      }
+
+      const splitSpanning = (atFrame: number) => {
+        const currentTrack = findTrack(state);
+        if (!currentTrack) return { status: "ok" as const };
+        const spanning = currentTrack.clips.find(
+          clip =>
+            clip.timelineStartFrame < atFrame &&
+            audioClipEndFrame(clip) > atFrame
+        );
+        if (!spanning) return { status: "ok" as const };
+        const splitRes = splitAudioClip(state, {
+          clipId: spanning.id,
+          atFrame,
+          rightId: ids.next(),
+        });
+        if (splitRes.status !== "ok") return splitRes;
+        state = splitRes.state;
+        return { status: "ok" as const };
+      };
+
+      const startFrame = Math.max(0, Math.round(input.startFrame));
+      const endFrame =
+        input.endFrame !== undefined
+          ? Math.max(0, Math.round(input.endFrame))
+          : undefined;
+
+      if (input.range === "from-playhead") {
+        const split = splitSpanning(startFrame);
+        if (split.status !== "ok") return split;
+      } else if (input.range === "window") {
+        if (endFrame === undefined || endFrame <= startFrame) {
+          return { status: "error", message: "局部调整窗口无效" };
+        }
+        const splitStart = splitSpanning(startFrame);
+        if (splitStart.status !== "ok") return splitStart;
+        const splitEnd = splitSpanning(endFrame);
+        if (splitEnd.status !== "ok") return splitEnd;
+      }
+
+      const trackAfterSplit = findTrack(state);
+      if (!trackAfterSplit) {
+        return { status: "error", message: "未找到对应的音频轨" };
+      }
+      const targetClips =
+        input.range === "from-playhead"
+          ? trackAfterSplit.clips.filter(
+              clip => clip.timelineStartFrame >= startFrame
+            )
+          : input.range === "window" && endFrame !== undefined
+            ? trackAfterSplit.clips.filter(
+                clip =>
+                  clip.timelineStartFrame < endFrame &&
+                  audioClipEndFrame(clip) > startFrame
+              )
+            : input.range === "clip"
+              ? trackAfterSplit.clips.filter(clip => clip.id === input.clipId)
+              : trackAfterSplit.clips;
+
+      if (targetClips.length === 0) {
+        return { status: "error", message: "该位置没有可调整的音频片段" };
+      }
+
+      const op = input.mixOperation;
+      for (const target of targetClips) {
+        const live = findTrack(state)?.clips.find(clip => clip.id === target.id);
+        if (!live) continue;
+        let res: AudioPlannerResult;
+        if (op.type === "gain-relative") {
+          const nextGain = Math.min(
+            MAX_AUDIO_GAIN,
+            Math.max(0, Math.round(live.gain * op.multiplier * 100) / 100)
+          );
+          res = setAudioClipGain(state, { clipId: live.id, gain: nextGain });
+        } else if (op.type === "gain-absolute") {
+          const nextGain = Math.min(
+            MAX_AUDIO_GAIN,
+            Math.max(0, Math.round(op.gain * 100) / 100)
+          );
+          res = setAudioClipGain(state, { clipId: live.id, gain: nextGain });
+        } else if (op.type === "mute") {
+          res = setAudioClipMuted(state, { clipId: live.id, muted: op.muted });
+        } else {
+          const frames = Math.min(
+            live.durationFrames,
+            Math.max(0, Math.round(op.seconds * STORY_TIMELINE_FPS))
+          );
+          res = setAudioClipFade(
+            state,
+            op.edge === "in"
+              ? { clipId: live.id, fadeInFrames: frames }
+              : { clipId: live.id, fadeOutFrames: frames }
+          );
+        }
+        if (res.status !== "ok") return res;
+        state = res.state;
+      }
+
+      const changed = JSON.stringify(state) !== beforeJson;
+      return audioOnly({ status: "ok", state, changed }, {});
+    }
   );
 }
 

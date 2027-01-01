@@ -787,3 +787,169 @@ it("ignores manual placeholder subject '新增镜头' when resolving audio conte
   expect(ctx.sceneSummary).toBe("城门外硝烟弥漫");
   expect(ctx.actionSummary).toBe("快速抖动推镜，城门炮火连天");
 });
+
+it("resolves story and from-shot context even when targetFrame falls past the last shot or inside a gap", () => {
+  const items = [
+    {
+      stableShotId: "s1",
+      position: 0,
+      included: true,
+      timelineStartFrame: 0,
+      durationFrames: 90,
+      plannedDurationMs: 3000,
+      transform: { cropX: 0, cropY: 0, cropWidth: 1, cropHeight: 1, zoom: 1, panX: 0, panY: 0 },
+    },
+    {
+      stableShotId: "s2",
+      position: 1,
+      included: true,
+      timelineStartFrame: 150,
+      durationFrames: 90,
+      plannedDurationMs: 3000,
+      transform: { cropX: 0, cropY: 0, cropWidth: 1, cropHeight: 1, zoom: 1, panX: 0, panY: 0 },
+    },
+  ];
+  const body = {
+    shots: [
+      { stableShotId: "s1", shotNo: 1, subject: "开场" },
+      { stableShotId: "s2", shotNo: 2, subject: "结尾" },
+    ],
+  };
+  const storyCtx = resolveStorySceneAudioContext({
+    kind: "music",
+    targetFrame: 3100,
+    timelineItems: items,
+    storyBody: body,
+    scope: "story",
+  });
+  expect(storyCtx.shotNo).toBe(1);
+  expect(storyCtx.endShotNo).toBe(2);
+  expect(storyCtx.durationFrames).toBe(240);
+
+  const fromGap = resolveStorySceneAudioContext({
+    kind: "music",
+    targetFrame: 120,
+    timelineItems: items,
+    storyBody: body,
+    scope: "from-shot",
+  });
+  expect(fromGap.shotNo).toBe(2);
+  expect(fromGap.durationFrames).toBe(90);
+});
+
+it("caps music prompts to 3600 chars while preserving the creator request verbatim", () => {
+  const userIntent = "中国近代纪实室乐，独奏低音大提琴搭配稀疏钢琴";
+  const prompt = composeStorySceneAudioPrompt({
+    kind: "music",
+    intent: userIntent,
+    context: {
+      stableShotId: "s1",
+      shotNo: 1,
+      endShotNo: 20,
+      startFrame: 0,
+      durationFrames: 2970,
+      emotionSummary: "克制蓄势".repeat(80),
+      sceneSummary: "夕阳下的城门与碎石旷野。".repeat(200),
+      actionSummary: "战士骑马缓缓靠近城门。".repeat(200),
+      soundSummary: "风声低吹。".repeat(120),
+      dialogue: "日本宣布投降已经一个月了。".repeat(120),
+      timelineWindowSummary: "同期画面与旁白信息。".repeat(200),
+    },
+  });
+  expect(prompt.length).toBeLessThanOrEqual(3600);
+  expect(prompt).toContain(`Creator request: ${userIntent}.`);
+});
+
+it("quotes and writes back a clip-scoped SFX replacement at the exact target window", async () => {
+  const userId = 909;
+  const storyId = await seed(userId);
+  const { insertAudioClipForStory } = await import("./timelineAudioEditing");
+  const { createPendingStoryAudioAsset, markStoryAudioAssetReady } = await import("./storyAudioAssets");
+  const seedAsset = async (key: string, durationFrames: number) => {
+    const pending = await createPendingStoryAudioAsset({
+      scope: { storyId, userId },
+      storageKey: `local/${key}.mp3`,
+      displayName: key,
+      sourceKind: "local-upload",
+      mediaKind: "sfx",
+      sourceKey: key,
+    });
+    const ready = await markStoryAudioAssetReady({
+      scope: { storyId, userId },
+      assetId: pending.id,
+      checksum: `sum-${key}`,
+      probe: {
+        durationFrames,
+        durationSeconds: durationFrames / 30,
+        sampleRate: 44100,
+        channels: 1,
+        codecName: "mp3",
+        formatName: "mp3",
+      },
+    });
+    return ready!;
+  };
+  const keep = await seedAsset("keep-sfx", 60);
+  const oldTarget = await seedAsset("old-sfx", 45);
+  await insertAudioClipForStory({
+    storyId,
+    userId,
+    operation: { editorSessionEpoch: "tab-a", operationId: "seed-keep-sfx" },
+    kind: "sfx",
+    assetId: keep.id,
+    timelineStartFrame: 0,
+  });
+  await insertAudioClipForStory({
+    storyId,
+    userId,
+    operation: { editorSessionEpoch: "tab-a", operationId: "seed-old-sfx" },
+    kind: "sfx",
+    assetId: oldTarget.id,
+    timelineStartFrame: 75,
+  });
+  const before = (await getStoryTimeline(storyId, userId)) as any;
+  const oldClip = before.extensions.audioTracks.tracks
+    .find((t: any) => t.kind === "sfx")
+    .clips.find((c: any) => c.assetId === oldTarget.id);
+  expect(oldClip).toBeTruthy();
+
+  const quote = await quoteStorySceneAudio({
+    storyId,
+    userId,
+    kind: "sfx",
+    scope: "clip",
+    targetFrame: 75,
+    windowDurationFrames: 45,
+    replaceClipId: oldClip.id,
+    intent: "低沉的马蹄声",
+    now: () => NOW,
+  });
+  expect(quote.context.startFrame).toBe(75);
+  expect(quote.context.durationFrames).toBe(45);
+
+  const generated = await generateStorySceneAudio({
+    storyId,
+    userId,
+    operation: { editorSessionEpoch: "tab-a", operationId: "clip-sfx-replace-1" },
+    quoteToken: quote.quoteToken,
+    dependencies: {
+      now: () => NOW + 1_000,
+      generate: vi.fn(async () => ({
+        provider: "302-elevenlabs" as const,
+        model: "eleven_text_to_sound_v2",
+        source: { kind: "url" as const, url: "https://file.302.ai/audio/sfx.mp3" },
+      })),
+      importRemote: fakeRemoteImport("s"),
+    },
+  });
+  expect(generated).toMatchObject({ status: "ready", timeline: { status: "ok", changed: true } });
+  const after = (await getStoryTimeline(storyId, userId)) as any;
+  const sfxClips = after.extensions.audioTracks.tracks.find((t: any) => t.kind === "sfx").clips;
+  expect(sfxClips).toHaveLength(2);
+  expect(sfxClips.find((c: any) => c.assetId === keep.id)).toBeTruthy();
+  expect(sfxClips.find((c: any) => c.assetId === oldTarget.id)).toBeUndefined();
+  expect(sfxClips.find((c: any) => c.id !== oldClip.id && c.assetId !== keep.id)).toMatchObject({
+    timelineStartFrame: 75,
+    durationFrames: 45,
+  });
+});

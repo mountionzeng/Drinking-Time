@@ -3480,6 +3480,7 @@ export function StoryboardEditRow({
         onSetAudioGain: timeline.audio
           ? input => void timeline.audio?.onSetGain(input)
           : undefined,
+        onAdjustAudioRange: timeline.audio?.onAdjustAudioRange,
         onDeleteAudio: timeline.audio
           ? clipId => void timeline.audio?.onDelete(clipId)
           : undefined,
@@ -3506,10 +3507,10 @@ export function StoryboardEditRow({
           ? () => void timeline.audio?.onAddMusicTrack?.()
           : undefined,
         onOpenAudioCreation: timeline.addMedia
-          ? (kind, trackId) =>
+          ? (kind, options) =>
               timeline.addMedia?.onPick(
                 kind === "music" ? "import-music" : kind === "ambience" ? "import-ambience" : "import-sfx",
-                trackId ? { trackId } : undefined
+                options
               )
           : undefined,
       })}

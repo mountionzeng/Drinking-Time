@@ -354,3 +354,37 @@ it('lets every image card pick any shot or clear classification via select', asy
   await Promise.resolve();
   expect(mock.assign).toHaveBeenCalledWith({ imageId: 201, targetStableShotId: null });
 });
+
+it('renders a single enabled 放到指针处 button for videos even when already adopted on a shot', () => {
+  mock.editorShots = [
+    { shotNo: 10, stableShotId: 'shot-10' },
+  ];
+  timeline.rows = [
+    { item: { stableShotId: 'shot-10' }, startFrame: 0, endFrame: 270 },
+  ];
+  const take = {
+    id: 1795,
+    storyId: 7,
+    stableShotId: 'shot-10',
+    status: 'available',
+    videoUrl: '/api/videos/take-1795.mp4',
+    durationSec: 9,
+  };
+  timeline.shots = [
+    {
+      stableShotId: 'shot-10',
+      shotNo: 10,
+      imageVersions: [],
+      currentVideo: take,
+      videoTakes: [take],
+      timelineItem: { included: true, plannedDurationMs: 9000 },
+    },
+  ];
+  const html = renderToStaticMarkup(
+    <MaterialWarehousePanel variant="drawer" videoActions focus={{ groupId: null, tab: 'videos' }} />
+  );
+  expect(html).toContain('data-testid="warehouse-video-place-1795"');
+  expect(html).toContain('放到指针处');
+  expect(html).not.toContain('已放入第 10 镜');
+  expect(html).not.toContain('绑定到当前镜头');
+});

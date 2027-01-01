@@ -25,6 +25,8 @@ import { FloatingWarehouse } from "./FloatingWarehouse";
 import { focusTimelineVideoAt } from "@/features/storyAgent/timelineFeedbackLocation";
 import { timelineRowVisualSpans, timelineTotalFrames } from "@shared/timelineLayout";
 import { timelineFramesToMs } from "@shared/storyMaterial";
+import { formatTimelineSecond } from "@shared/timelineAudioEditScope";
+import { pickFreeVisualLayerAtFrame } from "../warehouseVideoPlacement";
 import {
   Archive,
   Ban,
@@ -36,7 +38,6 @@ import {
   Layers3,
   Maximize2,
   Minimize2,
-  RotateCcw,
   Upload,
   Video,
   X,
@@ -518,23 +519,6 @@ function runOnSelectKey(event: KeyboardEvent, action: () => void) {
   action();
 }
 
-function plannedDurationSec(
-  shot: { durationMs?: number; durationSec?: number } | null,
-  plannedDurationMs: number | null | undefined
-) {
-  const ms =
-    typeof plannedDurationMs === "number" && Number.isFinite(plannedDurationMs)
-      ? plannedDurationMs
-      : typeof shot?.durationMs === "number" && Number.isFinite(shot.durationMs)
-        ? shot.durationMs
-        : null;
-  if (ms != null) return Math.max(0.1, ms / 1000);
-  return typeof shot?.durationSec === "number" &&
-    Number.isFinite(shot.durationSec)
-    ? Math.max(0.1, shot.durationSec)
-    : 3;
-}
-
 export default function MaterialWarehousePanel({
   variant = "page",
   onClose,
@@ -572,7 +556,6 @@ export default function MaterialWarehousePanel({
     assignStoryImageToShot,
     importStoryMaterial,
     promoteStoryImage,
-    adoptVideoTake,
     reuseVideoTake,
     insertTimelineShotAt,
     discardPersistedShot,
@@ -975,10 +958,6 @@ export default function MaterialWarehousePanel({
   const unavailableTakeCount = videoItems.filter(
     item => item.take.status === "unfollowable"
   ).length;
-  const selectedDurationSec = plannedDurationSec(
-    currentShot,
-    currentMaterial?.timelineItem?.plannedDurationMs
-  );
 
   const openMaterialChat = (keepWarehouseOpen = false, imageId?: number, stableShotId?: string | null) => {
     window.dispatchEvent(new CustomEvent(PAUSED_FRAME_SHORTCUT_EVENT, { detail: { kind: "clear", storyId: activeStoryId } }));
@@ -1280,85 +1259,109 @@ export default function MaterialWarehousePanel({
     }
   };
 
-  const useVideo = async (take: VideoTakeAsset) => {
-    if (!currentStableShotId) {
-      toast.error("请先选择一个镜头");
+  const placeVideoAtPlayhead = async (take: VideoTakeAsset) => {
+    if (
+      appendingTake.current ||
+      timelineWritePending ||
+      take.status !== "available" ||
+      !take.videoUrl
+    ) {
       return;
     }
+    if (!timelineLayoutRows?.length) {
+      toast.error(_ui("时间线尚未加载完成，请稍后重试"));
+      return;
+    }
+    appendingTake.current = true;
     setBusyKey(`video:${take.id}`);
+    setPlacingAtTail(true);
     setPanelError(null);
+    setPlacementError(null);
+    let inserted: Awaited<ReturnType<typeof insertTimelineShotAt>> | undefined;
     try {
-      if (
-        take.storyId === activeStoryId &&
-        take.stableShotId === currentStableShotId
-      ) {
-        await adoptVideoTake({
-          stableShotId: currentStableShotId,
-          takeId: take.id,
-          plannedDurationSec: selectedDurationSec,
-        });
-        toast.success(`已采用到 ${shotLabel(currentShot)}`);
-      } else {
-        await reuseVideoTake({
-          sourceTakeId: take.id,
-          targetStableShotId: currentStableShotId,
-          plannedDurationSec: selectedDurationSec,
-        });
-        toast.success(`已复用到 ${shotLabel(currentShot)}`);
+      const playheadMs = Math.max(
+        0,
+        Math.round(storySpineStore.getState().playheadMs ?? 0)
+      );
+      const timelineFrame = Math.max(0, Math.round((playheadMs * 30) / 1_000));
+      const durationSec = Math.max(1 / 30, take.durationSec ?? 3);
+      const durationFrames = Math.max(1, Math.round(durationSec * 30));
+      const visualLayer = pickFreeVisualLayerAtFrame({
+        rows: timelineLayoutRows,
+        overlays: timelineOverlays ?? [],
+        startFrame: timelineFrame,
+        durationFrames,
+      });
+      inserted = await insertTimelineShotAt({ timelineFrame, visualLayer });
+      await reuseVideoTake({
+        sourceTakeId: take.id,
+        targetStableShotId: inserted.stableShotId,
+        plannedDurationSec: durationSec,
+      });
+      commitInsertedTimelineShotUndo(inserted.stableShotId);
+      toast.success(
+        _ui("已放到指针 {0} 处（V{1} 层，可 ⌘Z 撤销）", [
+          formatTimelineSecond(timelineFrame),
+          visualLayer + 1,
+        ])
+      );
+    } catch (error) {
+      if (inserted) {
+        try {
+          await discardPersistedShot(inserted.stableShotId);
+        } catch {
+          const cleanupMsg = _ui("放置失败，空镜头清理未完成，请刷新核对。");
+          setPanelError(cleanupMsg);
+          toast.error(cleanupMsg);
+          return;
+        }
       }
-    } catch (caught) {
-      const message = caught instanceof Error ? caught.message : "视频采用失败";
+      const message =
+        error instanceof Error ? error.message : _ui("视频放置失败，请重试。");
       setPanelError(message);
+      setPlacementError(message);
       toast.error(message);
     } finally {
+      appendingTake.current = false;
+      setPlacingAtTail(false);
       setBusyKey(null);
     }
   };
 
-  function originalShotAction(item: WarehouseVideoItem) {
-    const {take} = item;
+  function videoTimelineAction(item: WarehouseVideoItem) {
+    const { take } = item;
     if (activeStoryId !== take.storyId) return null;
-    if (bookVideoRetryAction(take)) return <BookVideoRetryButton storyId={take.storyId} take={take}/>;
+    if (bookVideoRetryAction(take))
+      return <BookVideoRetryButton storyId={take.storyId} take={take} />;
     if (take.status !== "available" || !take.videoUrl) return null;
-    if (take.stableShotId.startsWith("book:")) return <BookRenderAdoption warehouse segment={Boolean(take.parameterSnapshot?.sequenceParentTakeId)} storyId={take.storyId} stableShotId={take.stableShotId} takeId={take.id}/>;
-    const source = materialState?.shots.find(shot => shot.stableShotId === take.stableShotId);
-    if (!source?.timelineItem?.included) return null;
-    const rawSegIndex = Number(take.parameterSnapshot?.sequenceSegmentIndex);
-    const segIndex =
-      Number.isSafeInteger(rawSegIndex) && rawSegIndex > 0 ? rawSegIndex : null;
-    const placedInVisualClips = Boolean(
-      source.timelineItem?.visualClips?.some(clip => clip.takeId === take.id)
+    if (take.stableShotId.startsWith("book:"))
+      return (
+        <BookRenderAdoption
+          warehouse
+          segment={Boolean(take.parameterSnapshot?.sequenceParentTakeId)}
+          storyId={take.storyId}
+          stableShotId={take.stableShotId}
+          takeId={take.id}
+        />
+      );
+    if (!videoActions) return null;
+    const busy = busyKey === `video:${take.id}`;
+    return (
+      <button
+        type="button"
+        data-testid={`warehouse-video-place-${take.id}`}
+        disabled={busy || placingAtTail || timelineWritePending}
+        title={_ui("将这段视频放到当前指针处（自动避让已有镜头，可 ⌘Z 撤销）")}
+        className="inline-flex h-7 items-center gap-1 rounded-md border border-primary/40 bg-background px-2 text-[11px] font-medium text-primary transition hover:bg-primary/10 disabled:opacity-50"
+        onClick={event => {
+          event.stopPropagation();
+          void placeVideoAtPlayhead(take);
+        }}
+      >
+        {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+        {_ui("放到指针处")}
+      </button>
     );
-    const placed = source.timelineItem?.visualClipsReplacePrimary
-      ? placedInVisualClips
-      : source.currentVideo?.id === take.id || placedInVisualClips;
-    const label =
-      "第 " +
-      String(source.shotNo).padStart(2, "0") +
-      " 镜" +
-      (segIndex != null ? ` · 段${segIndex}` : "");
-    return <button type="button" disabled={placed || busyKey === `video:${take.id}`}
-      className="rounded-md border border-primary/40 px-2 py-1 text-xs text-primary disabled:opacity-60"
-      onClick={async event => {
-        event.stopPropagation();
-        setBusyKey(`video:${take.id}`);
-        try {
-          const targetDurationSec =
-            take.durationSec && take.durationSec > 0
-              ? take.durationSec
-              : plannedDurationSec(
-                  shots.find(s => s.stableShotId === take.stableShotId) ?? null,
-                  source.timelineItem?.plannedDurationMs
-                );
-          await adoptVideoTake({
-            stableShotId: take.stableShotId,
-            takeId: take.id,
-            plannedDurationSec: targetDurationSec,
-          });
-          await sourceFrameUtils.chapters.shotPictures.invalidate({storyId: take.storyId});
-        } catch (error) { toast.error(error instanceof Error ? error.message : "视频采用失败"); }
-        finally { setBusyKey(null); }
-      }}>{(placed ? "已放入" : "放入") + label}</button>;
   }
 
   const addVideoToTail = async (take: VideoTakeAsset) => {
@@ -1757,7 +1760,7 @@ export default function MaterialWarehousePanel({
               >
                 <Layers3 className="h-3.5 w-3.5" /> {_ui("资产")}{" "}{visualAssetCount}
               </button>
-              {([['music','音乐'],['text','文字 / 文件']] as const).map(([kind,label])=><button key={kind} type="button" aria-pressed={drawerTab===kind} className={`h-7 rounded-md px-2 text-xs ${drawerTab===kind?'bg-primary/10 text-primary':'text-muted-foreground'}`} onClick={()=>{setDrawerTab(kind);setPreviewImage(null);}}>{_ui(label)}</button>)}
+              {([['music','声音'],['text','文字 / 文件']] as const).map(([kind,label])=><button key={kind} type="button" aria-pressed={drawerTab===kind} className={`h-7 rounded-md px-2 text-xs ${drawerTab===kind?'bg-primary/10 text-primary':'text-muted-foreground'}`} onClick={()=>{setDrawerTab(kind);setPreviewImage(null);}}>{_ui(label)}</button>)}
             {drawerTab === "assets" && !bookWarehouse ? (
               <label className="flex shrink-0 items-center gap-1 text-xs">
                 {_ui("目标镜头")}<select
@@ -1933,7 +1936,7 @@ export default function MaterialWarehousePanel({
                           state={item.take.status === "failed" ? "failed" : undefined} errorMessage={item.take.errorMessage} label={`引用视频 #${item.take.id}`}
                           durationSec={item.take.durationSec ?? undefined} aspectRatio={item.take.aspectRatio}
                           onReferenceVideo={() => selectVideoMaterial(item)} onSelect={time => selectVideoMaterial(item,time)}/>
-                        <span className="block text-xs">视频 #{item.take.id}</span>{originalShotAction(item)}
+                        <span className="block text-xs">视频 #{item.take.id}</span>{videoTimelineAction(item)}
                       </article>
                     ));
                 })()}
@@ -1952,7 +1955,7 @@ export default function MaterialWarehousePanel({
             key={`${activeStoryId}:${warehouseOpenRevision}`}
             leading={renderCards} storyId={activeStoryId ?? 0} focusedKeys={conversationFocus?.mediaKeys}
             {...grouped} error={grouped.error} groupId={activeGroupId}
-            renderVideoAction={id => { const item = videoItems.find(v => v.take.id === id); return item && originalShotAction(item); }}
+            renderVideoAction={id => { const item = videoItems.find(v => v.take.id === id); return item && videoTimelineAction(item); }}
             canDragVideo={id => {
               const item = videoItems.find(v => v.take.id === id);
               return Boolean(videoActions && item && item.take.status === "available" && item.take.videoUrl && !placingAtTail);
@@ -1966,7 +1969,7 @@ export default function MaterialWarehousePanel({
                 sourceShotNo: item.shotNo ?? 0,
               });
             }}
-            renderImage={renderGroupedImage} onSelectVideo={(id, time) => {const item = videoItems.find(v => v.take.id === id); if (item) selectVideoMaterial(item, time);}} /> : (drawerTab === "music" || drawerTab === "text") && activeStoryId ? <WarehouseBookMedia key={`${activeStoryId}:${drawerTab}`} storyId={activeStoryId} kind={drawerTab} leading={drawerTab === "music" ? renderCards : undefined}/> : drawerTab === "assets" ? (
+            renderImage={renderGroupedImage} onSelectVideo={(id, time) => {const item = videoItems.find(v => v.take.id === id); if (item) selectVideoMaterial(item, time);}} /> : (drawerTab === "music" || drawerTab === "text") && activeStoryId ? <WarehouseBookMedia key={`${activeStoryId}:${drawerTab}`} storyId={activeStoryId} kind={drawerTab} inTimelineEditor={Boolean(videoActions)} leading={drawerTab === "music" ? renderCards : undefined}/> : drawerTab === "assets" ? (
             <>
             <ArtSystemLibrary storyId={activeStoryId ?? null} images={visualAssetImages} />
             {activeStoryId != null && <ArtPreviewGallery shotCode={previewShotCode} onReference={referenceGeneratedImage} key={activeStoryId} storyId={activeStoryId} includePlans />}
@@ -2001,18 +2004,10 @@ export default function MaterialWarehousePanel({
               {drawerTab === "images"
                 ? visibleImages.map(item => renderDrawerImage(item, imageCaption(item.image.id)))
                 : videoItems.map(item => {
-                    const busy = busyKey === `video:${item.take.id}`;
                     const playable =
                       Boolean(item.take.videoUrl) &&
                       (item.take.status === "available" ||
                         item.take.status === "unfollowable");
-                    const action = videoWarehouseActionState({
-                      item,
-                      activeStoryId,
-                      currentStableShotId,
-                      playable,
-                      busy,
-                    });
                     return (
                       <article
                         key={item.take.id}
@@ -2035,24 +2030,7 @@ export default function MaterialWarehousePanel({
                           <span className="min-w-0 flex-1 truncate text-[10px] text-muted-foreground">
                             {focus?.takeId === item.take.id ? `Take ${item.take.id}` : `${videoSourceLabel(item)} · Take ${item.take.id}`}
                           </span>
-                          {originalShotAction(item)}
-                          {videoActions && <button
-                            type="button"
-                            onClick={() => void useVideo(item.take)}
-                            disabled={action.disabled}
-                            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border px-2 text-[11px] font-medium transition hover:border-primary/50 hover:text-primary disabled:opacity-50"
-                          >
-                            {busy ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : action.icon === "check" ? (
-                              <Check className="h-3 w-3" />
-                            ) : (
-                              <Link2 className="h-3 w-3" />
-                            )}
-                            {action.label === _ui("已采用")
-                              ? _ui("已绑定当前镜头")
-                              : _ui("绑定到当前镜头")}
-                          </button>}
+                          {videoTimelineAction(item)}
                         </div>
                       </article>
                     );
@@ -2336,22 +2314,10 @@ export default function MaterialWarehousePanel({
                   <div className="space-y-3">
                     {videoItems.map(item => {
                       const { take, isCurrent } = item;
-                      const playable =
-                        Boolean(take.videoUrl) &&
-                        (take.status === "available" ||
-                          take.status === "unfollowable");
-                      const busy = busyKey === `video:${take.id}`;
                       const unusableBusy =
                         busyKey === `video:${take.id}:unusable`;
                       const selected =
                         selectedMaterialKey === `video:${take.id}`;
-                      const action = videoWarehouseActionState({
-                        item,
-                        activeStoryId,
-                        currentStableShotId,
-                        playable,
-                        busy,
-                      });
                       return (
                         <article
                           key={take.id}
@@ -2410,25 +2376,7 @@ export default function MaterialWarehousePanel({
                               </span>
                             </div>
                             <div className="flex gap-2">
-                              {originalShotAction(item)}
-                              <button
-                                type="button"
-                                onClick={event => {
-                                  event.stopPropagation();
-                                  void useVideo(take);
-                                }}
-                                disabled={action.disabled}
-                                className="inline-flex h-8 flex-1 items-center justify-center gap-2 rounded-md border border-border text-xs font-medium transition hover:border-primary/50 hover:text-primary disabled:cursor-not-allowed disabled:opacity-60"
-                              >
-                                {busy ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : action.icon === "check" ? (
-                                  <Check className="h-3.5 w-3.5" />
-                                ) : (
-                                  <RotateCcw className="h-3.5 w-3.5" />
-                                )}
-                                {_ui(action.label)}
-                              </button>
+                              {videoTimelineAction(item)}
                               <button
                                 type="button"
                                 onClick={event => {

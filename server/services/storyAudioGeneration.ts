@@ -106,7 +106,7 @@ export type StorySceneAudioContext = {
   soundSummary: string;
 };
 
-export type StorySceneAudioScope = "shot" | "from-shot" | "story" | "book";
+export type StorySceneAudioScope = "clip" | "shot" | "from-shot" | "story" | "book";
 
 type SceneAudioQuoteClaims = {
   version: 1;
@@ -117,6 +117,7 @@ type SceneAudioQuoteClaims = {
   scope: StorySceneAudioScope;
   intent: string;
   trackId?: string;
+  replaceClipId?: string;
   bookTarget?: BookModuleTarget & {fingerprint:string};
   context: StorySceneAudioContext;
   promptHash: string;
@@ -279,30 +280,47 @@ export function resolveStorySceneAudioContext(input: {
   targetFrame: number;
   stableShotId?: string;
   scope?: StorySceneAudioScope;
+  windowDurationFrames?: number;
 }): StorySceneAudioContext {
   const items = normalizedTimelineItems(input.timelineItems);
   const layout = buildTimelineLayout(items);
+  if (layout.length === 0) {
+    throw new Error("当前时间线上还没有镜头，请先添加镜头");
+  }
+  const scope = input.scope ?? "shot";
+  const clampedFrame = Math.max(0, Math.floor(input.targetFrame));
   const explicitRow = input.stableShotId
     ? layout.find(row => row.item.stableShotId === input.stableShotId)
     : undefined;
-  const resolution = explicitRow
-    ? ({ kind: "shot" as const, row: explicitRow })
-    : resolveTimelineFrame(layout, Math.max(0, Math.floor(input.targetFrame)));
-  if (resolution.kind !== "shot") {
-    throw new Error("当前播放头没有命中镜头，请把播放头移到一个镜头内");
+  let anchorRow = explicitRow;
+  if (!anchorRow) {
+    if (scope === "story") {
+      anchorRow = layout[0];
+    } else {
+      const resolution = resolveTimelineFrame(layout, clampedFrame);
+      if (resolution.kind === "shot") {
+        anchorRow = resolution.row;
+      } else if (scope === "from-shot" || scope === "clip") {
+        anchorRow =
+          layout.find(row => row.endFrame > clampedFrame) ??
+          layout[layout.length - 1];
+      } else {
+        throw new Error("当前播放头没有命中镜头，请把播放头移到一个镜头内");
+      }
+    }
   }
   const body = record(input.storyBody);
   const shots = Array.isArray(body.shots) ? body.shots.map(record) : [];
   const anchorIndex = layout.findIndex(
-    row => row.item.stableShotId === resolution.row.item.stableShotId
+    row => row.item.stableShotId === anchorRow!.item.stableShotId
   );
-  const scope = input.scope ?? "shot";
   const selectedRows =
     scope === "story"
       ? layout
       : scope === "from-shot"
         ? layout.slice(anchorIndex)
-        : [resolution.row];
+        : [anchorRow!];
+  const resolution = { kind: "shot" as const, row: anchorRow! };
   const selectedShots = selectedRows.map(row =>
     (shots.find(
       candidate => text(candidate.stableShotId) === row.item.stableShotId
@@ -337,9 +355,17 @@ export function resolveStorySceneAudioContext(input: {
       lastShot.shotNo,
       Math.max(1, lastRow.item.position + 1)
     ),
-    startFrame: firstRow.startFrame,
+    startFrame: scope === "clip" ? clampedFrame : firstRow.startFrame,
     durationFrames:
-      lastRow.startFrame + lastRow.durationFrames - firstRow.startFrame,
+      scope === "clip"
+        ? Math.max(
+            15,
+            Math.min(
+              (input.kind === "music" ? 300 : 30) * STORY_TIMELINE_FPS,
+              Math.round(input.windowDurationFrames ?? 60)
+            )
+          )
+        : lastRow.startFrame + lastRow.durationFrames - firstRow.startFrame,
     emotionSummary: joined(
       selectedShots.flatMap(shot => [
         shot.emotion,
@@ -390,23 +416,58 @@ export function composeStorySceneAudioPrompt(input: {
   const soundTiming = (snapshot?: CreationEmotionSnapshot) => storyboardEmotionBrief(snapshot)?.flatMap(layer =>
     layer.beats.flatMap(beat => beat.suggestions.sound ? [beat.stage + " · " + beat.suggestions.sound] : [])).join(" / ");
   if (input.kind === "music") {
-    const facts = [
+    const isBook = input.context.stableShotId.startsWith("book:");
+    const MAX_MUSIC_PROMPT_CHARS = 3_600;
+    const clip = (val: string | undefined, max: number) => {
+      const s = text(val);
+      return s.length <= max ? s : `${s.slice(0, max - 1).trim()}…`;
+    };
+    const header = "Instrumental cinematic underscore only; no vocals and no spoken words.";
+    const footer = "Support the selected story range without overpowering narration. Use a clean beginning and a natural ending suitable for editing.";
+    if (isBook) {
+      const facts = [
+        `Duration: ${duration} seconds.`,
+        `Emotional direction: ${input.context.emotionSummary}.`,
+        `Creator request: ${intent}.`,
+        `Scene: ${input.context.sceneSummary}.`,
+        `On-screen action: ${input.context.actionSummary}.`,
+        `Sound direction: ${input.context.soundSummary}.`,
+        compileCreationEmotion(input.context.creationEmotion, "music"),
+      ]
+        .filter(Boolean)
+        .join(" ");
+      return `${header} ${facts} ${footer}`;
+    }
+    const coreFacts = [
       `Duration: ${duration} seconds.`,
-      `Emotional direction: ${input.context.emotionSummary}.`,
       `Creator request: ${intent}.`,
-      `Scene: ${input.context.sceneSummary}.`,
-      `On-screen action: ${input.context.actionSummary}.`,
-      `Sound direction: ${input.context.soundSummary}.`,
-      input.context.dialogue ? `Dialogue (do not sing or speak it): ${input.context.dialogue}.` : "",
-      input.context.previousShotMusic ? `前一镜音乐衔接：${input.context.previousShotMusic}.` : "",
-      input.context.nextShotMusic ? `后一镜音乐衔接：${input.context.nextShotMusic}.` : "",
-      input.context.filmPosition ? `全片位置：${input.context.filmPosition}.` : "",
-      input.context.timelineWindowSummary ? `同期时间轴信息：${input.context.timelineWindowSummary}.` : "",
+      `Emotional direction: ${clip(input.context.emotionSummary, 220)}.`,
+      input.context.filmPosition ? `全片位置：${clip(input.context.filmPosition, 80)}.` : "",
+      input.context.previousShotMusic ? `前一镜音乐衔接：${clip(input.context.previousShotMusic, 140)}.` : "",
+      input.context.nextShotMusic ? `后一镜音乐衔接：${clip(input.context.nextShotMusic, 140)}.` : "",
       compileCreationEmotion(input.context.creationEmotion, "music"),
       ...(input.context.emotionSequence ?? []).map(step =>
         `仅在 ${(step.startFrame / STORY_TIMELINE_FPS).toFixed(1)}–${((step.startFrame + step.durationFrames) / STORY_TIMELINE_FPS).toFixed(1)} 秒使用本镜变化：${compileCreationEmotion(step.emotion, "music")}`),
-    ].join(" ");
-    return `Instrumental cinematic underscore only; no vocals and no spoken words. ${facts} Support the selected story range without overpowering narration. Use a clean beginning and a natural ending suitable for editing.`;
+    ].filter(Boolean);
+    const secondaryFacts = [
+      input.context.dialogue ? `Dialogue (do not sing or speak it): ${clip(input.context.dialogue, 400)}.` : "",
+      `Scene: ${clip(input.context.sceneSummary, 320)}.`,
+      `On-screen action: ${clip(input.context.actionSummary, 320)}.`,
+      `Sound direction: ${clip(input.context.soundSummary, 240)}.`,
+      input.context.timelineWindowSummary ? `同期时间轴信息：${clip(input.context.timelineWindowSummary, 500)}.` : "",
+    ].filter(Boolean);
+    const full = `${header} ${[...coreFacts, ...secondaryFacts].join(" ")} ${footer}`;
+    if (full.length <= MAX_MUSIC_PROMPT_CHARS) return full;
+    const budget = Math.max(200, MAX_MUSIC_PROMPT_CHARS - header.length - footer.length - 2);
+    const packed = [...coreFacts, ...secondaryFacts].join(" ").slice(0, budget);
+    const cut = Math.max(
+      packed.lastIndexOf("。"),
+      packed.lastIndexOf("."),
+      packed.lastIndexOf("；"),
+      packed.lastIndexOf(" ")
+    );
+    const trimmed = (cut >= Math.floor(budget * 0.7) ? packed.slice(0, cut + 1) : packed).trim();
+    return `${header} ${trimmed} ${footer}`;
   }
 
   // ElevenLabs text-to-sound-v2 enforces a hard 450-char limit on `text`.
@@ -522,6 +583,8 @@ function providerFor(kind: GeneratedStoryAudioKind) {
     : { provider: "302-elevenlabs", model: ENV.audio302SoundModel.trim() };
 }
 
+export const readStorySceneAudioContext = currentContext;
+
 async function currentContext(input: {
   kind?: GeneratedStoryAudioKind;
   storyId: number;
@@ -529,6 +592,7 @@ async function currentContext(input: {
   targetFrame: number;
   stableShotId?: string;
   scope: StorySceneAudioScope;
+  windowDurationFrames?: number;
 }) {
   if (input.scope === "book") {
     const story = await loadOwnedStory(input);
@@ -555,6 +619,7 @@ async function currentContext(input: {
     targetFrame: input.targetFrame,
     stableShotId: input.stableShotId,
     scope: input.scope,
+    windowDurationFrames: input.windowDurationFrames,
   });
   // 读取当前这几秒内全部重叠轨道（V1/V2 视频画面与描述、C1 字幕、A1/A2+ 音轨），0 付费调用。
   const windowCtx = await readTimelineWindowContext({
@@ -629,9 +694,16 @@ async function currentPlacement(input: {
   userId: number;
   stableShotId: string;
   scope: StorySceneAudioScope;
+  targetFrame?: number;
   durationFrames: number;
 }): Promise<SceneAudioPlacement | null> {
   if (input.scope === "book") return { startFrame: 0, durationFrames: input.durationFrames };
+  if (input.scope === "clip") {
+    return {
+      startFrame: Math.max(0, Math.floor(input.targetFrame ?? 0)),
+      durationFrames: Math.max(15, Math.round(input.durationFrames)),
+    };
+  }
   const timeline = await loadOwnedStoryTimelineEnvelope({
     storyId: input.storyId,
     userId: input.userId,
@@ -668,6 +740,8 @@ export async function quoteStorySceneAudio(input: {
   stableShotId?: string;
   scope?: StorySceneAudioScope;
   trackId?: string;
+  windowDurationFrames?: number;
+  replaceClipId?: string;
   intent?: string;
   bookTarget?: BookModuleTarget;
   soundEffectSeconds?: number;
@@ -724,7 +798,8 @@ export async function quoteStorySceneAudio(input: {
     targetFrame: Math.max(0, Math.floor(input.targetFrame)),
     scope,
     intent,
-    ...(input.kind === "music" && input.trackId ? { trackId: input.trackId } : {}),
+    ...(input.trackId ? { trackId: input.trackId } : {}),
+    ...(input.replaceClipId ? { replaceClipId: input.replaceClipId } : {}),
     context,
     bookTarget: source ? {...input.bookTarget!,fingerprint:source.fingerprint} : undefined,
     promptHash: sha256(prompt),
@@ -787,10 +862,13 @@ async function insertGeneratedAsset(input: {
   insert: typeof insertGeneratedAudioClipForStory;
 }): Promise<TimelineMediaCommandResult | null> {
   if (input.claims.scope === "book") return null;
+  const isClipScope = input.claims.scope === "clip";
   const rawAligned =
-    input.alignedWindow ??
-    ((input.asset.provenance as { alignedWindow?: AlignedAudioWindow } | null)
-      ?.alignedWindow ?? undefined);
+    isClipScope
+      ? undefined
+      : input.alignedWindow ??
+        ((input.asset.provenance as { alignedWindow?: AlignedAudioWindow } | null)
+          ?.alignedWindow ?? undefined);
   const startOffset =
     rawAligned && Number.isFinite(rawAligned.startOffsetFrames)
       ? Math.max(0, Math.min(input.placement.durationFrames - 1, Math.round(rawAligned.startOffsetFrames)))
@@ -817,6 +895,7 @@ async function insertGeneratedAsset(input: {
     operation: input.operation,
     kind: input.claims.kind,
     ...(input.claims.trackId ? { trackId: input.claims.trackId } : {}),
+    ...(input.claims.replaceClipId ? { replaceClipId: input.claims.replaceClipId } : {}),
     assetId: input.asset.id,
     timelineStartFrame: input.placement.startFrame + startOffset,
     sourceInFrame: 0,
@@ -870,6 +949,9 @@ export async function generateStorySceneAudio(input: {
         stableShotId: claims.context.stableShotId,
         kind: claims.kind,
         scope: claims.scope,
+        ...(claims.scope === "clip"
+          ? { windowDurationFrames: claims.context.durationFrames }
+          : {}),
       });
     } catch (error) {
       return {
@@ -999,6 +1081,7 @@ export async function generateStorySceneAudio(input: {
             storyId: input.storyId,
             userId: input.userId,
             stableShotId: claims.context.stableShotId,
+            targetFrame: claims.targetFrame,
             durationFrames: claims.context.durationFrames,
             scope: claims.scope,
           });
@@ -1368,6 +1451,7 @@ async function continueWithProviderResult(input: {
     storyId: input.input.storyId,
     userId: input.input.userId,
     stableShotId: claims.context.stableShotId,
+    targetFrame: claims.targetFrame,
     durationFrames: claims.context.durationFrames,
     scope: claims.scope,
   });

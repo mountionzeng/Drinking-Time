@@ -247,7 +247,7 @@ export async function generateStoryAudio302(input: {
             minimax
               ? {
                   model,
-                  prompt,
+                  prompt: prompt.slice(0, 1950).trim(),
                   lyrics: "[Intro]\n[Inst]\n[Outro]",
                   stream: false,
                   output_format: "url",
@@ -259,7 +259,7 @@ export async function generateStoryAudio302(input: {
                   aigc_watermark: false,
                 }
               : {
-                  prompt,
+                  prompt: prompt.slice(0, 3900).trim(),
                   music_length_ms: Math.round(
                     Math.min(300, Math.max(10, input.durationSeconds)) * 1_000
                   ),

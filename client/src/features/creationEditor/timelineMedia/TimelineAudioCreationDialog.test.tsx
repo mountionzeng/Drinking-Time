@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { NEW_MUSIC_TRACK_TARGET, type AudioTrack } from "@shared/timelineAudioModel";
+import { NEW_MUSIC_TRACK_TARGET, REPLACE_MUSIC_TRACK_TARGET, type AudioTrack } from "@shared/timelineAudioModel";
 import {
-  MUSIC_LAYER_PRESETS,
   TIMELINE_AUDIO_SCOPE_OPTIONS,
-  appendMusicPresetIntent,
   defaultMusicTargetTrackId,
   timelineAudioCreationCopy,
 } from "./TimelineAudioCreationDialog";
@@ -36,11 +34,12 @@ const populatedMusicTrack: AudioTrack = {
 };
 
 describe("TimelineAudioCreationDialog", () => {
-  it("keeps narration subtitle-led and gives each generated sound a concrete intent", () => {
+  it("keeps narration subtitle-led and directs music through whole-film AI planning first", () => {
     expect(timelineAudioCreationCopy("narration").description).toContain(
       "字幕位置绑定"
     );
-    expect(timelineAudioCreationCopy("music").description).toContain("情绪");
+    expect(timelineAudioCreationCopy("music").description).toContain("整片调性");
+    expect(timelineAudioCreationCopy("music").description).toContain("先整理方案");
     expect(timelineAudioCreationCopy("ambience").description).toContain(
       "可循环"
     );
@@ -60,27 +59,13 @@ describe("TimelineAudioCreationDialog", () => {
     ]);
   });
 
-  it("defaults to stacking a new music layer when existing music track already has clips", () => {
+  it("defaults to replacing the existing music track when music clips already exist", () => {
     expect(defaultMusicTargetTrackId([populatedMusicTrack])).toBe(
-      NEW_MUSIC_TRACK_TARGET
+      REPLACE_MUSIC_TRACK_TARGET
     );
     expect(defaultMusicTargetTrackId([emptyMusicTrack])).toBe("music");
-    expect(defaultMusicTargetTrackId([populatedMusicTrack], "music")).toBe("music");
-  });
-
-  it("provides 5 concise music layer presets and appends cleanly without duplicating", () => {
-    expect(MUSIC_LAYER_PRESETS.map(p => p.label)).toEqual([
-      "弦乐铺底",
-      "节奏鼓点",
-      "氛围质感",
-      "情绪递进",
-      "钢琴点缀",
-    ]);
-    const first = appendMusicPresetIntent("", MUSIC_LAYER_PRESETS[0].prompt);
-    expect(first).toBe(MUSIC_LAYER_PRESETS[0].prompt);
-    expect(appendMusicPresetIntent(first, MUSIC_LAYER_PRESETS[0].prompt)).toBe(first);
-    expect(appendMusicPresetIntent(first, MUSIC_LAYER_PRESETS[1].prompt)).toBe(
-      `${MUSIC_LAYER_PRESETS[0].prompt}，${MUSIC_LAYER_PRESETS[1].prompt}`
+    expect(defaultMusicTargetTrackId([populatedMusicTrack], NEW_MUSIC_TRACK_TARGET)).toBe(
+      NEW_MUSIC_TRACK_TARGET
     );
   });
 });

@@ -89,6 +89,14 @@ export type AudioTrackBinding = AudioTrackRowCallbacks & {
     fadeInFrames?: number;
     fadeOutFrames?: number;
   }) => Promise<void> | void;
+  onAdjustAudioRange?: (input: {
+    trackId: string;
+    clipId?: string;
+    range: import("@shared/timelineAudioEditScope").AudioMixRange;
+    startFrame: number;
+    endFrame?: number;
+    mixOperation: import("@shared/timelineAudioEditScope").AudioMixOperation;
+  }) => Promise<boolean>;
   onReclassify: (input: {
     clipId: string;
     toKind: AudioTrack["kind"];

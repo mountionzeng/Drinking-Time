@@ -15,11 +15,18 @@ import {
   type TimelineSubtitleState,
 } from "@shared/timelineSubtitleModel";
 import {
-  NEW_MUSIC_TRACK_TARGET,
+  formatTimelineSecond,
+  resolveAudioInlineAction,
+  type AudioMixOperation,
+  type AudioMixRange,
+} from "@shared/timelineAudioEditScope";
+import {
   audioClipEndFrame,
+  audioTrackId,
   type AudioClip,
   type AudioTrack,
 } from "@shared/timelineAudioModel";
+import type { AddTimelineMediaOptions } from "../timelineMedia/AddTimelineMediaMenu";
 import type { VisualObjectCommand } from "@shared/visualObjectCapabilities";
 import type { VisualObjectRef } from "@shared/visualObject";
 import { effectiveItemVisualLayer } from "@shared/timelineLayout";
@@ -269,6 +276,14 @@ export type TimelineContextActionBarProps = {
   onSplitAudio?: (input: { clipId: string; atFrame: number }) => void;
   onSetAudioMuted?: (input: { clipId: string; muted: boolean }) => void;
   onSetAudioGain?: (input: { clipId: string; gain: number }) => void;
+  onAdjustAudioRange?: (input: {
+    trackId: string;
+    clipId?: string;
+    range: AudioMixRange;
+    startFrame: number;
+    endFrame?: number;
+    mixOperation: AudioMixOperation;
+  }) => Promise<boolean>;
   onDeleteAudio?: (clipId: string) => void;
 
   gapAtPlayhead: TimelineContextGap | null;
@@ -281,7 +296,7 @@ export type TimelineContextActionBarProps = {
   onAddMusicTrack?: () => void;
   onOpenAudioCreation?: (
     kind: "music" | "ambience" | "sfx",
-    trackId?: string
+    options?: AddTimelineMediaOptions
   ) => void;
   canUndo?: boolean;
   undoPending?: boolean;
@@ -495,12 +510,7 @@ function TimelineContextSubtitleInput({
 
   return (
     <span className="inline-flex shrink-0 items-center gap-1.5">
-      <span
-        data-testid="context-bar-target-badge"
-        className="shrink-0 whitespace-nowrap text-[11px] font-medium text-foreground/70"
-      >
-        {label} ·
-      </span>
+      {renderDomainBadge("text", `${label} ·`, ui)}
       <input
         type="text"
         data-testid="context-bar-subtitle-input"
@@ -546,6 +556,244 @@ function TimelineContextSubtitleInput({
           }
         }}
       />
+    </span>
+  );
+}
+
+type ContextDomainCategory = "visual" | "text" | "audio" | "neutral";
+
+const DOMAIN_PILL_META: Record<
+  Exclude<ContextDomainCategory, "neutral">,
+  { label: string; className: string }
+> = {
+  visual: {
+    label: "画面",
+    className:
+      "border-emerald-600/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  },
+  text: {
+    label: "文字",
+    className:
+      "border-sky-600/25 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  },
+  audio: {
+    label: "声音",
+    className:
+      "border-amber-600/30 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+  },
+};
+
+function renderDomainBadge(
+  category: ContextDomainCategory,
+  detail: string,
+  ui: (text: string, values?: readonly (string | number)[]) => string
+) {
+  const meta = category === "neutral" ? null : DOMAIN_PILL_META[category];
+  return (
+    <span
+      data-testid="context-bar-target-badge"
+      data-context-badge-category={category}
+      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-foreground/75"
+    >
+      {meta ? (
+        <span
+          className={`inline-flex h-4 items-center rounded-full border px-1.5 text-[10px] font-semibold leading-none ${meta.className}`}
+        >
+          {ui(meta.label)}
+        </span>
+      ) : null}
+      <span>{detail}</span>
+    </span>
+  );
+}
+
+function TimelineContextAudioInput({
+  track,
+  clip,
+  playheadFrame,
+  label,
+  gainPct,
+  disabled,
+  ui,
+  onOpenAudioCreation,
+  onAdjustAudioRange,
+}: {
+  track: AudioTrack;
+  clip: AudioClip;
+  playheadFrame: number;
+  label: string;
+  gainPct: number;
+  disabled: boolean;
+  ui: (text: string, values?: readonly (string | number)[]) => string;
+  onOpenAudioCreation?: (
+    kind: "music" | "ambience" | "sfx",
+    options?: AddTimelineMediaOptions
+  ) => void;
+  onAdjustAudioRange?: (input: {
+    trackId: string;
+    clipId?: string;
+    range: AudioMixRange;
+    startFrame: number;
+    endFrame?: number;
+    mixOperation: AudioMixOperation;
+  }) => Promise<boolean>;
+}) {
+  const [draft, setDraft] = useState("");
+  const [applying, setApplying] = useState(false);
+  const composingRef = useRef(false);
+  const isGeneratable =
+    track.kind === "music" ||
+    track.kind === "ambience" ||
+    track.kind === "sfx";
+  const secondText = formatTimelineSecond(playheadFrame);
+  const statusDetail = clip.muted
+    ? `${label} · ${secondText} · ${ui("已静音")}`
+    : `${label} · ${secondText} · ${gainPct}%`;
+  const liveAction = resolveAudioInlineAction({
+    trackKind: track.kind,
+    trackId: audioTrackId(track),
+    trackLabel: label,
+    instruction: draft,
+    playheadFrame,
+    selectedClip: {
+      id: clip.id,
+      timelineStartFrame: clip.timelineStartFrame,
+      durationFrames: clip.durationFrames,
+      linkedShotId: clip.linkedShotId,
+      gain: clip.gain,
+    },
+  });
+
+  const canRunLiveAction = Boolean(
+    liveAction &&
+      ((liveAction.kind === "mix-edit" && onAdjustAudioRange) ||
+        (liveAction.kind === "generate" && isGeneratable && onOpenAudioCreation))
+  );
+
+  const runAction = useCallback(async () => {
+    if (!liveAction || disabled || applying) return;
+    if (liveAction.kind === "mix-edit") {
+      if (!onAdjustAudioRange) return;
+      setApplying(true);
+      try {
+        const ok = await onAdjustAudioRange({
+          trackId: liveAction.trackId,
+          ...(liveAction.range === "clip" ? { clipId: clip.id } : {}),
+          range: liveAction.range,
+          startFrame: liveAction.startFrame,
+          ...(liveAction.endFrame !== undefined
+            ? { endFrame: liveAction.endFrame }
+            : {}),
+          mixOperation: liveAction.operation,
+        });
+        if (ok) {
+          toast.success(ui(liveAction.summaryLabel));
+          setDraft("");
+        }
+      } finally {
+        setApplying(false);
+      }
+      return;
+    }
+    if (!isGeneratable || !onOpenAudioCreation) return;
+    const trimmed = draft.trim();
+    const { plan } = liveAction;
+    onOpenAudioCreation(track.kind as "music" | "ambience" | "sfx", {
+      trackId: plan.trackId,
+      scope: plan.scope,
+      targetFrame: plan.targetFrame,
+      ...(plan.windowDurationFrames !== undefined
+        ? { windowDurationFrames: plan.windowDurationFrames }
+        : {}),
+      ...(plan.replaceClipId ? { replaceClipId: plan.replaceClipId } : {}),
+      ...(trimmed ? { intent: trimmed } : {}),
+      scopeReason: plan.reasonLabel,
+    });
+  }, [
+    applying,
+    clip.id,
+    disabled,
+    draft,
+    isGeneratable,
+    liveAction,
+    onAdjustAudioRange,
+    onOpenAudioCreation,
+    track.kind,
+    ui,
+  ]);
+
+  const fallbackLabel =
+    track.kind === "music"
+      ? ui("重做配乐")
+      : track.kind === "ambience"
+        ? ui("改环境声")
+        : track.kind === "sfx"
+          ? ui("改音效")
+          : ui("执行");
+  const actionLabel = liveAction ? ui(liveAction.actionLabel) : fallbackLabel;
+  const placeholder =
+    track.kind === "music"
+      ? ui("说说 {0} 音量怎么调或想换什么音乐，回车执行…", [secondText])
+      : track.kind === "ambience"
+        ? ui("说说 {0} 环境声想怎么改，回车执行…", [secondText])
+        : track.kind === "sfx"
+          ? ui("说说 {0} 这1秒要改什么音效，回车执行…", [secondText])
+          : ui("说说 {0} 音量想怎么调（如从这边降低），回车执行…", [secondText]);
+  const actionTitle =
+    liveAction?.kind === "mix-edit"
+      ? ui("免费直接修改时间线音量/静音（0 算力，可 ⌘Z 撤销）")
+      : liveAction?.kind === "generate"
+        ? liveAction.plan.reasonLabel
+        : ui("输入如「从这边开始降低音量」或描述想换的声音");
+
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5">
+      {renderDomainBadge("audio", statusDetail, ui)}
+      <input
+        type="text"
+        data-testid="context-bar-audio-input"
+        data-timeline-media-keyboard="true"
+        aria-label={ui("描述声音修改要求")}
+        title={ui("可直接说「从这边开始降低音量」（0算力）或「从这边开始换成更紧张的音乐」（出方案）")}
+        placeholder={placeholder}
+        value={draft}
+        disabled={disabled || applying}
+        className="h-6 min-w-[165px] w-[245px] max-w-[36vw] shrink-0 rounded-full border border-[var(--panel-border)] bg-background px-2.5 text-[11px] text-foreground transition-colors hover:border-[var(--nayin-accent)]/60 focus:border-[var(--nayin-accent)] focus:outline-none focus:ring-1 focus:ring-[var(--nayin-accent)] disabled:cursor-not-allowed disabled:opacity-50"
+        onChange={event => setDraft(event.target.value)}
+        onCompositionStart={() => {
+          composingRef.current = true;
+        }}
+        onCompositionEnd={() => {
+          composingRef.current = false;
+        }}
+        onKeyDown={event => {
+          event.stopPropagation();
+          if (event.key === "Escape") {
+            event.preventDefault();
+            setDraft("");
+            event.currentTarget.blur();
+            return;
+          }
+          if (shouldSubmitSubtitleEnter(event.nativeEvent)) {
+            event.preventDefault();
+            event.currentTarget.blur();
+            void runAction();
+          }
+        }}
+      />
+      {(isGeneratable && onOpenAudioCreation) || canRunLiveAction ? (
+        <button
+          type="button"
+          data-testid="context-bar-audio-generate"
+          data-audio-action-kind={liveAction?.kind ?? "idle"}
+          className={BTN_ACTIVE_CLASS}
+          disabled={disabled || applying || !canRunLiveAction}
+          title={actionTitle}
+          onClick={() => void runAction()}
+        >
+          {applying ? ui("处理中…") : actionLabel}
+        </button>
+      ) : null}
     </span>
   );
 }
@@ -646,14 +894,8 @@ export function renderTimelineContextActionBar(
     props.pastePending ||
     Boolean(props.undoPending);
 
-  const badge = (text: string) => (
-    <span
-      data-testid="context-bar-target-badge"
-      className="shrink-0 whitespace-nowrap text-[11px] font-medium text-foreground/70"
-    >
-      {text}
-    </span>
-  );
+  const badge = (text: string, category: ContextDomainCategory = "neutral") =>
+    renderDomainBadge(category, text, ui);
 
   let domainControls: ReactNode = null;
 
@@ -895,7 +1137,8 @@ export function renderTimelineContextActionBar(
           />
         ) : (
           badge(
-            ui("{0} · 「{1}」", [label, snippetText(cue.text) || ui("空白字幕")])
+            ui("{0} · 「{1}」", [label, snippetText(cue.text) || ui("空白字幕")]),
+            "text"
           )
         )}
         {props.subtitleNeedsVoiceUpdate &&
@@ -1049,44 +1292,37 @@ export function renderTimelineContextActionBar(
         ),
       });
     }
-    const audioCreateAction =
-      props.onOpenAudioCreation &&
-      (track.kind === "music" ||
-        track.kind === "ambience" ||
-        track.kind === "sfx") ? (
-        <button
-          key="audio-generate"
-          type="button"
-          data-testid="context-bar-audio-generate"
-          className={BTN_ACTIVE_CLASS}
-          disabled={busy}
-          title={
-            track.kind === "music"
-              ? ui("生成或导入背景音乐、叠加多层音乐轨")
-              : track.kind === "ambience"
-                ? ui("生成或导入环境声")
-                : ui("生成或导入音效")
-          }
-          onClick={() =>
-            props.onOpenAudioCreation?.(
-              track.kind as "music" | "ambience" | "sfx",
-              track.kind === "music" ? NEW_MUSIC_TRACK_TARGET : undefined
-            )
-          }
-        >
-          {track.kind === "music"
-            ? ui("生成/叠配乐")
-            : track.kind === "ambience"
-              ? ui("生成环境声")
-              : ui("生成音效")}
-        </button>
-      ) : null;
+    const canInlineAudioEdit = Boolean(
+      props.onAdjustAudioRange ||
+        (props.onOpenAudioCreation &&
+          (track.kind === "music" ||
+            track.kind === "ambience" ||
+            track.kind === "sfx"))
+    );
+    const secondText = formatTimelineSecond(props.playheadFrame);
     domainControls = (
       <>
-        {badge(
-          clip.muted ? `${label} · ${ui("已静音")}` : `${label} · ${gainPct}%`
+        {canInlineAudioEdit ? (
+          <TimelineContextAudioInput
+            key={clip.id}
+            track={track}
+            clip={clip}
+            playheadFrame={props.playheadFrame}
+            label={label}
+            gainPct={gainPct}
+            disabled={busy}
+            ui={ui}
+            onOpenAudioCreation={props.onOpenAudioCreation}
+            onAdjustAudioRange={props.onAdjustAudioRange}
+          />
+        ) : (
+          badge(
+            clip.muted
+              ? `${label} · ${secondText} · ${ui("已静音")}`
+              : `${label} · ${secondText} · ${gainPct}%`,
+            "audio"
+          )
         )}
-        {audioCreateAction}
         {orderContextBarActions("audio", audioActions).map(item => item.node)}
         {props.onClearAudioSelection ? (
           <button
@@ -1339,7 +1575,7 @@ export function renderTimelineContextActionBar(
     }
     domainControls = (
       <>
-        {badge(clipBadgeLabel)}
+        {badge(clipBadgeLabel, "visual")}
         {clipTransitionControl}
         {orderContextBarActions("visual-clip", visualClipActions).map(item => item.node)}
         {props.onClearVisualSelection ? (
@@ -1679,7 +1915,7 @@ export function renderTimelineContextActionBar(
     }
     domainControls = (
       <>
-        {badge(ui("第 {0} 镜 · V{1}", [shot.shotLabel, shotLayer + 1]))}
+        {badge(ui("第 {0} 镜 · V{1}", [shot.shotLabel, shotLayer + 1]), "visual")}
         {shotTransitionControl}
         {orderContextBarActions("shot", shotActions).map(item => item.node)}
       </>
@@ -1696,6 +1932,7 @@ export function renderTimelineContextActionBar(
       role="cell"
       style={{ gridColumn: "1 / -1" }}
       data-testid="timeline-context-action-bar"
+      data-context-domain={domain}
       className="min-h-7 bg-transparent text-xs"
       aria-label="画面多选操作"
     >
@@ -1747,7 +1984,7 @@ export function renderTimelineContextActionBar(
             }
             onClick={() =>
               props.onOpenAudioCreation
-                ? props.onOpenAudioCreation("music")
+                ? props.onOpenAudioCreation("music", { scope: "story" })
                 : props.onAddMusicTrack?.()
             }
           >

@@ -40,6 +40,7 @@ import {
 } from "../services/storyAudioImport";
 import {
   addMusicTrackForStory,
+  adjustAudioRangeForStory,
   bindSpeechForStory,
   deleteAudioClipForStory,
   insertAudioClipForStory,
@@ -67,6 +68,10 @@ import {
   generateStorySceneAudio,
   quoteStorySceneAudio,
 } from "../services/storyAudioGeneration";
+import {
+  getStorySceneAudioOverview,
+  planStorySceneAudio,
+} from "../services/sceneAudioPlan";
 import { isVisualEditSessionEpochAllowed } from "../services/visualEditSessionRegistry";
 import {
   discardReadyStoryAudioAsset,
@@ -535,6 +540,51 @@ export const timelineMediaRouter = router({
       })
     ),
 
+  adjustAudioRange: protectedProcedure
+    .input(
+      z.object({
+        storyId,
+        operation: operationInput,
+        trackId: z.string().min(1).max(64),
+        clipId: clipId.optional(),
+        range: z.enum(["from-playhead", "window", "clip", "track"]),
+        startFrame: frame,
+        endFrame: frame.optional(),
+        mixOperation: z.discriminatedUnion("type", [
+          z.object({
+            type: z.literal("gain-relative"),
+            multiplier: z.number().min(0.05).max(4),
+          }),
+          z.object({
+            type: z.literal("gain-absolute"),
+            gain: gainInput,
+          }),
+          z.object({
+            type: z.literal("mute"),
+            muted: z.boolean(),
+          }),
+          z.object({
+            type: z.literal("fade"),
+            edge: z.enum(["in", "out"]),
+            seconds: z.number().min(0.2).max(30),
+          }),
+        ]),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      adjustAudioRangeForStory({
+        storyId: input.storyId,
+        userId: ctx.user.id,
+        operation: input.operation,
+        trackId: input.trackId,
+        ...(input.clipId ? { clipId: input.clipId } : {}),
+        range: input.range,
+        startFrame: input.startFrame,
+        ...(input.endFrame !== undefined ? { endFrame: input.endFrame } : {}),
+        mixOperation: input.mixOperation,
+      })
+    ),
+
   setAudioClipFade: protectedProcedure
     .input(
       z.object({
@@ -659,6 +709,56 @@ export const timelineMediaRouter = router({
     ),
 
   // ── Shot-aware 302 music / ambience / SFX generation ────────────────
+  sceneAudioContext: protectedProcedure
+    .input(
+      z.object({
+        storyId,
+        kind: generatedAudioKind,
+        targetFrame: frame,
+        scope: z.enum(["clip", "shot", "from-shot", "story"]).default("shot"),
+        windowDurationFrames: z.number().int().min(15).max(30 * 300).optional(),
+      })
+    )
+    .query(({ ctx, input }) =>
+      getStorySceneAudioOverview({
+        storyId: input.storyId,
+        userId: ctx.user.id,
+        kind: input.kind,
+        targetFrame: input.targetFrame,
+        scope: input.scope,
+        ...(input.windowDurationFrames !== undefined
+          ? { windowDurationFrames: input.windowDurationFrames }
+          : {}),
+      })
+    ),
+
+  planSceneAudio: protectedProcedure
+    .input(
+      z.object({
+        storyId,
+        kind: generatedAudioKind,
+        targetFrame: frame,
+        scope: z.enum(["clip", "shot", "from-shot", "story"]).default("shot"),
+        windowDurationFrames: z.number().int().min(15).max(30 * 300).optional(),
+        targetTrackId: z.string().min(1).max(64).optional(),
+        userIdea: z.string().trim().max(1000).optional(),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      planStorySceneAudio({
+        storyId: input.storyId,
+        userId: ctx.user.id,
+        kind: input.kind,
+        targetFrame: input.targetFrame,
+        scope: input.scope,
+        ...(input.windowDurationFrames !== undefined
+          ? { windowDurationFrames: input.windowDurationFrames }
+          : {}),
+        targetTrackId: input.targetTrackId,
+        userIdea: input.userIdea,
+      })
+    ),
+
   quoteSceneAudio: protectedProcedure
     .input(
       z.object({
@@ -667,7 +767,9 @@ export const timelineMediaRouter = router({
         soundEffectSeconds: z.number().int().min(1).max(30).optional(),
         targetFrame: frame,
         stableShotId: z.string().min(1).max(200).optional(),
-        scope: z.enum(["shot", "from-shot", "story", "book"]).default("shot"),
+        scope: z.enum(["clip", "shot", "from-shot", "story", "book"]).default("shot"),
+        windowDurationFrames: z.number().int().min(15).max(30 * 300).optional(),
+        replaceClipId: z.string().min(1).max(120).optional(),
         trackId: z.string().min(1).max(64).optional(),
         bookTarget: z.object({wholeBook:wholeBookSoundSchema.optional(),chapterId:z.number().int().positive(),moduleId:z.string().min(1).max(100),moduleIds:z.array(z.string().min(1).max(100)).min(2).max(50).optional()}).optional(),
         intent: z.string().trim().max(800).optional(),
@@ -681,6 +783,10 @@ export const timelineMediaRouter = router({
         targetFrame: input.targetFrame,
         stableShotId: input.stableShotId,
         scope: input.scope,
+        ...(input.windowDurationFrames !== undefined
+          ? { windowDurationFrames: input.windowDurationFrames }
+          : {}),
+        ...(input.replaceClipId ? { replaceClipId: input.replaceClipId } : {}),
         ...(input.trackId ? { trackId: input.trackId } : {}),
         bookTarget: input.bookTarget,
         soundEffectSeconds: input.soundEffectSeconds,
@@ -693,7 +799,7 @@ export const timelineMediaRouter = router({
       z.object({
         storyId,
         operation: operationInput,
-        quoteToken: z.string().min(40).max(16_000),
+        quoteToken: z.string().min(40).max(65_536),
       })
     )
     .mutation(({ ctx, input }) => {

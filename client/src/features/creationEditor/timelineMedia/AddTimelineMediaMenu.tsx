@@ -17,11 +17,26 @@ export type AddTimelineMediaAction =
   | "import-sfx"
   | "import-source-from-chatcut";
 
+import type { TimelineAudioGenerationScope } from "@shared/timelineAudioEditScope";
+
+export type AddTimelineMediaOptions = {
+  trackId?: string;
+  scope?: TimelineAudioGenerationScope;
+  intent?: string;
+  targetFrame?: number;
+  windowDurationFrames?: number;
+  replaceClipId?: string;
+  scopeReason?: string;
+};
+
 export type AddTimelineMediaMenuBinding = {
   availableActions: readonly AddTimelineMediaAction[];
   disabledReasons?: Partial<Record<AddTimelineMediaAction, string>>;
   pending?: boolean;
-  onPick: (action: AddTimelineMediaAction, options?: { trackId?: string }) => void;
+  onPick: (
+    action: AddTimelineMediaAction,
+    options?: AddTimelineMediaOptions
+  ) => void;
   /** 声音栏主入口：直接进入声音导演；原分类入口仍保留在手动添加里。 */
   onStartSoundDirector?: () => void;
 };

@@ -203,6 +203,14 @@ export type TimelineMediaController = {
     clipId: string;
     muted: boolean;
   }) => Promise<void>;
+  adjustAudioRange: (input: {
+    trackId: string;
+    clipId?: string;
+    range: import("@shared/timelineAudioEditScope").AudioMixRange;
+    startFrame: number;
+    endFrame?: number;
+    mixOperation: import("@shared/timelineAudioEditScope").AudioMixOperation;
+  }) => Promise<boolean>;
   setAudioClipFade: (input: {
     clipId: string;
     fadeInFrames?: number;
@@ -232,7 +240,9 @@ export type TimelineMediaController = {
   generateSceneAudio: (input: {
     kind: TimelineGeneratedAudioKind;
     targetFrame: number;
-    scope?: "shot" | "from-shot" | "story";
+    scope?: "clip" | "shot" | "from-shot" | "story";
+    windowDurationFrames?: number;
+    replaceClipId?: string;
     trackId?: string;
     intent?: string;
     reviewQuote: (summary: string) => Promise<boolean>;
@@ -397,6 +407,7 @@ function useLiveTimelineMediaController(
     trpc.timelineMedia.reclassifyAudioClip.useMutation();
   const audioGainMut = trpc.timelineMedia.setAudioClipGain.useMutation();
   const audioMutedMut = trpc.timelineMedia.setAudioClipMuted.useMutation();
+  const audioAdjustRangeMut = trpc.timelineMedia.adjustAudioRange.useMutation();
   const audioFadeMut = trpc.timelineMedia.setAudioClipFade.useMutation();
   const audioTrackMutedMut =
     trpc.timelineMedia.setAudioTrackMuted.useMutation();
@@ -817,6 +828,17 @@ function useLiveTimelineMediaController(
         ),
       [run, audioMutedMut, storyId, operation]
     ),
+    adjustAudioRange: useCallback(
+      inputArgs =>
+        runForResult(() =>
+          audioAdjustRangeMut.mutateAsync({
+            storyId: storyId as number,
+            operation: operation(),
+            ...inputArgs,
+          })
+        ),
+      [runForResult, audioAdjustRangeMut, storyId, operation]
+    ),
     setAudioClipFade: useCallback(
       inputArgs =>
         run(() =>
@@ -920,6 +942,12 @@ function useLiveTimelineMediaController(
             kind: inputArgs.kind,
             targetFrame: inputArgs.targetFrame,
             scope: inputArgs.scope ?? "shot",
+            ...(inputArgs.windowDurationFrames !== undefined
+              ? { windowDurationFrames: inputArgs.windowDurationFrames }
+              : {}),
+            ...(inputArgs.replaceClipId
+              ? { replaceClipId: inputArgs.replaceClipId }
+              : {}),
             ...(inputArgs.trackId ? { trackId: inputArgs.trackId } : {}),
             intent: inputArgs.intent,
           });
@@ -948,6 +976,9 @@ function useLiveTimelineMediaController(
             [
               `${shotRange} · ${startSec.toFixed(1)}–${endSec.toFixed(1)} 秒`,
               `${kindLabel} · ${quote.provider} / ${quote.model}`,
+              ...(inputArgs.replaceClipId
+                ? ["确认后将原位替换该声音片段（旧版仍保留在仓库）"]
+                : []),
               ...(basisLines.length ? ["渲染依据：", ...basisLines] : []),
               `预计最高 ${formatComputeQuote(quote.estimatedCny)}`,
             ].join("\n")

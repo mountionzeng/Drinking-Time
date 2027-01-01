@@ -130,7 +130,8 @@ import { buildSubtitleCandidates } from "../timelineMedia/subtitleCandidates";
 import { buildLegacyAudioMixPlan, TimelineAudioEngine } from "../timelineMedia/TimelineAudioEngine";
 import { buildBrowserVisualAudioSources } from "../timelineMedia/visualAudioSources";
 import type { SubtitleTrackBinding } from "../timelineMedia/SubtitleTrackRow";
-import type { AddTimelineMediaAction } from "../timelineMedia/AddTimelineMediaMenu";
+import type { AddTimelineMediaAction, AddTimelineMediaOptions } from "../timelineMedia/AddTimelineMediaMenu";
+import { INSERT_WAREHOUSE_TIMELINE_AUDIO, type WarehouseTimelineAudioInsert } from "./WarehouseBookMedia";
 import {
   TimelineAudioCreationDialog,
   type TimelineAudioCreationRequest,
@@ -2124,7 +2125,7 @@ export default function EditingNleWorkspace({
   };
 
   const pickTimelineMedia = useCallback(
-    (action: AddTimelineMediaAction, options?: { trackId?: string }) => {
+    (action: AddTimelineMediaAction, options?: AddTimelineMediaOptions) => {
       if (action === "subtitle-from-text") {
         void generateSubtitlesFromCurrentText();
         return;
@@ -2159,12 +2160,27 @@ export default function EditingNleWorkspace({
               ? "sfx"
               : null;
       if (kind) {
-        const sfxHint = kind === "sfx" ? extractShotSfxIntent(shots.find(s => s.stableShotId === timings.find(t => frame >= t.startFrame && frame < t.startFrame + t.durationFrames)?.stableShotId)?.sound) || undefined : undefined;
-        timelineMedia.clearError(); setAudioCreationRequest({ kind, targetFrame: frame, ...(sfxHint ? { initialIntent: sfxHint } : {}), ...(options?.trackId ? { initialTrackId: options.trackId } : {}) });
+        const targetFrame = options?.targetFrame ?? frame;
+        const sfxHint = options?.intent ?? (kind === "sfx" ? extractShotSfxIntent(shots.find(s => s.stableShotId === timings.find(t => targetFrame >= t.startFrame && targetFrame < t.startFrame + t.durationFrames)?.stableShotId)?.sound) || undefined : undefined);
+        timelineMedia.clearError(); setAudioCreationRequest({ kind, targetFrame, ...(sfxHint ? { initialIntent: sfxHint } : {}), ...(options?.trackId ? { initialTrackId: options.trackId } : {}), ...(options?.scope ? { initialScope: options.scope } : {}), ...(options?.windowDurationFrames !== undefined ? { initialWindowDurationFrames: options.windowDurationFrames } : {}), ...(options?.replaceClipId ? { initialReplaceClipId: options.replaceClipId } : {}), ...(options?.scopeReason ? { initialScopeReason: options.scopeReason } : {}) });
       }
     },
     [generateSubtitlesFromCurrentText, playbackClock, shots, timelineMedia, timings]
   );
+
+  useEffect(() => {
+    if (activeStoryId == null) return;
+    const onInsert = (event: Event) => {
+      const detail = (event as CustomEvent<WarehouseTimelineAudioInsert>).detail;
+      if (!detail || detail.storyId !== activeStoryId) return;
+      detail.accepted = true;
+      void timelineMedia.insertAudioClip({ kind: detail.mediaKind, assetId: detail.assetId, timelineStartFrame: Math.max(0, Math.round((playbackClock.playheadMs * 30) / 1_000)), sourceInFrame: 0, sourceOutFrame: Math.max(1, detail.durationFrames) }).then(() => {
+        toast.success("已放回时间线播放头位置");
+      });
+    };
+    window.addEventListener(INSERT_WAREHOUSE_TIMELINE_AUDIO, onInsert);
+    return () => window.removeEventListener(INSERT_WAREHOUSE_TIMELINE_AUDIO, onInsert);
+  }, [activeStoryId, playbackClock, timelineMedia]);
 
   const startSoundDirector = useCallback(() => {
     if (activeStoryId == null) {
@@ -2244,6 +2260,7 @@ export default function EditingNleWorkspace({
               onSetGain: timelineMedia.setAudioClipGain,
               onSetMuted: timelineMedia.setAudioClipMuted,
               onSetFade: timelineMedia.setAudioClipFade,
+              onAdjustAudioRange: timelineMedia.adjustAudioRange,
               onReclassify: timelineMedia.reclassifyAudioClip,
               narrationCandidates: timelineMedia.narrationCandidates,
               onGenerateNarration: timelineMedia.generateNarration,
@@ -2934,7 +2951,7 @@ export default function EditingNleWorkspace({
       />
       {startChoices}
       <TimelineAudioCreationDialog
-        request={audioCreationRequest} cue={audioCreationCue} musicTracks={timelineMedia.audioState.tracks.filter(t => t.kind === "music")}
+        storyId={activeStoryId} request={audioCreationRequest} cue={audioCreationCue} musicTracks={timelineMedia.audioState.tracks.filter(t => t.kind === "music")}
         pending={timelineMedia.pending} error={timelineMedia.lastError}
         onClose={() => { setAudioCreationRequest(null); timelineMedia.clearError(); }}
         onChangeKind={kind => setAudioCreationRequest(prev => prev && prev.kind !== "narration" ? { ...prev, kind } : prev)}

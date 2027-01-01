@@ -29,6 +29,7 @@ export type AudioTrackKind = (typeof AUDIO_TRACK_KINDS)[number];
 
 export const UNASSIGNED_DIALOGUE_SPEAKER_ID = "unassigned";
 export const NEW_MUSIC_TRACK_TARGET = "__new_music__";
+export const REPLACE_MUSIC_TRACK_TARGET = "__replace_music__";
 
 export const MIN_AUDIO_CLIP_FRAMES = 1;
 export const MAX_AUDIO_GAIN = 4;
