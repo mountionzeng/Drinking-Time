@@ -1,10 +1,11 @@
-import { copyFile, chmod, rm } from "node:fs/promises";
-import { constants } from "node:fs";
+import { rm } from "node:fs/promises";
 import {
+  MANAGED_AUDIO_FILE_MODE,
   ensureManagedAudioDirs,
   mintAudioStorageKey,
   resolveManagedAudioPath,
 } from "./audioMedia";
+import { linkOrCopyImmutableFile } from "./immutableMediaLink";
 import type { MailboxPackage } from "../repositories/storyMailboxPackage";
 /** Envelopes own retained bytes. Deleting a sender's story cannot break an unopened letter. */
 export async function retainMailboxAudio(
@@ -23,13 +24,12 @@ export async function retainMailboxAudio(
       continue;
     }
     const key = mintAudioStorageKey();
-    await copyFile(
+    await linkOrCopyImmutableFile(
       resolveManagedAudioPath(asset.storageKey),
       resolveManagedAudioPath(key),
-      constants.COPYFILE_EXCL
+      { fallbackMode: MANAGED_AUDIO_FILE_MODE }
     );
     staged.push(key);
-    await chmod(resolveManagedAudioPath(key), 0o600);
     asset.storageKey = key;
   }
   return copy;

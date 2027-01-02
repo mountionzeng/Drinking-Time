@@ -225,6 +225,16 @@ async function peerVideoData(participant: Collaboration, userId: number, allowAr
 
 // A separate, explicit send from the joined copy back to its original author.
 // Never look at the collaborator's live timeline or their unsent exports.
+function allowsReturnedFilmScope(
+  snapshot: Pick<
+    MailboxPackage,
+    "selection" | "peopleGrantedChapters" | "peopleGrantedFilms" | "body"
+  >
+) {
+  const scope = describeCollaborationScope(snapshot);
+  return scope.scopeKind === "full" || Boolean(scope.grantedFilmExportedAts?.length);
+}
+
 export async function returnedFilm(
   pair: Collaboration, owner: number, storyId: number,
   db: import("./storyMailbox").MailboxSql | null
@@ -233,7 +243,7 @@ export async function returnedFilm(
   const copy = thread.copyStoryId;
   if (!copy || thread.senderId !== owner || thread.sourceStoryId !== storyId ||
       !mailboxHandoffEnabled() || collaboration.revokedAt ||
-      !describeCollaborationScope(pair.origin.snapshot).grantedFilmExportedAts?.length) return;
+      !allowsReturnedFilmScope(pair.origin.snapshot)) return;
   const [original] = db ? await db.select().from(entries).where(eq(entries.id, thread.id))
     : memoryState.storyMailboxEntries.filter(e => e.id === thread.id);
   const grant = original?.snapshot.collaboration;
@@ -242,7 +252,7 @@ export async function returnedFilm(
   const live = await getMailboxHandoff(grant.handoffId, db);
   if (!live?.confirmedAt || !live.snapshot.shareCollaboration || live.shareHash !== grant.generation ||
       live.userId !== owner || live.sourceStoryId !== storyId ||
-      !describeCollaborationScope(live.snapshot).grantedFilmExportedAts?.length ||
+      !allowsReturnedFilmScope(live.snapshot) ||
       !await canDeliverUpdate(thread.id, thread.recipientId, owner, db)) return;
   await requireMailboxPair(db, owner, thread.recipientId);
   const [sent] = db ? await db.select().from(entries).where(and(

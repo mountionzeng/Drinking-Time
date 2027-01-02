@@ -24,6 +24,7 @@ import {
 } from "../repositories/stories";
 import { listChapters } from "../repositories/chapters";
 import { getStoryTimeline } from "../repositories/timelines";
+import { getStoryVideoTakes } from "../repositories/videos";
 import {
   mailboxGone,
   mailboxEntry,
@@ -755,12 +756,13 @@ async function sendContextFor(
   const { storyId, sourceKind } = resolved;
   const story = await getStoryById(storyId, userId);
   if (!story) throw mailboxGone();
-  const [chapterRows, films, filmState, timeline, prefs, letters] =
+  const [chapterRows, films, filmState, timeline, takes, prefs, letters] =
     await Promise.all([
       chapterEnabled() ? listChapters(storyId, userId, "text") : Promise.resolve([]),
       findNativeBookFilms(subject, input.ref),
       readStoryFilmState({ userId, storyId, filmCreatedAt: input.exportedAt }),
       getStoryTimeline(storyId, userId),
+      getStoryVideoTakes(storyId, userId),
       collaborationPreferences(userId, storyId),
       mailboxCollaborationUpdates(userId, storyId),
     ]);
@@ -802,6 +804,10 @@ async function sendContextFor(
     }));
   const latestFilm = filmVersions[0];
   const hasTimeline = Array.isArray(timeline?.items) && timeline.items.length > 0;
+  const fullProjectAvailable = Boolean(
+    (hasTimeline && takes.some(take => take.status === "available" && take.videoUrl)) ||
+      prefs.some(peer => peer.scopeKind === "full")
+  );
   const hasUnrenderedEdits = Boolean(
     hasTimeline &&
       (!latestFilm ||
@@ -846,6 +852,7 @@ async function sendContextFor(
       films: filmVersions,
     },
     hasUnrenderedEdits,
+    fullProjectAvailable,
     collaborators,
     actions: {
       inviteCollaborate: hasContent

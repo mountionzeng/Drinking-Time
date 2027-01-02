@@ -184,12 +184,20 @@ export async function listRecentUserStoryBodies(
       .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
       .slice(0, limit)
       .map(({ id, title, body }) => ({ id, title, body }));
-  return db
-    .select({ id: stories.id, title: stories.title, body: stories.body })
+  // Sort id projection first so multi-MiB `body` JSON never enters MySQL's 256 KB filesort buffer.
+  const ranked = await db
+    .select({ id: stories.id })
     .from(stories)
     .where(eq(stories.userId, userId))
-    .orderBy(desc(stories.updatedAt))
+    .orderBy(desc(stories.updatedAt), desc(stories.id))
     .limit(limit);
+  if (!ranked.length) return [];
+  const order = new Map(ranked.map((row, idx) => [row.id, idx]));
+  const rows = await db
+    .select({ id: stories.id, title: stories.title, body: stories.body })
+    .from(stories)
+    .where(and(eq(stories.userId, userId), inArray(stories.id, ranked.map(row => row.id))));
+  return rows.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
 }
 
 export async function listUserStories(
@@ -213,12 +221,13 @@ export async function listUserStories(
       userId
     );
   }
+  // Fetch without ORDER BY so multi-MiB `body` JSON never overflows MySQL's 256 KB filesort buffer.
   const rows = await db
     .select()
     .from(stories)
     .where(and(eq(stories.userId, userId),
-      Object.keys(trashed).length ? notInArray(stories.id, Object.keys(trashed).map(Number)) : undefined))
-    .orderBy(desc(stories.updatedAt));
+      Object.keys(trashed).length ? notInArray(stories.id, Object.keys(trashed).map(Number)) : undefined));
+  rows.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime() || b.id - a.id);
   const storyRows = rows.map(row => ({
     row,
     coverAssetId: storyCoverAssetId(row.body),

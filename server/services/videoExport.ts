@@ -155,7 +155,7 @@ export type ExportResult =
     }
   | { status: "error"; error: string };
 
-export type TimelineExportStage = "preparing" | "picture" | "media" | "file";
+export type TimelineExportStage = "queued" | "preparing" | "picture" | "media" | "file";
 
 const standardVideoFormat = [
   "scale=out_color_matrix=bt709:out_range=tv",

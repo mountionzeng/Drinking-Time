@@ -1,8 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { copyFile, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import path from "node:path";
 import * as s from "../../drizzle/schema";
 import type { AdoptPeerClip } from "../../shared/collaborationVideoTrack";
@@ -16,6 +15,7 @@ import { projectLegacyTimelineMedia } from "../services/legacyTimelineMedia";
 import { localImagePathForUrl } from "../services/imageAssets";
 import { localVideoDir } from "../services/videoMedia";
 import { mintAudioStorageKey, resolveManagedAudioPath } from "../services/audioMedia";
+import { linkOrCopyImmutableFile } from "../services/immutableMediaLink";
 import { memoryState, nextMemoryId } from "./runtime";
 import { requireMailboxPair, withMailboxPair, mailboxGone } from "./storyMailbox";
 import { canDeliverUpdate } from "./memorySpace";
@@ -40,7 +40,7 @@ export async function adoptPeerAsset(userId: number, input: AdoptPeerClip) {
     ? (await receivedVideoBaseline(thread.id, userId))?.snapshot.audio : match.origin.snapshot.audio;
   const undo: Array<() => void> = [], files: string[] = [];
   const copy = async (src: string, dest: string) => {
-    await copyFile(src, dest, constants.COPYFILE_EXCL);
+    await linkOrCopyImmutableFile(src, dest);
     files.push(dest);
   };
   const conflict = () => new TRPCError({ code: "CONFLICT", message: "自己的剪辑线或好友素材已更新，请刷新页面后重新拖入。" });

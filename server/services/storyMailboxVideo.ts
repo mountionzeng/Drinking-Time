@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, rm } from "node:fs/promises";
-import { constants } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { TRPCError } from "@trpc/server";
+import { linkOrCopyImmutableFile } from "./immutableMediaLink";
 import { localVideoDir } from "./videoMedia";
 import type { MailboxPackage } from "../repositories/storyMailboxPackage";
 const takePattern = /^\/api\/videos\/take-(\d+)\.(mp4|webm|mov)$/;
@@ -53,10 +53,9 @@ export async function retainMailboxVideos(
     }
     await mkdir(localVideoDir(), { recursive: true });
     const file = `mailbox-${randomUUID()}${path.extname(url)}`;
-    await copyFile(
+    await linkOrCopyImmutableFile(
       path.join(localVideoDir(), path.basename(url)),
-      path.join(localVideoDir(), file),
-      constants.COPYFILE_EXCL
+      path.join(localVideoDir(), file)
     );
     staged.push(file);
     copy.videoFiles[url] = file;
@@ -83,10 +82,9 @@ export async function copyMailboxVideos(
           ? `export-${storyId}-${exp[2]}.mp4`
           : null;
     if (!target) throw new Error("Missing received video identity");
-    await copyFile(
+    await linkOrCopyImmutableFile(
       path.join(localVideoDir(), retained),
-      path.join(localVideoDir(), target),
-      constants.COPYFILE_EXCL
+      path.join(localVideoDir(), target)
     );
     staged.push(target);
     urls.set(source, `/api/videos/${target}`);

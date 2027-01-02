@@ -9,8 +9,7 @@ import {
 import { manuscriptFingerprint } from "../services/manuscriptSnapshot";
 import { readBookWorkflow } from "../../shared/bookWorkflow";
 import { adoptMailboxMemory } from "./storyMailboxMemory";
-import { copyFile, rm, chmod } from "node:fs/promises";
-import { constants } from "node:fs";
+import { rm } from "node:fs/promises";
 import { eq } from "drizzle-orm";
 import type { MailboxCollaborationInvite } from "../../shared/mailboxCollaboration";
 import { authorizeMailboxCollaboration } from "./storyMailboxCollaboration";
@@ -27,10 +26,12 @@ import {
   type MailboxSql,
 } from "./storyMailbox";
 import {
+  MANAGED_AUDIO_FILE_MODE,
   mintAudioStorageKey,
   resolveManagedAudioPath,
   ensureManagedAudioDirs,
 } from "../services/audioMedia";
+import { linkOrCopyImmutableFile } from "../services/immutableMediaLink";
 import {
   captureMailboxPackage,
   type MailboxPackage,
@@ -459,13 +460,12 @@ async function receiveStory(userId: number, input: { entryId: string; targetStor
       if (entry.snapshot.audio.length) await ensureManagedAudioDirs();
       for (const audio of entry.snapshot.audio) {
         const key = mintAudioStorageKey();
-        await copyFile(
+        await linkOrCopyImmutableFile(
           resolveManagedAudioPath(audio.storageKey),
           resolveManagedAudioPath(key),
-          constants.COPYFILE_EXCL
+          { fallbackMode: MANAGED_AUDIO_FILE_MODE }
         );
         staged.push(key);
-        await chmod(resolveManagedAudioPath(key), 0o600);
         audioKeys.set(audio.id, key);
       }
       const { storyId, urls, takeIds, chapterIds } = await insertCopy(

@@ -87,6 +87,7 @@ export function ExportButton({ storyId, pendingStoryRequestId }: { storyId: numb
   const settings = settingsQuery.data;
   const job = statusQuery.data;
   const running = job?.status === "running";
+  const queued = running && job.stage === "queued";
   const showingJob = panelOpen && (running || panel.view === "job");
   const activeStage = job?.status === "running" || job?.status === "error"
     ? stages.findIndex(stage => stage.id === job.stage) : -1;
@@ -184,6 +185,14 @@ export function ExportButton({ storyId, pendingStoryRequestId }: { storyId: numb
             </details>}
           </div> : <>
             <ol className="grid gap-2 border-y border-border py-3" aria-label={t("导出进度")} aria-live="polite">
+              {queued && <li aria-current="step" className="flex items-center gap-3 text-sm font-semibold">
+                <span className="grid size-5 place-items-center" aria-hidden="true">
+                  <Loader2 className="size-4 motion-safe:animate-spin" />
+                </span>
+                {job.queuePosition && job.queuePosition > 1
+                  ? t("排队等待导出（前方 {0} 个任务）", [job.queuePosition - 1])
+                  : t("排队等待导出…")}
+              </li>}
               {stages.map(({ id, label }, index) => <li key={id} aria-current={activeStage === index ? "step" : undefined} className={`flex items-center gap-3 text-sm ${activeStage === index ? "font-semibold" : "text-muted-foreground"}`}>
                 <span className="grid size-5 place-items-center" aria-hidden="true">
                   {activeStage > index ? <Check className="size-4" /> : activeStage === index && running

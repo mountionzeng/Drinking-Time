@@ -415,15 +415,24 @@ async function findActivePeerCollaboration(
   peerUserId: number
 ) {
   const pairs = await storyCollaborations(ownerUserId, storyId);
+  const active: typeof pairs = [];
   for (const pair of pairs) {
     const otherId =
       pair.thread.senderId === ownerUserId
         ? pair.thread.recipientId
         : pair.thread.senderId;
     if (otherId !== peerUserId) continue;
-    if (await activeCollaboration(pair)) return pair;
+    if (await activeCollaboration(pair)) active.push(pair);
   }
-  return null;
+  if (!active.length) return null;
+  // When a peer upgraded from films-only to full project while preserving the old films copy,
+  // prefer the active full collaboration (and latest createdAt on ties) so it is never shadowed.
+  active.sort((a, b) => {
+    const aFull = a.origin.snapshot.selection ? 0 : 1;
+    const bFull = b.origin.snapshot.selection ? 0 : 1;
+    return bFull - aFull || b.thread.createdAt.getTime() - a.thread.createdAt.getTime();
+  });
+  return active[0];
 }
 
 async function revokePeerCollaborationsInternal(input: {
@@ -852,6 +861,7 @@ export async function syncPeopleCollaboration(
   };
   const peerUserId = await findWechatWalletOwner(input.peerSubject, true);
   let needsScopeUpdate = false;
+  let preservePriorFilmsCopy = false;
 
   if (peerUserId) {
     const pilot = pilotUserIds();
@@ -915,6 +925,8 @@ export async function syncPeopleCollaboration(
         );
       }
       needsScopeUpdate = true;
+      preservePriorFilmsCopy =
+        currentScope.scopeKind === "films" && requested.scopeKind === "full";
     }
   } else {
     const handoffs = await listOwnerHandoffsForStory(ownerUserId, storyId);
@@ -1022,7 +1034,7 @@ export async function syncPeopleCollaboration(
         storyId,
         videoStaged
       );
-      if (needsScopeUpdate) {
+      if (needsScopeUpdate && !preservePriorFilmsCopy) {
         const revoked = await revokePeerCollaborationsInternal({
           ownerUserId,
           storyId,
