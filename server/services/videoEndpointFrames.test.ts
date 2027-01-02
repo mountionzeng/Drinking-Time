@@ -12,6 +12,11 @@ it("keeps native edit frames unscaled and leaves legacy preview sizes explicit",
   expect(transitionFrameFilter({})).toContain("crop=720:720");
 });
 
+it("uses compact sizes when previewJpeg is requested", () => {
+  expect(transitionFrameFilter({ previewJpeg: true })).toContain("crop=320:320");
+  expect(transitionFrameFilter({ previewJpeg: true, preserveAspect: true })).toContain("scale=720");
+});
+
 function video(overrides: Record<string, unknown> = {}) {
   return {
     durationSec: 8,

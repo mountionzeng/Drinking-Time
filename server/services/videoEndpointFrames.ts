@@ -127,7 +127,12 @@ async function ensureLocalTakePath(
   };
 }
 
-export function transitionFrameFilter(input: { preserveDimensions?: boolean; preserveAspect?: boolean }) {
+export function transitionFrameFilter(input: { preserveDimensions?: boolean; preserveAspect?: boolean; previewJpeg?: boolean }) {
+  if (input.previewJpeg && !input.preserveDimensions) {
+    return input.preserveAspect
+      ? "scale=720:720:force_original_aspect_ratio=decrease"
+      : "scale=320:320:force_original_aspect_ratio=increase,crop=320:320";
+  }
   return input.preserveDimensions ? "null" : input.preserveAspect
     ? "scale=1280:1280:force_original_aspect_ratio=decrease"
     : "scale=720:720:force_original_aspect_ratio=increase,crop=720:720";
@@ -169,7 +174,8 @@ export async function renderTransitionVideoFrame(input: {
   preserveAspect?: boolean;
   preserveDimensions?: boolean;
   lastFrameBefore?: boolean;
-}): Promise<{ path: string; atSec: number }> {
+  previewJpeg?: boolean;
+}): Promise<{ path: string; atSec: number; contentType?: "image/jpeg" | "image/png" }> {
   if (!Number.isFinite(input.atSec) || input.atSec < 0) {
     throw new Error("视频端点时间无效");
   }
@@ -197,20 +203,22 @@ export async function renderTransitionVideoFrame(input: {
   const tailStart = input.lastFrameBefore && atSec > lowerBound
     ? Math.max(lowerBound, atSec - 0.5) : undefined;
   const filter = transitionFrameFilter(input);
+  const contentType = input.previewJpeg ? "image/jpeg" : "image/png";
+  const ext = input.previewJpeg ? "jpg" : "png";
   const digest = createHash("sha256")
     .update(
-      `${input.takeId}:${path.basename(sourcePath)}:${input.rangeId ?? "full"}:${atSec.toFixed(3)}${input.preserveDimensions ? ":source-native" : input.preserveAspect ? ":source-aspect" : ""}${tailStart === undefined ? "" : ":before"}`
+      `${input.takeId}:${path.basename(sourcePath)}:${input.rangeId ?? "full"}:${atSec.toFixed(3)}${input.preserveDimensions ? ":source-native" : input.preserveAspect ? ":source-aspect" : ""}${tailStart === undefined ? "" : ":before"}${input.previewJpeg ? ":preview-jpeg" : ""}`
     )
     .digest("hex")
     .slice(0, 16);
   const outputPath =
     input.outputPath ??
-    path.join(localVideoDir(), "transition-frames", `${digest}.png`);
-  if (fs.existsSync(outputPath)) return { path: outputPath, atSec };
+    path.join(localVideoDir(), "transition-frames", `${digest}.${ext}`);
+  if (fs.existsSync(outputPath)) return { path: outputPath, atSec, contentType };
   await queueFrame(outputPath, async () => {
     if (fs.existsSync(outputPath)) return;
     await fs.promises.mkdir(path.dirname(outputPath), { recursive: true });
-    const temporaryPath = `${outputPath}.${process.pid}.${Date.now()}.tmp.png`;
+    const temporaryPath = `${outputPath}.${process.pid}.${Date.now()}.tmp.${ext}`;
     try {
       await runFfmpeg([
         "-y", "-threads", "1", "-filter_threads", "1",
@@ -222,7 +230,11 @@ export async function renderTransitionVideoFrame(input: {
         "1",
         "-vf",
         tailStart === undefined ? filter : `reverse,${filter}`,
-        "-threads", "1", "-compression_level", "1", temporaryPath,
+        "-threads", "1",
+        ...(input.previewJpeg
+          ? ["-q:v", input.preserveAspect ? "5" : "6"]
+          : ["-compression_level", "1"]),
+        temporaryPath,
       ]);
       await fs.promises.rename(temporaryPath, outputPath);
     } catch (error) {
@@ -230,5 +242,5 @@ export async function renderTransitionVideoFrame(input: {
       throw error;
     }
   });
-  return { path: outputPath, atSec };
+  return { path: outputPath, atSec, contentType };
 }

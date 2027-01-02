@@ -40,8 +40,8 @@ export const bookVideoRouter = router({
   })).mutation(({ctx,input}) => withVisualEditServiceLock(input.storyId, ctx.user.id,
     () => confirmBookRender({ ...input, userId: ctx.user.id }))),
   /** The mini app leaves its video idea here; the generation UI reads it before asking again. */
-  videoIntent: protectedProcedure.input(owner).query(({ ctx, input }) =>
-    readStoryVideoIntent(ctx.user.id, input.storyId)
+  videoIntent: protectedProcedure.input(owner).query(async ({ ctx, input }) =>
+    (await readStoryVideoIntent(ctx.user.id, input.storyId)) ?? null
   ),
   consumeVideoIntent: protectedProcedure.input(owner.extend({ revision: z.number().int().positive() }))
     .mutation(({ ctx, input }) => consumeStoryVideoIntent(ctx.user.id, input.storyId, input.revision)),

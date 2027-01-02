@@ -478,9 +478,10 @@ async function startServer() {
         userId,
         rangeId,
         atSec,
+        previewJpeg: true,
         ...(req.query.before === "1" && { lastFrameBefore: true, preserveAspect: true }),
       });
-      res.setHeader("Content-Type", "image/png");
+      res.setHeader("Content-Type", frame.contentType ?? "image/png");
       res.setHeader("Cache-Control", "private, max-age=3600");
       res.sendFile(frame.path);
     } catch (error) {
