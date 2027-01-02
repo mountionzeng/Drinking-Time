@@ -19,7 +19,7 @@ import {
   storyMailboxNativeRoutes,
   storyMailboxNativeMediaRoutes,
 } from "./storyMailboxNative";
-import { createStory } from "../repositories/stories";
+import { createStory, getStoryById } from "../repositories/stories";
 import { previewMailboxStory } from "../repositories/storyMailboxActions";
 import {
   createMailboxHandoff,
@@ -1915,3 +1915,43 @@ it("surfaces full-story (selection:null) returned films across bookFilm, updates
   const bookAfterRevoke = shelfAfterRevoke.books.find((b: any) => b.ref === ref);
   expect(bookAfterRevoke.peerUpdates).toBeUndefined();
 }, 30_000);
+
+it("workspace.delete removes only the owner's web story and rejects forged or native refs", async () => {
+  const owner = "shiguang:" + "c".repeat(64);
+  const stranger = "shiguang:" + "d".repeat(64);
+  const ws = (subject: string, command: Record<string, unknown>) =>
+    post({ action: "workspace", subject, command }, randomUUID());
+
+  memoryState.users.push(
+    { id: 81, name: "Owner81" } as User,
+    { id: 82, name: "Stranger82" } as User
+  );
+  memoryState.accountIdentities.push(
+    { id: 81, userId: 81, provider: "wechat", subject: owner, verifiedAt: new Date(), createdAt: new Date(), updatedAt: new Date() },
+    { id: 82, userId: 82, provider: "wechat", subject: stranger, verifiedAt: new Date(), createdAt: new Date(), updatedAt: new Date() }
+  );
+  const created = await createStory({ userId: 81, title: "可删除网页作品", body: { _revision: 1 } });
+  const ref = (await (await ws(owner, { op: "shelf" })).json() as { books: Array<{ ref: string; title: string }> }).books
+    .find(book => book.title === "可删除网页作品")!.ref;
+
+  // Reject native/invalid ref
+  const badRef = await ws(owner, { op: "delete", ref: "story-native-123" });
+  expect(badRef.status).toBe(409);
+
+  // Reject stranger deleting owner's ref
+  const cross = await ws(stranger, { op: "delete", ref });
+  expect([404, 409]).toContain(cross.status);
+  expect(await getStoryById(created.id, 81)).toBeTruthy();
+
+  // Owner deletes successfully; subsequent shelf omits it
+  const okRes = await ws(owner, { op: "delete", ref });
+  expect(okRes.status).toBe(200);
+  expect(await okRes.json()).toMatchObject({ status: "ok" });
+  expect(await getStoryById(created.id, 81)).toBeNull();
+  const afterShelf = await (await ws(owner, { op: "shelf" })).json() as { books: Array<{ ref: string }> };
+  expect(afterShelf.books.some(book => book.ref === ref)).toBe(false);
+
+  // Deleting again fails closed
+  const repeat = await ws(owner, { op: "delete", ref });
+  expect([404, 409]).toContain(repeat.status);
+});

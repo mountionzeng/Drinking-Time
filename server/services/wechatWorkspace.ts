@@ -22,6 +22,7 @@ import {
   listUserStorySummariesPage,
   getStoryById,
 } from "../repositories/stories";
+import { deleteStory } from "../repositories/storyLifecycle";
 import { listChapters } from "../repositories/chapters";
 import { getStoryTimeline } from "../repositories/timelines";
 import { getStoryVideoTakes } from "../repositories/videos";
@@ -116,6 +117,7 @@ const request = z.discriminatedUnion("op", [
     })
     .strict(),
   z.object({ ...book, op: z.literal("read") }).strict(),
+  z.object({ ...book, op: z.literal("delete") }).strict(),
   z.object({ ...book, op: z.literal("chapter"), chapterId: version }).strict(),
   z
     .object({
@@ -985,6 +987,10 @@ async function run(
   if (!storyId) throw mailboxGone();
   const story = await getStoryById(storyId, userId);
   if (!story) throw mailboxGone();
+  if (input.op === "delete") {
+    await deleteStory(storyId, userId);
+    return ok;
+  }
   if (input.op === "media") return media(subject, userId, storyId);
   if (input.op === "subtitle") {
     const timeline = await getStoryTimeline(storyId, userId);
