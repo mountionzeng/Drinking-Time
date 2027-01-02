@@ -87,6 +87,29 @@ const entryColumns = {
   createdAt: entries.createdAt,
   readAt: entries.readAt,
 };
+/** 2-phase lookup to avoid MySQL ER_OUT_OF_SORTMEMORY on wide snapshot JSON columns. */
+export async function selectOrderedMailboxEntry(
+  sql: MailboxSql,
+  whereClause: ReturnType<typeof and> | ReturnType<typeof eq>,
+  direction: "asc" | "desc" = "desc"
+): Promise<StoryMailboxEntry | undefined> {
+  const [hit] = await sql
+    .select({ id: entries.id })
+    .from(entries)
+    .where(whereClause)
+    .orderBy(
+      direction === "asc" ? asc(entries.createdAt) : desc(entries.createdAt),
+      direction === "asc" ? asc(entries.id) : desc(entries.id)
+    )
+    .limit(1);
+  if (!hit) return undefined;
+  const [row] = await sql
+    .select()
+    .from(entries)
+    .where(eq(entries.id, hit.id))
+    .limit(1);
+  return row;
+}
 export async function mailboxEntries(
   owner: number,
   peer: number,
@@ -99,28 +122,37 @@ export async function mailboxEntries(
   ) =>
     b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id);
   const rows = db
-    ? await db
-        .select(entryColumns)
-        .from(entries)
-        .where(
-          and(
-            or(
-              and(eq(entries.senderId, owner), eq(entries.recipientId, peer)),
-              and(eq(entries.senderId, peer), eq(entries.recipientId, owner))
-            ),
-            cursor
-              ? or(
-                  lt(entries.createdAt, new Date(cursor.at)),
-                  and(
-                    eq(entries.createdAt, new Date(cursor.at)),
-                    lt(entries.id, cursor.id)
+    ? await (async () => {
+        const ids = await db
+          .select({ id: entries.id })
+          .from(entries)
+          .where(
+            and(
+              or(
+                and(eq(entries.senderId, owner), eq(entries.recipientId, peer)),
+                and(eq(entries.senderId, peer), eq(entries.recipientId, owner))
+              ),
+              cursor
+                ? or(
+                    lt(entries.createdAt, new Date(cursor.at)),
+                    and(
+                      eq(entries.createdAt, new Date(cursor.at)),
+                      lt(entries.id, cursor.id)
+                    )
                   )
-                )
-              : undefined
+                : undefined
+            )
           )
-        )
-        .orderBy(desc(entries.createdAt), desc(entries.id))
-        .limit(31)
+          .orderBy(desc(entries.createdAt), desc(entries.id))
+          .limit(31);
+        if (!ids.length) return [];
+        const fetched = await db
+          .select(entryColumns)
+          .from(entries)
+          .where(inArray(entries.id, ids.map(row => row.id)));
+        const byId = new Map(fetched.map(row => [row.id, row]));
+        return ids.map(row => byId.get(row.id)).filter(row => row !== undefined);
+      })()
     : structuredClone(
         memoryState.storyMailboxEntries
           .filter(
@@ -381,22 +413,25 @@ export async function appendMailboxSnapshot(
     thread.senderId === input.senderId ? thread.recipientId : thread.senderId;
   await requireMailboxPair(sql, input.senderId, recipientId);
   const prior = sql
-    ? await sql
-        .select()
-        .from(entries)
-        .where(
+    ? (() => {
+        return selectOrderedMailboxEntry(
+          sql,
           and(
             eq(entries.threadId, thread.id),
             eq(entries.senderId, input.senderId)
           )
-        )
-        .orderBy(desc(entries.createdAt), desc(entries.id))
-        .limit(1)
-    : memoryState.storyMailboxEntries
-        .filter(e => e.threadId === thread.id && e.senderId === input.senderId)
-        .slice(-1);
-  if (prior[0]?.fingerprint === input.package.fingerprint && !input.note)
-    return prior[0];
+        ).then(row => (row ? [row] : []));
+      })()
+    : Promise.resolve(
+        memoryState.storyMailboxEntries
+          .filter(
+            e => e.threadId === thread.id && e.senderId === input.senderId
+          )
+          .slice(-1)
+      );
+  const priorRows = await prior;
+  if (priorRows[0]?.fingerprint === input.package.fingerprint && !input.note)
+    return priorRows[0];
   await assertCapacity(
     sql,
     thread.id,
@@ -405,8 +440,8 @@ export async function appendMailboxSnapshot(
   const changed =
     input.kind === "received"
       ? []
-      : describeMailboxChanges(prior[0]?.snapshot, input.package);
-  if (prior[0] && !changed.length && input.kind !== "received")
+      : describeMailboxChanges(priorRows[0]?.snapshot, input.package);
+  if (priorRows[0] && !changed.length && input.kind !== "received")
     changed.push({ kind: "editing" });
   const [lastEvent] = sql
     ? await sql
@@ -426,7 +461,7 @@ export async function appendMailboxSnapshot(
     threadId: thread.id,
     senderId: input.senderId,
     recipientId,
-    kind: input.kind ?? (prior[0] ? "updated" : "sent"),
+    kind: input.kind ?? (priorRows[0] ? "updated" : "sent"),
     authorName: input.authorName.slice(0, 100),
     note: input.note,
     sourceStoryId: input.storyId,

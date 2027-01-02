@@ -6,7 +6,7 @@ import {
   discardMailboxVideos,
 } from "../services/storyMailboxVideo";
 import { randomUUID } from "node:crypto";
-import { and, eq, desc } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import * as s from "../../drizzle/schema";
 import { getMailboxHandoff, mailboxHandoffEnabled } from "./storyMailboxHandoff";
@@ -20,6 +20,7 @@ import {
   requireMailboxPair,
   requireMailboxCapacity,
   appendMailboxSnapshot,
+  selectOrderedMailboxEntry,
   type MailboxSql,
 } from "./storyMailbox";
 import { captureMailboxPackage, mailboxDigest } from "./storyMailboxPackage";
@@ -213,24 +214,17 @@ export async function refreshMailboxThread(userId: number, threadId: string) {
         if (!storyId) continue;
         if (collaboration && !await canDeliverUpdate(threadId,owner,
           owner===current.senderId?current.recipientId:current.senderId,sql)) continue;
-        const [last] = sql
-          ? await sql
-              .select()
-              .from(s.storyMailboxEntries)
-              .where(
-                and(
-                  eq(s.storyMailboxEntries.threadId, threadId),
-                  eq(s.storyMailboxEntries.senderId, owner)
-                )
+        const last = sql
+          ? await selectOrderedMailboxEntry(
+              sql,
+              and(
+                eq(s.storyMailboxEntries.threadId, threadId),
+                eq(s.storyMailboxEntries.senderId, owner)
               )
-              .orderBy(
-                desc(s.storyMailboxEntries.createdAt),
-                desc(s.storyMailboxEntries.id)
-              )
-              .limit(1)
+            )
           : memoryState.storyMailboxEntries
               .filter(e => e.threadId === threadId && e.senderId === owner)
-              .slice(-1);
+              .at(-1);
         // A shared notebook only receives explicitly published Markdown.
         if (last?.snapshot.memory) break;
         const full = await captureMailboxPackage(storyId, owner, sql).catch(

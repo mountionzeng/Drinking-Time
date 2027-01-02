@@ -1,4 +1,4 @@
-import { and, count, desc, eq, or, sql as sqlExpr } from "drizzle-orm";
+import { and, count, eq, or, sql as sqlExpr } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import {
   stories,
@@ -17,6 +17,7 @@ import {
   mailboxGone,
   requireMailboxPair,
   resolveMailboxContact,
+  selectOrderedMailboxEntry,
   withMailboxPair,
   type MailboxSql,
 } from "./storyMailbox";
@@ -39,19 +40,13 @@ const readLatest = async (
   thread: StoryMailboxThread
 ) =>
   sql
-    ? (
-        await sql
-          .select()
-          .from(entries)
-          .where(
-            and(
-              eq(entries.threadId, thread.id),
-              eq(entries.senderId, thread.senderId)
-            )
-          )
-          .orderBy(desc(entries.createdAt), desc(entries.id))
-          .limit(1)
-      )[0]
+    ? selectOrderedMailboxEntry(
+        sql,
+        and(
+          eq(entries.threadId, thread.id),
+          eq(entries.senderId, thread.senderId)
+        )
+      )
     : memoryState.storyMailboxEntries.findLast(
         row => row.threadId === thread.id && row.senderId === thread.senderId
       );

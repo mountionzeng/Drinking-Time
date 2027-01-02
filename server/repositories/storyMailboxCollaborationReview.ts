@@ -6,12 +6,12 @@ import { manuscriptRows } from "./bookWorkflow";
 import { listChapters } from "./chapters";
 import { canDeliverUpdate, collaborationSettings, setCollaborationSetting } from "./memorySpace";
 import { TRPCError } from "@trpc/server";
-import { and, asc, desc, eq, lt, or } from "drizzle-orm";
+import { and, eq, lt, or } from "drizzle-orm";
 import { storyMailboxEntries as entries, type StoryMailboxEntry, type StoryMailboxHandoff, type StoryMailboxThread } from "../../drizzle/schema";
 import { normalizePublishingDraftState } from "../../shared/publishingDraft";
 import { refreshMailboxThread } from "./storyMailboxActions";
 import { getDb, memoryState } from "./runtime";
-import { mailboxGone, mailboxEntry, mailboxThreads, requireMailboxPair } from "./storyMailbox";
+import { mailboxGone, mailboxEntry, mailboxThreads, requireMailboxPair, selectOrderedMailboxEntry } from "./storyMailbox";
 import { mailboxDigest, captureMailboxPackage, type MailboxPackage } from "./storyMailboxPackage";
 import { DEFAULT_TIMELINE_TRANSFORM, DEFAULT_TIMELINE_VIDEO_EFFECTS, timelineMsToFrames, STORY_TIMELINE_FPS } from "../../shared/storyMaterial";
 import { mailboxTimelineItems as timeline, mailboxVideoChanges, mailboxMediaChanges, changedPreviewSegment } from "./storyMailboxVideoTracks";
@@ -67,9 +67,11 @@ export async function receivedVideoBaseline(threadId: string, senderId: number) 
   const db = await getDb();
   if (!db) return memoryState.storyMailboxEntries.find(entry =>
     entry.threadId === threadId && entry.senderId === senderId && entry.kind === "received");
-  const [baseline] = await db.select().from(entries).where(and(eq(entries.threadId, threadId),
-    eq(entries.senderId, senderId), eq(entries.kind, "received"))).orderBy(asc(entries.createdAt), asc(entries.id)).limit(1);
-  return baseline;
+  return selectOrderedMailboxEntry(
+    db,
+    and(eq(entries.threadId, threadId), eq(entries.senderId, senderId), eq(entries.kind, "received")),
+    "asc"
+  );
 }
 
 /** Read the peer's saved timeline directly. Text, asset copies and mailbox history stay out of this path. */
@@ -255,13 +257,19 @@ export async function returnedFilm(
       !allowsReturnedFilmScope(live.snapshot) ||
       !await canDeliverUpdate(thread.id, thread.recipientId, owner, db)) return;
   await requireMailboxPair(db, owner, thread.recipientId);
-  const [sent] = db ? await db.select().from(entries).where(and(
-    eq(entries.senderId, thread.recipientId), eq(entries.recipientId, owner),
-    eq(entries.sourceStoryId, copy), eq(entries.kind, "sent")
-  )).orderBy(desc(entries.createdAt), desc(entries.id)).limit(1)
+  const sent = db
+    ? await selectOrderedMailboxEntry(
+        db,
+        and(
+          eq(entries.senderId, thread.recipientId),
+          eq(entries.recipientId, owner),
+          eq(entries.sourceStoryId, copy),
+          eq(entries.kind, "sent")
+        )
+      )
     : memoryState.storyMailboxEntries.filter(e => e.senderId === thread.recipientId &&
         e.recipientId === owner && e.sourceStoryId === copy && e.kind === "sent")
-      .sort((a,b) => +b.createdAt - +a.createdAt || b.id.localeCompare(a.id));
+      .sort((a,b) => +b.createdAt - +a.createdAt || b.id.localeCompare(a.id))[0];
   if (!sent || sent.createdAt < thread.createdAt || sent.snapshot.collaboration) return;
   const pkg = sent.snapshot;
   const film = readStoryFinishedFilm(pkg.body.latestTimelineExport, copy);
@@ -361,10 +369,14 @@ export async function mailboxPeerVideoTracks(userId: number, storyId: number) {
 async function lastContribution(threadId: string, senderId: number, before?: StoryMailboxEntry) {
   const db = await getDb();
   if (db) {
-    const [result] = await db.select().from(entries).where(and(eq(entries.threadId, threadId), eq(entries.senderId, senderId),
-      before && or(lt(entries.createdAt, before.createdAt), and(eq(entries.createdAt, before.createdAt), lt(entries.id, before.id)))))
-      .orderBy(desc(entries.createdAt), desc(entries.id)).limit(1);
-    return result;
+    return selectOrderedMailboxEntry(
+      db,
+      and(
+        eq(entries.threadId, threadId),
+        eq(entries.senderId, senderId),
+        before && or(lt(entries.createdAt, before.createdAt), and(eq(entries.createdAt, before.createdAt), lt(entries.id, before.id)))
+      )
+    );
   }
   return memoryState.storyMailboxEntries.filter(row => row.threadId === threadId && row.senderId === senderId)
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id))
